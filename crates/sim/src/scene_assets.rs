@@ -26,7 +26,7 @@ use crate::{
     controller::Controller,
     hitboxes::HitboxCatalog,
     hitscan::{PlaceableRays, RAY_PROFILES_FILE, RayProfiles, SceneRays},
-    map_areas::{self, DamageArea, MapAreaData, PlacedScript, SpawnRoom},
+    map_areas::{self, BodySwitch, DamageArea, MapAreaData, PlacedScript, SpawnRoom},
     match_flow::{MatchFlow, Mode, Timers},
     messages::Bots,
     mode_graph_values::ModeGraphValues,
@@ -39,7 +39,7 @@ use crate::{
     pools::PoolCatalog,
     projectile_flight::WallHit,
     replication::OwnerBodyRuntime,
-    scene::{PlayerAppearance, initial_world, mode_ui, placeable_components},
+    scene::{PlayerAppearance, initial_world, mode_ui, placeable_components, placeable_movement},
     spawned::SpawnGraphs,
 };
 use lucy_content::{
@@ -306,12 +306,15 @@ pub struct PreparedScene {
     /// Each body definition's target tags ([`body_tags`]).
     body_tags: Arc<BodyTags>,
     /// The server placeables whose models stop the mover: each one's entity
-    /// and whether it is a team wall, by its switched group in the contact
-    /// world ([`Self::switch_placeable_bodies`]).
-    placeable_bodies: Vec<(u32, bool)>,
+    /// and what switches it, by its switched group in the contact world
+    /// ([`Self::switch_placeable_bodies`]).
+    placeable_bodies: Vec<(u32, BodySwitch)>,
     /// The animated parts of the idle-animated ones, by switched group
     /// ([`Self::pose_idle_bodies`]).
     idle_bodies: Vec<(usize, map_areas::IdleBody)>,
+    /// The animated parts of the spawn doors, by switched group, with each
+    /// door's entity ([`Self::pose_door_bodies`]).
+    door_bodies: Vec<(usize, u32, map_areas::DoorBody)>,
     /// Their scripts (`placed_script`).
     placed_scripts: PlacedScripts,
     /// Where a falling body dies on a map with neither damage areas nor
@@ -518,14 +521,19 @@ impl SceneAssets {
         // in a debug build): it builds on a thread of its own beside the
         // movement scene, the contacts and the navigation.
         let bodies = self.map_areas.placeable_bodies(&map, identifiers);
-        let placeable_bodies: Vec<(u32, bool)> = bodies
+        let placeable_bodies: Vec<(u32, BodySwitch)> = bodies
             .iter()
-            .map(|body| (body.entity(), body.team_wall))
+            .map(|body| (body.entity(), body.switch))
             .collect();
         let idle_bodies: Vec<(usize, map_areas::IdleBody)> = bodies
             .iter()
             .enumerate()
             .filter_map(|(group, body)| Some((group, body.idle()?)))
+            .collect();
+        let door_bodies: Vec<(usize, u32, map_areas::DoorBody)> = bodies
+            .iter()
+            .enumerate()
+            .filter_map(|(group, body)| Some((group, body.entity(), body.door()?)))
             .collect();
         let body_shapes = bodies
             .iter()
@@ -736,9 +744,11 @@ impl SceneAssets {
             body_tags: Arc::clone(&scripts.body_tags),
             placeable_bodies,
             idle_bodies,
+            door_bodies,
         };
         scene.switch_placeable_bodies();
         scene.pose_idle_bodies(0);
+        scene.pose_door_bodies();
         let mut factories = self
             .owner_bodies
             .lock()
@@ -1171,6 +1181,27 @@ impl PreparedScene {
         }
         self.switch_placeable_bodies();
         self.pose_idle_bodies(tick);
+        self.pose_door_bodies();
+    }
+
+    /// Put each spawn door's animated parts where the clip its script plays
+    /// has them now ([`map_areas::door_play`]).
+    fn pose_door_bodies(&self) {
+        let Some(contacts) = &self.contacts else {
+            return;
+        };
+        let world = self.placed_scripts.world();
+        for (group, entity, body) in &self.door_bodies {
+            let play = map_areas::door_play(world.and_then(|world| world.entity(*entity)));
+            let first = contacts.group_shapes(*group).start;
+            let moves = body
+                .frames(play)
+                .into_iter()
+                .map(|(index, frame)| (first + index, frame));
+            contacts
+                .place(moves)
+                .expect("a door's parts are moving shapes at finite frames");
+        }
     }
 
     /// Turn each server placeable's model on in the movers' world while
@@ -1181,11 +1212,12 @@ impl PreparedScene {
             return;
         };
         let world = self.placed_scripts.world();
-        for (group, &(entity, team_wall)) in self.placeable_bodies.iter().enumerate() {
-            let on = if team_wall {
-                map_areas::team_wall_on(world.and_then(|world| world.entity(entity)))
-            } else {
-                !self.removed_placeables.contains(&entity)
+        for (group, &(entity, switch)) in self.placeable_bodies.iter().enumerate() {
+            let on = match switch {
+                BodySwitch::Standing => !self.removed_placeables.contains(&entity),
+                BodySwitch::TeamWall => {
+                    map_areas::team_wall_on(world.and_then(|world| world.entity(entity)))
+                }
             };
             contacts.switch(group, on);
         }
@@ -1231,18 +1263,18 @@ impl PreparedScene {
     }
 
     /// The server placeables whose models stop the mover: each one's
-    /// entity, whether it is a team wall and whether it stands in the
-    /// movers' world now.
-    pub fn placeable_bodies(&self) -> impl Iterator<Item = (u32, bool, bool)> + '_ {
+    /// entity, what switches it and whether it stands in the movers' world
+    /// now.
+    pub fn placeable_bodies(&self) -> impl Iterator<Item = (u32, BodySwitch, bool)> + '_ {
         self.placeable_bodies
             .iter()
             .enumerate()
-            .map(|(group, &(entity, team_wall))| {
+            .map(|(group, &(entity, switch))| {
                 let on = self
                     .contacts
                     .as_ref()
                     .is_some_and(|contacts| contacts.is_on(group));
-                (entity, team_wall, on)
+                (entity, switch, on)
             })
     }
 
@@ -1728,6 +1760,7 @@ impl PreparedScene {
                 operation: Some(Operation::Placeable(
                     placed.placeable,
                     placeable_components(placed),
+                    placeable_movement(placed),
                 )),
                 ..EntityUpdate::default()
             }),

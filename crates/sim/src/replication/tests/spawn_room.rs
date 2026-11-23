@@ -10,7 +10,7 @@ use crate::combat::{
     Combat, CombatPlayer, ENVIRONMENT_DAMAGE, ENVIRONMENTAL_DEATHS, ENVIRONMENTAL_KILLS,
     FINAL_BLOWS, PlayerEvent, Shooter, ShotContext, apply_player_hits,
 };
-use crate::map_areas::room_message;
+use crate::map_areas::{BodySwitch, room_message};
 use crate::messages::{HeldReach, Players, deliver_held};
 use crate::mode_script::ModeRunner;
 use crate::scene::{MOVING_KINDS, filter_component};
@@ -948,7 +948,7 @@ fn gibraltars_team_walls_stand_while_their_scripts_run_state_3() {
     let team_walls = |scene: &PreparedScene| -> Vec<(u32, bool)> {
         scene
             .placeable_bodies()
-            .filter(|&(_, team_wall, _)| team_wall)
+            .filter(|&(_, switch, _)| switch == BodySwitch::TeamWall)
             .map(|(entity, _, on)| (entity, on))
             .collect()
     };
@@ -1105,7 +1105,7 @@ fn the_server_placeables_follow_the_player_and_the_mode() {
     let creates: Vec<(u32, &Vec<lucy_wire::entity::Component>)> = updates
         .iter()
         .filter_map(|update| match &update.operation {
-            Some(Operation::Placeable(_, components)) => {
+            Some(Operation::Placeable(_, components, _)) => {
                 Some((update.entity & 0x7FFF_FFFF, components))
             }
             _ => None,

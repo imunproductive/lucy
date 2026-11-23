@@ -102,7 +102,8 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
                     "script": {"overrides": [{"graph": 246,
                     "m_1EB5A024": [], "m_75408640": 0}], "extra": []}},
                     {"placeable": 341, "definition": "0x0400000000001307", "identifier": "0x0D80000000002962",
-                     "position": [5, 0, 5], "rotation": [0, 0, 0, 1], "scale": [3, 3, 3], "posed": true},
+                     "position": [5.0001, 0, 5], "rotation": [0, 0.7071068, 0, 0.7071068], "scale": [3, 3, 3],
+                     "posed": true},
                     {"placeable": 342, "definition": "0x0400000000001C90", "identifier": "0x0D80000000002962",
                      "position": [10, 0, 0], "rotation": [0, 0.7071068, 0, 0.7071068], "scale": [2, 1, 1],
                      "script": {"overrides": [{"graph": 4008, "m_1EB5A024": [], "m_75408640": 0}]}}],
@@ -154,19 +155,19 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
     };
     assert_eq!(placed(&none), [340]);
     assert_eq!(placed(&listed), [340, 341, 342]);
-    let bodies = |identifiers| -> Vec<(u32, bool)> {
+    let bodies = |identifiers| -> Vec<(u32, BodySwitch)> {
         data.placeable_bodies(&map, identifiers)
             .iter()
-            .map(|body| (body.entity(), body.team_wall))
+            .map(|body| (body.entity(), body.switch))
             .collect()
     };
-    assert_eq!(bodies(&none), [(0x8000_0154, false)]);
+    assert_eq!(bodies(&none), [(0x8000_0154, BodySwitch::Standing)]);
     assert_eq!(
         bodies(&listed),
         [
-            (0x8000_0154, false),
-            (0x8000_0155, false),
-            (0x8000_0156, true)
+            (0x8000_0154, BodySwitch::Standing),
+            (0x8000_0155, BodySwitch::Standing),
+            (0x8000_0156, BodySwitch::TeamWall)
         ]
     );
     let listed_bodies = data.placeable_bodies(&map, &listed);
@@ -200,16 +201,28 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
     for (axis, value) in again.translation.iter().enumerate() {
         assert!((value - expected[axis]).abs() < 1e-5, "{again:?}");
     }
-    // The door posed by its animation component keeps both shapes at the
-    // world origin, unscaled, its sphere too (no idle animation).
+    // The door with component 39 stands where its create puts it: on the
+    // 1/1024 m grid (x 5.0001 → 5), turned a quarter (yaw word 16384),
+    // unscaled (the state carries no scale; the map's 3 is left out).
+    let door = &data.placed_scripts(&map, &listed)[1];
+    assert_eq!(
+        door.posed,
+        Some(Posed {
+            position: [5.0, 0.0, 5.0],
+            yaw: 16384,
+            pitch: 0,
+            roll: 0,
+        })
+    );
     assert!(listed_bodies[1].idle().is_none());
     let shapes = listed_bodies[1].shapes().unwrap();
     assert_eq!(shapes.len(), 2);
+    // The capsule (radius 0.25, 1 m tall) and the sphere (radius 0.5, 1 m
+    // up) at x 5, the margins aside.
     let bounds = shapes[0].fat_bounds().unwrap();
-    assert!((bounds.low[0] - -0.25).abs() < 0.2 && (bounds.high[0] - 0.25).abs() < 0.2);
+    assert!((bounds.low[0] - 4.75).abs() < 0.2 && (bounds.high[0] - 5.25).abs() < 0.2);
     assert!((bounds.low[1] - -0.25).abs() < 0.2 && (bounds.high[1] - 1.25).abs() < 0.2);
     let bounds = shapes[1].fat_bounds().unwrap();
-    assert!((bounds.low[0] - -0.5).abs() < 0.2 && (bounds.high[0] - 0.5).abs() < 0.2);
     assert!((bounds.low[1] - 0.5).abs() < 0.2 && (bounds.high[1] - 1.5).abs() < 0.2);
     let shapes = listed_bodies[2].shapes().unwrap();
     assert_eq!(shapes.len(), 1);

@@ -104,7 +104,9 @@ use lucy_stu::Value as Stu;
 use serde_json::{Map, Value as Json, json};
 
 use crate::{
-    Install, Output, Result, animation, asset_error, bot_animation,
+    Install, Output, Result, animation, asset_error,
+    blend_trees::field,
+    bot_animation,
     collision::mask_triangles,
     game_maps::{
         Components, Placed, REQUIRED, SPAWN, TARGET_AREA, TARGET_TAG_DATA, chunk_index, graph_vars,
@@ -150,10 +152,28 @@ const ANIMATED: u16 = 0x1000;
 /// refs `Payloads.md` "ModeGraph4 client pass" §1).
 const PATH_FOLLOWER: u32 = 0x66A0_32BC;
 /// `STU_496257B5` (client component 39, mirror `STU_56B22CE6`): the
-/// definition's model is posed by an animation state the server mirrors
-/// (the spawn doors `0D32`); until it comes, the client keeps the model,
-/// and its physics, at the world origin.
+/// definition's model stands where the create's movement state puts it
+/// and is posed by the animation its script plays (the spawn doors
+/// `0D32`; [`door_animation`]).
 const POSED: u32 = 0x4962_57B5;
+/// The animation game data a definition embeds (`STU_7D00A73D`, in its
+/// `STU_737122F7` component): its nodes, node 0 the alias selector
+/// (`STU_1EA21567`: the aliases `m_CC732E55`, each an `STU_5FDDF6E9` whose
+/// `m_F9C9453C` is the alias GUID, and the node each picks `m_540E2FC8`),
+/// the leaves (`STU_3C8FB392`, `m_9D16E038` the record) and the records
+/// (`m_083DC038`, `m_584DEF6E` the clip).
+const GAME_DATA: u32 = 0x7D00_A73D;
+const NODES: u32 = 0x9B21_11C5;
+const RECORDS: u32 = 0x083D_C038;
+const RECORD_CLIP: u32 = 0x584D_EF6E;
+const ALIAS_SELECTOR: u32 = 0x1EA2_1567;
+const SELECTOR_ALIASES: u32 = 0xCC73_2E55;
+const SELECTOR_NODES: u32 = 0x540E_2FC8;
+const ALIAS_GUID: u32 = 0xF9C9_453C;
+const LEAF: u32 = 0x3C8F_B392;
+const LEAF_RECORD: u32 = 0x9D16_E038;
+/// The spawn doors' aliases (`0D32` st0 and st1): open, then close.
+const DOOR_ALIASES: [u64; 2] = [0x0C80_0000_0000_0011, 0x0C80_0000_0000_0015];
 const TARGET_TAG: u16 = 0x06C;
 const MAP: u16 = 0x002;
 /// The collision mask of a kill volume: query category `0x02` alone.
@@ -173,7 +193,7 @@ its damage (m_B81F7395) and its boxes; its server placeables: every entity place
 whose definition (003) has neither component 0x737C5C41 nor 0xCA1FB0B8 (those are on the loading \
 list), with its definition, its first identifier and its second identifier (body +16), and when its \
 definition's model has static physics shapes that stop the team proxies 0x18 (STUModel m_CB4D298D) \
-its rotation x y z w and scale; when its definition has STU_496257B5, posed: true; when its \
+or its definition has STU_496257B5 (then also posed: true) its rotation x y z w and scale; when its \
 definition has STUMirroredIdleAnimComponent, moving: true, \
 and its STU_5AD3B86B instance data's idle start (s32 +12, 30 fps frames) and rate (f32 +8); its \
 models: each such definition's shapes in model space with the \
@@ -184,7 +204,9 @@ definition with the index of the skeleton bone it hangs on (its node, m_30F925F4
 animations: each moving definition's with animated shapes: its model's skeleton (mskl: id, parent, \
 rotation, scale, translation relative to the parent), its idle clip's keys on those bones (006 \
 m_idleAnimation) and the loop's length in 30 fps frames (embedded STUAnimGameData_Animation \
-m_8E7A6FDE); its tagged entities: every entity placeable on \
+m_8E7A6FDE); its door animations: each definition with STU_496257B5 and animated shapes (whose \
+shapes then name their bone too): its model's skeleton and the keys of the clips its embedded \
+STU_7D00A73D plays for the aliases 0C8.0011 (open) and 0C8.0015 (close); its tagged entities: every entity placeable on \
 the loading list or with client id 0 that has target tags (STUTargetTagInstanceData.m_targetTags, then \
 its definition's STUTargetTagComponent.m_targetTags, each once), with its first identifier, \
 position and rotation x y z w; its kill volumes: the boxes the triangles of the \
@@ -240,6 +262,7 @@ pub(crate) fn derive(install: &Install, _out: &Path) -> Result<Vec<Output>> {
     let Models {
         mut shapes,
         idle_animations,
+        door_animations,
     } = models;
     shapes.retain(|_, shapes| !shapes.is_null());
     Ok(vec![Output::json(
@@ -249,6 +272,7 @@ pub(crate) fn derive(install: &Install, _out: &Path) -> Result<Vec<Output>> {
             "maps": derived,
             "models": shapes,
             "idle_animations": idle_animations,
+            "door_animations": door_animations,
         }),
     )])
 }
@@ -499,7 +523,7 @@ fn server_placeables(
         // path puts it, which the server doesn't play: its idle animation
         // alone doesn't place its animated parts.
         let idle = moving && !found.is_some_and(|found| found.contains(&PATH_FOLLOWER));
-        if placeable_shapes(install, models, entity.definition, idle)? {
+        if placeable_shapes(install, models, entity.definition, idle, posed)? || posed {
             entry.insert("rotation".into(), json!(entity.rotation.map(short)));
             entry.insert("scale".into(), json!(entity.scale.map(short)));
         }
@@ -527,23 +551,27 @@ fn server_placeables(
 }
 
 /// The server placeable definitions' models (see the module notes), by
-/// definition: the shapes (null without any) and the idle animations.
+/// definition: the shapes (null without any), the idle animations and the
+/// door animations.
 #[derive(Default)]
 struct Models {
     shapes: Map<String, Json>,
     idle_animations: Map<String, Json>,
+    door_animations: Map<String, Json>,
 }
 
 /// Whether a server placeable's definition has static physics shapes that
 /// stop the mover, its model's shapes kept in `models` by definition the
 /// first time (null when it has none; see the module notes). A `moving`
 /// definition's animated shapes name the bone they hang on, and its idle
-/// animation goes into the models too ([`idle_animation`]).
+/// animation goes into the models too ([`idle_animation`]); so do a
+/// `posed` one's, with its door animation ([`door_animation`]).
 fn placeable_shapes(
     install: &Install,
     models: &mut Models,
     definition: u64,
     moving: bool,
+    posed: bool,
 ) -> Result<bool> {
     let key = guid_hex(definition);
     if let Some(found) = models.shapes.get(&key) {
@@ -555,21 +583,30 @@ fn placeable_shapes(
         models.shapes.insert(key, Json::Null);
         return Ok(false);
     };
-    let idle = if moving && parts.iter().any(|part| part.category == ANIMATED) {
+    let animated = parts.iter().any(|part| part.category == ANIMATED);
+    let idle = if moving && animated {
         idle_animation(install, definition, model)?
     } else {
         None
     };
+    let door = if posed && animated && idle.is_none() {
+        door_animation(install, definition, model)?
+    } else {
+        None
+    };
+    let skeleton = idle
+        .as_ref()
+        .or(door.as_ref())
+        .map(|(skeleton, _)| skeleton);
     let shapes = parts
         .iter()
         .map(|part| {
             let mut json = shape_json(&part.shape);
             json["category"] = json!(part.category);
-            let bone = idle
-                .as_ref()
+            let bone = skeleton
                 .filter(|_| part.category == ANIMATED)
                 .zip(part.node)
-                .and_then(|((skeleton, _), node)| skeleton.bone(node));
+                .and_then(|(skeleton, node)| skeleton.bone(node));
             if let Some(bone) = bone {
                 json["bone"] = json!(bone);
             }
@@ -579,8 +616,73 @@ fn placeable_shapes(
     models.shapes.insert(key.clone(), Json::from(shapes));
     if let Some((_, animation)) = idle {
         models.idle_animations.insert(key, animation);
+    } else if let Some((_, animation)) = door {
+        models.door_animations.insert(key, animation);
     }
     Ok(true)
+}
+
+/// A spawn door's animation (a definition with component 39 whose model
+/// has animated shapes): its model's skeleton and the keys of the clips
+/// its embedded animation game data plays for the open and the close
+/// alias ([`DOOR_ALIASES`]: the alias selector's node for the alias, its
+/// leaf's record, the record's clip); none when a part is missing.
+fn door_animation(
+    install: &Install,
+    definition: u64,
+    model: u64,
+) -> Result<Option<(Skeleton, Json)>> {
+    let asset = install.stu(definition)?;
+    let Some(data) = asset
+        .instances
+        .iter()
+        .flatten()
+        .find(|o| o.class == GAME_DATA)
+    else {
+        return Ok(None);
+    };
+    let list = |object: &lucy_stu::Object, hash| match field(object, hash) {
+        Some(Stu::Array(items)) => items.clone(),
+        _ => Vec::new(),
+    };
+    let index = |value: &Stu| match value {
+        Stu::Int(value) => usize::try_from(*value).ok(),
+        Stu::UInt(value) => usize::try_from(*value).ok(),
+        _ => None,
+    };
+    let nodes = list(data, NODES);
+    let records = list(data, RECORDS);
+    let clip = |alias: u64| -> Option<u64> {
+        let selector = asset
+            .resolve(nodes.first()?)
+            .filter(|o| o.class == ALIAS_SELECTOR)?;
+        let slot = list(selector, SELECTOR_ALIASES).iter().position(|item| {
+            asset.resolve(item).and_then(|o| field(o, ALIAS_GUID)) == Some(&Stu::UInt(alias))
+        })?;
+        let node = index(list(selector, SELECTOR_NODES).get(slot)?)?;
+        let leaf = asset
+            .resolve(nodes.get(node)?)
+            .filter(|o| o.class == LEAF)?;
+        let record = asset.resolve(records.get(index(field(leaf, LEAF_RECORD)?)?)?)?;
+        match field(record, RECORD_CLIP)? {
+            Stu::UInt(clip) | Stu::Guid(clip) => Some(*clip),
+            _ => None,
+        }
+    };
+    let (Some(open), Some(close)) = (clip(DOOR_ALIASES[0]), clip(DOOR_ALIASES[1])) else {
+        return Ok(None);
+    };
+    let Some(skeleton) = Skeleton::read(&install.raw(model)?)
+        .map_err(|reason| asset_error(format!("{}: {reason}", guid_hex(model))))?
+    else {
+        return Ok(None);
+    };
+    let read = |clip: u64| -> Result<animation::Animation> {
+        animation::read(&install.raw(clip)?)
+            .map_err(|reason| asset_error(format!("{}: {reason}", guid_hex(clip))))
+    };
+    let json = bot_animation::door_rig(&skeleton, &read(open)?, &read(close)?);
+    Ok(Some((skeleton, json)))
 }
 
 /// A definition's idle animation (its `STUMirroredIdleAnimComponent`): the
@@ -851,5 +953,47 @@ mod tests {
         let mut slab = turned_box([0.0; 3], [1.0, 1.0, 1.0], 0.0);
         slab.pop();
         assert!(box_of(&slab).is_err());
+    }
+
+    /// The Range's spawn door `230A` (model `1338`: bones 0, 0x0D, 0x36)
+    /// opens with clip `018F` and closes with `01B9` (its embedded alias
+    /// selector), and its two hulls hang on the slab 0x0D and the lintel
+    /// 0x36.
+    #[test]
+    #[ignore = "requires an Overwatch 1.74 install (LUCY_GAME_DIR)"]
+    fn a_spawn_door_plays_its_open_and_close_clips() {
+        let install = Install::open(&lucy_testkit::game_dir(), "enUS").unwrap();
+        let (skeleton, rig) =
+            door_animation(&install, 0x0400_0000_0000_230A, 0x0D00_0000_0000_1338)
+                .unwrap()
+                .unwrap();
+        assert_eq!(skeleton.ids, [0, 0x0D, 0x36]);
+        let (open, close) = (&rig["open"], &rig["close"]);
+        assert_eq!(open["frames"], 61);
+        assert_eq!(close["frames"], 60);
+        // The slab sinks 12.6 m as the door opens and starts there to close.
+        let slab = |clip: &Json, key: usize| {
+            clip["tracks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|track| track["bone"] == 1)
+                .unwrap()["positions"][key][2]
+                .as_f64()
+                .unwrap()
+        };
+        assert_eq!(slab(open, 0), 0.0);
+        assert!((slab(close, 0) + 12.642525).abs() < 1e-5);
+        let mut models = Models::default();
+        assert!(
+            placeable_shapes(&install, &mut models, 0x0400_0000_0000_230A, false, true).unwrap()
+        );
+        let bones: Vec<i64> = models.shapes["0x040000000000230A"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|shape| shape["bone"].as_i64().unwrap())
+            .collect();
+        assert_eq!(bones, [2, 1]);
     }
 }
