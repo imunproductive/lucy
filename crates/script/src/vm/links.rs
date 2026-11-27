@@ -212,9 +212,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         Ok(())
     }
 
-    pub(super) fn collect_movement_modifiers(
-        &mut self,
-    ) -> Result<MovementModifiers, InitFault> {
+    pub(super) fn collect_movement_modifiers(&mut self) -> Result<MovementModifiers, InitFault> {
         let states: Vec<_> = self
             .machine
             .snapshot
@@ -258,7 +256,10 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                     };
                     let channel = config.get("m_CFEC5F76").and_then(Json::as_u64).unwrap_or(0);
                     let Ok(channel) = u8::try_from(channel) else {
-                        self.report(self.site(id, node), Issue::UnsupportedField("movement vector channel"));
+                        self.report(
+                            self.site(id, node),
+                            Issue::UnsupportedField("movement vector channel"),
+                        );
                         continue;
                     };
                     let Some(priority) =

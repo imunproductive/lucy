@@ -36,9 +36,10 @@ impl Hover {
             return previous;
         }
         let direction = self.acceleration.map(|axis| axis * factor);
-        let mut velocity = std::array::from_fn(|axis| previous[axis] + self.acceleration[axis] * dt);
-        let along = (velocity[0] * direction[0] + velocity[1] * direction[1])
-            + velocity[2] * direction[2];
+        let mut velocity =
+            std::array::from_fn(|axis| previous[axis] + self.acceleration[axis] * dt);
+        let along =
+            (velocity[0] * direction[0] + velocity[1] * direction[1]) + velocity[2] * direction[2];
         if along > 0.0 {
             let damping = -length.min((length / (self.damping_speed * self.damping_speed)) * along);
             for axis in 0..3 {
@@ -79,7 +80,14 @@ mod tests {
     fn zero_or_sub_epsilon_acceleration_does_nothing() {
         let previous = [1.25, -3.5, 8.0];
         for acceleration in [[0.0; 3], [0.0, f32::EPSILON * 0.5, 0.0], [1e-20; 3]] {
-            assert_eq!(Hover { acceleration, ..HOVER }.advance(previous, 0.125), previous);
+            assert_eq!(
+                Hover {
+                    acceleration,
+                    ..HOVER
+                }
+                .advance(previous, 0.125),
+                previous
+            );
         }
     }
 
@@ -88,8 +96,14 @@ mod tests {
         // v1.y = 1; damping = min(8, (8 / 16) * 1) = 0.5.
         assert_eq!(HOVER.advance([1.0, 0.0, -2.0], 0.125), [1.0, 0.9375, -2.0]);
         // Normalization and damping follow the acceleration, not world up.
-        let sideways = Hover { acceleration: [8.0, 0.0, 0.0], ..HOVER };
-        assert_eq!(sideways.advance([0.0, -2.0, 1.0], 0.125), [0.9375, -2.0, 1.0]);
+        let sideways = Hover {
+            acceleration: [8.0, 0.0, 0.0],
+            ..HOVER
+        };
+        assert_eq!(
+            sideways.advance([0.0, -2.0, 1.0], 0.125),
+            [0.9375, -2.0, 1.0]
+        );
     }
 
     #[test]
@@ -109,7 +123,14 @@ mod tests {
     fn zero_or_sub_epsilon_speed_disables_acceleration_too() {
         let previous = [1.0, -4.0, 2.0];
         for damping_speed in [0.0, -1.0, f32::EPSILON * 0.5] {
-            assert_eq!(Hover { damping_speed, ..HOVER }.advance(previous, 0.125), previous);
+            assert_eq!(
+                Hover {
+                    damping_speed,
+                    ..HOVER
+                }
+                .advance(previous, 0.125),
+                previous
+            );
         }
     }
 
@@ -129,7 +150,8 @@ mod tests {
                 mask: 0x18,
                 surface: 0,
             },
-        ]).unwrap();
+        ])
+        .unwrap();
         for scale in [0.0, 1.0, 2.0] {
             let settings = MoverSettings {
                 gravity_scale: 0.5,
@@ -142,29 +164,52 @@ mod tests {
                 [0.0; 3],
                 0,
                 0x18,
-            ).unwrap();
-            mover.track_modifiers(0, &BTreeMap::from([(
-                ModifierKey { instance: 1, state: 7, slot: 0 },
-                Modifier { index: 27, operation: Operation::Set, value: scale, priority: 0.0 },
-            )]));
-            mover.step_pose_to(
-                &rays,
-                Command { frame: 1, ..Command::default() },
-                0.125,
-                Some((KEY, &Behaviour::Hover(HOVER))),
-            ).unwrap();
+            )
+            .unwrap();
+            mover.track_modifiers(
+                0,
+                &BTreeMap::from([(
+                    ModifierKey {
+                        instance: 1,
+                        state: 7,
+                        slot: 0,
+                    },
+                    Modifier {
+                        index: 27,
+                        operation: Operation::Set,
+                        value: scale,
+                        priority: 0.0,
+                    },
+                )]),
+            );
+            mover
+                .step_pose_to(
+                    &rays,
+                    Command {
+                        frame: 1,
+                        ..Command::default()
+                    },
+                    0.125,
+                    Some((KEY, &Behaviour::Hover(HOVER))),
+                )
+                .unwrap();
             // Hover gives 0.9375; ordinary gravity subtracts 10 * 0.5 * 0.125.
             assert_eq!(mover.pose().velocity, [0.0, 0.3125, 0.0]);
             assert!(!mover.on_ground());
             assert_eq!(mover.pose().air_ticks, 0);
             assert_eq!(mover.pose().position, [0.0, 0.0390625 * scale, 0.0]);
             if scale == 1.0 {
-                mover.step_pose_to(
-                    &rays,
-                    Command { frame: 2, ..Command::default() },
-                    0.125,
-                    None,
-                ).unwrap();
+                mover
+                    .step_pose_to(
+                        &rays,
+                        Command {
+                            frame: 2,
+                            ..Command::default()
+                        },
+                        0.125,
+                        None,
+                    )
+                    .unwrap();
                 assert_eq!(mover.pose().velocity, [0.0, -0.3125, 0.0]);
             }
         }

@@ -92,9 +92,9 @@ use crate::{
     mover::ground::{GroundProbe, ProbePose, pogo, standing_body},
     mover::kinematics::{Ground, MotionInput, Poses, VelocityStep, poses},
     mover::modifiers::{
-        ActiveModifiers, ActiveVectorModifiers, KNOCKBACK_SCALE, MOVE_TIME_SCALE, Modifier, ModifierKey,
-        ModifierTimeline, TAKE_OFF, VectorModifier, VectorModifierTimeline, VelocityChange,
-        VelocityElement, narrow,
+        ActiveModifiers, ActiveVectorModifiers, KNOCKBACK_SCALE, MOVE_TIME_SCALE, Modifier,
+        ModifierKey, ModifierTimeline, TAKE_OFF, VectorModifier, VectorModifierTimeline,
+        VelocityChange, VelocityElement, narrow,
     },
     mover::posture::{
         CROUCHED, FELL, IN_AIR, JUMPED, NOT_GROUND_UNDER, Posture, PostureStep, TOUCHING, snap,
@@ -102,11 +102,11 @@ use crate::{
     mover::settings::MoverSettings,
     nav::Navigation,
 };
+pub use hover::Hover;
 use lucy_wire::{
     commands::Command,
     entity::{Movement, MovementParent, NO_INPUT, POSITION_UNITS, TURNING},
 };
-pub use hover::Hover;
 pub use move_to::{MoveEnd, MoveKey, MoveTo, Speed};
 pub use path_walk::PathWalk;
 pub use rise::{DeathZones, Rise};
@@ -653,7 +653,8 @@ impl Mover {
                     // Mod 27 scales the move's dt, not its velocity step or
                     // the spring update (native mover +0x4E0, B4DFF6).
                     let move_dt = f64::from(
-                        (dt as f32) * (active.intent(MOVE_TIME_SCALE, 1.0).clamp(0.0, 100.0) as f32),
+                        (dt as f32)
+                            * (active.intent(MOVE_TIME_SCALE, 1.0).clamp(0.0, 100.0) as f32),
                     );
                     self.move_body(rays, velocity, normal, grounded, move_dt, carry)?
                 }
@@ -794,7 +795,9 @@ impl Mover {
             );
         }
         let [x, y, z] = velocity.map(|axis| axis as f32);
-        let dt = dt as f32;
+        // MoveTo's slot16 returns false too: the normal capsule move
+        // still uses scalar27, while the behavior's step used ordinary dt.
+        let dt = (dt as f32) * (active.intent(MOVE_TIME_SCALE, 1.0).clamp(0.0, 100.0) as f32);
         let movement = self.body.move_capsule([x * dt, y * dt, z * dt], dt)?;
         let velocity = clip_velocity([x, y, z], movement.planes).map(f64::from);
         let (position, touching) = (movement.position, movement.touching);

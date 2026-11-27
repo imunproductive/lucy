@@ -220,7 +220,6 @@ impl VelocityChange {
     }
 }
 
-
 /// Raise the velocity's part along `least` to `least`'s length.
 fn at_least(velocity: [f64; 3], least: [f64; 3]) -> [f64; 3] {
     let squared = narrow(least.iter().map(|part| part * part).sum());
@@ -396,7 +395,6 @@ impl ActiveModifiers {
         let side = if right < 0.0 { -side } else { side };
         (side.clamp(-1.0, 1.0), narrow(ahead - back).clamp(-1.0, 1.0))
     }
-
 
     /// The velocity after gravity (0x7FF789B41870): mod 32 on its length,
     /// 33 on its horizontal length, 34 on its vertical part and 35 on the
@@ -663,10 +661,22 @@ mod tests {
         let none = ActiveVectorModifiers::default();
         assert_eq!(none.directed(0.25, 0.5, 1.0), (0.25, 0.5));
         let mut timeline = VectorModifierTimeline::default();
-        timeline.track(0, &BTreeMap::from([(
-            ModifierKey { instance: 1, state: 1, slot: 0 },
-            VectorModifier { channel: 2, operation: VectorOperation::Set, value: [2.0, 5.0, 0.0], priority: 0.0 },
-        )]));
+        timeline.track(
+            0,
+            &BTreeMap::from([(
+                ModifierKey {
+                    instance: 1,
+                    state: 1,
+                    slot: 0,
+                },
+                VectorModifier {
+                    channel: 2,
+                    operation: VectorOperation::Set,
+                    value: [2.0, 5.0, 0.0],
+                    priority: 0.0,
+                },
+            )]),
+        );
         let mods = timeline.at(1);
         let (right, forward) = mods.directed(0.0, 1.0, 0.0);
         assert!((right + 1.0).abs() < 1e-6 && forward.abs() < 1e-6);
@@ -744,11 +754,19 @@ mod tests {
         // Already as fast along it: nothing changes.
         let fast = [0.0, 0.0, 5.0];
         assert_eq!(
-            vectors.velocity(fast, [0.0; 3], &[(0.0, VelocityChange::AtLeast([0.0, 0.0, 3.0]))]),
+            vectors.velocity(
+                fast,
+                [0.0; 3],
+                &[(0.0, VelocityChange::AtLeast([0.0, 0.0, 3.0]))]
+            ),
             fast
         );
         assert_eq!(
-            vectors.velocity(fast, [0.0; 3], &[(0.0, VelocityChange::Set([1.0, 2.0, 3.0]))]),
+            vectors.velocity(
+                fast,
+                [0.0; 3],
+                &[(0.0, VelocityChange::Set([1.0, 2.0, 3.0]))]
+            ),
             [1.0, 2.0, 3.0]
         );
     }

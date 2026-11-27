@@ -771,15 +771,11 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
     /// acceleration is zero; missing/failed damping speed is bits
     /// `0x4B18967F` (9,999,999).
     pub(super) fn hover_block(&mut self, key: StateKey, node: &Node) {
-        let acceleration = match self.evaluate(
-            key.instance,
-            node,
-            field(&node.fields, "m_16882D22"),
-            None,
-        ) {
-            Some(Value::Vector(value)) => value.map(|axis| axis as f32),
-            _ => [0.0; 3],
-        };
+        let acceleration =
+            match self.evaluate(key.instance, node, field(&node.fields, "m_16882D22"), None) {
+                Some(Value::Vector(value)) => value.map(|axis| axis as f32),
+                _ => [0.0; 3],
+            };
         let config = field(&node.fields, "m_B74245E8");
         let unset = lucy_physics::mover::hover::UNSET_DAMPING_SPEED;
         let damping_speed = if config.is_null() {

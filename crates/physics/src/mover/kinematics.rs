@@ -134,7 +134,11 @@ pub struct MotionInput {
 
 impl From<&Command> for MotionInput {
     fn from(command: &Command) -> Self {
-        Self::new(command, &ActiveModifiers::default(), &ActiveVectorModifiers::default())
+        Self::new(
+            command,
+            &ActiveModifiers::default(),
+            &ActiveVectorModifiers::default(),
+        )
     }
 }
 

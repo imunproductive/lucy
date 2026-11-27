@@ -33,7 +33,10 @@ impl VectorModifierTimeline {
     pub fn track(&mut self, frame: u32, active: &BTreeMap<ModifierKey, VectorModifier>) {
         let next = frame.wrapping_add(1);
         self.intervals.retain(|key, interval| {
-            if interval.end.is_some_and(|end| frame_distance(frame, end) < FRAME_HALF) {
+            if interval
+                .end
+                .is_some_and(|end| frame_distance(frame, end) < FRAME_HALF)
+            {
                 return false;
             }
             if !active.contains_key(key) {
@@ -55,13 +58,22 @@ impl VectorModifierTimeline {
     }
 
     pub fn at(&self, frame: u32) -> ActiveVectorModifiers {
-        let mut entries: Vec<_> = self.intervals.values().filter_map(|interval| {
-            let age = frame_distance(frame, interval.start);
-            (age < FRAME_HALF && interval.end.is_none_or(|end| frame_distance(frame, end) >= FRAME_HALF))
+        let mut entries: Vec<_> = self
+            .intervals
+            .values()
+            .filter_map(|interval| {
+                let age = frame_distance(frame, interval.start);
+                (age < FRAME_HALF
+                    && interval
+                        .end
+                        .is_none_or(|end| frame_distance(frame, end) >= FRAME_HALF))
                 .then_some((age, interval.modifier))
-        }).collect();
+            })
+            .collect();
         entries.sort_by(|(left_age, left), (right_age, right)| {
-            left.priority.total_cmp(&right.priority).then_with(|| right_age.cmp(left_age))
+            left.priority
+                .total_cmp(&right.priority)
+                .then_with(|| right_age.cmp(left_age))
         });
         ActiveVectorModifiers(entries)
     }
@@ -106,15 +118,22 @@ impl ActiveVectorModifiers {
     // The native list is shared with one-pose velocity actions. Both
     // inputs are priority-sorted; an action starts this frame, after a
     // persistent mod of equal priority. Merge without another allocation.
-    fn entries<'a>(&'a self, changes: &'a [(f64, VelocityChange)]) -> impl Iterator<Item = Entry> + 'a {
+    fn entries<'a>(
+        &'a self,
+        changes: &'a [(f64, VelocityChange)],
+    ) -> impl Iterator<Item = Entry> + 'a {
         let mut modifiers = self.0.iter().peekable();
         let mut actions = changes.iter().peekable();
         std::iter::from_fn(move || match (modifiers.peek(), actions.peek()) {
             (Some((_, modifier)), Some((priority, _))) if modifier.priority <= *priority => {
-                modifiers.next().map(|(_, modifier)| Entry::Modifier(*modifier))
+                modifiers
+                    .next()
+                    .map(|(_, modifier)| Entry::Modifier(*modifier))
             }
             (_, Some(_)) => actions.next().map(|(_, change)| Entry::Action(*change)),
-            (Some(_), None) => modifiers.next().map(|(_, modifier)| Entry::Modifier(*modifier)),
+            (Some(_), None) => modifiers
+                .next()
+                .map(|(_, modifier)| Entry::Modifier(*modifier)),
             (None, None) => None,
         })
     }
@@ -130,7 +149,8 @@ impl ActiveVectorModifiers {
         if self.0.is_empty() && changes.is_empty() {
             return velocity;
         }
-        let mut relative = std::array::from_fn(|axis| narrow(velocity[axis] - parent_velocity[axis]));
+        let mut relative =
+            std::array::from_fn(|axis| narrow(velocity[axis] - parent_velocity[axis]));
         let vertical = relative[1];
         let mut changed = false;
         for (_, modifier) in &self.0 {
@@ -148,7 +168,9 @@ impl ActiveVectorModifiers {
                 Entry::Modifier(modifier) if modifier.channel == 0 => {
                     velocity = modifier.operation.apply(velocity, modifier.value);
                 }
-                Entry::Action(VelocityChange::Add(value)) => velocity = VectorOperation::Add.apply(velocity, value),
+                Entry::Action(VelocityChange::Add(value)) => {
+                    velocity = VectorOperation::Add.apply(velocity, value)
+                }
                 Entry::Action(VelocityChange::Set(value)) => velocity = value,
                 _ => {}
             }
@@ -182,11 +204,25 @@ mod tests {
     use super::*;
 
     fn key(slot: usize) -> ModifierKey {
-        ModifierKey { instance: 1, state: 1, slot }
+        ModifierKey {
+            instance: 1,
+            state: 1,
+            slot,
+        }
     }
 
-    fn modifier(channel: u8, operation: VectorOperation, value: [f64; 3], priority: f64) -> VectorModifier {
-        VectorModifier { channel, operation, value, priority }
+    fn modifier(
+        channel: u8,
+        operation: VectorOperation,
+        value: [f64; 3],
+        priority: f64,
+    ) -> VectorModifier {
+        VectorModifier {
+            channel,
+            operation,
+            value,
+            priority,
+        }
     }
 
     #[test]
@@ -194,7 +230,10 @@ mod tests {
         let mut timeline = VectorModifierTimeline::default();
         let active = BTreeMap::from([(key(0), modifier(0, VectorOperation::Set, [0.0; 3], 0.0))]);
         timeline.track(u32::MAX, &active);
-        assert_eq!(timeline.at(u32::MAX).velocity([1.0; 3], [0.0; 3], &[]), [1.0; 3]);
+        assert_eq!(
+            timeline.at(u32::MAX).velocity([1.0; 3], [0.0; 3], &[]),
+            [1.0; 3]
+        );
         assert_eq!(timeline.at(0).velocity([1.0; 3], [0.0; 3], &[]), [0.0; 3]);
         timeline.track(0, &BTreeMap::new());
         assert_eq!(timeline.at(0).velocity([1.0; 3], [0.0; 3], &[]), [0.0; 3]);
@@ -215,14 +254,26 @@ mod tests {
             (3.0, VelocityChange::Add([5.0; 3])),
         ];
         assert_eq!(vectors.velocity([1.0; 3], [0.0; 3], &changes), [9.0; 3]);
-        let split = ActiveVectorModifiers(vec![(0, modifier(3, VectorOperation::Add, [3.0, 4.0, 0.0], 0.0))]);
-        assert_eq!(split.velocity([0.0; 3], [0.0; 3], &[(9.0, VelocityChange::Set([0.0; 3]))]), [3.0, 4.0, 0.0]);
+        let split = ActiveVectorModifiers(vec![(
+            0,
+            modifier(3, VectorOperation::Add, [3.0, 4.0, 0.0], 0.0),
+        )]);
+        assert_eq!(
+            split.velocity([0.0; 3], [0.0; 3], &[(9.0, VelocityChange::Set([0.0; 3]))]),
+            [3.0, 4.0, 0.0]
+        );
     }
 
     #[test]
     fn channel_one_changes_only_horizontal_velocity_relative_to_parent() {
-        let vectors = ActiveVectorModifiers(vec![(0, modifier(1, VectorOperation::Set, [2.0, 99.0, 4.0], 0.0))]);
-        assert_eq!(vectors.velocity([8.0, -3.0, 9.0], [1.0, 2.0, 3.0], &[]), [3.0, -3.0, 7.0]);
+        let vectors = ActiveVectorModifiers(vec![(
+            0,
+            modifier(1, VectorOperation::Set, [2.0, 99.0, 4.0], 0.0),
+        )]);
+        assert_eq!(
+            vectors.velocity([8.0, -3.0, 9.0], [1.0, 2.0, 3.0], &[]),
+            [3.0, -3.0, 7.0]
+        );
     }
 
     #[test]
