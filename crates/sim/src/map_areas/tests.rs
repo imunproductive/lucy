@@ -137,7 +137,7 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
                 {"bone": 1, "positions": [[0, 0, 1, 0], [60, 0, -11, 0]]}]},
             "close": {"duration": 2.0, "fps": 30, "frames": 61, "tracks": [
                 {"bone": 1, "positions": [[0, 0, -11, 0], [60, 0, 1, 0]]}]}
-        }}"#,
+        }}}"#,
     )
     .unwrap();
     let mut map = GameMap::practice_range();
@@ -243,7 +243,7 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
     // The animated part's collision follows the door clip, not the bind
     // pose: shut, half sunk at 1 s, held open, then closed again. The
     // capsule is not animated and remains fixed at the create's place.
-    use lucy_physics::contact::{math::ContactBounds, world::ContactWorld};
+    use lucy_physics::contact::{mesh::ContactBounds, world::ContactWorld};
     let door = listed_bodies[1].door().unwrap();
     assert!(!shapes[0].is_moving() && shapes[1].is_moving());
     let world = ContactWorld::new(Vec::new()).unwrap().with_switched(vec![shapes]).unwrap();
