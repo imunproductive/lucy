@@ -62,6 +62,8 @@ fn a_movement_states_euler_turn_is_carried_after_its_yaw() {
     };
     let encoded = movement_record(&state, None).unwrap();
     let mut input = BitReader::new(encoded.as_bytes());
+    assert_eq!(input.bits(12).unwrap() as usize, encoded.bit_len());
+    assert!(!input.bit().unwrap()); // A plain movement record.
     // Flags, grid, frame, discontinuity, view pitch; eight input fields;
     // yaw: all omitted with the zero reference state.
     assert_eq!(input.bits(14).unwrap(), 0);
