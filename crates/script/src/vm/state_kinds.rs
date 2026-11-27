@@ -766,6 +766,37 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         }
     }
 
+    /// Hover Jets' per-frame block (`STU_A9C4FF83`, slot 57
+    /// `0x7FF789C3BDC0`, common update `0x7FF789C4CA20`): missing/failed
+    /// acceleration is zero; missing/failed damping speed is bits
+    /// `0x4B18967F` (9,999,999).
+    pub(super) fn hover_block(&mut self, key: StateKey, node: &Node) {
+        let acceleration = match self.evaluate(
+            key.instance,
+            node,
+            field(&node.fields, "m_16882D22"),
+            None,
+        ) {
+            Some(Value::Vector(value)) => value.map(|axis| axis as f32),
+            _ => [0.0; 3],
+        };
+        let config = field(&node.fields, "m_B74245E8");
+        let unset = lucy_physics::mover::hover::UNSET_DAMPING_SPEED;
+        let damping_speed = if config.is_null() {
+            unset
+        } else {
+            self.evaluate(key.instance, node, config, None)
+                .map_or(unset, |value| expr::to_float(&value) as f32)
+        };
+        self.machine.movements.insert(
+            key,
+            Behaviour::Hover(Hover {
+                acceleration,
+                damping_speed,
+            }),
+        );
+    }
+
     /// Meteor Strike's flight (`STU_6154B909`, `lucy_physics::mover::rise`):
     /// its block as the client's update (`0x7FF789C4CA20`) hands a new
     /// behaviour each frame (slot 57 `0x7FF789C3CDA0`): `m_4999D53A` as a

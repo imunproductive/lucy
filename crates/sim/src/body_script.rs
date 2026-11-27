@@ -28,7 +28,7 @@ use lucy_content::{heroes::SOLDIER, maps::PRACTICE_RANGE_MODE};
 use lucy_core::guid::parse_guid;
 use lucy_physics::{
     mover::Mover,
-    mover::modifiers::{Modifier, ModifierKey},
+    mover::modifiers::MovementModifiers,
 };
 use lucy_script::{
     ai_definitions::AiControl,
@@ -439,7 +439,7 @@ pub struct PlayerBodyRuntime {
     component: Component,
     world: PlayerWorld,
     codecs: Arc<CodecTable>,
-    modifiers: Option<BTreeMap<ModifierKey, Modifier>>,
+    modifiers: Option<MovementModifiers>,
     leases: ProjectileLeases,
     frame: u32,
     /// The body's eyes and the Biotic Field.
@@ -565,7 +565,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         ))
     }
 
-    fn movement_modifiers(&self) -> Option<&BTreeMap<ModifierKey, Modifier>> {
+    fn movement_modifiers(&self) -> Option<&MovementModifiers> {
         self.modifiers.as_ref()
     }
 

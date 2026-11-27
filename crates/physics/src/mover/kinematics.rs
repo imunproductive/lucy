@@ -15,7 +15,7 @@ use std::f32::consts::{PI, TAU as TAU_F32};
 use std::f64::consts::TAU;
 
 use crate::mover::{
-    modifiers::{ActiveModifiers, CAP_TINY},
+    modifiers::{ActiveModifiers, ActiveVectorModifiers, CAP_TINY},
     settings::MoverSettings,
 };
 use lucy_wire::commands::{Command, SUBFRAME, frame_distance};
@@ -134,7 +134,7 @@ pub struct MotionInput {
 
 impl From<&Command> for MotionInput {
     fn from(command: &Command) -> Self {
-        Self::new(command, &ActiveModifiers::default())
+        Self::new(command, &ActiveModifiers::default(), &ActiveVectorModifiers::default())
     }
 }
 
@@ -145,7 +145,7 @@ impl MotionInput {
     /// and the move's throttles through mods 17..19. The throttle bytes stay
     /// the command's. [ASSUMPTION] a held yaw is rounded back to turn units
     /// half away from zero, as the pitch is.
-    pub fn new(command: &Command, mods: &ActiveModifiers) -> Self {
+    pub fn new(command: &Command, mods: &ActiveModifiers, vectors: &ActiveVectorModifiers) -> Self {
         let (right, right_byte) = throttle(command.right);
         let (forward, forward_byte) = throttle(command.forward);
         let [yaw_min, yaw_max, pitch_min, pitch_max] = mods.aim_limits().map(|limit| limit as f32);
@@ -165,7 +165,7 @@ impl MotionInput {
             .max(pitch_min)
             .clamp(-PITCH_LIMIT, PITCH_LIMIT);
         let (right, forward) = mods.throttles(right, forward);
-        let (right, forward) = mods.directed(right, forward, yaw_held);
+        let (right, forward) = vectors.directed(right, forward, yaw_held);
         Self {
             yaw: if yaw_held == yaw {
                 command.yaw
@@ -503,6 +503,7 @@ mod tests {
                     ..Command::default()
                 },
                 &mods,
+                &ActiveVectorModifiers::default(),
             )
         };
         // -175.8 degrees lies within 170..190 once the limits move a turn.

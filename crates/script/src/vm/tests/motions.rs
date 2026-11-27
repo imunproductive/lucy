@@ -117,3 +117,35 @@ fn a_velocity_action_on_channel_0_is_refused() {
             .any(|diagnostic| format!("{diagnostic:?}").contains("velocity channel 0"))
     );
 }
+
+#[test]
+fn movement_vectors_keep_their_channel_operation_and_full_value() {
+    let graphs = store(vec![graph(
+        42,
+        vec![
+            node(0, "STUStatescriptEntry", None, json!({"m_outPlug":plug(&[(1, "m_beginPlug")], &[])})),
+            node(1, "STU_316CFEF2", Some(0), json!({"m_BC5E91CF":[
+                {"$":"STU_56F54BF7","m_CFEC5F76":0,"m_9B7A63EA":vector([1.0,2.0,3.0])},
+                {"$":"STU_09441550","m_CFEC5F76":1,"m_9B7A63EA":float(9.0)},
+                {"$":"STU_09F9B1FE","m_CFEC5F76":2,"m_9B7A63EA":vector([2.0,5.0,0.0]),"m_priority":float(3.0)},
+                // Barrage 002B passes scalar zero to a vector setter:
+                // AA821B0/E75E70 declines conversion and takes default0.
+                {"$":"STU_09F9B1FE","m_CFEC5F76":0,"m_9B7A63EA":float(0.0)}
+            ]})),
+        ],
+        json!([1]),
+        json!([0]),
+    )]);
+    let mut component = Component::start(Arc::new(graphs), 42, Variables::new(),
+        vec![Root::new(1,42)], 0, &mut EmptyWorld, MAX_INIT_WORK).unwrap();
+    let projection = component.movement_modifiers(&mut EmptyWorld).unwrap().unwrap();
+    assert!(projection.scalars.is_empty());
+    assert_eq!(projection.vectors.values().map(|modifier|
+        (modifier.channel, modifier.operation, modifier.value, modifier.priority)
+    ).collect::<Vec<_>>(), [
+        (0, VectorOperation::Add, [1.0,2.0,3.0], 0.0),
+        (1, VectorOperation::Multiply, [1.0;3], 0.0),
+        (2, VectorOperation::Set, [2.0,5.0,0.0], 3.0),
+        (0, VectorOperation::Set, [0.0;3], 0.0),
+    ]);
+}

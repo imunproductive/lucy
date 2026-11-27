@@ -956,7 +956,7 @@ struct SyntheticOwner {
     component: Component,
     graphs: Arc<GraphStore>,
     codecs: CodecTable,
-    modifiers: BTreeMap<ModifierKey, Modifier>,
+    modifiers: MovementModifiers,
     failed: Arc<AtomicBool>,
     health_update: Arc<Mutex<Option<WorldComponent>>>,
 }
@@ -986,7 +986,7 @@ impl OwnerBodyRuntime for SyntheticOwner {
         self.health_update.lock().unwrap().take()
     }
 
-    fn movement_modifiers(&self) -> Option<&BTreeMap<ModifierKey, Modifier>> {
+    fn movement_modifiers(&self) -> Option<&MovementModifiers> {
         Some(&self.modifiers)
     }
 }
@@ -1017,7 +1017,7 @@ fn synthetic_owner(entity: u32, frame: u32, failed: Arc<AtomicBool>) -> Syntheti
         component,
         graphs,
         codecs: CodecTable::from_json(r#"{"classes":{}}"#).unwrap(),
-        modifiers: BTreeMap::new(),
+        modifiers: MovementModifiers::default(),
         failed,
         health_update: Arc::default(),
     }

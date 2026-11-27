@@ -49,7 +49,7 @@ use crate::{
 };
 use lucy_content::{
     hero_settings::{HeroSetting, HeroSettings, SENT_SETTINGS, SettingDefault, script_settings},
-    heroes::{ANA, DOOMFIST, Hero, SOLDIER, WIDOWMAKER},
+    heroes::{ANA, DOOMFIST, Hero, PHARAH, SOLDIER, WIDOWMAKER},
     parameters::{ClientGameMessage, HeroSelectRequest, OPEN_OR_CLOSE, PICK_HERO, ParameterValue},
 };
 use lucy_core::tick::{MAX_LEASE_FRAME, TICK_PERIOD};
@@ -59,7 +59,7 @@ use lucy_physics::{
     mover::kinematics::{
         HOLD_INPUT_FRAMES, Poses, held, neutral, poses as kinematics_poses, repeated,
     },
-    mover::modifiers::{Modifier, ModifierKey},
+    mover::modifiers::MovementModifiers,
     mover::{MoveEnd, MoveKey, Mover},
 };
 use lucy_script::controller::{
@@ -217,11 +217,14 @@ fn clock_flags(lead: i32) -> u8 {
 /// rollback, a corner contact turning a few millimetres into a metre);
 /// Practice Range runs ended 0.7-1.5 m off uncorrected and at 0.000 m
 /// corrected. His Rocket Punch's dash is server-only (`0D06` st42), so his
-/// client follows it from these records. The other heroes stay out until
+/// client follows it from these records. Pharah also has corrections now
+/// that Hover Jets' kind-6 acceleration/damping, Barrage's displacement
+/// scale and vector movement mods run beside Jump Jet and her self-push.
+/// The other heroes stay out until
 /// the server runs all of their movement (`docs/notes/behavior.md`, "Owner
 /// corrections"); they get their body's records only in windows
 /// ([`server_shows_owner_movement`]).
-const CORRECTED_HEROES: [u64; 4] = [SOLDIER, ANA, WIDOWMAKER, DOOMFIST];
+const CORRECTED_HEROES: [u64; 5] = [SOLDIER, ANA, WIDOWMAKER, DOOMFIST, PHARAH];
 
 /// How long an uncorrected hero's owner still gets his body's records after
 /// the movement that needed them (upstream `SERVER_MOTION_TAIL_US`,
@@ -393,7 +396,7 @@ pub trait OwnerBodyRuntime: Send {
         None
     }
 
-    fn movement_modifiers(&self) -> Option<&BTreeMap<ModifierKey, Modifier>> {
+    fn movement_modifiers(&self) -> Option<&MovementModifiers> {
         None
     }
 
@@ -881,7 +884,8 @@ impl BodyScript {
             return Ok(Vec::new());
         }
         if let Some(modifiers) = self.runtime.movement_modifiers() {
-            mover.track_modifiers(command.frame, modifiers);
+            mover.track_modifiers(command.frame, &modifiers.scalars);
+            mover.track_vectors(command.frame, &modifiers.vectors);
         } else if self.corrections.is_some() {
             return Err(invalid("body VM lost its movement projection"));
         }
@@ -3856,6 +3860,20 @@ impl WorldDelivery {
         self.sent(&indexes);
         let carried =
             owner_index.is_some_and(|index| sent.records.contains(&RecordSource::Movement(index)));
+        if tracing::enabled!(target: "lucy::movement", tracing::Level::DEBUG) {
+            let pose = owner_index.and_then(|index| movements[index].movement);
+            tracing::debug!(
+                target: "lucy::movement",
+                tick,
+                sequence = sent.sequence,
+                body = ?self.body.map(|body| body.id.entity),
+                carried,
+                frame = ?pose.and_then(|pose| pose.frame),
+                position = ?pose.map(|pose| pose.position),
+                flags = ?pose.map(|pose| pose.flags),
+                "owner movement record"
+            );
+        }
         let history = self
             .body_script
             .as_mut()
@@ -4005,6 +4023,7 @@ impl WorldDelivery {
             if let Some(mover) = &mut self.mover {
                 let frame = mover.pose().frame.unwrap_or(script.frame);
                 mover.track_modifiers(frame, &BTreeMap::new());
+                mover.track_vectors(frame, &BTreeMap::new());
             }
             if let Some(projectiles) = &mut script.projectiles {
                 self.queue_projectiles(script.id, projectiles.retire())
@@ -6481,6 +6500,7 @@ impl WorldDelivery {
                 );
                 if let Err(error) = script.advance(mover, held, step, rewind, dead) {
                     mover.track_modifiers(frame, &BTreeMap::new());
+                    mover.track_vectors(frame, &BTreeMap::new());
                     pending.gap = ScriptGap::default();
                     failed = Some(error.to_string());
                     break;
@@ -6573,6 +6593,7 @@ impl WorldDelivery {
                     }
                     Err(error) => {
                         mover.track_modifiers(command.frame, &BTreeMap::new());
+                        mover.track_vectors(command.frame, &BTreeMap::new());
                         failed = Some(error.to_string());
                     }
                 }
