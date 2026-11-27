@@ -1723,6 +1723,7 @@ fn an_emote_choice_runs_the_emote_graphs() {
                 .movement_modifiers(world)
                 .unwrap()
                 .unwrap()
+                .scalars
                 .into_iter()
                 .filter(|(key, _)| key.instance == emote_instance)
                 .map(|(_, modifier)| (modifier.index, modifier.operation, modifier.value))

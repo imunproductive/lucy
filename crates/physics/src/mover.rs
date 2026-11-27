@@ -92,7 +92,7 @@ use crate::{
     mover::ground::{GroundProbe, ProbePose, pogo, standing_body},
     mover::kinematics::{Ground, MotionInput, Poses, VelocityStep, poses},
     mover::modifiers::{
-        ActiveModifiers, ActiveVectorModifiers, KNOCKBACK_SCALE, Modifier, ModifierKey,
+        ActiveModifiers, ActiveVectorModifiers, KNOCKBACK_SCALE, MOVE_TIME_SCALE, Modifier, ModifierKey,
         ModifierTimeline, TAKE_OFF, VectorModifier, VectorModifierTimeline, VelocityChange,
         VelocityElement, narrow,
     },
@@ -653,7 +653,7 @@ impl Mover {
                     // Mod 27 scales the move's dt, not its velocity step or
                     // the spring update (native mover +0x4E0, B4DFF6).
                     let move_dt = f64::from(
-                        (dt as f32) * (active.intent(27, 1.0).clamp(0.0, 100.0) as f32),
+                        (dt as f32) * (active.intent(MOVE_TIME_SCALE, 1.0).clamp(0.0, 100.0) as f32),
                     );
                     self.move_body(rays, velocity, normal, grounded, move_dt, carry)?
                 }

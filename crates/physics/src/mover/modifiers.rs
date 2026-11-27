@@ -39,10 +39,12 @@
 //!   and before the move (0x7FF789B41870;
 //!   [`ActiveModifiers::limit_velocity`]).
 //! - 20 jump, 21 crouch, 36 landing limit: intents.
+//! - 27 scales displacement time, clamped to 0..100 (mover +0x4E0,
+//!   `0x7FF789B4DFF6`); it leaves the velocity and spring updates alone.
 //! - Not traced to a field, applied as the Python reference has them or not
 //!   at all: 4, 5, 6 and 8 (the decel_ground_* and decel_air_base scales
 //!   below), 12 (a runtime value at +0x4D4), 23 (runtime bytes +0x4D0 and
-//!   +0x4D1), 24, 25 (byte +0x14DB), 26 (+0x4DC), 27 and 37.
+//!   +0x4D1), 24, 25 (byte +0x14DB), 26 (+0x4DC) and 37.
 //! - Vector channels retain their full values in [`VectorModifierTimeline`].
 
 use std::{cmp::Ordering, collections::BTreeMap};
@@ -58,6 +60,8 @@ pub const CROUCH_INTENT: u8 = 21;
 pub const LAND_LIMIT: u8 = 36;
 /// The knockback scale ([`super::Mover::knockback_scale`]).
 pub const KNOCKBACK_SCALE: u8 = 26;
+/// Factor on the normal move's displacement time, not its velocity tick.
+pub const MOVE_TIME_SCALE: u8 = 27;
 pub(crate) const CAP_TINY: f64 = 1.1920929e-5;
 
 /// The heading of a direction mod's vector (0x7FF789B43C2A..0x7FF789B43D0C):

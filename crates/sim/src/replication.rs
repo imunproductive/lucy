@@ -49,7 +49,7 @@ use crate::{
 };
 use lucy_content::{
     hero_settings::{HeroSetting, HeroSettings, SENT_SETTINGS, SettingDefault, script_settings},
-    heroes::{ANA, DOOMFIST, Hero, PHARAH, SOLDIER, WIDOWMAKER},
+    heroes::{ANA, DOOMFIST, Hero, SOLDIER, WIDOWMAKER},
     parameters::{ClientGameMessage, HeroSelectRequest, OPEN_OR_CLOSE, PICK_HERO, ParameterValue},
 };
 use lucy_core::tick::{MAX_LEASE_FRAME, TICK_PERIOD};
@@ -188,6 +188,7 @@ fn clock_flags(lead: i32) -> u8 {
     }
 }
 
+const PHARAH: u64 = 0x02e0_0000_0000_0008;
 /// correction.py `HEROES`: the heroes whose owner gets his body's state
 /// (owner corrections): the ones whose movement the server's mover follows.
 /// Python had Soldier: 76 alone. Ana is beyond it (2026-11-12): no ability

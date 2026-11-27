@@ -149,3 +149,31 @@ fn movement_vectors_keep_their_channel_operation_and_full_value() {
         (0, VectorOperation::Set, [0.0;3], 0.0),
     ]);
 }
+
+#[test]
+fn hover_blocks_distinguish_absent_damping_from_an_empty_value() {
+    use lucy_physics::mover::{Behaviour, Hover, hover::UNSET_DAMPING_SPEED};
+    for (damping, expected) in [
+        (Json::Null, UNSET_DAMPING_SPEED),
+        (var(999, false), 0.0),
+        (float(2.75), 2.75),
+    ] {
+        let graphs = store(vec![graph(42, vec![
+            node(0, "STUStatescriptEntry", None, json!({"m_outPlug":plug(&[(1,"m_beginPlug")], &[])})),
+            node(1, "STU_A9C4FF83", Some(0), json!({
+                "m_16882D22":vector([0.0,50.0,0.0]),
+                "m_B74245E8":damping
+            })),
+        ], json!([1]), json!([0]))]);
+        let mut component = Component::start(Arc::new(graphs),42,Variables::new(),
+            vec![Root::new(1,42)],0,&mut EmptyWorld,MAX_INIT_WORK).unwrap();
+        for frame in 0..3 {
+            component.advance_frame(frame, &mut EmptyWorld).unwrap();
+            let requests = component.move_requests();
+            assert_eq!(requests.len(),1);
+            assert_eq!(requests[0].params, Behaviour::Hover(Hover {
+                acceleration:[0.0,50.0,0.0], damping_speed:expected,
+            }));
+        }
+    }
+}
