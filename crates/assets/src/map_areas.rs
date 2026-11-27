@@ -1026,25 +1026,24 @@ fn tagged(components: &Components, base: usize, entities: &[Placed<'_>]) -> Vec<
 /// UUIDs of the loading-list and server-owned entity placeables. References
 /// to other kinds of placeable (or client-only entities) resolve to no
 /// entity in the server's scene.
-fn entity_references(
-    components: &Components,
-    base: usize,
-    entities: &[Placed<'_>],
-) -> Vec<Json> {
+fn entity_references(components: &Components, base: usize, entities: &[Placed<'_>]) -> Vec<Json> {
     entities
         .iter()
         .enumerate()
         .filter_map(|(number, placed)| {
-            let listed = components.of(placed.entity.definition).is_some_and(|found| {
-                found.contains(&SPAWN) || found.contains(&REQUIRED)
-            });
+            let listed = components
+                .of(placed.entity.definition)
+                .is_some_and(|found| found.contains(&SPAWN) || found.contains(&REQUIRED));
             if !listed && placed.entity.client_id != 0 {
                 return None;
             }
             let mut entry = placeable_entry(base + number, placed);
             entry.insert(
                 "uuid".into(),
-                json!(format!("{:032x}", u128::from_be_bytes(placed.entity.uuid()))),
+                json!(format!(
+                    "{:032x}",
+                    u128::from_be_bytes(placed.entity.uuid())
+                )),
             );
             Some(Json::Object(entry))
         })

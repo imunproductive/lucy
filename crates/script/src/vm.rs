@@ -175,15 +175,13 @@ pub fn bind_values<'a>(
             .get("m_0D09D2D9")
             .and_then(asset_guid)
             .map_or(0, |guid| guid as u16);
-        let value = expr::evaluate(
-            field.get("m_value").unwrap_or(&Json::Null),
-            context,
-        )
-        .map_err(|error| InitFault::RootBinding {
-            id: root.id,
-            graph: root.graph,
-            error,
-        })?;
+        let value = expr::evaluate(field.get("m_value").unwrap_or(&Json::Null), context).map_err(
+            |error| InitFault::RootBinding {
+                id: root.id,
+                graph: root.graph,
+                error,
+            },
+        )?;
         root.variables.insert(u32::from(key), value);
     }
     Ok(())

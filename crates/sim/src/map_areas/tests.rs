@@ -149,9 +149,18 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
     let none = BTreeSet::new();
     let listed = BTreeSet::from([0x0D80_0000_0000_2962]);
     let always = ([0x12; 16], 0x8000_0154);
-    let optional = (0xd8b7_cf60_2c9d_5f47_bdd8_339f_4c31_581bu128.to_be_bytes(), 0x8000_0155);
-    assert_eq!(data.entity_references(&map, &none), EntityReferences::from([always]));
-    assert_eq!(data.entity_references(&map, &listed), EntityReferences::from([always, optional]));
+    let optional = (
+        0xd8b7_cf60_2c9d_5f47_bdd8_339f_4c31_581bu128.to_be_bytes(),
+        0x8000_0155,
+    );
+    assert_eq!(
+        data.entity_references(&map, &none),
+        EntityReferences::from([always])
+    );
+    assert_eq!(
+        data.entity_references(&map, &listed),
+        EntityReferences::from([always, optional])
+    );
     let lethal = data.lethal_areas(&map, &none);
     assert_eq!(lethal.len(), 1);
     assert_eq!(lethal[0].placeable, 700);

@@ -1532,44 +1532,62 @@ mod tests {
     /// forward reference prevents the roots from binding.
     #[test]
     fn placed_bindings_resolve_entity_uuids_and_leave_unmatched_references_null() {
-        let reference = |uuid| json!({
-            "$": "STUConfigVarEntityReference", "m_EE729DCB": 0, "m_4A2AD74A": uuid,
-        });
-        let entry = |value| json!({
-            "$": "STUStatescriptSchemaEntry",
-            "m_0D09D2D9": "0x0D80000000000702", "m_value": value,
-        });
-        let graphs = GraphStore::from_json(&serde_json::to_vec(&json!({
-            "version": 1, "graphs": [], "bodies": {}, "missing": [],
-            "entities": {"0x04000000000009BF": {
-                "hero": null, "name": "Robot", "manager": null, "weapons": [],
-                "graphs": [{
-                    "graph": 0x0712, "m_75408640": 0,
-                    "m_1EB5A024": [entry(json!({"$": "STUConfigVarInt", "m_value": 7}))]
-                }]
-            }}
-        })).unwrap()).unwrap();
-        let references = EntityReferences::from([
-            ([0x12; 16], 0x8000_0123),
-        ]);
+        let reference = |uuid| {
+            json!({
+                "$": "STUConfigVarEntityReference", "m_EE729DCB": 0, "m_4A2AD74A": uuid,
+            })
+        };
+        let entry = |value| {
+            json!({
+                "$": "STUStatescriptSchemaEntry",
+                "m_0D09D2D9": "0x0D80000000000702", "m_value": value,
+            })
+        };
+        let graphs = GraphStore::from_json(
+            &serde_json::to_vec(&json!({
+                "version": 1, "graphs": [], "bodies": {}, "missing": [],
+                "entities": {"0x04000000000009BF": {
+                    "hero": null, "name": "Robot", "manager": null, "weapons": [],
+                    "graphs": [{
+                        "graph": 0x0712, "m_75408640": 0,
+                        "m_1EB5A024": [entry(json!({"$": "STUConfigVarInt", "m_value": 7}))]
+                    }]
+                }}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let references = EntityReferences::from([([0x12; 16], 0x8000_0123)]);
         let extra = [GraphBinding {
             graph: Some(0x0b78),
             sync: Some(vec![entry(reference("12121212121212121212121212121212"))]),
             flags: 0,
         }];
         for (uuid, expected) in [
-            ("12121212121212121212121212121212", Value::Entity(0x8000_0123)),
+            (
+                "12121212121212121212121212121212",
+                Value::Entity(0x8000_0123),
+            ),
             ("d8b7cf602c9d5f47bdd8339f4c31581b", Value::Null),
             ("00000000000000000000000000000000", Value::Null),
         ] {
             let overrides = [GraphBinding {
-                graph: Some(0x0712), sync: Some(vec![entry(reference(uuid))]), flags: 0,
+                graph: Some(0x0712),
+                sync: Some(vec![entry(reference(uuid))]),
+                flags: 0,
             }];
-            let roots = placed_roots(&graphs, &Placement {
-                entity: 0x8000_05c2, definition: 0x0400_0000_0000_09bf,
-                position: [0.0; 3], overrides: &overrides, extra: &extra,
-                references: &references,
-            }).unwrap();
+            let roots = placed_roots(
+                &graphs,
+                &Placement {
+                    entity: 0x8000_05c2,
+                    definition: 0x0400_0000_0000_09bf,
+                    position: [0.0; 3],
+                    overrides: &overrides,
+                    extra: &extra,
+                    references: &references,
+                },
+            )
+            .unwrap();
             assert_eq!(roots.len(), 2);
             assert_eq!(roots[0].variables[&1794], expected);
             assert_eq!(roots[1].variables[&1794], Value::Entity(0x8000_0123));
@@ -1577,7 +1595,9 @@ mod tests {
         let malformed = reference("not-a-uuid");
         assert!(matches!(
             crate::expr::evaluate(&malformed, &mut BindingContext(&references)),
-            Err(crate::expr::EvalError::MalformedConfig("entity reference UUID"))
+            Err(crate::expr::EvalError::MalformedConfig(
+                "entity reference UUID"
+            ))
         ));
     }
 
@@ -1597,33 +1617,56 @@ mod tests {
         let mut complete = BTreeMap::<u32, usize>::new();
         for (map, row) in table["maps"].as_object().unwrap() {
             let references: EntityReferences = row["entity_references"]
-                .as_array().into_iter().flatten().map(|entry| {
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|entry| {
                     let uuid = u128::from_str_radix(entry["uuid"].as_str().unwrap(), 16)
-                        .unwrap().to_be_bytes();
-                    (uuid, 0x8000_0000 | entry["placeable"].as_u64().unwrap() as u32)
-                }).collect();
+                        .unwrap()
+                        .to_be_bytes();
+                    (
+                        uuid,
+                        0x8000_0000 | entry["placeable"].as_u64().unwrap() as u32,
+                    )
+                })
+                .collect();
             for placed in row["server_placeables"].as_array().into_iter().flatten() {
                 let Some(overrides) = placed["script"]["overrides"].as_array() else {
                     continue;
                 };
-                let reference_graphs: Vec<u32> = overrides.iter().filter(|binding| {
-                    binding["m_1EB5A024"].as_array().into_iter().flatten()
-                        .any(|entry| entry["m_value"]["$"] == "STUConfigVarEntityReference")
-                }).map(|binding| binding["graph"].as_u64().unwrap() as u32).collect();
+                let reference_graphs: Vec<u32> = overrides
+                    .iter()
+                    .filter(|binding| {
+                        binding["m_1EB5A024"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|entry| entry["m_value"]["$"] == "STUConfigVarEntityReference")
+                    })
+                    .map(|binding| binding["graph"].as_u64().unwrap() as u32)
+                    .collect();
                 if reference_graphs.is_empty() {
                     continue;
                 }
-                let overrides: Vec<GraphBinding> = serde_json::from_value(json!(overrides)).unwrap();
+                let overrides: Vec<GraphBinding> =
+                    serde_json::from_value(json!(overrides)).unwrap();
                 let extra: Vec<GraphBinding> =
                     serde_json::from_value(placed["script"]["extra"].clone()).unwrap();
                 let entity = 0x8000_0000 | placed["placeable"].as_u64().unwrap() as u32;
                 let placement = Placement {
                     entity,
                     definition: u64::from_str_radix(
-                        placed["definition"].as_str().unwrap().trim_start_matches("0x"), 16,
-                    ).unwrap(),
+                        placed["definition"]
+                            .as_str()
+                            .unwrap()
+                            .trim_start_matches("0x"),
+                        16,
+                    )
+                    .unwrap(),
                     position: serde_json::from_value(placed["position"].clone()).unwrap(),
-                    overrides: &overrides, extra: &extra, references: &references,
+                    overrides: &overrides,
+                    extra: &extra,
+                    references: &references,
                 };
                 let roots = placed_roots(&graphs, &placement)
                     .unwrap_or_else(|error| panic!("{map} {entity:08X}: {error}"));
@@ -1632,8 +1675,16 @@ mod tests {
                     *bound.entry(*graph).or_default() += 1;
                 }
                 let world = MapEntityWorld::start(
-                    Arc::clone(&graphs), 0, 0, 0.0, Unknowns::Refuse,
-                    [placement], None, None, None, 1,
+                    Arc::clone(&graphs),
+                    0,
+                    0,
+                    0.0,
+                    Unknowns::Refuse,
+                    [placement],
+                    None,
+                    None,
+                    None,
+                    1,
                 );
                 let script = world.entity(entity).unwrap();
                 for graph in reference_graphs {
@@ -1649,15 +1700,31 @@ mod tests {
                     let snapshot = script.snapshot().unwrap();
                     assert_eq!(snapshot.instances[&1].variables[&1794], Value::Null);
                     assert!(snapshot.instances[&1].states[&1].active);
-                    assert!(!snapshot.instances[&1].states.get(&3).is_some_and(|state| state.active));
+                    assert!(
+                        !snapshot.instances[&1]
+                            .states
+                            .get(&3)
+                            .is_some_and(|state| state.active)
+                    );
                 }
             }
         }
-        assert_eq!(bound, BTreeMap::from([
-            (0x0208, 2), (0x0712, 1), (0x0b4b, 6), (0x0b78, 38),
-            (0x0c5a, 16), (0x1038, 12), (0x146e, 1), (0x1cb7, 5),
-        ]));
-        eprintln!("entity reference placements: bound={bound:X?}, running={running:X?}, complete={complete:X?}");
+        assert_eq!(
+            bound,
+            BTreeMap::from([
+                (0x0208, 2),
+                (0x0712, 1),
+                (0x0b4b, 6),
+                (0x0b78, 38),
+                (0x0c5a, 16),
+                (0x1038, 12),
+                (0x146e, 1),
+                (0x1cb7, 5),
+            ])
+        );
+        eprintln!(
+            "entity reference placements: bound={bound:X?}, running={running:X?}, complete={complete:X?}"
+        );
     }
 
     /// A spawn marker as the Practice Range's `01CE` starts: it stores the

@@ -39,7 +39,10 @@ use lucy_script::{
     graph::GraphStore,
     map_tags::MapTags,
     mode::EVERY_ENTITY,
-    placed::{DummyChange, EntityReferences, EntityVolumes, MADE_FIRST, MADE_SPAN, MapEntityWorld, NextDummy},
+    placed::{
+        DummyChange, EntityReferences, EntityVolumes, MADE_FIRST, MADE_SPAN, MapEntityWorld,
+        NextDummy,
+    },
     snapshot::{ProjectedSnapshot, SnapshotEncoder, View},
     stream::{ScriptChunk, Stream, StreamError},
     vm::{
@@ -188,7 +191,11 @@ impl PlacedScripts {
                 // The clients get what the graphs make (`update_placed`).
                 world.make_entities();
                 world.set_next_dummy(self.next_dummy);
-                world.place(self.placed.iter().map(|placed| placed.placement(&self.references)));
+                world.place(
+                    self.placed
+                        .iter()
+                        .map(|placed| placed.placement(&self.references)),
+                );
                 world
             }
         };
