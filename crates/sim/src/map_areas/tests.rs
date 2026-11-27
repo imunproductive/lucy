@@ -133,7 +133,7 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
                 {"bone": 1, "positions": [[0, 0, 1, 0], [60, 0, -11, 0]]}]},
             "close": {"duration": 2.0, "fps": 30, "frames": 61, "tracks": [
                 {"bone": 1, "positions": [[0, 0, -11, 0], [60, 0, 1, 0]]}]}
-        }}"#,
+        }}}"#,
     )
     .unwrap();
     let mut map = GameMap::practice_range();
@@ -235,10 +235,13 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
     // The animated part's collision follows the door clip, not the bind
     // pose: shut, half sunk at 1 s, held open, then closed again. The
     // capsule is not animated and remains fixed at the create's place.
-    use lucy_physics::contact::{math::ContactBounds, world::ContactWorld};
+    use lucy_physics::contact::{mesh::ContactBounds, world::ContactWorld};
     let door = listed_bodies[1].door().unwrap();
     assert!(!shapes[0].is_moving() && shapes[1].is_moving());
-    let world = ContactWorld::new(Vec::new()).unwrap().with_switched(vec![shapes]).unwrap();
+    let world = ContactWorld::new(Vec::new())
+        .unwrap()
+        .with_switched(vec![shapes])
+        .unwrap();
     world.switch(0, true);
     let upper = |y| ContactBounds {
         low: [4.95, y - 0.02, 4.95],
@@ -251,13 +254,20 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
         (DoorClip::Close, 1.0, -5.0),
         (DoorClip::Close, 2.0, 1.0),
     ] {
-        let frames = door.frames(Some(DoorPlay { clip, start: 0.0, elapsed }));
+        let frames = door.frames(Some(DoorPlay {
+            clip,
+            start: 0.0,
+            elapsed,
+        }));
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0].0, 1);
         assert_eq!(frames[0].1.translation, [5.0, height - 1.0, 5.0]);
         world.place(frames).unwrap();
         assert_eq!(world.query(upper(height + 0.4)), [1]);
-        assert_eq!(world.query(upper(1.4)), if height == 1.0 { vec![1] } else { vec![] });
+        assert_eq!(
+            world.query(upper(1.4)),
+            if height == 1.0 { vec![1] } else { vec![] }
+        );
     }
     let shapes = listed_bodies[2].shapes().unwrap();
     assert_eq!(shapes.len(), 1);

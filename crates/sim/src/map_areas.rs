@@ -632,7 +632,10 @@ impl MovingBody {
             .as_ref()
             .and_then(|path| path.place(path_time, self.frame.rotation))
             .unwrap_or((self.frame.translation, self.frame.rotation));
-        let base = ContactFrame { translation, rotation };
+        let base = ContactFrame {
+            translation,
+            rotation,
+        };
         let rotation = rotation.map(f64::from);
         let translation = translation.map(f64::from);
         self.parts
@@ -670,14 +673,20 @@ impl DoorBody {
         let moves = self.rig.moves(play);
         let rotation = self.frame.rotation.map(f64::from);
         let translation = self.frame.translation.map(f64::from);
-        self.parts.iter().map(|&(index, bone)| {
-            let moved = &moves[bone];
-            let turned = rotate(rotation, moved.translation);
-            (index, ContactFrame {
-                translation: std::array::from_fn(|k| (translation[k] + turned[k]) as f32),
-                rotation: multiply(rotation, moved.rotation).map(|v| v as f32),
+        self.parts
+            .iter()
+            .map(|&(index, bone)| {
+                let moved = &moves[bone];
+                let turned = rotate(rotation, moved.translation);
+                (
+                    index,
+                    ContactFrame {
+                        translation: std::array::from_fn(|k| (translation[k] + turned[k]) as f32),
+                        rotation: multiply(rotation, moved.rotation).map(|v| v as f32),
+                    },
+                )
             })
-        }).collect()
+            .collect()
     }
 }
 
@@ -845,11 +854,14 @@ impl PlaceableBody {
         let ModelPose::Door(rig) = &self.pose else {
             return None;
         };
-        let parts: Vec<(u32, usize)> = self.placed().zip(0..)
+        let parts: Vec<(u32, usize)> = self
+            .placed()
+            .zip(0..)
             .filter_map(|((_, place), index)| match place {
                 ShapePlace::Door(bone) => Some((index, bone)),
                 _ => None,
-            }).collect();
+            })
+            .collect();
         (!parts.is_empty()).then(|| DoorBody {
             frame: self.frame,
             rig: Arc::clone(rig),
