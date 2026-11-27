@@ -102,7 +102,8 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
                     "script": {"overrides": [{"graph": 246,
                     "m_1EB5A024": [], "m_75408640": 0}], "extra": []}},
                     {"placeable": 341, "definition": "0x0400000000001307", "identifier": "0x0D80000000002962",
-                     "position": [5, 0, 5], "rotation": [0, 0, 0, 1], "scale": [3, 3, 3], "posed": true},
+                     "position": [5.0001, 0, 5], "rotation": [0, 0.7071068, 0, 0.7071068], "scale": [3, 3, 3],
+                     "posed": true, "state_placed": true},
                     {"placeable": 342, "definition": "0x0400000000001C90", "identifier": "0x0D80000000002962",
                      "position": [10, 0, 0], "rotation": [0, 0.7071068, 0, 0.7071068], "scale": [2, 1, 1],
                      "script": {"overrides": [{"graph": 4008, "m_1EB5A024": [], "m_75408640": 0}]}}],
@@ -128,6 +129,14 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
             {"id": 2, "parent": 0, "rotation": [0, 0, 0, 1], "scale": [1, 1, 1], "translation": [0, 1, 0]}],
             "clip": {"additive": true, "duration": 1.0, "fps": 30, "frames": 31, "tracks": [
                 {"bone": 1, "positions": [[0, 0, 0, 0], [30, 0, 3, 0]]}]}}
+        },
+        "door_animations": {"0x0400000000001307": {"bones": [
+            {"id": 1, "parent": null, "rotation": [0, 0, 0, 1], "scale": [1, 1, 1], "translation": [0, 0, 0]},
+            {"id": 2, "parent": 0, "rotation": [0, 0, 0, 1], "scale": [1, 1, 1], "translation": [0, 1, 0]}],
+            "open": {"duration": 2.0, "fps": 30, "frames": 61, "tracks": [
+                {"bone": 1, "positions": [[0, 0, 1, 0], [60, 0, -11, 0]]}]},
+            "close": {"duration": 2.0, "fps": 30, "frames": 61, "tracks": [
+                {"bone": 1, "positions": [[0, 0, -11, 0], [60, 0, 1, 0]]}]}
         }}"#,
     )
     .unwrap();
@@ -208,17 +217,56 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
     for (axis, value) in again.translation.iter().enumerate() {
         assert!((value - expected[axis]).abs() < 1e-5, "{again:?}");
     }
-    // The door posed by its animation component keeps both shapes at the
-    // world origin, unscaled, its sphere too (no idle animation).
+    // The door with component 39 stands where its create puts it: on the
+    // 1/1024 m grid (x 5.0001 → 5), turned a quarter (yaw word 16384),
+    // unscaled (the state carries no scale; the map's 3 is left out).
+    let door = &data.placed_scripts(&map, &listed)[1];
+    assert_eq!(
+        door.state_place,
+        Some(StatePlace {
+            position: [5.0, 0.0, 5.0],
+            yaw: 16384,
+            pitch: 0,
+            roll: 0,
+        })
+    );
     assert!(listed_bodies[1].moving().is_none());
     let shapes = listed_bodies[1].shapes().unwrap();
     assert_eq!(shapes.len(), 2);
+    // The capsule (radius 0.25, 1 m tall) and the sphere (radius 0.5, 1 m
+    // up) at x 5, the margins aside.
     let bounds = shapes[0].fat_bounds().unwrap();
-    assert!((bounds.low[0] - -0.25).abs() < 0.2 && (bounds.high[0] - 0.25).abs() < 0.2);
+    assert!((bounds.low[0] - 4.75).abs() < 0.2 && (bounds.high[0] - 5.25).abs() < 0.2);
     assert!((bounds.low[1] - -0.25).abs() < 0.2 && (bounds.high[1] - 1.25).abs() < 0.2);
     let bounds = shapes[1].fat_bounds().unwrap();
-    assert!((bounds.low[0] - -0.5).abs() < 0.2 && (bounds.high[0] - 0.5).abs() < 0.2);
     assert!((bounds.low[1] - 0.5).abs() < 0.2 && (bounds.high[1] - 1.5).abs() < 0.2);
+    // The animated part's collision follows the door clip, not the bind
+    // pose: shut, half sunk at 1 s, held open, then closed again. The
+    // capsule is not animated and remains fixed at the create's place.
+    use lucy_physics::contact::{math::ContactBounds, world::ContactWorld};
+    let door = listed_bodies[1].door().unwrap();
+    assert!(!shapes[0].is_moving() && shapes[1].is_moving());
+    let world = ContactWorld::new(Vec::new()).unwrap().with_switched(vec![shapes]).unwrap();
+    world.switch(0, true);
+    let upper = |y| ContactBounds {
+        low: [4.95, y - 0.02, 4.95],
+        high: [5.05, y + 0.02, 5.05],
+    };
+    assert_eq!(world.query(upper(1.4)), [1]);
+    for (clip, elapsed, height) in [
+        (DoorClip::Open, 1.0, -5.0),
+        (DoorClip::Open, 5.0, -11.0),
+        (DoorClip::Close, 1.0, -5.0),
+        (DoorClip::Close, 2.0, 1.0),
+    ] {
+        let frames = door.frames(Some(DoorPlay { clip, start: 0.0, elapsed }));
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].0, 1);
+        assert_eq!(frames[0].1.translation, [5.0, height - 1.0, 5.0]);
+        world.place(frames).unwrap();
+        assert_eq!(world.query(upper(height + 0.4)), [1]);
+        assert_eq!(world.query(upper(1.4)), if height == 1.0 { vec![1] } else { vec![] });
+    }
     let shapes = listed_bodies[2].shapes().unwrap();
     assert_eq!(shapes.len(), 1);
     assert_eq!(shapes[0].geometry().mask(), 0x88);
@@ -324,23 +372,25 @@ fn the_range_platforms_walk_their_path_where_the_clients_physics_world_had_them(
 
 /// A placeable whose transform comes from a movement state (Volskaya's lift
 /// `3CD8`, component 28 by component 34) stands where its create puts it:
-/// on the 1/1024 m grid, turned by its yaw word, unscaled; a turn not about
-/// y alone is refused.
+/// on the 1/1024 m grid, turned by its angle words, unscaled.
 #[test]
 fn a_state_placed_placeable_stands_where_its_create_puts_it() {
     let lift = StatePlace::new(
         [-64.685_005, -1.961_539_3, 53.190_575],
         [0.0, 0.269_654_36, 0.0, -0.962_957_14],
-    )
-    .unwrap();
+    );
     assert_eq!(
         lift,
         StatePlace {
             position: [-64.684_570_312_5, -1.961_914_062_5, 53.190_429_687_5],
             yaw: -5696,
+            pitch: 0,
+            roll: 0,
         }
     );
-    assert!(StatePlace::new([0.0; 3], [0.1, 0.0, 0.0, 0.995]).is_none());
+    // A quarter turn about z (tilted doors also need the Euler words).
+    let tilted = StatePlace::new([0.0; 3], [0.0, 0.0, 0.707_106_77, 0.707_106_77]);
+    assert_eq!((tilted.pitch, tilted.roll), (0, 16384));
     let data = MapAreaData::read(
         br#"{"maps": {
             "0x0800000000000001": {"server_placeables": [{"placeable": 341,
@@ -362,6 +412,8 @@ fn a_state_placed_placeable_stands_where_its_create_puts_it() {
         Some(StatePlace {
             position: [5.0, 0.0, 5.0],
             yaw: 16384,
+            pitch: 0,
+            roll: 0,
         })
     );
     // The capsule's 1 m along x, unscaled, turned a quarter about y: it

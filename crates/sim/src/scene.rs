@@ -680,13 +680,15 @@ pub fn placeable_components(placed: &PlacedScript) -> Vec<Component> {
 }
 
 /// The movement state of a server placeable's create: a placeable whose
-/// transform comes from one (component 28 without 39) gets its place
+/// transform comes from one (component 28, including 39) gets its place
 /// ([`crate::map_areas::StatePlace`]) at frame 0.
 pub fn placeable_movement(placed: &PlacedScript) -> Option<Box<Movement>> {
     let place = placed.state_place?;
     Some(Box::new(Movement {
         position: place.position,
         yaw: place.yaw,
+        euler_pitch: place.pitch,
+        euler_roll: place.roll,
         input_frame: Some(NO_INPUT),
         ..Movement::default()
     }))

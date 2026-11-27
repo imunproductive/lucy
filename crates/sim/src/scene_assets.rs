@@ -313,6 +313,9 @@ pub struct PreparedScene {
     /// The moving shapes of the ones that follow a path or play an idle
     /// animation, by switched group ([`Self::pose_moving_bodies`]).
     moving_bodies: Arc<map_areas::MovingBodies>,
+    /// The animated parts of the spawn doors, by switched group, with each
+    /// door's entity ([`Self::pose_door_bodies`]).
+    door_bodies: Vec<(usize, u32, map_areas::DoorBody)>,
     /// Their scripts (`placed_script`).
     placed_scripts: PlacedScripts,
     /// Where a falling body dies on a map with neither damage areas nor
@@ -528,6 +531,11 @@ impl SceneAssets {
             .enumerate()
             .filter_map(|(group, body)| Some((group, body.moving()?)))
             .collect();
+        let door_bodies: Vec<(usize, u32, map_areas::DoorBody)> = bodies
+            .iter()
+            .enumerate()
+            .filter_map(|(group, body)| Some((group, body.entity(), body.door()?)))
+            .collect();
         let body_shapes = bodies
             .iter()
             .map(|body| body.shapes())
@@ -739,9 +747,11 @@ impl SceneAssets {
             body_tags: Arc::clone(&scripts.body_tags),
             placeable_bodies,
             moving_bodies: Arc::new(map_areas::MovingBodies::new(moving_bodies)),
+            door_bodies,
         };
         scene.switch_placeable_bodies();
         scene.pose_moving_bodies(0);
+        scene.pose_door_bodies();
         let mut factories = self
             .owner_bodies
             .lock()
@@ -1177,6 +1187,27 @@ impl PreparedScene {
         }
         self.switch_placeable_bodies();
         self.pose_moving_bodies(tick);
+        self.pose_door_bodies();
+    }
+
+    /// Put each spawn door's animated parts where the clip its script plays
+    /// has them now ([`map_areas::door_play`]).
+    fn pose_door_bodies(&self) {
+        let Some(contacts) = &self.contacts else {
+            return;
+        };
+        let world = self.placed_scripts.world();
+        for (group, entity, body) in &self.door_bodies {
+            let play = map_areas::door_play(world.and_then(|world| world.entity(*entity)));
+            let first = contacts.group_shapes(*group).start;
+            let moves = body
+                .frames(play)
+                .into_iter()
+                .map(|(index, frame)| (first + index, frame));
+            contacts
+                .place(moves)
+                .expect("a door's parts are moving shapes at finite frames");
+        }
     }
 
     /// Turn each server placeable's model on in the movers' world while

@@ -1112,9 +1112,8 @@ fn the_server_placeables_follow_the_player_and_the_mode() {
     let creates: Vec<(u32, &Vec<lucy_wire::entity::Component>)> = updates
         .iter()
         .filter_map(|update| match &update.operation {
-            Some(Operation::Placeable(_, components, movement)) => {
-                // No Range placeable takes its transform from a state.
-                assert!(movement.is_none(), "{update:?}");
+            Some(Operation::Placeable(index, components, movement)) => {
+                assert_eq!(movement.is_some(), [358, 479, 480].contains(index), "{update:?}");
                 Some((update.entity & 0x7FFF_FFFF, components))
             }
             _ => None,

@@ -29,6 +29,8 @@ fn moving() -> Movement {
         position: [1.5, -2.25, 3.0],
         yaw: 33067,
         pitch: -32769,
+        euler_pitch: 0,
+        euler_roll: 0,
         velocity: [0.5, 2.0, -1.25],
         flags: 0x8010_0405,
         throttles: [-128, 73],
