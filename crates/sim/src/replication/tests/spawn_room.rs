@@ -1113,7 +1113,11 @@ fn the_server_placeables_follow_the_player_and_the_mode() {
         .iter()
         .filter_map(|update| match &update.operation {
             Some(Operation::Placeable(index, components, movement)) => {
-                assert_eq!(movement.is_some(), [358, 479, 480].contains(index), "{update:?}");
+                assert_eq!(
+                    movement.is_some(),
+                    [358, 479, 480].contains(index),
+                    "{update:?}"
+                );
                 Some((update.entity & 0x7FFF_FFFF, components))
             }
             _ => None,
@@ -1146,11 +1150,10 @@ fn the_server_placeables_follow_the_player_and_the_mode() {
 /// Each map and mode gets its own server placeables: Rialto's 224 in
 /// Escort, and in Assault Volskaya's 159 less the 8 whose identifier
 /// `2962` only modes `1D`, `1E`, `59` and `70` list (its four `00F6`
-/// barriers, 1100 among them, and four `0D73` frames). Volskaya's lift
-/// 1931 (definition `3CD8`, component 28 by component 34) is the one
-/// create that carries a movement state: its map place on the 1/1024 m
-/// grid, turned -5696/65536 of a turn, at frame 0 (refs `MapEntities.md`
-/// "MapMisc"; without it the client kept the lift at the world origin).
+/// barriers, 1100 among them, and four `0D73` frames). The component-28
+/// creates, including component 39, carry their placement as a movement
+/// state at frame 0. This includes Volskaya's lift 1931 (`3CD8`) and its
+/// shape-less end-screen robot 1474 (`09BF`), not just the doors.
 #[test]
 #[ignore = "requires a derived 104319 pack and the install (Rialto's and Volskaya's collision)"]
 fn rialto_and_volskaya_get_their_server_placeables() {
@@ -1186,19 +1189,39 @@ fn rialto_and_volskaya_get_their_server_placeables() {
             .into_iter()
             .filter_map(|(entity, movement)| Some((entity, *movement?)))
             .collect();
-        let expected = if name == "Assault" {
-            vec![(
-                1931,
-                Movement {
+        let expected: &[u32] = if name == "Assault" {
+            &[437, 565, 574, 848, 1361, 1474, 1931, 1945]
+        } else {
+            &[
+                354, 370, 404, 832, 1029, 1279, 1309, 1474, 1547, 1629, 1920, 1924,
+            ]
+        };
+        assert_eq!(
+            placed.iter().map(|(entity, _)| *entity).collect::<Vec<_>>(),
+            expected,
+            "{name}"
+        );
+        assert!(
+            placed
+                .iter()
+                .all(|(_, movement)| movement.input_frame == Some(lucy_wire::entity::NO_INPUT))
+        );
+        if name == "Assault" {
+            let movement = |id| &placed.iter().find(|(entity, _)| *entity == id).unwrap().1;
+            assert_eq!(
+                movement(1931),
+                &Movement {
                     position: [-64.6845703125, -1.9619140625, 53.1904296875],
                     yaw: -5696,
                     input_frame: Some(lucy_wire::entity::NO_INPUT),
                     ..Movement::default()
-                },
-            )]
-        } else {
-            Vec::new()
-        };
-        assert_eq!(placed, expected, "{name}");
+                }
+            );
+            assert_eq!(
+                movement(1474).position,
+                [-94.298828125, -2.361328125, 49.2373046875]
+            );
+            assert_eq!(movement(437).position, [-147.373046875, -4.99609375, 17.0]);
+        }
     }
 }

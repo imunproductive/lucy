@@ -600,8 +600,14 @@ fn server_placeables(
             || found.is_some_and(|found| STATE_PLACED.iter().any(|class| found.contains(class)));
         // The idle animation poses the animated parts on their bones,
         // where the path (component 98) puts the model when it has one.
-        if placeable_shapes(install, models, entity.definition, moving, posed, state_placed)?
-            || state_placed
+        if placeable_shapes(
+            install,
+            models,
+            entity.definition,
+            moving,
+            posed,
+            state_placed,
+        )? || state_placed
         {
             entry.insert("rotation".into(), json!(entity.rotation.map(short)));
             entry.insert("scale".into(), json!(entity.scale.map(short)));
@@ -1205,7 +1211,15 @@ mod tests {
         assert!((slab(close, 0) + 12.642525).abs() < 1e-5);
         let mut models = Models::default();
         assert!(
-            placeable_shapes(&install, &mut models, 0x0400_0000_0000_230A, false, true, true).unwrap()
+            placeable_shapes(
+                &install,
+                &mut models,
+                0x0400_0000_0000_230A,
+                false,
+                true,
+                true
+            )
+            .unwrap()
         );
         let bones: Vec<i64> = models.shapes["0x040000000000230A"]
             .as_array()

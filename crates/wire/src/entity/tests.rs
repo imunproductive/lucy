@@ -51,6 +51,28 @@ fn moving() -> Movement {
     }
 }
 
+/// A placeable's own Euler pitch and roll follow its yaw, independently
+/// of its view pitch (client reader `0x7FF789B6FF00`).
+#[test]
+fn a_movement_states_euler_turn_is_carried_after_its_yaw() {
+    let state = Movement {
+        euler_pitch: -12345,
+        euler_roll: 25000,
+        ..Movement::default()
+    };
+    let encoded = movement_record(&state, None).unwrap();
+    let mut input = BitReader::new(encoded.as_bytes());
+    // Flags, grid, frame, discontinuity, view pitch; eight input fields;
+    // yaw: all omitted with the zero reference state.
+    assert_eq!(input.bits(14).unwrap(), 0);
+    for angle in [53191, 25000] {
+        assert!(input.bit().unwrap());
+        assert_eq!(input.bits(2).unwrap(), 0);
+        assert!(input.bit().unwrap());
+        assert_eq!(input.bits(16).unwrap(), angle);
+    }
+}
+
 #[test]
 fn placeable_create_and_pose_match_python() {
     // The fixtures in tests/test_game_world.py, emitted by Python world.py.
