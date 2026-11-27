@@ -1609,7 +1609,7 @@ mod tests {
     fn authored_entity_reference_bindings_start_the_volskaya_robot() {
         let data = lucy_testkit::runtime_dir();
         let graphs = Arc::new(
-            GraphStore::load_runtime(&data.join("data"), "game_graphs_174.json.gz").unwrap(),
+            GraphStore::load_runtime(data.join("data"), "game_graphs_174.json.gz").unwrap(),
         );
         let table = lucy_testkit::runtime_json("data/game_map_areas_174.json");
         let mut bound = BTreeMap::<u32, usize>::new();
