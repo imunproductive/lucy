@@ -39,7 +39,7 @@ use lucy_script::{
     graph::GraphStore,
     map_tags::MapTags,
     mode::EVERY_ENTITY,
-    placed::{DummyChange, EntityVolumes, MADE_FIRST, MADE_SPAN, MapEntityWorld, NextDummy},
+    placed::{DummyChange, EntityReferences, EntityVolumes, MADE_FIRST, MADE_SPAN, MapEntityWorld, NextDummy},
     snapshot::{ProjectedSnapshot, SnapshotEncoder, View},
     stream::{ScriptChunk, Stream, StreamError},
     vm::{
@@ -88,6 +88,8 @@ pub struct PlacedScripts {
     placed: Vec<Arc<PlacedScript>>,
     /// The map's tagged entities in the mode, for the tag queries.
     map_tags: Arc<MapTags>,
+    /// Authored map entity IDs for the placed scripts' config bindings.
+    references: EntityReferences,
     /// The map's collision, for the scripts' ray casts.
     map_rays: Arc<dyn MapRays>,
     /// The areas of the map's rooms and capture points.
@@ -120,6 +122,7 @@ impl PlacedScripts {
         mode_random: f32,
         placed: Vec<Arc<PlacedScript>>,
         map_tags: Arc<MapTags>,
+        references: EntityReferences,
         map_rays: Arc<dyn MapRays>,
         volumes: Arc<dyn EntityVolumes>,
     ) -> Self {
@@ -131,6 +134,7 @@ impl PlacedScripts {
             mode_random,
             placed,
             map_tags,
+            references,
             map_rays,
             volumes,
             world: None,
@@ -184,7 +188,7 @@ impl PlacedScripts {
                 // The clients get what the graphs make (`update_placed`).
                 world.make_entities();
                 world.set_next_dummy(self.next_dummy);
-                world.place(self.placed.iter().map(|placed| placed.placement()));
+                world.place(self.placed.iter().map(|placed| placed.placement(&self.references)));
                 world
             }
         };

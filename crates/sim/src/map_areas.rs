@@ -204,7 +204,7 @@ use lucy_physics::{
 use lucy_script::{
     graph::{GraphBinding, GraphStore},
     map_tags::{MapTags, TaggedEntity},
-    placed::{EntityVolumes, PlacedEntity, Placement},
+    placed::{EntityReferences, EntityVolumes, PlacedEntity, Placement},
     wire::{Value as ScriptValue, Variables},
 };
 use serde::Deserialize;
@@ -429,13 +429,14 @@ impl PlacedScript {
         0x8000_0000 | self.placeable
     }
 
-    pub fn placement(&self) -> Placement<'_> {
+    pub fn placement<'a>(&'a self, references: &'a EntityReferences) -> Placement<'a> {
         Placement {
             entity: self.entity(),
             definition: self.definition,
             position: self.position,
             overrides: &self.overrides,
             extra: &self.extra,
+            references,
         }
     }
 }
@@ -902,6 +903,8 @@ struct MapAreas {
     kill_volumes: Arc<[CaptureBox]>,
     /// The entities with target tags, with the placeable each is.
     tagged: Vec<(MapPlaceable, TaggedEntity)>,
+    /// Authored UUIDs of the scene's entity placeables, with mode filters.
+    references: Vec<(MapPlaceable, [u8; 16])>,
 }
 
 /// Every map's spawn rooms, damage areas, server placeables and kill volumes, by
@@ -937,6 +940,15 @@ struct RawMap {
     kill_volumes: Vec<CaptureBox>,
     #[serde(default)]
     tagged: Vec<RawTagged>,
+    #[serde(default)]
+    entity_references: Vec<RawEntityReference>,
+}
+
+#[derive(Deserialize)]
+struct RawEntityReference {
+    #[serde(flatten)]
+    placeable: RawPlaceable,
+    uuid: String,
 }
 
 #[derive(Deserialize)]
@@ -1426,6 +1438,19 @@ impl MapAreaData {
                 };
                 tagged.push((placeable, entity));
             }
+            let references = raw
+                .entity_references
+                .into_iter()
+                .map(|raw| {
+                    let placeable = raw.placeable.read(&key)?;
+                    let uuid = u128::from_str_radix(&raw.uuid, 16)
+                        .ok()
+                        .filter(|_| raw.uuid.len() == 32)
+                        .ok_or_else(|| invalid(format!("{FILE}: map {key}: UUID {}", raw.uuid)))?
+                        .to_be_bytes();
+                    Ok((placeable, uuid))
+                })
+                .collect::<io::Result<_>>()?;
             maps.insert(
                 guid,
                 MapAreas {
@@ -1436,6 +1461,7 @@ impl MapAreaData {
                     bodies,
                     kill_volumes: raw.kill_volumes.into(),
                     tagged,
+                    references,
                 },
             );
         }
@@ -1545,6 +1571,23 @@ impl MapAreaData {
             .map(|(_, entity)| entity.clone())
             .collect();
         Arc::new(MapTags::new(entities, graphs))
+    }
+
+    /// The scene's entity IDs by map placeable UUID, omitting entities
+    /// that the mode doesn't create. An unresolved config reference is
+    /// null on the client (`STUConfigVarEntityReference`).
+    pub fn entity_references(
+        &self,
+        map: &GameMap,
+        identifiers: &BTreeSet<u64>,
+    ) -> EntityReferences {
+        self.maps
+            .get(&map.map_guid)
+            .into_iter()
+            .flat_map(|areas| &areas.references)
+            .filter(|(placeable, _)| placeable.in_mode(identifiers))
+            .map(|(placeable, uuid)| (*uuid, 0x8000_0000 | placeable.placeable))
+            .collect()
     }
 }
 

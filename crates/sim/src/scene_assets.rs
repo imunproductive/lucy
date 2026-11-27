@@ -689,6 +689,7 @@ impl SceneAssets {
             mode_random,
             server_placeables.clone(),
             Arc::clone(&map_tags),
+            self.map_areas.entity_references(&map, identifiers),
             map_rays,
             Arc::clone(&volumes),
         );

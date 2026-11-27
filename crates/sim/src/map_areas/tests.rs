@@ -106,6 +106,10 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
                     {"placeable": 342, "definition": "0x0400000000001C90", "identifier": "0x0D80000000002962",
                      "position": [10, 0, 0], "rotation": [0, 0.7071068, 0, 0.7071068], "scale": [2, 1, 1],
                      "script": {"overrides": [{"graph": 4008, "m_1EB5A024": [], "m_75408640": 0}]}}],
+                "entity_references": [
+                    {"placeable": 340, "uuid": "12121212121212121212121212121212"},
+                    {"placeable": 341, "identifier": "0x0D80000000002962",
+                     "uuid": "d8b7cf602c9d5f47bdd8339f4c31581b"}],
                 "kill_volumes": [{"centre": [10, -30, 0], "half": [20, 2, 5],
                     "rotation": [0, 0.7071068, 0, 0.7071068]}]},
             "0x0800000000000002": {"error": "a room's area is not a box"}
@@ -135,6 +139,10 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
     assert!(rooms[0].contains([0.5, 0.5, 0.5]));
     let none = BTreeSet::new();
     let listed = BTreeSet::from([0x0D80_0000_0000_2962]);
+    let always = ([0x12; 16], 0x8000_0154);
+    let optional = (0xd8b7_cf60_2c9d_5f47_bdd8_339f_4c31_581bu128.to_be_bytes(), 0x8000_0155);
+    assert_eq!(data.entity_references(&map, &none), EntityReferences::from([always]));
+    assert_eq!(data.entity_references(&map, &listed), EntityReferences::from([always, optional]));
     let lethal = data.lethal_areas(&map, &none);
     assert_eq!(lethal.len(), 1);
     assert_eq!(lethal[0].placeable, 700);

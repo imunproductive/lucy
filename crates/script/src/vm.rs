@@ -156,7 +156,7 @@ pub fn body_roots(body: &Body) -> Result<Vec<Root>, InitFault> {
         };
         let id = u16::try_from(offset + 1).map_err(|_| InitFault::InstanceIdExhausted)?;
         let mut root = Root::new(id, graph);
-        bind_values(&mut root, binding.sync.iter().flatten())?;
+        bind_values(&mut root, binding.sync.iter().flatten(), &mut EmptyContext)?;
         roots.push(root);
     }
     Ok(roots)
@@ -168,6 +168,7 @@ pub fn body_roots(body: &Body) -> Result<Vec<Root>, InitFault> {
 pub fn bind_values<'a>(
     root: &mut Root,
     entries: impl IntoIterator<Item = &'a Json>,
+    context: &mut impl Context,
 ) -> Result<(), InitFault> {
     for field in entries {
         let key = field
@@ -176,7 +177,7 @@ pub fn bind_values<'a>(
             .map_or(0, |guid| guid as u16);
         let value = expr::evaluate(
             field.get("m_value").unwrap_or(&Json::Null),
-            &mut EmptyContext,
+            context,
         )
         .map_err(|error| InitFault::RootBinding {
             id: root.id,

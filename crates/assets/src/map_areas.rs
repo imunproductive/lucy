@@ -254,7 +254,8 @@ m_idleAnimation) and the loop's length in 30 fps frames (embedded STUAnimGameDat
 m_8E7A6FDE); its tagged entities: every entity placeable on \
 the loading list or with client id 0 that has target tags (STUTargetTagInstanceData.m_targetTags, then \
 its definition's STUTargetTagComponent.m_targetTags, each once), with its first identifier, \
-position and rotation x y z w; its kill volumes: the boxes the triangles of the \
+position and rotation x y z w; its entity_references: the same loading-list and server-owned \
+entity placeables, with UUID bytes in hex, flat index and first identifier; its kill volumes: the boxes the triangles of the \
 collision chunk (0x11) with mask 0x0002 alone make (12 triangles each), as centre, half extents \
 and rotation x y z w.";
 
@@ -276,15 +277,16 @@ pub(crate) fn derive(install: &Install, _out: &Path) -> Result<Vec<Output>> {
             Ok(rooms) => Map::from_iter([("spawn_rooms".into(), json!(rooms))]),
             Err(error) => Map::from_iter([("error".into(), json!(error.to_string()))]),
         };
-        let (damage_areas, server_placeables, tagged) = match read_map(&data) {
+        let (damage_areas, server_placeables, tagged, references) = match read_map(&data) {
             Ok((base, entities)) => (
                 damage_areas(&data, base, &entities)
                     .map_err(|error| asset_error(format!("map {map:X}: {error}")))?,
                 server_placeables(install, &mut components, &mut models, base, &entities)
                     .map_err(|error| asset_error(format!("map {map:X}: {error}")))?,
                 tagged(&components, base, &entities),
+                entity_references(&components, base, &entities),
             ),
-            Err(_) => (Vec::new(), Vec::new(), Vec::new()),
+            Err(_) => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
         };
         if !damage_areas.is_empty() {
             entry.insert("damage_areas".into(), json!(damage_areas));
@@ -294,6 +296,9 @@ pub(crate) fn derive(install: &Install, _out: &Path) -> Result<Vec<Output>> {
         }
         if !tagged.is_empty() {
             entry.insert("tagged".into(), json!(tagged));
+        }
+        if !references.is_empty() {
+            entry.insert("entity_references".into(), json!(references));
         }
         let kill_volumes =
             kill_volumes(&data).map_err(|error| asset_error(format!("map {map:X}: {error}")))?;
@@ -906,6 +911,34 @@ fn tagged(components: &Components, base: usize, entities: &[Placed<'_>]) -> Vec<
                         .map(|tag| guid_hex(guid_of(tag, TARGET_TAG)))
                         .collect::<Vec<_>>()
                 ),
+            );
+            Some(Json::Object(entry))
+        })
+        .collect()
+}
+
+/// UUIDs of the loading-list and server-owned entity placeables. References
+/// to other kinds of placeable (or client-only entities) resolve to no
+/// entity in the server's scene.
+fn entity_references(
+    components: &Components,
+    base: usize,
+    entities: &[Placed<'_>],
+) -> Vec<Json> {
+    entities
+        .iter()
+        .enumerate()
+        .filter_map(|(number, placed)| {
+            let listed = components.of(placed.entity.definition).is_some_and(|found| {
+                found.contains(&SPAWN) || found.contains(&REQUIRED)
+            });
+            if !listed && placed.entity.client_id != 0 {
+                return None;
+            }
+            let mut entry = placeable_entry(base + number, placed);
+            entry.insert(
+                "uuid".into(),
+                json!(format!("{:032x}", u128::from_be_bytes(placed.entity.uuid()))),
             );
             Some(Json::Object(entry))
         })
