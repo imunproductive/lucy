@@ -294,6 +294,12 @@ const RING_EPSILON: f64 = 1e-9;
 /// The projectile motion class of an arc: `m_599AB8D7` is its downward
 /// acceleration in m/s² (9.8 for Hanzo's arrows, Junkrat's grenades and
 /// Torbjörn's rivets; Tracer's Pulse Bomb sets its variable `1CDD` to 30).
+/// With `m_D0C4CF49` set it pulls nothing in flight: the client's motion
+/// step (`0x7FF789C81A70`) skips a motion whose `+0x24` (that field, filled
+/// by `0x7FF789C97AF0`) is set while the projectile's `+0x24C` is 0
+/// (assumption: a count of its bounces or hits; only Echo's Sticky Bombs,
+/// `1C36`, set the field, and they stick at their first hit, so it is 0
+/// for their whole flight).
 const GRAVITY_MOTION: &str = "STU_E1A5B579";
 /// Seconds a projectile that sticks waits before it explodes. No asset
 /// names it (assumption): the volleys that stick (Tracer's Pulse Bomb,
@@ -310,7 +316,18 @@ pub const STICK_FUSE: f64 = 1.0;
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProjectileBallistics {
     pub speed: f64,
+    /// Seconds it flies at most (`m_projectileLifetime`).
     pub lifetime: f64,
+    /// Metres it flies at most, along its path (`m_FEC435C6`; None when 0):
+    /// the client's step (`0x7FF789C82C80`) adds each step's chord to the
+    /// projectile's `+0x50` and cuts the step that would pass the range at
+    /// it, as it cuts the one that would pass the lifetime. An arc's or a
+    /// bounce's path is longer than its straight line, and a projectile its
+    /// graphs slow takes longer over it. Assumption: 0 is no limit (six
+    /// volleys author 0.0, Echo's Sticky Bombs `1C36` and Torbjörn's rivets
+    /// `16C5` among them, which fly; the code read would stop them dead, so
+    /// something not found replaces it).
+    pub range: Option<f64>,
     pub definition: Option<u64>,
     pub direct: Option<HitDefinition>,
     pub blast: Option<Blast>,
@@ -326,7 +343,8 @@ pub struct ProjectileBallistics {
     /// says 0.2 (a later patch, assumption). Hitscan volleys don't set it.
     pub radius: f64,
     /// The arc's downward acceleration in m/s²: the sum of the volley's
-    /// gravity motions (`m_projectileMotions`); 0 flies straight.
+    /// gravity motions (`m_projectileMotions`) that pull in flight
+    /// ([`GRAVITY_MOTION`]); 0 flies straight.
     pub gravity: f64,
     /// A projectile that sticks to the first body or surface it hits and
     /// explodes this many seconds later; None ends where it hits.
@@ -500,11 +518,18 @@ const RAY_PROFILE_REFERENCE: &str = "STU_20DB8AB5";
 /// `09BA`), or when the variable holds no asset.
 pub fn ray_profile(
     node: &Node,
+    evaluate: impl FnMut(&Json) -> Result<Value, EvalError>,
+) -> Option<u64> {
+    profile_reference(node.field("m_C1903771"), evaluate)
+}
+
+/// A ray profile config (`m_C1903771`, `m_8DA39175`): a literal reference,
+/// or a config var that holds the asset; None for none or an empty one.
+fn profile_reference(
+    config: Option<&Json>,
     mut evaluate: impl FnMut(&Json) -> Result<Value, EvalError>,
 ) -> Option<u64> {
-    let config = node
-        .field("m_C1903771")
-        .filter(|config| !config.is_null())?;
+    let config = config.filter(|config| !config.is_null())?;
     let guid = if config.get("$").and_then(Json::as_str) == Some(RAY_PROFILE_REFERENCE) {
         config.get("m_C1903771").and_then(asset_guid)
     } else {
@@ -515,6 +540,10 @@ pub fn ray_profile(
     };
     guid.filter(|guid| *guid != 0)
 }
+
+/// The ray profile an explosion's sight test casts with when its
+/// `m_8DA39175` names none (`019.097`, the default `0x7FF789C97AF0` writes).
+pub const BLAST_SIGHT_PROFILE: u64 = 0x0690_0000_0000_0019;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Blast {
@@ -537,6 +566,22 @@ pub struct Blast {
     /// (the grenade's 50), as those are the public numbers; it reaches
     /// every living body in its rings, allies, enemies and its shooter.
     pub aura: Option<u64>,
+    /// The ray profile of the sight test that decides whether the explosion
+    /// reaches a body: `m_8DA39175`, else [`BLAST_SIGHT_PROFILE`]; None when
+    /// its `m_2A970629` turns the test off (no 1.74 explosion does). The
+    /// client's own-push code (`0x7FF789A433F0`) tests it so before it
+    /// pushes the shooter (`lucy_sim::projectile_flight`).
+    pub sight: Option<u64>,
+    /// How much of the explosion's push its shooter takes: `m_2FE97560`
+    /// when its `m_49F60FB8` is set, else none (0). The client's own push
+    /// (`0x7FF789A433F0`, run by the explosion handler `0x7FF789A3BB10` for
+    /// the projectile's owner alone) gives nothing unless the flag (blob
+    /// `+0x2C`) is set and the scale (blob `+0x44`) isn't 0, and hands the
+    /// scale to the push's builder `0x7FF789C7DC70`. Pharah's rockets
+    /// (`0023`) 1.875, Soldier's Helix Rockets (`0254`) and Junkrat's
+    /// Concussion Mine (`096A`) 1, his grenades (`022B`) and Zarya's
+    /// (`0241`) 0.5; Bastion (`024F`), Sigma (`187F`) and `1BBB` none.
+    pub self_knockback: f64,
 }
 
 /// The push a ModifyHealth gives a body (`m_modifyHealth`; an explosion's,
@@ -572,16 +617,6 @@ pub struct Knockback {
 const PUSH_GATE: f64 = 0.004;
 
 impl Knockback {
-    /// The speeds away and upward at `distance` from the explosion, each
-    /// between its rings; none past the last ring. The reading before
-    /// [`Self::push`] (`m_10399AE7` as an upward speed): it goes once the
-    /// explosions use [`Self::push`].
-    pub fn at(&self, distance: f64) -> Option<(f64, f64)> {
-        let away = self.away * ring_scale(&self.away_rings, distance);
-        let upward = self.upward * ring_scale(&self.upward_rings, distance);
-        (away > 0.0 || upward > 0.0).then_some((away, upward))
-    }
-
     /// The push on a body `distance` from the origin along the unit `line`
     /// (origin to body), times `scale` (the explosion's knockback scale; 1
     /// for a graph's ModifyHealth), as the client's `0x7FF789C7B3C0`:
@@ -653,13 +688,11 @@ impl ProjectileBallistics {
         if lifetime == 0.0 {
             lifetime = DEFAULT_LIFETIME;
         }
-        let reach = authored_number(node.field("m_FEC435C6"), 0.0, &mut evaluate)?;
-        if reach != 0.0 {
-            lifetime = lifetime.min(reach / speed);
-        }
-        if !lifetime.is_finite() || lifetime <= 0.0 {
+        let range = authored_number(node.field("m_FEC435C6"), 0.0, &mut evaluate)?;
+        if !lifetime.is_finite() || lifetime <= 0.0 || !range.is_finite() || range < 0.0 {
             return Ok(None);
         }
+        let range = (range > 0.0).then_some(range);
         let definition = match node.field("m_projectileEntity.m_entityDef") {
             Some(config) => match evaluate(config)? {
                 Value::Asset(definition) => Some(definition),
@@ -681,6 +714,15 @@ impl ProjectileBallistics {
         let blast = if let Some(hit) = HitDefinition::from_authored(config, &mut evaluate)? {
             let rings = authored_rings(config.get("m_0D30E40C"), "m_B399CACB", 0.0, &mut evaluate)?;
             let self_damage = authored_number(config.get("m_8A3E3883"), 0.0, &mut evaluate)?;
+            let self_knockback = if flag(config.get("m_49F60FB8")) {
+                authored_number(config.get("m_2FE97560"), 0.0, &mut evaluate)?
+            } else {
+                0.0
+            };
+            let sight = (!flag(config.get("m_2A970629"))).then(|| {
+                profile_reference(config.get("m_8DA39175"), &mut evaluate)
+                    .unwrap_or(BLAST_SIGHT_PROFILE)
+            });
             Some(Blast {
                 hit,
                 rings,
@@ -697,6 +739,12 @@ impl ProjectileBallistics {
                     },
                     _ => None,
                 },
+                sight,
+                self_knockback: if self_knockback.is_finite() {
+                    self_knockback.max(0.0)
+                } else {
+                    0.0
+                },
             })
         } else {
             None
@@ -710,7 +758,10 @@ impl ProjectileBallistics {
             for motion in motions.iter().filter(|motion| motion.is_object()) {
                 match motion.get("$").and_then(Json::as_str) {
                     Some(GRAVITY_MOTION) => {
-                        gravity += authored_number(motion.get("m_599AB8D7"), 0.0, &mut evaluate)?;
+                        let pull = authored_number(motion.get("m_599AB8D7"), 0.0, &mut evaluate)?;
+                        if authored_number(motion.get("m_D0C4CF49"), 0.0, &mut evaluate)? == 0.0 {
+                            gravity += pull;
+                        }
                     }
                     class => unmodelled.push(class.unwrap_or("?").to_owned()),
                 }
@@ -733,6 +784,7 @@ impl ProjectileBallistics {
         Ok(Some(Self {
             speed,
             lifetime,
+            range,
             definition,
             direct,
             blast,
@@ -749,7 +801,34 @@ impl ProjectileBallistics {
     pub fn bound(&self) -> f64 {
         self.lifetime + self.fuse.unwrap_or(0.0)
     }
+}
 
+/// A u8 flag of an authored block (`STU_4AA6CA44.m_49F60FB8`): set when 1
+/// (a bool in hand-written data).
+fn flag(value: Option<&Json>) -> bool {
+    value.is_some_and(|value| value.as_u64().is_some_and(|value| value != 0) || value == true)
+}
+
+/// The lift a volley's launch adds to each shot's direction: `m_22CE7F30`
+/// of its launch (`m_5EC1EB38`, on the base `STUStatescriptWeaponVolleyLaunch`,
+/// so every launch class has it), 0 when unset. The projectile setup
+/// `0x7FF789C97AF0` evaluates it into the launch's `+0x8`; the client's
+/// shot direction (`0x7FF789C6EBA0`, every projectile's and pellet's) adds
+/// it to the direction's up part after the launch's spread and rings, then
+/// normalizes: 0.05 on Cassidy's `01E9`, 0.1 on `025F`, `064A`, `09BA`,
+/// `1BBB`, 0.07 on Ashe's `14FD`, 0.015 on Torbjörn's `1683`, a variable
+/// on Junkrat's grenades (`022B`) and Concussion Mine (`096A`), Zarya's
+/// (`0241`), Baptiste's `1932` and Tracer's Pulse Bomb (`0034`); none on
+/// the Training Bots' rockets (`0BA3`).
+pub fn launch_lift(
+    node: &Node,
+    mut evaluate: impl FnMut(&Json) -> Result<Value, EvalError>,
+) -> Result<f64, EvalError> {
+    let lift = authored_number(node.field("m_5EC1EB38.m_22CE7F30"), 0.0, &mut evaluate)?;
+    Ok(if lift.is_finite() { lift } else { 0.0 })
+}
+
+impl ProjectileBallistics {
     /// Whether it does damage where it hits or explodes (combat.py `_shoot`:
     /// `damaging`).
     pub fn damaging(&self) -> bool {
@@ -877,11 +956,13 @@ pub(crate) fn authored_rings(
     Ok(rings)
 }
 
+/// The client's degrees to radians (`0x7FF78B51FC98`), float32.
+pub const RADIANS_PER_DEGREE: f32 = 0.017_453_292;
+
 /// The launch class whose `m_0D30E40C` rows lay a shot's projectiles out
-/// in rings (`STU_B101467F`: `m_6425FFB9` the ring's share of `m_spread`
-/// degrees, `m_B19BD35D` its pellets).
+/// in rings (`STU_B101467F`: `m_6425FFB9` the ring's share of the spread,
+/// `m_B19BD35D` its pellets).
 const RING_LAUNCH: &str = "STU_613BDDB0";
-const RING_ROW: &str = "STU_B101467F";
 /// The most pellets the server flies for one shot (upstream's limit of
 /// its collision work, `projectiles.py` `MAX_PELLETS`).
 const MAX_PELLETS: f64 = 64.0;
@@ -890,70 +971,113 @@ const MAX_PELLETS: f64 = 64.0;
 /// spread).
 const SPREAD_LAUNCH: &str = "STU_239B571E";
 
-/// The pellet rings of a volley that fires several projectiles a shot:
-/// each ring's tilt from the aim in radians and its pellets, in authored
-/// order. None when the launch has no rings, or they don't add up to the
-/// volley's `m_numProjectilesPerShot` (2 to 64), a ring's share is outside
-/// 0 to 1, or the spread outside 0° to 180°. Ported from leafall903/ORPHEUS
-/// (MIT) `projectiles.py` `launch_directions`, commit 7cb4018 (Doomfist's
-/// Hand Cannon: 1, 4 and 6 pellets at 0, 0.5 and 1 of 2.5°). Unlike
-/// upstream, this holds for any sync, not only SHOTS_ONLY.
+/// A ring launch (`STU_613BDDB0`) as the client's projectile setup
+/// `0x7FF789C97AF0` evaluates it into the launch runtime
+/// (`@0x7ff789c98713`..`@0x7ff789c988bd`, `@0x7ff789c98a7a`); its layout
+/// is `weapon_spread::ring_directions` (`0x7FF789C90310`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PelletRings {
+    /// `m_spread`, degrees (runtime `+0x28`).
+    pub spread: f32,
+    /// `m_92308789`, degrees (`+0x2C`): each pellet's random turn, at most
+    /// this much, toward and across its ring; the rings shrink by it.
+    pub jitter: f32,
+    /// `m_391F15AF` in radians in [0, 2π) (`+0x30`): the turn of every
+    /// ring's first pellet around the aim; none (the client's −1) when
+    /// unset: drawn per shot.
+    pub roll: Option<f32>,
+    /// The rows `m_0D30E40C` in authored order (`+0x38`): each ring's share
+    /// of the spread (`m_6425FFB9`) and its pellets (`m_B19BD35D`).
+    pub rows: Vec<(f32, i32)>,
+    /// The launch's own `m_6425FFB9` (`+0xC`, default 1): below 1 the
+    /// layout's vertical part shrinks by it, above 1 its horizontal part.
+    pub aspect: f32,
+}
+
+/// The pellet rings of a volley that fires several projectiles a shot
+/// (`m_numProjectilesPerShot` 2 to 64; upstream 7cb4018 laid out rings for
+/// such volleys alone, a launch of one projectile stays along its aim
+/// here): Doomfist's Hand Cannon (`0D0A` st2), Reaper's Hellfire Shotguns
+/// (`0019`), Roadhog's Scrap Gun (`01C6` st9, st14), Ashe's Coach Gun
+/// (`1513`), Wrecking Ball's Minefield (`1517`), Torbjörn's secondary
+/// (`1683`), Echo's Tri-Shot (`19E5`). None for another launch. Values
+/// as the client reads them: an unset float is 0, an unset roll none, an
+/// unset aspect 1.
 pub fn pellet_rings(
     node: &Node,
     mut evaluate: impl FnMut(&Json) -> Result<Value, EvalError>,
-) -> Result<Option<Vec<(f64, u32)>>, EvalError> {
+) -> Result<Option<PelletRings>, EvalError> {
     let launch = match node.field("m_5EC1EB38") {
         Some(launch) if launch.get("$").and_then(Json::as_str) == Some(RING_LAUNCH) => launch,
         _ => return Ok(None),
     };
-    // Upstream reads only plain numbers: anything else is no layout.
-    let mut number = |config: Option<&Json>| -> Result<Option<f64>, EvalError> {
-        let Some(config) = config.filter(|config| !config.is_null()) else {
-            return Ok(None);
-        };
-        Ok(match evaluate(config)? {
-            Value::Integer(value) => Some(value as f64),
-            Value::Float(value) if value.is_finite() => Some(value),
-            _ => None,
-        })
-    };
-    let Some(count) = number(node.field("m_numProjectilesPerShot"))?
-        .filter(|count| (2.0..=MAX_PELLETS).contains(count))
-    else {
+    let count = authored_number(node.field("m_numProjectilesPerShot"), 1.0, &mut evaluate)?;
+    if !(2.0..=MAX_PELLETS).contains(&count) {
         return Ok(None);
+    }
+    let spread = authored_number(launch.get("m_spread"), 0.0, &mut evaluate)? as f32;
+    let jitter = authored_number(launch.get("m_92308789"), 0.0, &mut evaluate)? as f32;
+    let roll = match launch.get("m_391F15AF").filter(|roll| !roll.is_null()) {
+        Some(roll) => {
+            // `@0x7ff789c9877b`..`@0x7ff789c987b4`: wrapped into [0, 2π).
+            let roll = authored_number(Some(roll), 0.0, &mut evaluate)? as f32 * RADIANS_PER_DEGREE;
+            Some(if roll < 0.0 {
+                roll - (roll * 0.159_154_94) as i32 as f32 * std::f32::consts::TAU
+                    + std::f32::consts::TAU
+            } else {
+                roll
+            })
+        }
+        None => None,
     };
-    let Some(rows) = launch
+    let mut rows = Vec::new();
+    for row in launch
         .get("m_0D30E40C")
         .and_then(Json::as_array)
-        .filter(|rows| rows.len() as f64 <= count)
-    else {
-        return Ok(None);
-    };
-    let Some(spread) =
-        number(launch.get("m_spread"))?.filter(|spread| (0.0..=180.0).contains(spread))
-    else {
-        return Ok(None);
-    };
-    let mut rings = Vec::with_capacity(rows.len());
-    for row in rows {
-        if row.get("$").and_then(Json::as_str) != Some(RING_ROW) {
-            return Ok(None);
-        }
-        let share = number(row.get("m_6425FFB9"))?;
-        let pellets = number(row.get("m_B19BD35D"))?;
-        let (Some(share), Some(pellets)) = (share, pellets) else {
-            return Ok(None);
-        };
-        if !(0.0..=1.0).contains(&share)
-            || !(1.0..=count).contains(&pellets)
-            || pellets.fract() != 0.0
-        {
-            return Ok(None);
-        }
-        rings.push(((share * spread).to_radians(), pellets as u32));
+        .into_iter()
+        .flatten()
+    {
+        let share = authored_number(row.get("m_6425FFB9"), 0.0, &mut evaluate)? as f32;
+        let pellets = authored_number(row.get("m_B19BD35D"), 0.0, &mut evaluate)? as i32;
+        rows.push((share, pellets));
     }
-    let total: f64 = rings.iter().map(|&(_, pellets)| f64::from(pellets)).sum();
-    Ok((total == count).then_some(rings))
+    let aspect = authored_number(launch.get("m_6425FFB9"), 1.0, &mut evaluate)? as f32;
+    Ok(Some(PelletRings {
+        spread,
+        jitter,
+        roll,
+        rows,
+        aspect,
+    }))
+}
+
+/// The launch class that lays a shot's projectiles out in a fan
+/// (`m_spread` the fan's width, `m_A2A9890A` its turn about the aim, both
+/// in degrees): Genji's Fan of Blades (`0304` st11, 3 a shot), the only
+/// one in 1.74.
+const FAN_LAUNCH: &str = "STU_1145C42E";
+
+/// A fan launch's layout, in radians as float32: its width, the cone the
+/// client gives the shot direction (`0x7FF789C6EAA0`: the launch runtime's
+/// slot `+0x20`, `m_spread` for a fan, × π/180), and its turn about the
+/// aim (`m_A2A9890A` × π/180, the runtime's `+0x2C`; the projectile setup
+/// `0x7FF789C97AF0` evaluates both, `@0x7ff789c98947`, `@0x7ff789c98978`).
+/// None for another launch. The layout itself:
+/// `weapon_spread::fan_directions`.
+pub fn pellet_fan(
+    node: &Node,
+    mut evaluate: impl FnMut(&Json) -> Result<Value, EvalError>,
+) -> Result<Option<(f32, f32)>, EvalError> {
+    let launch = match node.field("m_5EC1EB38") {
+        Some(launch) if launch.get("$").and_then(Json::as_str) == Some(FAN_LAUNCH) => launch,
+        _ => return Ok(None),
+    };
+    let width = authored_number(launch.get("m_spread"), 0.0, &mut evaluate)? as f32;
+    let turn = authored_number(launch.get("m_A2A9890A"), 0.0, &mut evaluate)? as f32;
+    Ok(Some((
+        width * RADIANS_PER_DEGREE,
+        turn * RADIANS_PER_DEGREE,
+    )))
 }
 
 /// The cone of a growing spread at `normalized` (0 to 1): `m_7F0FED02`
@@ -1288,7 +1412,7 @@ mod tests {
         .unwrap()
     }
 
-    fn rings(count: i64, spread: Json, rows: &[(f64, i64)]) -> Node {
+    fn rings(count: i64, spread: Json, rows: &[(f64, i64)], extra: Json) -> Node {
         let rows: Vec<_> = rows
             .iter()
             .map(|&(share, pellets)| {
@@ -1296,9 +1420,13 @@ mod tests {
                     "m_B19BD35D":{"$":"STUConfigVarInt","m_value":pellets}})
             })
             .collect();
+        let mut launch = json!({"$":"STU_613BDDB0","m_0D30E40C":rows,"m_spread":spread});
+        for (key, value) in extra.as_object().into_iter().flatten() {
+            launch[key] = value.clone();
+        }
         volley(json!({
             "m_numProjectilesPerShot":{"$":"STUConfigVarInt","m_value":count},
-            "m_5EC1EB38":{"$":"STU_613BDDB0","m_0D30E40C":rows,"m_spread":spread}
+            "m_5EC1EB38":launch
         }))
     }
 
@@ -1336,8 +1464,6 @@ mod tests {
         // A float config var is a float32.
         let scale = f64::from(0.8f32);
         assert_eq!(knockback.upward_rings, [(0.5, scale), (2.5, 0.0)]);
-        assert_eq!(knockback.at(0.5), Some((5.0, 8.0 * scale)));
-        assert_eq!(knockback.at(2.5), None);
         // The client's push: 5 along the ground part of the line, its
         // vertical part × 8 × the ring's 0.8 up (a body 45° above the
         // burst, within the first ring).
@@ -1381,30 +1507,124 @@ mod tests {
         assert_eq!(ringless.knockback, None);
     }
 
-    /// Graph `0D0A` state 2's rings (upstream 7cb4018): 1, 4 and 6 pellets
-    /// at 0, 0.5 and 1 of the spread, in degrees; anything that doesn't add
-    /// up, or isn't a plain number in range, is no layout.
+    /// The explosion's self push needs its flag (`m_49F60FB8`) and takes its
+    /// scale (`m_2FE97560`, Pharah's 1.875); its sight test casts with
+    /// `019.097` unless `m_8DA39175` names another, and `m_2A970629` turns
+    /// it off. A volley's range (`m_FEC435C6`) stays apart from its
+    /// lifetime, 0 none; a gravity motion with `m_D0C4CF49` (Echo's Sticky
+    /// Bombs) pulls nothing; the launch's lift reads from `m_22CE7F30`.
+    #[test]
+    fn a_volley_reads_its_range_gravity_lift_and_explosion_switches() {
+        let float = |value: f64| json!({"$":"STUConfigVarFloat","m_value":value});
+        let read = |extra: Json, blast: Json| {
+            let mut fields = json!({"m_projectileSpeed":float(50.0),
+                "m_projectileLifetime":float(5.0),
+                "m_D2D11CE9":{"$":"STU_4AA6CA44",
+                    "m_0D30E40C":[{"m_radius":float(2.5),"m_B399CACB":float(1.0)}],
+                    "m_modifyHealth":{"m_amount":float(120.0)}}});
+            for (name, value) in extra.as_object().unwrap() {
+                fields[name] = value.clone();
+            }
+            for (name, value) in blast.as_object().unwrap() {
+                fields["m_D2D11CE9"][name] = value.clone();
+            }
+            ProjectileBallistics::from_authored(&volley(fields), |value| {
+                evaluate(value, &mut EmptyContext)
+            })
+            .unwrap()
+            .unwrap()
+        };
+        let plain = read(json!({}), json!({}));
+        let blast = plain.blast.as_ref().unwrap();
+        assert_eq!(
+            (blast.sight, blast.self_knockback),
+            (Some(BLAST_SIGHT_PROFILE), 0.0)
+        );
+        assert_eq!((plain.lifetime, plain.range), (f64::from(5.0f32), None));
+        let pharah = read(
+            json!({"m_FEC435C6":float(100.0)}),
+            json!({"m_49F60FB8":1,"m_2FE97560":float(1.875),
+                "m_8DA39175":{"$":"STU_20DB8AB5","m_C1903771":"0x0690000000000002"}}),
+        );
+        let blast = pharah.blast.as_ref().unwrap();
+        assert_eq!(blast.self_knockback, 1.875);
+        assert_eq!(blast.sight, Some(0x0690_0000_0000_0002));
+        assert_eq!(
+            (pharah.lifetime, pharah.range),
+            (f64::from(5.0f32), Some(100.0))
+        );
+        let blind = read(json!({}), json!({"m_2A970629":1,"m_2FE97560":float(1.0)}));
+        let blast = blind.blast.as_ref().unwrap();
+        assert_eq!((blast.sight, blast.self_knockback), (None, 0.0));
+
+        let gravity = |disable: Json| {
+            read(
+                json!({"m_projectileMotions":[{"$":GRAVITY_MOTION,
+                    "m_599AB8D7":float(9.8),"m_D0C4CF49":disable}]}),
+                json!({}),
+            )
+            .gravity
+        };
+        assert_eq!(gravity(Json::Null), f64::from(9.8f32));
+        assert_eq!(gravity(json!({"$":"STUConfigVarBool","m_value":1})), 0.0);
+
+        let lifted = volley(json!({"m_5EC1EB38":{"$":"STU_239B571E","m_22CE7F30":float(0.05)}}));
+        let lift = |node: &Node| launch_lift(node, |value| evaluate(value, &mut EmptyContext));
+        assert_eq!(lift(&lifted).unwrap(), f64::from(0.05f32));
+        assert_eq!(lift(&volley(json!({}))).unwrap(), 0.0);
+    }
+
+    /// Ring launches as the client's setup reads them (`0x7FF789C97AF0`):
+    /// Doomfist's Hand Cannon (`0D0A` st2: 1, 4 and 6 pellets at 0, 0.5 and
+    /// 1 of the spread, jitter 0.3°, roll 0) and Roadhog's hitscan (`01C6`
+    /// st14: 20°, jitter 2°, no roll, aspect 0.1); a negative roll wraps
+    /// into [0, 2π); a volley of one projectile or another launch has none.
     #[test]
     fn pellet_rings_read_the_authored_layout() {
         let read = |node: &Node| pellet_rings(node, |value| evaluate(value, &mut EmptyContext));
         let float = |value: f64| json!({"$":"STUConfigVarFloat","m_value":value});
+        let int = |value: i64| json!({"$":"STUConfigVarInt","m_value":value});
         let hand_cannon = [(0.0, 1), (0.5, 4), (1.0, 6)];
-        let layout = read(&rings(11, float(2.5), &hand_cannon)).unwrap().unwrap();
+        let layout = read(&rings(
+            11,
+            float(2.5),
+            &hand_cannon,
+            json!({"m_92308789":float(0.3),"m_391F15AF":int(0)}),
+        ))
+        .unwrap()
+        .unwrap();
         assert_eq!(
             layout,
-            [
-                (0.0, 1),
-                (1.25f64.to_radians(), 4),
-                (2.5f64.to_radians(), 6)
-            ]
+            PelletRings {
+                spread: 2.5,
+                jitter: 0.3,
+                roll: Some(0.0),
+                rows: vec![(0.0, 1), (0.5, 4), (1.0, 6)],
+                aspect: 1.0,
+            }
         );
+        let scrap = read(&rings(
+            16,
+            int(20),
+            &[(0.0, 1), (0.5, 5), (1.0, 10)],
+            json!({"m_92308789":int(2),"m_6425FFB9":float(0.1)}),
+        ))
+        .unwrap()
+        .unwrap();
+        assert_eq!((scrap.spread, scrap.jitter), (20.0, 2.0));
+        assert_eq!((scrap.roll, scrap.aspect), (None, 0.1));
+        let back = read(&rings(
+            3,
+            float(1.0),
+            &[(1.0, 3)],
+            json!({"m_391F15AF":int(-90)}),
+        ))
+        .unwrap()
+        .unwrap();
+        assert!((back.roll.unwrap() - 270f32.to_radians()).abs() < 1e-6);
         for node in [
-            rings(12, float(2.5), &hand_cannon),
-            rings(11, float(181.0), &hand_cannon),
-            rings(11, json!(null), &hand_cannon),
-            rings(1, float(2.5), &[(0.0, 1)]),
-            rings(11, float(2.5), &[(0.0, 1), (1.5, 4), (1.0, 6)]),
-            rings(11, float(2.5), &[(0.0, 1), (0.5, 4), (1.0, 6), (1.0, 0)]),
+            rings(1, float(2.5), &[(0.0, 1)], json!({})),
+            rings(65, float(2.5), &[(0.0, 65)], json!({})),
             volley(json!({"m_numProjectilesPerShot":3,
                 "m_5EC1EB38":{"$":"STU_1145C42E","m_spread":9}})),
         ] {
@@ -1434,5 +1654,19 @@ mod tests {
             spread_cone(&other, 1.0, |_| panic!("no configs")).unwrap(),
             None
         );
+    }
+
+    /// Genji's Fan of Blades (`0304` st11): 9° wide, turned 90° about the
+    /// aim, as float32 × the client's π/180; another launch has no fan.
+    #[test]
+    fn pellet_fan_reads_the_width_and_turn() {
+        let node = volley(json!({"m_numProjectilesPerShot":3,
+            "m_5EC1EB38":{"$":"STU_1145C42E",
+                "m_spread":{"$":"STUConfigVarFloat","m_value":9.0},
+                "m_A2A9890A":{"$":"STUConfigVarInt","m_value":90}}}));
+        let fan = pellet_fan(&node, |value| evaluate(value, &mut EmptyContext)).unwrap();
+        assert_eq!(fan, Some((9.0 * 0.017_453_292, 90.0 * 0.017_453_292)));
+        let other = volley(json!({"m_5EC1EB38":{"$":"STU_613BDDB0"}}));
+        assert_eq!(pellet_fan(&other, |_| panic!("no configs")).unwrap(), None);
     }
 }

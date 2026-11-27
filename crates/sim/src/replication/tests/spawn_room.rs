@@ -10,7 +10,7 @@ use crate::combat::{
     Combat, CombatPlayer, ENVIRONMENT_DAMAGE, ENVIRONMENTAL_DEATHS, ENVIRONMENTAL_KILLS,
     FINAL_BLOWS, PlayerEvent, Shooter, ShotContext, apply_player_hits,
 };
-use crate::map_areas::{BodySwitch, room_message};
+use crate::map_areas::room_message;
 use crate::messages::{HeldReach, Players, deliver_held};
 use crate::mode_script::ModeRunner;
 use crate::scene::{MOVING_KINDS, filter_component};
@@ -411,6 +411,7 @@ fn lift(
     let ballistics = lucy_script::weapons::ProjectileBallistics {
         speed: 50.0,
         lifetime: 2.0,
+        range: None,
         definition: None,
         direct: None,
         blast: None,
@@ -474,9 +475,11 @@ fn rise(
 /// The height an enemy's Helix Rocket (graph `0254` node 35's numbers)
 /// lifts the body in 20 ticks, as the match runs it: it flies straight
 /// down 0.8 m beside his feet and bursts on the ground, 0.4 m from his
-/// capsule, within the 0.5 m knockback ring (4 m/s away from the burst, 6
-/// m/s up); the room's combat deals its hits, then hands its pushes to the
-/// victim's mover (`apply_player_pushes`).
+/// capsule, within the 0.5 m knockback ring: the client's push (4 m/s away
+/// along the ground, the line's vertical part × 6 m/s up, about 4.7 m/s
+/// here, so about 0.6 m; before the client's formula, 4 + 6 m/s took him
+/// over 1 m); the room's combat deals its hits, then hands its pushes to
+/// the victim's mover (`apply_player_pushes`).
 fn blasted(
     world: &mut WorldDelivery,
     scene: &mut PreparedScene,
@@ -498,6 +501,7 @@ fn blasted(
     let helix = ProjectileBallistics {
         speed: 50.0,
         lifetime: 2.0,
+        range: None,
         definition: None,
         direct: Some(hit(40.0)),
         blast: Some(Blast {
@@ -505,6 +509,8 @@ fn blasted(
             rings: vec![(1.0, 1.0), (3.0, 0.5)],
             self_damage: 0.5,
             aura: None,
+            sight: Some(lucy_script::weapons::BLAST_SIGHT_PROFILE),
+            self_knockback: 1.0,
             knockback: Some(Knockback {
                 away: 4.0,
                 upward: 6.0,
@@ -599,7 +605,7 @@ fn explosions_push_him_only_outside_the_spawn_room() {
     assert!(lifted > 1.0, "{lifted} m up on the range");
     place(&mut world, &scene, outside, 0);
     let lifted = blasted(&mut world, &mut scene, &viewer, &mut tick);
-    assert!(lifted > 1.0, "{lifted} m up on the range");
+    assert!(lifted > 0.5, "{lifted} m up on the range");
     assert!(world.health_share().unwrap() < 1.0, "the burst hurts him");
 }
 
@@ -768,7 +774,7 @@ fn a_fall_after_an_enemys_knock_is_the_enemys_kill() {
     let mut tick = FIRST_TICK;
     let now = Duration::from_secs(5);
     let lifted = blasted(&mut world, &mut scene, &viewer, &mut tick);
-    assert!(lifted > 1.0, "{lifted} m up on the range");
+    assert!(lifted > 0.5, "{lifted} m up on the range");
     assert_eq!(
         world.knocked_by(body, now).map(|by| by.source),
         Some(ENEMY | 1)
@@ -949,7 +955,7 @@ fn gibraltars_team_walls_stand_while_their_scripts_run_state_3() {
     let team_walls = |scene: &PreparedScene| -> Vec<(u32, bool)> {
         scene
             .placeable_bodies()
-            .filter(|&(_, switch, _)| switch == BodySwitch::TeamWall)
+            .filter(|&(_, team_wall, _)| team_wall)
             .map(|(entity, _, on)| (entity, on))
             .collect()
     };
@@ -1106,7 +1112,8 @@ fn the_server_placeables_follow_the_player_and_the_mode() {
     let creates: Vec<(u32, &Vec<lucy_wire::entity::Component>)> = updates
         .iter()
         .filter_map(|update| match &update.operation {
-            Some(Operation::Placeable(_, components, _)) => {
+            Some(Operation::Placeable(index, components, movement)) => {
+                assert_eq!(movement.is_some(), [358, 479, 480].contains(index), "{update:?}");
                 Some((update.entity & 0x7FFF_FFFF, components))
             }
             _ => None,
@@ -1139,7 +1146,11 @@ fn the_server_placeables_follow_the_player_and_the_mode() {
 /// Each map and mode gets its own server placeables: Rialto's 224 in
 /// Escort, and in Assault Volskaya's 159 less the 8 whose identifier
 /// `2962` only modes `1D`, `1E`, `59` and `70` list (its four `00F6`
-/// barriers, 1100 among them, and four `0D73` frames).
+/// barriers, 1100 among them, and four `0D73` frames). Volskaya's lift
+/// 1931 (definition `3CD8`, component 28 by component 34) is the one
+/// create that carries a movement state: its map place on the 1/1024 m
+/// grid, turned -5696/65536 of a turn, at frame 0 (refs `MapEntities.md`
+/// "MapMisc"; without it the client kept the lift at the world origin).
 #[test]
 #[ignore = "requires a derived 104319 pack and the install (Rialto's and Volskaya's collision)"]
 fn rialto_and_volskaya_get_their_server_placeables() {
@@ -1158,14 +1169,36 @@ fn rialto_and_volskaya_get_their_server_placeables() {
         let map = catalog.game_map(map, mode, name, false, &[6, 6]).unwrap();
         let loading = map.placeables.len();
         let scene = assets.prepare(map).unwrap();
-        let creates: Vec<u32> = scene
+        let creates: Vec<(u32, Option<Box<Movement>>)> = scene
             .initial_world(&viewer(&card))
             .unwrap()
-            .iter()
-            .filter(|update| matches!(update.operation, Some(Operation::Placeable(..))))
-            .map(|update| update.entity & 0x7FFF_FFFF)
+            .into_iter()
+            .filter_map(|update| match update.operation {
+                Some(Operation::Placeable(_, _, movement)) => {
+                    Some((update.entity & 0x7FFF_FFFF, movement))
+                }
+                _ => None,
+            })
             .collect();
         assert_eq!(creates.len(), loading + server, "{name}");
-        assert!(!creates.contains(&1100), "{name}");
+        assert!(!creates.iter().any(|(entity, _)| *entity == 1100), "{name}");
+        let placed: Vec<_> = creates
+            .into_iter()
+            .filter_map(|(entity, movement)| Some((entity, *movement?)))
+            .collect();
+        let expected = if name == "Assault" {
+            vec![(
+                1931,
+                Movement {
+                    position: [-64.6845703125, -1.9619140625, 53.1904296875],
+                    yaw: -5696,
+                    input_frame: Some(lucy_wire::entity::NO_INPUT),
+                    ..Movement::default()
+                },
+            )]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(placed, expected, "{name}");
     }
 }

@@ -3326,13 +3326,18 @@ fn a_reinhardt_training_partner_comes_once_with_the_consoles_spawn_effect() {
 /// The Range's Training Partner console (`265F`).
 const CONSOLE: u32 = 0x8000_010B;
 
-/// A partner's feet on the console's pad `3992` (34.24, 1.99, 22.97): x
-/// and z within 1 mm, y within 0.1 m.
+/// A partner's feet on the console's pad `3992` (placed at (34.24, 1.99,
+/// 22.97), scale 0.6): x and z within 1 mm of its placement, y within
+/// 0.1 m of its top. The pad's mesh (category 1, mask 0x119A: both teams'
+/// movers) rises 0.6 × 0.2505 m over its placement, and the mover's ground
+/// ray stands a body on it as the client's does (refs `MapEntities.md`
+/// "RangeConsole"): the partner's feet rest at 2.1416 m.
 fn on_the_pad(feet: [f64; 3]) -> bool {
     const PAD: [f64; 3] = [34.24001, 1.9917264, 22.972233];
+    const TOP: f64 = 1.9917264 + 0.6 * 0.2504736;
     (feet[0] - PAD[0]).abs() < 1e-3
         && (feet[2] - PAD[2]).abs() < 1e-3
-        && (feet[1] - PAD[1]).abs() < 0.1
+        && (feet[1] - TOP).abs() < 0.1
 }
 
 /// A Range whose player picked a Training Partner at the console
@@ -3686,27 +3691,29 @@ fn a_clients_hero_settings_list_reaches_his_body() {
     server.stop().unwrap();
 }
 
-/// Whether a body script frame ends with a remote message group of one short
-/// entry for `node` (`bits` wide) of any instance, then no more entries,
-/// groups or ungrouped entries (104319 A0CCA0; `SnapshotEncoder` frame
-/// actions).
-fn ends_with_frame_action(chunk: &ReceivedChunk, node: u16, bits: u8) -> bool {
+/// Whether a body script frame carries a short remote message entry for
+/// `node` (`bits` wide) of any instance (104319 A0CCA0; `SnapshotEncoder`
+/// frame actions): its present bit, the short form, the 8-bit length, the
+/// target bit, the instance and the node. Since every networked action
+/// goes in the frames, a group holds the other actions that ran with it
+/// too, so the entry need not be the frame's last.
+fn carries_frame_action(chunk: &ReceivedChunk, node: u16, bits: u8) -> bool {
     let bit = |data: &[u8], index: usize| data[index / 8] >> (index % 8) & 1;
     (1..=512).any(|instance| {
         let mut entry = BitWriter::new();
         entry.bit(true);
         entry.w_u16(instance);
         entry.bits(u64::from(node), usize::from(bits)).unwrap();
-        let mut tail = BitWriter::new();
-        tail.bit(true);
-        tail.bit(false);
-        tail.bits(8 + entry.bit_len() as u64, 8).unwrap();
-        tail.append(&entry);
-        tail.bits(0, 3).unwrap();
-        let length = tail.bit_len();
-        chunk.width >= length
-            && (0..length).all(|index| {
-                bit(&chunk.data, chunk.width - length + index) == bit(tail.as_bytes(), index)
+        let mut pattern = BitWriter::new();
+        pattern.bit(true);
+        pattern.bit(false);
+        pattern.bits(8 + entry.bit_len() as u64, 8).unwrap();
+        pattern.append(&entry);
+        let length = pattern.bit_len();
+        chunk.width > length
+            && (0..chunk.width - length).any(|start| {
+                (0..length)
+                    .all(|index| bit(&chunk.data, start + index) == bit(pattern.as_bytes(), index))
             })
     })
 }
@@ -3751,7 +3758,7 @@ fn a_need_healing_callout_reaches_a_teammate() {
                     && record
                         .script
                         .as_ref()
-                        .is_some_and(|chunk| ends_with_frame_action(chunk, node, bits))
+                        .is_some_and(|chunk| carries_frame_action(chunk, node, bits))
             })
             .is_some()
     };
@@ -3869,10 +3876,13 @@ fn another_client_sees_a_players_helix_rocket() {
 /// `ProjectileFlight::own_blast`, `Mover::push`): a Helix Rocket fired at
 /// the floor just ahead of Soldier: 76's feet (70° down) hurts and lifts
 /// him as graph `0254` node 35 says: 80 × 1 (within 1 m) × the self-damage
-/// scale 0.5 = 40 of his 200, and within the 0.5 m knockback ring 4 m/s
-/// along the line from the burst to his centre (up and back) plus 6 m/s
-/// up. His server mover flies it as a jump: more than 2 m up, at most
-/// (4 + 6)² / 2g = 100/35 m, and he lands behind where he stood, away from
+/// scale 0.5 = 40 of his 200, and within the 0.5 m knockback ring the
+/// client's push (`Knockback::push`, `0x7FF789C7B3C0`): 4 m/s back along the
+/// ground and the line's vertical part × 6 m/s up, times the self-push
+/// scale 1. His server mover flies it as a jump: more than 0.5 m up, at
+/// most 6² / 2g = 36/35 m (the game, 2026-11-23: about 1 m, as his client
+/// predicts it; before the client's formula, 4 + 6 m/s gave over 2 m), and
+/// he lands behind where he stood, away from
 /// the burst. He gets no hit notice (25001) for it. He fires outside his
 /// spawn room, where he is not invulnerable.
 #[test]
@@ -3913,7 +3923,7 @@ fn a_helix_at_soldiers_feet_hurts_him_and_lifts_him() {
         soldier.pump(&schemas);
     };
     assert!(
-        top - floor > 2.0 && top - floor <= 100.0 / 35.0 + 0.05,
+        top - floor > 0.5 && top - floor <= 36.0 / 35.0 + 0.05,
         "{} m up",
         top - floor
     );
@@ -4316,16 +4326,36 @@ fn the_owners_helix_release_follows_its_impact_with_a_leading_client() {
     server.stop().unwrap();
 }
 
-/// combat.py `_shoot` for Genji's fan (graph `0304` state 11, his secondary
-/// fire: three shuriken a shot, sync NONE): the server flies one shuriken
-/// along the aim for its damage alone, as Python does whatever the count,
-/// so a training bot 3.3 m ahead takes one hit of 29 (variable `01DC`,
-/// which node 79 sets) a shot. Nobody sees a server projectile: Genji's
-/// client gets no confirmation of a shuriken (definition `07CA`) and the
-/// other client no copy or shot record.
+/// Genji's fan (graph `0304` state 11, his secondary fire: three shuriken
+/// a shot, sync NONE, launch `STU_1145C42E`): the server flies each
+/// shuriken along the client's fan (`weapon_spread::fan_directions`:
+/// level, 4.5° to either side of the aim and along it) for its damage
+/// alone, so a training bot 3.3 m ahead takes three hits of 29 (variable
+/// `01DC`, which node 79 sets) a shot, where the one shuriken along the
+/// aim hit once before the fan layout. Nobody sees a server projectile:
+/// Genji's client gets no confirmation of a shuriken (definition `07CA`)
+/// and the other client no copy or shot record.
 #[test]
 #[ignore = "requires a prepared 104319 Practice Range scene"]
-fn genjis_fan_hits_a_bot_once_a_shot_for_its_damage_alone_unseen() {
+fn genjis_fan_hits_a_bot_with_each_shuriken_for_its_damage_alone_unseen() {
+    genjis_fan_hits(3.3, 0.0, 3);
+}
+
+/// A side shuriken of Genji's fan hits on its own: aimed 4.5° beside a
+/// training bot 14 m ahead, the shuriken on the bot's side flies straight
+/// at it, while the middle one passes 1.1 m from its axis, beyond its arms
+/// and shoulders (0.64 m and 0.8 m out; at 8 m the middle one, 0.63 m
+/// off, struck an arm), and the far one 2.2 m: one hit of 29.
+#[test]
+#[ignore = "requires a prepared 104319 Practice Range scene"]
+fn genjis_side_shuriken_hits_a_bot_beside_the_aim() {
+    genjis_fan_hits(14.0, 4.5, 1);
+}
+
+/// One fan of Genji's at a hostile training bot `ahead` metres along his
+/// spawn's facing, aimed `turn` degrees beside it: the bot takes
+/// `hits_wanted` hits of 29, and no client sees a shuriken.
+fn genjis_fan_hits(ahead: f64, turn: f64, hits_wanted: usize) {
     use lucy_script::vm::Unknowns;
     use lucy_sim::{
         projectiles::{SEEN_FIRST, SEEN_SPAN},
@@ -4333,7 +4363,6 @@ fn genjis_fan_hits_a_bot_once_a_shot_for_its_damage_alone_unseen() {
     };
     use lucy_wire::commands::SECONDARY;
     const SHURIKEN: u32 = 0x07ca;
-    const AHEAD: f64 = 3.3;
 
     let mut assets = SceneAssets::load(lucy_testkit::runtime_dir()).unwrap();
     assets.set_player_unknowns(Unknowns::Tolerate);
@@ -4354,8 +4383,11 @@ fn genjis_fan_hits_a_bot_once_a_shot_for_its_damage_alone_unseen() {
                 .iter_mut()
                 .find(|bot| bot.spawn.team == 1 && !bot.spawn.firing && bot.spawn.route.is_empty())
                 .unwrap();
-            bot.position = [x + AHEAD * sin, y, z + AHEAD * cos];
-            aim = Some((bot.entity, (yaw * 65536.0 / 360.0).round() as i32 as i16));
+            bot.position = [x + ahead * sin, y, z + ahead * cos];
+            aim = Some((
+                bot.entity,
+                ((yaw + turn) * 65536.0 / 360.0).round() as i32 as i16,
+            ));
         },
     );
     let (bot, yaw) = aim.unwrap();
@@ -4404,7 +4436,7 @@ fn genjis_fan_hits_a_bot_once_a_shot_for_its_damage_alone_unseen() {
         genji.pump(&schemas);
         viewer.pump(&schemas);
     }
-    // The other two shuriken of the shot never fly.
+    // The rest of the shot's shuriken land, or miss, within a second.
     let settled = server.now() + Duration::from_secs(1);
     while server.now() < settled {
         command(&mut genji, 0);
@@ -4417,7 +4449,7 @@ fn genjis_fan_hits_a_bot_once_a_shot_for_its_damage_alone_unseen() {
         hits.iter()
             .map(|(_, target, amount)| (target.clone(), amount.clone()))
             .collect::<Vec<_>>(),
-        [(Value::Unsigned(u64::from(bot)), Value::Unsigned(29))],
+        vec![(Value::Unsigned(u64::from(bot)), Value::Unsigned(29)); hits_wanted],
         "{hits:?}"
     );
     assert!(

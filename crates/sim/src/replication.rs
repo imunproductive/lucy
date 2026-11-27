@@ -639,6 +639,11 @@ pub trait OwnerBodyRuntime: Send {
     /// read of other entities.
     fn set_map_variables(&mut self, _variables: &Arc<[(u32, Variables)]>) {}
 
+    /// What the player has equipped on the communication wheel for the
+    /// body's hero, which the wheel's graphs read (`STU_250DEABD`,
+    /// `STU_DF7C7C63`, `STU_17B517B9`, `STU_2977339D`).
+    fn set_cosmetics(&mut self, _cosmetics: lucy_script::wheel::Cosmetics) {}
+
     /// The death layer's parameters of the death message for a kill by the
     /// body `killer` ([`DeathCamera`]), as the body's world knows the
     /// killer and the body; none: the body runs no script that reads them.
@@ -794,6 +799,7 @@ impl BodyScript {
                     .filter_map(|id| Some(format!("#{id}={:?}", instance.variables.get(&id)?)))
             })
             .collect();
+        let record = mover.record();
         tracing::debug!(
             target: "lucy::pose",
             body = format_args!("{:08X}", self.id.entity),
@@ -801,6 +807,9 @@ impl BodyScript {
             position = ?pose.position,
             velocity = ?pose.velocity,
             flags = format_args!("{:#x}", pose.flags),
+            parent = ?record.parent.map(|parent| (parent.entity, parent.node)),
+            local = ?record.parent.map(|_| record.position),
+            local_velocity = ?record.parent.map(|_| record.velocity),
             began = ?began,
             ended = ?ended,
             hook = ?hook,
@@ -885,7 +894,7 @@ impl BodyScript {
                 let tail = RECORD_TAIL_MS.div_ceil(self.runtime.frame_ms());
                 history.open(command.frame, command.frame.saturating_add(tail));
             }
-            history.record(mover.pose());
+            history.record(mover.record());
         }
         let mut hits = Vec::new();
         let shots = self
@@ -912,14 +921,23 @@ impl BodyScript {
     /// Grenade, [`PosedProjectile::server_shown`]) flies and every client
     /// sees it, its shooter's included ([`ServerCopies`]). combat.py
     /// `_shoot`: another unleased one flies for its damage alone. A shot of
-    /// pellet rings flies each pellet for its damage (upstream 7cb4018); a
-    /// leased one's confirmation and release still follow one projectile
-    /// along the aim, which then does no damage, so the wire is as without
-    /// rings.
+    /// pellet rings (upstream 7cb4018) or a fan (Genji's Fan of Blades)
+    /// flies each pellet for its damage; a leased one's confirmation and
+    /// release still follow one projectile along the aim, which then does
+    /// no damage, so the wire is as without them.
     fn launch_projectile(&mut self, projectile: PosedProjectile) {
         let bound = (projectile.ballistics.bound() / TICK_PERIOD.as_secs_f64()).ceil() as u32;
         let definition = projectile.ballistics.definition;
         let damaging = projectile.ballistics.damaging();
+        tracing::debug!(
+            target: "lucy::hits",
+            "projectile volley of {:08X} at frame {}: from {:.3?} along {:.4?}, pellets {:.4?}",
+            projectile.shot.entity,
+            projectile.shot.frame,
+            projectile.origin,
+            projectile.direction,
+            projectile.pellets
+        );
         let rings = projectile.pellets.len() > 1;
         let pellets: Vec<_> = if rings && damaging {
             projectile
@@ -929,7 +947,7 @@ impl BodyScript {
                     ProjectileFlight::new(
                         projectile.ballistics.clone(),
                         projectile.origin,
-                        pellet,
+                        crate::weapon_spread::lifted(pellet, projectile.lift),
                         None,
                     )
                 })
@@ -946,9 +964,12 @@ impl BodyScript {
         } else {
             projectile.ballistics
         };
-        let Some(flight) =
-            ProjectileFlight::new(tracked, projectile.origin, projectile.direction, None)
-        else {
+        let Some(flight) = ProjectileFlight::new(
+            tracked,
+            projectile.origin,
+            crate::weapon_spread::lifted(projectile.direction, projectile.lift),
+            None,
+        ) else {
             return;
         };
         let token = match (&mut self.projectiles, definition) {
@@ -2178,11 +2199,14 @@ struct BodyDeath {
 /// dealt, whether it killed the body, and the hit's tags as the body's
 /// damage modifiers left them, for its messages
 /// ([`WorldDelivery::send_hit_messages`]).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BodyDamage {
     pub dealt: f64,
     pub killed: bool,
     pub tags: DamageTags,
+    /// What it took from the body's named pools
+    /// (`lucy_script::vitals::Damage::drained`).
+    pub drained: Vec<(u64, f64)>,
 }
 
 /// A hit that hurt one of the player's bodies ([`WorldDelivery::attackers`]).
@@ -2467,10 +2491,12 @@ impl WorldDelivery {
                         killer: death.killer,
                     });
                 let mut pose = mover.pose();
+                let mut record = mover.record();
                 // match.py `Player.movement`: a dead body's records carry
                 // combat.py `DEAD`, the 3P animation's dead pose.
                 if death.is_some() {
                     pose.flags |= DEAD;
+                    record.flags |= DEAD;
                 }
                 let hero = scene.heroes().get(body.hero)?;
                 Some(RemoteBody {
@@ -2479,6 +2505,7 @@ impl WorldDelivery {
                     gravity: scene.mover(hero.body).gravity_scale,
                     skin: body.skin,
                     pose,
+                    record,
                     vitals: runtime
                         .and_then(|runtime| runtime.vitals())
                         .or(self.plain_vitals.as_ref()),
@@ -2839,7 +2866,7 @@ impl WorldDelivery {
             return;
         };
         mover.teleport(position, yaw);
-        let pose = mover.pose();
+        let pose = mover.record();
         let history = self.body_script.as_mut().and_then(|script| {
             let tail = RECORD_TAIL_MS.div_ceil(script.runtime.frame_ms());
             script.corrections.as_mut().map(|history| (history, tail))
@@ -4821,6 +4848,7 @@ impl WorldDelivery {
             dealt: result.dealt,
             killed: result.killed,
             tags,
+            drained: result.drained,
         })
     }
 
@@ -5415,26 +5443,33 @@ impl WorldDelivery {
             .map_or_else(Vec::new, |script| script.runtime.take_aura_changes())
     }
 
-    /// The player's living body dealt `amount` of damage (or healing, with
-    /// `heal`) to `target`, a body of definition `target_body`, in a health
-    /// change tagged `tags`: its body takes `0012.025` (or `0044.025`), as
-    /// from the retail server, and its graph `0B8B` charges the ultimate
-    /// for it (`lucy_script::ultimate`). The body learns the target's
-    /// authored target tags first (`0B8B` rid45 tests `02ED`, rid50 `03C3`,
-    /// rid85 `011E`).
+    /// The player's body `dealer` dealt `amount` of damage or healing
+    /// (`dealt`) to `target`, a body of definition `target_body`, in a
+    /// health change tagged `tags`, taking `drained` from the target's
+    /// named pools: when `dealer` is his living body still, it takes
+    /// `0012.025` (or `0044.025`), as from the retail server, and its graph
+    /// `0B8B` charges the ultimate for it (`lucy_script::ultimate`). A hit
+    /// of a body he no longer has (a projectile that lands after his hero
+    /// change; upstream `fa6b15e8`, `f0da195e`) charges nothing: the body
+    /// that fired it is gone, and its new one didn't deal it. The body
+    /// learns the target's authored target tags first (`0B8B` rid45 tests
+    /// `02ED`, rid50 `03C3`, rid85 `011E`).
+    #[allow(clippy::too_many_arguments)]
     pub fn dealt(
         &mut self,
         graphs: &GraphStore,
+        dealer: u32,
         target: u32,
         target_body: Option<u64>,
         amount: f64,
         tags: &DamageTags,
-        heal: bool,
+        dealt: lucy_script::ultimate::Dealt,
+        drained: &[(u64, f64)],
     ) {
         if self.death.is_some() || amount <= 0.0 {
             return;
         }
-        let Some(body) = self.body else {
+        let Some(body) = self.body.filter(|body| body.id.entity == dealer) else {
             return;
         };
         let failure = self
@@ -5448,7 +5483,7 @@ impl WorldDelivery {
                     .unwrap_or_default();
                 script.runtime.set_victim_tags(target, target_tags);
                 let (message, parameters) =
-                    lucy_script::ultimate::dealt_message(target, amount, tags, heal);
+                    lucy_script::ultimate::dealt_message(target, amount, tags, dealt, drained);
                 script
                     .runtime
                     .receive_message(body.id.entity, message, parameters)
@@ -5474,13 +5509,13 @@ impl WorldDelivery {
         target: u32,
         amount: f64,
         tags: &DamageTags,
-        heal: bool,
+        dealt: lucy_script::ultimate::Dealt,
     ) {
         if amount <= 0.0 {
             return;
         }
         let (message, parameters) =
-            lucy_script::ultimate::dealt_message(target, amount, tags, heal);
+            lucy_script::ultimate::dealt_message(target, amount, tags, dealt, &[]);
         self.modified.push(GameMessage {
             sender: source,
             target: source,
@@ -6481,9 +6516,9 @@ impl WorldDelivery {
         let knocks = &mut self.knocks;
         let stepped =
             mover.step_pending_with(&mut pending.poses, budget - used, |mover, command| {
-                // The idle-animated placeables' parts where this client had
-                // them as it predicted the command.
-                scene.pose_idle_for(&command, quanta);
+                // The idle-animated and path-following placeables where this
+                // client had them as it predicted the command.
+                scene.pose_moving_for(&command, quanta);
                 tracing::debug!(
                     target: "lucy::pose",
                     frame = command.frame,
@@ -6610,7 +6645,7 @@ impl WorldDelivery {
             }
         };
         let movement = mover.pose();
-        let pose = owner_pose(movement);
+        let pose = owner_pose(mover.record());
         let generation = self
             .generation
             .checked_add(1)
@@ -6626,6 +6661,7 @@ impl WorldDelivery {
         // A new body is alive (`scene` module notes).
         let body_filter = body_filter(team_bit, false);
         let start_frame = self.input.processed.unwrap_or(tick);
+        let wheel = viewer.card.wheel.get(&hero.guid).copied();
         let mut script = scene
             .owner_body_runtime(
                 hero,
@@ -6646,6 +6682,9 @@ impl WorldDelivery {
             .flatten()
             .and_then(|mut runtime| {
                 runtime.set_target_candidates(&self.target_candidates);
+                if let Some(wheel) = &wheel {
+                    runtime.set_cosmetics(scene.graphs().wheel_cosmetics(wheel));
+                }
                 runtime.set_pickups(&self.pickups);
                 runtime.set_map_variables(&self.map_variables);
                 // The body starts with the defaults; what the client sent
@@ -6689,6 +6728,7 @@ impl WorldDelivery {
             body: entity,
             hero: hero.guid,
             skin: (skin.guid != 0).then_some(skin.guid),
+            wheel,
         };
         let placed = here.is_none() && !self.headless;
 
@@ -6772,7 +6812,7 @@ impl WorldDelivery {
         self.push(Record::new(
             EntityUpdate {
                 entity: self.owner,
-                operation: Some(Operation::Update(possession.components().into())),
+                operation: Some(Operation::Update(possession.components())),
                 ..EntityUpdate::default()
             },
             Delivery::Possession(id),

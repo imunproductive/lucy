@@ -735,6 +735,8 @@ fn projectile_volleys_fly_leased_for_damage_alone_or_not_at_all() {
         "m_default":{"$":"STUConfigVarInt","m_value":1}});
     fields["m_55E8761C"] = json!({"$":"STU_3A858EF7",
         "m_47999E82":{"$":"STUConfigVarBool","m_value":1}});
+    fields["m_5EC1EB38"] = json!({"$":"STU_239B571E",
+        "m_22CE7F30":{"$":"STUConfigVarFloat","m_value":0.1}});
     let bomb = shoot(fields).expect("the arc flies");
     assert!(bomb.leased);
     assert_eq!(
@@ -742,6 +744,9 @@ fn projectile_volleys_fly_leased_for_damage_alone_or_not_at_all() {
         (30.0, Some(STICK_FUSE))
     );
     assert_eq!(bomb.ballistics.bound(), 2.0 + STICK_FUSE);
+    // Its launch lifts the flight, not the direction the record names.
+    assert_eq!(bomb.lift, f64::from(0.1f32));
+    assert_eq!(bomb.direction, aim_direction(&fire));
 
     let mut fields = fixture_projectile_fields(40.0);
     fields["m_projectileMotions"] = json!([{"$":"STU_7A5DFFF8"}]);
@@ -775,7 +780,8 @@ fn projectile_volleys_fly_leased_for_damage_alone_or_not_at_all() {
     assert_eq!(trio.pellets, [aim_direction(&fire)]);
     // Echo's Tri-Shot layout (one ring of 3 at 0.6 of the spread, here 5°):
     // the leased shot still leaves along the aim, and its three pellets
-    // fly 3° around it for the damage (upstream 7cb4018).
+    // fly 3° around it for the damage, laid out as the client does
+    // (`weapon_spread::ring_directions`).
     fields["m_5EC1EB38"] = json!({"$":"STU_613BDDB0","m_spread":5,"m_0D30E40C":[
         {"$":"STU_B101467F","m_6425FFB9":0.6,"m_B19BD35D":3}]});
     let ringed = shoot(fields.clone()).expect("a ringed volley of three flies");
@@ -783,16 +789,33 @@ fn projectile_volleys_fly_leased_for_damage_alone_or_not_at_all() {
     assert_eq!(ringed.direction, aim_direction(&fire));
     let angle = |pellet: &[f64; 3]| {
         let aim = aim_direction(&fire);
-        let dot: f64 = aim.iter().zip(pellet).map(|(a, b)| a * b).sum();
-        dot.clamp(-1.0, 1.0).acos().to_degrees()
+        let across = [
+            aim[1] * pellet[2] - aim[2] * pellet[1],
+            aim[2] * pellet[0] - aim[0] * pellet[2],
+            aim[0] * pellet[1] - aim[1] * pellet[0],
+        ];
+        let sin = across.iter().map(|part| part * part).sum::<f64>().sqrt();
+        let cos: f64 = aim.iter().zip(pellet).map(|(a, b)| a * b).sum();
+        sin.atan2(cos).to_degrees()
     };
     assert_eq!(ringed.pellets.len(), 3);
     assert!(
         ringed
             .pellets
             .iter()
-            .all(|pellet| (angle(pellet) - 3.0).abs() < 1e-9)
+            .all(|pellet| (angle(pellet) - 3.0).abs() < 1e-4)
     );
+    // Genji's fan (`STU_1145C42E`, 9° wide, turned 90°): along the aim and
+    // 4.5° to either side (`weapon_spread::fan_directions`).
+    let mut fan = fields.clone();
+    fan["m_5EC1EB38"] = json!({"$":"STU_1145C42E","m_spread":9.0,"m_A2A9890A":90});
+    let fanned = shoot(fan).expect("a fan of three flies");
+    let angles: Vec<_> = fanned
+        .pellets
+        .iter()
+        .map(|pellet| (angle(pellet) * 1e3).round() / 1e3)
+        .collect();
+    assert_eq!(angles, [4.5, 0.0, 4.5]);
     // More than 7 a shot resolve to shots only (projectiles.py `_sync`);
     // Roadhog's rings lay out 25 pellets around the aim.
     fields["m_numProjectilesPerShot"] = json!(25);
@@ -808,21 +831,25 @@ fn projectile_volleys_fly_leased_for_damage_alone_or_not_at_all() {
     let mut angles: Vec<_> = pellets
         .pellets
         .iter()
-        .map(|pellet| (angle(pellet) * 1e6).round() / 1e6)
+        .map(|pellet| (angle(pellet) * 1e3).round() / 1e3)
         .collect();
     angles.dedup();
     assert_eq!(angles, [0.0, 1.5, 3.0, 5.0]);
-    // Rings that don't add up to the count fly one along the aim.
+    // Rows that don't add up to the count: the client lays out the
+    // count's pellets all the same, the last ring one short.
     fields["m_numProjectilesPerShot"] = json!(24);
     let uneven = shoot(fields).expect("the damage flies");
-    assert_eq!(uneven.pellets, [aim_direction(&fire)]);
+    assert_eq!(uneven.pellets.len(), 24);
+    assert_eq!(uneven.pellets[..24], pellets.pellets[..24]);
 }
 
 /// leafall903/ORPHEUS (MIT) c239a84 `weapon_spread.py` and e5463e3: a
 /// volley whose launch spread grows (`STU_239B571E`, ramp 4, 1° to 3°)
 /// turns each hitscan shot by the client's circular spread at the shot's
 /// normalized spread (the first shot: 1/4, so 1.5°), seeded from the body,
-/// instance, state index and activation counter.
+/// instance, state index and activation counter. A volley of two pellets a
+/// shot without rings (Tracer's Pulse Pistols, `0016` rid12) fires a ray
+/// for each, pellet 1 seeded apart from pellet 0 (upstream `b26caa8b`).
 #[test]
 fn a_growing_spread_turns_each_shot_inside_its_cone() {
     use crate::weapon_spread::{direction, seed_base};
@@ -833,6 +860,7 @@ fn a_growing_spread_turns_each_shot_inside_its_cone() {
         false,
         json!({
             "m_A17BE89B":2,"m_numShotsPerSecond":9,"m_FEC435C6":180,
+            "m_numProjectilesPerShot":2,
             "m_6396149F":{"m_modifyHealth":{"m_amount":20.0}},
             "m_5EC1EB38":{"$":"STU_239B571E","m_AC20B1C1":4,"m_23C72C36":null,
                 "m_7F0FED02":1,"m_429A6C85":3}
@@ -857,20 +885,22 @@ fn a_growing_spread_turns_each_shot_inside_its_cone() {
     };
     runtime.advance(fire, &mover, BodyStep::Posed).unwrap();
     let shots = runtime.take_shots(Some(fire), &mover);
-    let [PosedShot::Hitscan(shot)] = shots.as_slice() else {
-        panic!("expected the opening shot")
+    let [PosedShot::Hitscan(first), PosedShot::Hitscan(second)] = shots.as_slice() else {
+        panic!("expected the opening shot's two pellets")
     };
     let aim = aim_direction(&fire);
     let cone = 1.5f64.to_radians() as f32;
     // The volley is node 2, state 1: the seed takes the state index
     // (upstream main `9ed63eed`).
-    assert_eq!(
-        shot.direction,
-        direction(aim, cone, seed_base(spawn.entity, 1, 1, 1), 0, 0, false)
-    );
-    assert_ne!(shot.direction, aim);
-    let dot: f64 = aim.iter().zip(shot.direction).map(|(a, b)| a * b).sum();
-    assert!(dot >= f64::from(cone).cos() - 1e-7);
+    let base = seed_base(spawn.entity, 1, 1, 1);
+    assert_eq!(first.direction, direction(aim, cone, base, 0, 0, false));
+    assert_eq!(second.direction, direction(aim, cone, base, 0, 1, false));
+    assert_ne!(first.direction, aim);
+    assert_ne!(first.direction, second.direction);
+    for shot in [first, second] {
+        let dot: f64 = aim.iter().zip(shot.direction).map(|(a, b)| a * b).sum();
+        assert!(dot >= f64::from(cone).cos() - 1e-7);
+    }
 }
 
 /// projectiles.py `fired`: a volley whose projectile leaves an entity names
@@ -1529,6 +1559,184 @@ fn wheel_choices_run_the_callout_graph() {
     }
 }
 
+/// An emote from the wheel on Soldier: 76's own graphs: the choice (slot
+/// 1, action `01A1`; slot 0's `0172` is a main-wheel action too) reaches
+/// `05AD`, which plays `069A` with the equipped
+/// graph `023A` as its SubScript. With the player's equipped emote
+/// ([`GraphStore::wheel_cosmetics`], from the install's unlock), every
+/// state of the path runs (`STU_ABEDF4B8`, `STU_A875CA49`,
+/// `STU_58E77FC5`, `STU_D040C3EF`, `STU_06AB2ECE`): nothing is unsupported.
+/// 0.25 s in, `023A` st0 plays the emote's alias, which Soldier: 76's own
+/// blend tree set lacks; its length comes from the emote's set, which
+/// `023A` st60 (`STU_A875CA49`) layers on the body, so the emote runs that
+/// long (it ended at st0's begin, 0 s, when the server read the body's set
+/// alone), and then ends with its graphs.
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog"]
+fn an_emote_choice_runs_the_emote_graphs() {
+    use lucy_content::{catalog::ItemDb, maps::GameMap};
+    use lucy_core::tick::FIRST_TICK;
+    use lucy_wire::{
+        entity::WheelLoadout,
+        jam::codec::{Fields, Value as Field},
+        messages::Message,
+    };
+
+    let root = lucy_testkit::runtime_dir();
+    let graphs =
+        Arc::new(GraphStore::load_runtime(root.join("data"), "game_graphs_174.json.gz").unwrap());
+    let items = ItemDb::load(&root.join("data")).unwrap();
+    let emote = items
+        .unlocks
+        .values()
+        .find(|unlock| {
+            unlock.item_type == "Emote"
+                && unlock.hero.as_deref() == Some("Soldier: 76")
+                && unlock.level == Some(0)
+        })
+        .expect("Soldier: 76's default emote")
+        .guid;
+    let equipped = WheelLoadout {
+        emotes: [emote; 4],
+        ..WheelLoadout::default()
+    };
+    let cosmetics = graphs.wheel_cosmetics(&equipped);
+    assert_ne!(cosmetics.emote_aliases[0], 0, "the emote's animation alias");
+    assert_ne!(cosmetics.emote_blend_trees[0], 0, "the emote's blend trees");
+    let pools = crate::pools::PoolCatalog::from_graphs(&graphs)
+        .unwrap()
+        .hero_pools(SOLDIER)
+        .unwrap();
+    let body = &graphs.bodies()[&0x0400_0000_0000_03cf];
+    let roots = lucy_script::vm::player_roots(body, &graphs).unwrap();
+    let health = pools.total();
+    let variables = lucy_script::vm::player_entity_variables(body, health, health);
+    let mut world = PlayerWorld::new(
+        Arc::clone(&graphs),
+        0xa000_0100,
+        0xa000_0101,
+        crate::scene::team_bit(0).unwrap(),
+        PRACTICE_RANGE_MODE,
+        SOLDIER,
+    );
+    world.position = GameMap::practice_range().spawn_point(0, 0).unwrap().0;
+    world.vitals = Vitals::empty();
+    world.pool_types_known = true;
+    world.target_tags = body.target_tags.clone();
+    let (emote_alias, emote_tree) = (cosmetics.emote_aliases[0], cosmetics.emote_blend_trees[0]);
+    world.cosmetics = cosmetics;
+    let mut component = Component::start(
+        Arc::clone(&graphs),
+        world.entity,
+        variables,
+        roots,
+        FIRST_TICK,
+        &mut world,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    component.advance_frame(FIRST_TICK, &mut world).unwrap();
+    let mut choice = Fields::new();
+    choice.insert(0x78, Field::Unsigned(0x0a90_0000_0000_01a1));
+    choice.insert(0x80, Field::Bool(false));
+    let (message, parameters) = crate::wheel::selection(&Message {
+        id: crate::wheel::COMMUNICATION_ACTION,
+        fields: choice,
+    })
+    .unwrap();
+    assert_ne!(
+        component
+            .receive_message(0, message, parameters, &mut world)
+            .unwrap(),
+        0
+    );
+    for frame in 1..10 {
+        component
+            .advance_frame(FIRST_TICK + frame, &mut world)
+            .unwrap();
+    }
+    let snapshot = component.snapshot().unwrap();
+    assert!(
+        snapshot.diagnostics.is_empty(),
+        "{:?}",
+        snapshot.diagnostics
+    );
+    for graph in [0x069a, 0x1040, 0x023a] {
+        assert!(
+            snapshot
+                .instances
+                .values()
+                .any(|instance| instance.graph == graph),
+            "{graph:04X} runs"
+        );
+    }
+    let lengths = graphs.anim_lengths();
+    let body_alone = lengths.length(0x0400_0000_0000_03cf, &[], emote_alias, 0);
+    assert_eq!(
+        body_alone,
+        Some(0.0),
+        "Soldier: 76's own set lacks the emote"
+    );
+    let layered = lengths.length(0x0400_0000_0000_03cf, &[emote_tree], emote_alias, 0);
+    assert_eq!(layered, Some(f64::from(5.000_000_5_f32)), "the emote's set");
+    let emote = |component: &Component| {
+        let snapshot = component.snapshot().unwrap();
+        snapshot
+            .instances
+            .iter()
+            .find(|(_, instance)| instance.graph == 0x023a)
+            .map(|(&id, instance)| {
+                let st0 = instance.states.get(&0).filter(|state| state.active);
+                let finish = snapshot.pending_timers.get(&id).and_then(|timers| {
+                    timers
+                        .iter()
+                        .find(|timer| timer.raw_state == 0 && timer.finish)
+                        .map(|timer| timer.due_ms)
+                });
+                (st0.map(|state| state.start_ms), finish)
+            })
+    };
+    let mut frame = 10;
+    let begun_ms = loop {
+        component
+            .advance_frame(FIRST_TICK + frame, &mut world)
+            .unwrap();
+        frame += 1;
+        if let Some((Some(begun_ms), finish)) = emote(&component) {
+            assert_eq!(finish, Some(begun_ms + 5000), "st0 finishes after 5 s");
+            break begun_ms;
+        }
+        assert!(frame < 40, "023A st0 begins 0.25 s in");
+    };
+    // The frame whose 16 ms hold st0's finish ends the emote.
+    let mut ended_ms = None;
+    while ended_ms.is_none() {
+        let frame_ms = u64::from(FIRST_TICK + frame) * 16;
+        component
+            .advance_frame(FIRST_TICK + frame, &mut world)
+            .unwrap();
+        frame += 1;
+        match emote(&component) {
+            Some((Some(start), _)) => assert_eq!(start, begun_ms),
+            None => ended_ms = Some(frame_ms),
+            Some((None, _)) => panic!("023A runs on without st0"),
+        }
+    }
+    assert_eq!(
+        ended_ms,
+        Some((begun_ms + 5000) / 16 * 16),
+        "the emote ends with st0, begun at {begun_ms} ms"
+    );
+    let snapshot = component.snapshot().unwrap();
+    assert!(
+        !snapshot
+            .instances
+            .values()
+            .any(|instance| matches!(instance.graph, 0x069a | 0x1040)),
+        "069A and 1040 end with it"
+    );
+}
+
 /// The wheel's spam limit runs on the server as `05AD` has it: each Hello
 /// counts (`#4052e`), at three `#7416` holds and a fourth choice only shows
 /// the refusal; one count goes every 4 s, after which a choice speaks
@@ -1987,12 +2195,19 @@ fn run_frames(runtime: &mut PlayerBodyRuntime, spawn: OwnerBodySpawn, frames: u3
 #[test]
 #[ignore = "requires the derived 104319 statescript catalog"]
 fn the_charge_graph_charges_soldier_s_ultimate() {
-    use lucy_script::{ultimate::dealt_message, weapons::DamageTags};
+    use lucy_script::{
+        ultimate::{Dealt, dealt_message},
+        weapons::DamageTags,
+    };
 
     const ENEMY: u32 = 0xa000_0301;
     const ALLY: u32 = 0xa000_0401;
     /// Training Bot (`02ED.06C`), which `0B8B` rid45 admits.
     const TRAINING_BOT_TAG: u64 = 0x06c0_0000_0000_02ed;
+    /// Pool names: Adaptive Shield's (`1566` st6) and The Best Defense's
+    /// (`0DF3` st0, `249D`).
+    const ADAPTIVE_SHIELD: u64 = 0x0d80_0000_0000_3ebb;
+    const BEST_DEFENSE: u64 = 0x0d80_0000_0000_249d;
     let (mut runtime, spawn) = charge_body(SOLDIER, None);
     assert_eq!(
         runtime.snapshot().unwrap().variables.get(&2426),
@@ -2021,20 +2236,38 @@ fn the_charge_graph_charges_soldier_s_ultimate() {
         spawned: Vec::new(),
     };
     runtime.set_target_candidates(&[body(ENEMY, 1), body(ALLY, 0)]);
-    let deal = |runtime: &mut PlayerBodyRuntime, target, amount, heal| {
+    let deal = |runtime: &mut PlayerBodyRuntime, target, amount, heal, drained: &[(u64, f64)]| {
         runtime.set_victim_tags(target, BTreeSet::from([TRAINING_BOT_TAG]));
-        let (message, parameters) = dealt_message(target, amount, &DamageTags::NONE, heal);
+        let dealt = if heal {
+            Dealt::Healing
+        } else {
+            Dealt::Damage { critical: false }
+        };
+        let (message, parameters) =
+            dealt_message(target, amount, &DamageTags::NONE, dealt, drained);
         runtime
             .receive_message(spawn.entity, message, parameters)
             .unwrap();
     };
-    deal(&mut runtime, ENEMY, 100.0, false);
+    deal(&mut runtime, ENEMY, 100.0, false, &[]);
     assert_eq!(charge_of(&runtime), 110.0, "damage to an enemy");
-    deal(&mut runtime, ALLY, 100.0, false);
-    deal(&mut runtime, spawn.entity, 100.0, false);
-    assert_eq!(charge_of(&runtime), 110.0, "damage to an ally or himself");
-    deal(&mut runtime, ALLY, 50.0, true);
-    assert_eq!(charge_of(&runtime), 160.0, "healing done");
+    // What Wrecking Ball's Adaptive Shield (`3EBB.01C`) soaked charges
+    // nothing (rid72, rid73); another named pool's loss counts.
+    deal(
+        &mut runtime,
+        ENEMY,
+        100.0,
+        false,
+        &[(ADAPTIVE_SHIELD, 40.0)],
+    );
+    assert_eq!(charge_of(&runtime), 170.0, "damage less the shield's");
+    deal(&mut runtime, ENEMY, 100.0, false, &[(BEST_DEFENSE, 40.0)]);
+    assert_eq!(charge_of(&runtime), 270.0, "another pool's loss");
+    deal(&mut runtime, ALLY, 100.0, false, &[]);
+    deal(&mut runtime, spawn.entity, 100.0, false, &[]);
+    assert_eq!(charge_of(&runtime), 270.0, "damage to an ally or himself");
+    deal(&mut runtime, ALLY, 50.0, true, &[]);
+    assert_eq!(charge_of(&runtime), 320.0, "healing done");
     runtime
         .receive_message(
             spawn.entity,
@@ -2042,9 +2275,9 @@ fn the_charge_graph_charges_soldier_s_ultimate() {
             Variables::from([(0x2a, Value::Float(120.0))]),
         )
         .unwrap();
-    assert_eq!(charge_of(&runtime), 280.0, "a direct grant");
+    assert_eq!(charge_of(&runtime), 440.0, "a direct grant");
     // The meter stops at the cost.
-    deal(&mut runtime, ENEMY, 5000.0, false);
+    deal(&mut runtime, ENEMY, 5000.0, false, &[]);
     assert_eq!(charge_of(&runtime), 2310.0);
 }
 
@@ -2061,7 +2294,7 @@ fn the_charge_graph_charges_soldier_s_ultimate() {
 #[ignore = "requires the derived 104319 statescript catalog"]
 fn doomfists_passive_grants_temporary_shields_that_drain() {
     use lucy_script::{
-        ultimate::dealt_message,
+        ultimate::{Dealt, dealt_message},
         vitals::{Death, PoolKind},
         weapons::DamageTags,
     };
@@ -2116,7 +2349,8 @@ fn doomfists_passive_grants_temporary_shields_that_drain() {
     };
     let deal = |runtime: &mut PlayerBodyRuntime| {
         let tags: DamageTags = [SLAM].into_iter().collect();
-        let (message, parameters) = dealt_message(ENEMY, 50.0, &tags, false);
+        let (message, parameters) =
+            dealt_message(ENEMY, 50.0, &tags, Dealt::Damage { critical: false }, &[]);
         runtime
             .receive_message(spawn.entity, message, parameters)
             .unwrap();

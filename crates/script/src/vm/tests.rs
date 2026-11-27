@@ -2610,7 +2610,13 @@ fn authored_helix_uses_its_six_second_cooldown_before_the_next_volley() {
     .unwrap()
     .unwrap();
     assert_eq!(rocket.definition, Some(0x0400_0000_0000_072c));
-    assert_eq!((rocket.speed, rocket.lifetime), (50.0, 2.0));
+    // Its lifetime (5 s) and its range (100 m) stay apart: the range ends
+    // the flight along its path (the client's step `0x7FF789C82C80`), not
+    // as the 2 s it takes in a straight line.
+    assert_eq!(
+        (rocket.speed, rocket.lifetime, rocket.range),
+        (50.0, 5.0, Some(100.0))
+    );
     assert_eq!(rocket.radius, f64::from(0.2_f32));
     let direct = rocket.direct.unwrap();
     assert_eq!(
@@ -2627,13 +2633,26 @@ fn authored_helix_uses_its_six_second_cooldown_before_the_next_volley() {
     // push: 4 m/s away and 6 m/s up (each 4 and 6 × Soldier: 76's ruleset
     // value 0x2982, 1.0), at full within 0.5 m, then ×0.75 and ×0.25 at 3 m.
     assert_eq!(blast.self_damage, 0.5);
+    // Its shooter's push: on (`m_49F60FB8` 1), whole (`m_2FE97560` 1); its
+    // sight test with the default `019.097`.
+    assert_eq!(
+        (blast.self_knockback, blast.sight),
+        (1.0, Some(crate::weapons::BLAST_SIGHT_PROFILE))
+    );
     let knockback = blast.knockback.unwrap();
     assert_eq!((knockback.away, knockback.upward), (4.0, 6.0));
     assert_eq!(knockback.away_rings, [(0.5, 1.0), (3.0, 0.75)]);
     assert_eq!(knockback.upward_rings, [(0.5, 1.0), (3.0, 0.25)]);
-    assert_eq!(knockback.at(0.0), Some((4.0, 6.0)));
-    assert_eq!(knockback.at(1.75), Some((3.5, 3.75)));
-    assert_eq!(knockback.at(3.5), None);
+    // Between the rings at 1.75 m: ×0.875 away, ×0.625 up; none past 3 m.
+    assert_eq!(
+        knockback.push([1.0, 0.0, 0.0], 1.75, 1.0),
+        Some([3.5, 0.0, 0.0])
+    );
+    assert_eq!(
+        knockback.push([0.0, 1.0, 0.0], 1.75, 1.0),
+        Some([0.0, 3.75, 0.0])
+    );
+    assert_eq!(knockback.push([1.0, 0.0, 0.0], 3.5, 1.0), None);
     // No least upward speed (`m_583C208B` unset): a rocket at his feet
     // throws him up at 6 m/s, not 4 + 6 (the client's push).
     assert_eq!(knockback.lift, 0.0);
@@ -5951,7 +5970,13 @@ impl World for Animations {
         Unknowns::Refuse
     }
 
-    fn animation_length(&self, _site: Site, alias: u64, category: u64) -> Option<f64> {
+    fn animation_length(
+        &self,
+        _site: Site,
+        _trees: &[u64],
+        alias: u64,
+        category: u64,
+    ) -> Option<f64> {
         (alias == ANIMATED_ALIAS).then_some(if category == ANIMATED_CATEGORY {
             0.5
         } else {
@@ -5959,7 +5984,13 @@ impl World for Animations {
         })
     }
 
-    fn animation_scalar(&self, _site: Site, alias: u64, _category: u64) -> Option<f64> {
+    fn animation_scalar(
+        &self,
+        _site: Site,
+        _trees: &[u64],
+        alias: u64,
+        _category: u64,
+    ) -> Option<f64> {
         (alias == ANIMATED_ALIAS).then_some(0.75)
     }
 }
@@ -6046,6 +6077,37 @@ fn an_anim_that_skips_its_timer_stays_on() {
     assert_eq!(anim_timers(&component), []);
     component.advance_frame(200, &mut Animations).unwrap();
     assert_eq!(active(component.snapshot().unwrap(), 1), [0]);
+}
+
+/// The client's timer `0x7FF789BD1E70`: timer 1 comes at the length's end
+/// always, the finish only without `m_2DEAE6A9`, which keeps the state on
+/// (a spawn door's `0D32` st0: 0.05 s, `m_2DEAE6A9` true), also with no
+/// time to run (a zero alias: timer 1 runs at its begin, and no finish
+/// follows). `m_154DBA91` is a play parameter: the state finishes.
+#[test]
+fn an_anim_with_m_2deae6a9_holds_after_its_length() {
+    let holds = json!({
+        "m_2DEAE6A9":{"$":"STUConfigVarBool","m_value":1},
+        "m_7CC54480":{"$":"STUConfigVarBool","m_value":1},
+        "m_86701C3E":{"$":"STUConfigVarFloat","m_value":0.05},
+    });
+    let mut component = start_anim(anim_alias(ANIMATED), holds, &mut Animations);
+    assert_eq!(anim_timers(&component), [(1650, false)]);
+    component.advance_frame(200, &mut Animations).unwrap();
+    assert_eq!(active(component.snapshot().unwrap(), 1), [0]);
+    let holds = json!({"m_2DEAE6A9":{"$":"STUConfigVarBool","m_value":1}});
+    let mut component = start_anim(Json::Null, holds, &mut Animations);
+    assert_eq!(anim_timers(&component), []);
+    component.advance_frame(200, &mut Animations).unwrap();
+    assert_eq!(active(component.snapshot().unwrap(), 1), [0]);
+    let plays = json!({
+        "m_154DBA91":{"$":"STUConfigVarBool","m_value":1},
+        "m_86701C3E":{"$":"STUConfigVarFloat","m_value":0.05},
+    });
+    let mut component = start_anim(anim_alias(ANIMATED), plays, &mut Animations);
+    assert_eq!(anim_timers(&component), [(1650, false), (1650, true)]);
+    component.advance_frame(200, &mut Animations).unwrap();
+    assert_eq!(active(component.snapshot().unwrap(), 1), Vec::<u16>::new());
 }
 
 /// An alias the body's data doesn't know, with no authored length, never

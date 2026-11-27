@@ -47,6 +47,7 @@ fn moving() -> Movement {
         move_to: None,
         turn_rate: None,
         nav_path: None,
+        parent: None,
     }
 }
 
@@ -72,11 +73,12 @@ fn placeable_create_and_pose_match_python() {
         pose.as_bytes(),
         hex("94000024ba2139a40d9000040079890a000000")
     );
-    // With a movement state (a posed placeable): the bit after the index
-    // set, then the state at frame 0 as a bot create writes it.
+    // With a movement state (a placeable with component 28): the bit after
+    // the index set, then the state at frame 0 as a bot create writes it.
     let state = Movement {
         position: [54.56507, 1.0, 42.14788],
         yaw: -31000,
+        input_frame: Some(NO_INPUT),
         ..Movement::default()
     };
     let placed = create_placeable(0, 0x88, &[], Some(&state)).unwrap();

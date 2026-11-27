@@ -116,9 +116,12 @@
 //!   `292B`, `25D7`): component 39 brings component 28, whose movement
 //!   state gives the entity's transform; a create without one leaves the
 //!   whole model at the world origin, unscaled. The server's create carries
-//!   the map's place as that state ([`Posed`]: the position on the
+//!   the map's place as that state ([`StatePlace`]: the position on the
 //!   1/1024 m grid, the turn as three 16-bit angles), and the shapes stand
-//!   there;
+//!   there; its animated parts follow the door's clip ([`DoorBody`]);
+//! - a movement state alone (component 28 from `STU_E272A026` or
+//!   `STU_6235CCE1`, component 34: Volskaya's lift `3CD8`): the same
+//!   placement path ([`StatePlace`]), unscaled;
 //! - an idle animation (`STUMirroredIdleAnimComponent`): the static parts
 //!   (category 1 or 0x80) at the placeable's place (Hanamura's `13C7`), the
 //!   animated ones (category 0x1000) where the animation puts their bones:
@@ -126,12 +129,23 @@
 //!   and bob by centimetres, its truck `03B4` holds another pose. The
 //!   server poses them as the client does each tick
 //!   ([`crate::idle_animation`]; moving shapes, `lucy_physics`
-//!   `ContactWorld::place`). The Range's platforms `0516` circle at y 6.5
-//!   along their path (component 98, `STU_66A032BC`), which the server
-//!   doesn't play, so their animated parts stay out (loose end).
+//!   `ContactWorld::place`);
+//! - a path (component 98, `STU_66A032BC`: the Range's platforms `0516`,
+//!   Volskaya's and Route 66's flying platforms, Rialto's boats): the whole
+//!   model, every shape, where the path puts the placeable at the path
+//!   clock ([`crate::path_follower`]), its animated parts then on their
+//!   bones as above.
+//!
+//! The movers' world poses the moving shapes at each command's view time
+//! (`PreparedScene::pose_moving_for`; [`MovingBodies`]). A placeable whose
+//! definition has component 77 and any of components 28, 39, 27 or 98 is a
+//! platform: a mover standing on one of its shapes rides it, in the frame
+//! of the shape's node (`lucy_physics` `Platform`, mover `platform`);
+//! [`MovingBodies`] gives the movers the platform's frame a tick earlier
+//! for its velocity.
 //!
 //! The shots meet a standing body's shapes of category 1 or 0x80, the
-//! categories the client's world ray asks for
+//! categories the client's world ray asks for, where they stand now
 //! (`crate::hitscan::PlaceableRays`); a team wall's, which the client takes
 //! for one team's viewers only, they don't.
 //!
@@ -175,13 +189,14 @@ use lucy_physics::{
     collision::{
         cache::{HalfEdge, Hull, Mesh, Placement as CachePlacement, Shape, Triangle},
         index::SceneTriangle,
-        scene::{CollisionScene, SceneError},
+        scene::{CollisionScene, SceneError, probe_triangles},
     },
     contact::{
         math::ContactFrame,
         mesh::ContactMesh,
-        world::{ContactWorldError, StaticGeometry, StaticShape, scaled_solid},
+        world::{ContactWorldError, Platform, StaticGeometry, StaticShape, compose, scaled_solid},
     },
+    mover::platform::PlatformClock,
 };
 use lucy_script::{
     graph::{GraphBinding, GraphStore},
@@ -192,11 +207,12 @@ use lucy_script::{
 use serde::Deserialize;
 
 use crate::{
-    bot_animation::{Transform, multiply, rotate},
+    bot_animation::{multiply, rotate},
     door_animation::{DoorClip, DoorPlay, DoorRig, RawDoorRig},
     idle_animation::{IdleMotion, RawIdleRig},
     objective_data::MapObjectives,
     objectives::{Area, CaptureBox},
+    path_follower::{PathFollower, RawPath},
 };
 
 /// The file in the runtime `data` folder.
@@ -408,9 +424,9 @@ pub struct PlacedScript {
     /// Its second identifier, by which a mode graph removes it
     /// (`STU_A3DC6A25`: Hanamura's health packs carry `2AB0.01C`).
     pub second_identifier: Option<u64>,
-    /// Its model has the animation component 39 (the spawn doors `0D32`):
-    /// its create carries this place ([`Posed`]).
-    pub posed: Option<Posed>,
+    /// Its definition gives it component 28 (`STU_E272A026`,
+    /// `STU_6235CCE1`, or component 39): its create carries this place.
+    pub state_place: Option<StatePlace>,
 }
 
 impl PlacedScript {
@@ -430,11 +446,11 @@ impl PlacedScript {
     }
 }
 
-/// Where a placeable with component 39 stands: the map's place as the
+/// Where a placeable with component 28 stands: the map's place as the
 /// movement state of its create carries it, the position on the 1/1024 m
 /// grid and the turn as three 16-bit angles (see the module notes).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Posed {
+pub struct StatePlace {
     /// Metres, on the grid.
     pub position: [f64; 3],
     /// The turn `Ry(yaw) · Rx(pitch) · Rz(roll)` (refs `Payloads.md`
@@ -445,7 +461,7 @@ pub struct Posed {
     pub roll: i32,
 }
 
-impl Posed {
+impl StatePlace {
     /// The place of a placeable the map puts at `position`, turned by
     /// `rotation` (x, y, z, w).
     pub fn new(position: [f64; 3], rotation: [f32; 4]) -> Self {
@@ -497,21 +513,19 @@ pub struct PlaceableBody {
     frame: ContactFrame,
     scale: [f32; 3],
     model: Arc<[ModelShape]>,
-    /// What keeps it in the movers' world besides its placeable standing.
-    pub switch: BodySwitch,
+    /// A team wall (graph `0FA8`): its script turns it on
+    /// ([`team_wall_on`]); any other body stands while its placeable does.
+    pub team_wall: bool,
     /// What poses its model on the clients.
     pose: ModelPose,
-}
-
-/// What turns a placeable's body on and off in the movers' world (see the
-/// module notes).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BodySwitch {
-    /// It stands while its placeable does.
-    Standing,
-    /// A team wall (graph `0FA8`): its script turns it on
-    /// ([`team_wall_on`]).
-    TeamWall,
+    /// The path it follows (component 98, [`PathFollower`]): the whole
+    /// model goes where the path puts it, its animated parts then on their
+    /// bones.
+    path: Option<Arc<PathFollower>>,
+    /// The share of its velocity a mover standing on it takes, when it is
+    /// a platform the mover rides (component 77 and any of components 28,
+    /// 39, 27 or 98; `lucy_physics` `Platform`).
+    platform: Option<f32>,
 }
 
 /// What poses a placeable's model on the clients, and so its physics
@@ -519,11 +533,11 @@ pub enum BodySwitch {
 #[derive(Clone, Debug)]
 enum ModelPose {
     /// Nothing but where it stands: the map's place, or a placeable with
-    /// component 39's as its create carries it ([`Posed`]).
+    /// component 28's as its create carries it ([`StatePlace`]).
     Placed,
     /// Its idle animation (`STUMirroredIdleAnimComponent`,
     /// [`PlacedScript::moving`]): its animated parts follow the animation
-    /// ([`IdleBody`]; none without the definition's idle animation), the
+    /// ([`MovingBody`]; none without the definition's idle animation), the
     /// rest stands where the map puts it.
     Idle(Option<IdleMotion>),
     /// A spawn door's animation (component 39 and graph `0D32`): its
@@ -532,12 +546,15 @@ enum ModelPose {
 }
 
 /// One physics shape of a placeable's model, in model space, with the
-/// category the client files it under and, for an animated part of an
-/// idle-animated model, the bone of the idle rig it hangs on.
+/// category the client files it under, the bone of the idle rig it hangs
+/// on (when the model has one), and its model node with that node's place
+/// in the model (0 and the identity without one).
 #[derive(Debug)]
 struct ModelShape {
     category: u16,
     bone: Option<usize>,
+    node: u32,
+    node_place: ContactFrame,
     geometry: ModelGeometry,
 }
 
@@ -559,86 +576,86 @@ const RAY_CATEGORIES: u16 = 0x81;
 enum ShapePlace {
     /// At this frame times this scale.
     Fixed(ContactFrame, [f32; 3]),
-    /// On a bone of the idle rig, at the placeable's frame times its scale
-    /// moved by the bone's move ([`IdleBody`]).
-    Bone(usize),
+    /// Where the placeable stands now (the map's place, or its path's)
+    /// times its scale, moved by its bone's move when it hangs on a bone of
+    /// the idle rig ([`MovingBody`]).
+    Moving(Option<usize>),
+    /// On a bone of the door's rig, posed from its script ([`DoorBody`]).
+    Door(usize),
 }
 
 impl ModelPose {
     /// Where the client puts `shape` of a model that the map puts at
-    /// `frame` times `scale`; `None` for an animated part of an idle
-    /// animation the server can't play.
+    /// `frame` times `scale`, on a path or not; `None` for an animated
+    /// part of an idle animation the server can't play.
     fn place(
         &self,
         shape: &ModelShape,
         frame: ContactFrame,
         scale: [f32; 3],
+        path: bool,
     ) -> Option<ShapePlace> {
         match self {
-            Self::Idle(motion) if shape.category == ANIMATED => {
-                motion.as_ref().and(shape.bone).map(ShapePlace::Bone)
-            }
-            Self::Door(_) if shape.category == ANIMATED => shape.bone.map(ShapePlace::Bone),
+            Self::Idle(motion) if shape.category == ANIMATED => motion
+                .as_ref()
+                .and(shape.bone)
+                .map(|bone| ShapePlace::Moving(Some(bone))),
+            Self::Door(_) if shape.category == ANIMATED => shape.bone.map(ShapePlace::Door),
+            _ if path => Some(ShapePlace::Moving(None)),
             Self::Placed | Self::Idle(_) | Self::Door(_) => Some(ShapePlace::Fixed(frame, scale)),
         }
     }
 }
 
-/// The animated parts of an idle-animated placeable: where the map puts
-/// it, its animation and each part's index among its shapes
-/// ([`PlaceableBody::shapes`]) with its bone.
+/// The moving shapes of a placeable that follows a path or plays an idle
+/// animation: its entity, where the map puts it, its path and animation,
+/// and each moving shape's index among its shapes
+/// ([`PlaceableBody::shapes`]) with its bone, if any, and its model node.
 #[derive(Clone, Debug)]
-pub struct IdleBody {
+pub struct MovingBody {
+    entity: u32,
     frame: ContactFrame,
     scale: [f32; 3],
-    motion: IdleMotion,
-    parts: Vec<(u32, usize)>,
+    motion: Option<IdleMotion>,
+    path: Option<Arc<PathFollower>>,
+    parts: Vec<(u32, Option<usize>, u32)>,
 }
 
-impl IdleBody {
-    /// Each part's index and frame at the clock's time `time`: the
-    /// placeable's frame after its bone's move, the move's translation
-    /// scaled by the placeable's scale (see the module notes of
-    /// [`crate::idle_animation`]).
-    pub fn frames(&self, time: f32) -> Vec<(u32, ContactFrame)> {
-        part_frames(
-            self.frame,
-            self.scale,
-            &self.parts,
-            &self.motion.moves(time),
-        )
+impl MovingBody {
+    /// Each moving shape's index and frame: the placeable's frame (where
+    /// its path puts it at the path clock's `path_time`, or where the map
+    /// does), after its bone's move at the idle clock's `idle_time`.
+    pub fn frames(&self, idle_time: f32, path_time: f64) -> Vec<(u32, ContactFrame)> {
+        let moves = self.motion.as_ref().map(|motion| motion.moves(idle_time));
+        let (translation, rotation) = self
+            .path
+            .as_ref()
+            .and_then(|path| path.place(path_time, self.frame.rotation))
+            .unwrap_or((self.frame.translation, self.frame.rotation));
+        let base = ContactFrame { translation, rotation };
+        let rotation = rotation.map(f64::from);
+        let translation = translation.map(f64::from);
+        self.parts
+            .iter()
+            .map(|&(index, bone, _)| {
+                let Some(moved) = bone.zip(moves.as_ref()).map(|(bone, moves)| &moves[bone]) else {
+                    return (index, base);
+                };
+                let scaled =
+                    std::array::from_fn(|k| moved.translation[k] * f64::from(self.scale[k]));
+                let turned = rotate(rotation, scaled);
+                let frame = ContactFrame {
+                    translation: std::array::from_fn(|k| (translation[k] + turned[k]) as f32),
+                    rotation: multiply(rotation, moved.rotation).map(|v| v as f32),
+                };
+                (index, frame)
+            })
+            .collect()
     }
 }
 
-/// Each part's index and frame for the bones' `moves`: the placeable's
-/// frame after its bone's move, the move's translation scaled by the
-/// placeable's scale (see the module notes of [`crate::idle_animation`]).
-fn part_frames(
-    frame: ContactFrame,
-    scale: [f32; 3],
-    parts: &[(u32, usize)],
-    moves: &[Transform],
-) -> Vec<(u32, ContactFrame)> {
-    let rotation = frame.rotation.map(f64::from);
-    let translation = frame.translation.map(f64::from);
-    parts
-        .iter()
-        .map(|&(index, bone)| {
-            let moved = &moves[bone];
-            let scaled = std::array::from_fn(|k| moved.translation[k] * f64::from(scale[k]));
-            let turned = rotate(rotation, scaled);
-            let frame = ContactFrame {
-                translation: std::array::from_fn(|k| (translation[k] + turned[k]) as f32),
-                rotation: multiply(rotation, moved.rotation).map(|v| v as f32),
-            };
-            (index, frame)
-        })
-        .collect()
-}
-
 /// The animated parts of a spawn door: where its create puts it, its rig
-/// and each part's index among its shapes ([`PlaceableBody::shapes`]) with
-/// its bone.
+/// and each part's index among its shapes with its bone.
 #[derive(Clone, Debug)]
 pub struct DoorBody {
     frame: ContactFrame,
@@ -650,7 +667,83 @@ impl DoorBody {
     /// Each part's index and frame while its script plays `play`
     /// ([`door_play`]; none: shut).
     pub fn frames(&self, play: Option<DoorPlay>) -> Vec<(u32, ContactFrame)> {
-        part_frames(self.frame, [1.0; 3], &self.parts, &self.rig.moves(play))
+        let moves = self.rig.moves(play);
+        let rotation = self.frame.rotation.map(f64::from);
+        let translation = self.frame.translation.map(f64::from);
+        self.parts.iter().map(|&(index, bone)| {
+            let moved = &moves[bone];
+            let turned = rotate(rotation, moved.translation);
+            (index, ContactFrame {
+                translation: std::array::from_fn(|k| (translation[k] + turned[k]) as f32),
+                rotation: multiply(rotation, moved.rotation).map(|v| v as f32),
+            })
+        }).collect()
+    }
+}
+
+/// The placeables' moving shapes and the clocks the match last posed them
+/// at, which the movers ask for their platforms' frames a tick before
+/// (`lucy_physics` `PlatformClock`).
+#[derive(Debug, Default)]
+pub struct MovingBodies {
+    bodies: Vec<(usize, MovingBody)>,
+    /// The idle and the path clock of the last pose.
+    times: std::sync::Mutex<(f32, f64)>,
+}
+
+impl MovingBodies {
+    /// `bodies`: each moving body by its switched group.
+    pub fn new(bodies: Vec<(usize, MovingBody)>) -> Self {
+        Self {
+            bodies,
+            times: std::sync::Mutex::default(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.bodies.is_empty()
+    }
+
+    /// Each body's group and its moving shapes' indexes and frames at the
+    /// idle clock's `idle` and the path clock's `path`, which become the
+    /// clocks of the poses now.
+    pub fn pose(&self, idle: f32, path: f64) -> Vec<(usize, Vec<(u32, ContactFrame)>)> {
+        *self
+            .times
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = (idle, path);
+        self.bodies
+            .iter()
+            .map(|(group, body)| (*group, body.frames(idle, path)))
+            .collect()
+    }
+}
+
+impl PlatformClock for MovingBodies {
+    /// The platform posed `back` before now on both clocks: its path and
+    /// its bones (the client's velocity of a bobbing Range platform has the
+    /// bob in it: session `D:/Temp/mm/r2`; with the path alone moving back
+    /// the vertical part of the local velocity was 0.1 m/s off).
+    fn frame_before(&self, platform: &Platform, back: f32) -> Option<ContactFrame> {
+        let (idle, path) = *self
+            .times
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let body = self
+            .bodies
+            .iter()
+            .map(|(_, body)| body)
+            .find(|body| body.entity == platform.entity)?;
+        let index = body
+            .parts
+            .iter()
+            .find(|&&(_, _, node)| node == platform.node)?
+            .0;
+        let (_, frame) = body
+            .frames(idle - back, path - f64::from(back))
+            .into_iter()
+            .find(|&(part, _)| part == index)?;
+        Some(compose(frame, platform.node_place))
     }
 }
 
@@ -660,19 +753,35 @@ impl PlaceableBody {
         0x8000_0000 | self.placeable.placeable
     }
 
+    /// Each of its shapes the client places, with where.
+    fn placed(&self) -> impl Iterator<Item = (&ModelShape, ShapePlace)> + '_ {
+        self.model.iter().filter_map(|shape| {
+            let place = self
+                .pose
+                .place(shape, self.frame, self.scale, self.path.is_some())?;
+            Some((shape, place))
+        })
+    }
+
     /// Its shapes in the world as the client places them
     /// ([`ModelPose::place`]), each in its frame times its scale as the
-    /// movement cache places a prop's (`ContactWorld::from_movement_cache`).
-    /// An animated part of an idle animation is a moving shape, at the
-    /// placeable's frame until the match poses it ([`Self::idle`]).
+    /// movement cache places a prop's (`ContactWorld::from_movement_cache`),
+    /// with its triangles for the mover's ground rays as the movement
+    /// cache's triangle index keeps a prop's (`StaticShape::with_ground`):
+    /// the client's ray meets them, so a mover stands on the face under
+    /// its centre, not on what the disc's sweep catches beside it (the
+    /// Training Partner console's top, refs `MapEntities.md`
+    /// "RangeConsole"). A shape on a path or an animated part of an idle
+    /// animation is a moving shape, at the placeable's frame until the
+    /// match poses it ([`Self::moving`]). A platform's shapes name it
+    /// ([`Platform`]: the entity, the shape's node, that node's place
+    /// scaled as the shape).
     pub fn shapes(&self) -> Result<Vec<StaticShape>, ContactWorldError> {
-        self.model
-            .iter()
-            .filter_map(|shape| Some((shape, self.pose.place(shape, self.frame, self.scale)?)))
+        self.placed()
             .map(|(shape, place)| {
                 let (frame, scale) = match place {
                     ShapePlace::Fixed(frame, scale) => (frame, scale),
-                    ShapePlace::Bone(_) => (self.frame, self.scale),
+                    ShapePlace::Moving(_) | ShapePlace::Door(_) => (self.frame, self.scale),
                 };
                 let geometry = match &shape.geometry {
                     ModelGeometry::Mesh(mask, mesh) => StaticGeometry::Mesh(Arc::new(
@@ -682,36 +791,65 @@ impl PlaceableBody {
                         scaled_solid(solid, scale).ok_or(ContactWorldError::InvalidGeometry)?
                     }
                 };
-                let placed = StaticShape::new(geometry, Some(frame))?;
+                let ground = probe_triangles(&shape.cache_shape(), scale)
+                    .map_err(|_| ContactWorldError::InvalidGeometry)?;
+                let placed = StaticShape::new(geometry, Some(frame))?.with_ground(ground)?;
+                let placed = match self.platform {
+                    Some(factor) => placed.on_platform(Platform {
+                        entity: self.entity(),
+                        node: shape.node,
+                        node_place: ContactFrame {
+                            translation: std::array::from_fn(|k| {
+                                shape.node_place.translation[k] * scale[k]
+                            }),
+                            rotation: shape.node_place.rotation,
+                        },
+                        factor,
+                    }),
+                    None => placed,
+                };
                 Ok(match place {
                     ShapePlace::Fixed(..) => placed,
-                    ShapePlace::Bone(_) => placed.moving(),
+                    ShapePlace::Moving(_) | ShapePlace::Door(_) => placed.moving(),
                 })
             })
             .collect()
     }
 
-    /// Its animated parts, when its idle animation poses any.
-    pub fn idle(&self) -> Option<IdleBody> {
-        let ModelPose::Idle(Some(motion)) = &self.pose else {
-            return None;
+    /// Its moving shapes, when it has any.
+    pub fn moving(&self) -> Option<MovingBody> {
+        let parts: Vec<(u32, Option<usize>, u32)> = self
+            .placed()
+            .zip(0..)
+            .filter_map(|((shape, place), index)| match place {
+                ShapePlace::Moving(bone) => Some((index, bone, shape.node)),
+                ShapePlace::Fixed(..) | ShapePlace::Door(_) => None,
+            })
+            .collect();
+        let motion = match &self.pose {
+            ModelPose::Idle(motion) => motion.clone(),
+            ModelPose::Placed | ModelPose::Door(_) => None,
         };
-        let parts = self.bone_parts();
-        (!parts.is_empty()).then(|| IdleBody {
+        (!parts.is_empty()).then(|| MovingBody {
+            entity: self.entity(),
             frame: self.frame,
             scale: self.scale,
-            motion: motion.clone(),
+            motion,
+            path: self.path.clone(),
             parts,
         })
     }
 
-    /// Its animated parts, when it is a spawn door whose animation poses
-    /// any.
+    /// Its animated parts, when it is a spawn door whose animation poses any.
     pub fn door(&self) -> Option<DoorBody> {
         let ModelPose::Door(rig) = &self.pose else {
             return None;
         };
-        let parts = self.bone_parts();
+        let parts: Vec<(u32, usize)> = self.placed().zip(0..)
+            .filter_map(|((_, place), index)| match place {
+                ShapePlace::Door(bone) => Some((index, bone)),
+                _ => None,
+            }).collect();
         (!parts.is_empty()).then(|| DoorBody {
             frame: self.frame,
             rig: Arc::clone(rig),
@@ -719,38 +857,30 @@ impl PlaceableBody {
         })
     }
 
-    /// Each shape on a bone: its index among its shapes and the bone.
-    fn bone_parts(&self) -> Vec<(u32, usize)> {
-        self.model
-            .iter()
-            .filter_map(|shape| self.pose.place(shape, self.frame, self.scale))
-            .zip(0..)
-            .filter_map(|(place, index)| match place {
-                ShapePlace::Bone(bone) => Some((index, bone)),
-                ShapePlace::Fixed(..) => None,
-            })
-            .collect()
-    }
-
-    /// Its shapes that the client's shots meet (categories 1 and 0x80,
-    /// [`RAY_CATEGORIES`]; none of them animated), placed as
-    /// [`Self::shapes`] and as the ray cache places a prop's; `None` when it
-    /// has none, and for a team wall, which the client takes for one team's
-    /// viewers only (see the module notes).
+    /// Its fixed shapes that the client's shots meet (categories 1 and
+    /// 0x80, [`RAY_CATEGORIES`]), placed as [`Self::shapes`] and as the ray
+    /// cache places a prop's; `None` when it has none, and for a team wall,
+    /// which the client takes for one team's viewers only (see the module
+    /// notes).
     pub fn ray_scene(&self) -> Result<Option<CollisionScene>, SceneError> {
-        if self.switch == BodySwitch::TeamWall {
+        if self.team_wall {
             return Ok(None);
         }
+        let mut place = None;
         let model: Vec<Shape> = self
-            .model
-            .iter()
-            .filter(|shape| shape.category & RAY_CATEGORIES != 0)
-            .map(ModelShape::cache_shape)
+            .placed()
+            .filter(|(shape, _)| shape.category & RAY_CATEGORIES != 0)
+            .filter_map(|(shape, at)| match at {
+                ShapePlace::Fixed(frame, scale) => {
+                    place = Some((frame, scale));
+                    Some(shape.cache_shape())
+                }
+                ShapePlace::Moving(_) | ShapePlace::Door(_) => None,
+            })
             .collect();
-        let (frame, scale) = (self.frame, self.scale);
-        if model.is_empty() {
+        let Some((frame, scale)) = place else {
             return Ok(None);
-        }
+        };
         let placement = CachePlacement {
             model: 0,
             group: 0,
@@ -761,12 +891,15 @@ impl PlaceableBody {
         CollisionScene::placed_model(&model, placement).map(Some)
     }
 
-    /// Its animated parts as a script's ray meets them
+    /// Its moving shapes as the rays meet them
     /// (`crate::hitscan::PlaceableRays`): each one's index among its shapes
-    /// ([`Self::shapes`]) and its geometry in that moving shape's frame
-    /// (scaled by the placeable's scale; the movers' world gives the
-    /// frame).
-    pub fn moving_ray_parts(&self) -> Result<Vec<(u32, CollisionScene)>, SceneError> {
+    /// ([`Self::shapes`]), category and geometry in that moving shape's
+    /// frame (scaled by the placeable's scale; the movers' world gives the
+    /// frame). None for a team wall.
+    pub fn moving_ray_parts(&self) -> Result<Vec<(u32, u16, CollisionScene)>, SceneError> {
+        if self.team_wall {
+            return Ok(Vec::new());
+        }
         let placement = CachePlacement {
             model: 0,
             group: 0,
@@ -774,14 +907,12 @@ impl PlaceableBody {
             scale: self.scale,
             rotation: ContactFrame::IDENTITY.rotation,
         };
-        self.model
-            .iter()
-            .filter_map(|shape| Some((shape, self.pose.place(shape, self.frame, self.scale)?)))
+        self.placed()
             .zip(0..)
-            .filter(|((_, place), _)| matches!(place, ShapePlace::Bone(_)))
+            .filter(|((_, place), _)| matches!(place, ShapePlace::Moving(_) | ShapePlace::Door(_)))
             .map(|((shape, _), index)| {
                 let scene = CollisionScene::placed_model(&[shape.cache_shape()], placement)?;
-                Ok((index, scene))
+                Ok((index, shape.category, scene))
             })
             .collect()
     }
@@ -954,10 +1085,13 @@ struct RawServerPlaceable {
     script: RawScript,
     #[serde(default)]
     moving: bool,
-    /// Its model has the animation component 39, whose create carries its
-    /// place ([`Posed`]).
+    /// Its model has the animation component 39.
     #[serde(default)]
     posed: bool,
+    /// Its definition gives it component 28: its create carries its place
+    /// ([`StatePlace`]).
+    #[serde(default)]
+    state_placed: bool,
     #[serde(default)]
     second_identifier: Option<String>,
     /// Its rotation and scale, when its definition has `models` shapes.
@@ -969,6 +1103,14 @@ struct RawServerPlaceable {
     /// instance data says (`STU_5AD3B86B`).
     #[serde(default)]
     idle: Option<RawIdleStart>,
+    /// The path it follows (component 98), when its instance data names
+    /// one ([`PathFollower`]).
+    #[serde(default)]
+    path: Option<RawPath>,
+    /// The share of its velocity a mover standing on it takes, when it is
+    /// a platform ([`PlaceableBody`]).
+    #[serde(default)]
+    platform: Option<f32>,
 }
 
 /// A placeable's idle animation start, in 30 fps frames, and rate.
@@ -985,8 +1127,19 @@ struct RawModelShape {
     category: u16,
     #[serde(default)]
     bone: Option<usize>,
+    /// The model node it hangs on, and that node's place in the model.
+    #[serde(default)]
+    node: Option<u32>,
+    #[serde(default)]
+    node_place: Option<RawNodePlace>,
     #[serde(flatten)]
     shape: RawShape,
+}
+
+#[derive(Deserialize)]
+struct RawNodePlace {
+    translation: [f32; 3],
+    rotation: [f32; 4],
 }
 
 /// A model's physics shape: a mesh's holder mask, vertices and triangles
@@ -1214,6 +1367,13 @@ impl MapAreaData {
                     Ok(ModelShape {
                         category: raw.category,
                         bone: raw.bone,
+                        node: raw.node.unwrap_or(0),
+                        node_place: raw.node_place.map_or(ContactFrame::IDENTITY, |place| {
+                            ContactFrame {
+                                translation: place.translation,
+                                rotation: place.rotation,
+                            }
+                        }),
                         geometry: raw.shape.read()?,
                     })
                 })
@@ -1257,7 +1417,7 @@ impl MapAreaData {
             let mut server_placeables = Vec::new();
             let mut scripts = Vec::new();
             let mut bodies = Vec::new();
-            for raw in raw.server_placeables {
+            for mut raw in raw.server_placeables {
                 let placeable = raw.placeable.read(&key)?;
                 let guid = |what: &str, text: Option<String>| {
                     text.map(|text| {
@@ -1272,12 +1432,12 @@ impl MapAreaData {
                 };
                 let definition = guid("definition", raw.definition)?.unwrap_or_default();
                 let second_identifier = guid("second identifier", raw.second_identifier)?;
-                let posed = match (raw.posed, raw.rotation) {
+                let state_place = match (raw.state_placed, raw.rotation) {
                     (false, _) => None,
-                    (true, Some(rotation)) => Some(Posed::new(raw.position, rotation)),
+                    (true, Some(rotation)) => Some(StatePlace::new(raw.position, rotation)),
                     (true, None) => {
                         return Err(invalid(format!(
-                            "{FILE}: map {key}: placeable {}: posed without rotation",
+                            "{FILE}: map {key}: placeable {}: state placed without rotation",
                             placeable.placeable
                         )));
                     }
@@ -1295,26 +1455,37 @@ impl MapAreaData {
                         .iter()
                         .chain(&raw.script.extra)
                         .any(|binding| binding.graph == Some(TEAM_WALL_GRAPH));
-                    let switch = if team_wall {
-                        BodySwitch::TeamWall
-                    } else {
-                        BodySwitch::Standing
-                    };
+                    let path = raw
+                        .path
+                        .take()
+                        .map(|path| path.path().map(Arc::new))
+                        .transpose()
+                        .map_err(|error| {
+                            invalid(format!(
+                                "{FILE}: map {key}: placeable {}: {error}",
+                                placeable.placeable
+                            ))
+                        })?;
                     bodies.push(PlaceableBody {
                         placeable,
-                        frame: posed.map_or(
+                        frame: state_place.map_or(
                             ContactFrame {
                                 translation: raw.position.map(|axis| axis as f32),
                                 rotation,
                             },
-                            |posed| posed.frame(),
+                            |place| place.frame(),
                         ),
                         // The movement state carries no scale: the client
-                        // keeps a posed model unscaled (Anubis's door 971,
-                        // scale 0.5 on the map).
-                        scale: if posed.is_some() { [1.0; 3] } else { scale },
+                        // keeps such a model unscaled (Anubis's door 971,
+                        // map scale 0.5, when its create carried its place;
+                        // refs `MapEntities.md` "MapAnim").
+                        scale: if state_place.is_some() {
+                            [1.0; 3]
+                        } else {
+                            scale
+                        },
                         model: Arc::clone(model),
-                        switch,
+                        team_wall,
                         pose: match rigs.get(&definition).filter(|_| raw.moving) {
                             Some(rig) => {
                                 let start = raw.idle.as_ref();
@@ -1325,11 +1496,13 @@ impl MapAreaData {
                                 }))
                             }
                             None if raw.moving => ModelPose::Idle(None),
-                            None => match doors.get(&definition).filter(|_| posed.is_some()) {
+                            None => match doors.get(&definition).filter(|_| raw.posed) {
                                 Some(rig) => ModelPose::Door(Arc::clone(rig)),
                                 None => ModelPose::Placed,
                             },
                         },
+                        path,
+                        platform: raw.platform,
                     });
                 }
                 scripts.push(Arc::new(PlacedScript {
@@ -1340,7 +1513,7 @@ impl MapAreaData {
                     extra: raw.script.extra,
                     moving: raw.moving,
                     second_identifier,
-                    posed,
+                    state_place,
                 }));
                 server_placeables.push(placeable);
             }

@@ -103,7 +103,7 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
                     "m_1EB5A024": [], "m_75408640": 0}], "extra": []}},
                     {"placeable": 341, "definition": "0x0400000000001307", "identifier": "0x0D80000000002962",
                      "position": [5.0001, 0, 5], "rotation": [0, 0.7071068, 0, 0.7071068], "scale": [3, 3, 3],
-                     "posed": true},
+                     "posed": true, "state_placed": true},
                     {"placeable": 342, "definition": "0x0400000000001C90", "identifier": "0x0D80000000002962",
                      "position": [10, 0, 0], "rotation": [0, 0.7071068, 0, 0.7071068], "scale": [2, 1, 1],
                      "script": {"overrides": [{"graph": 4008, "m_1EB5A024": [], "m_75408640": 0}]}}],
@@ -125,6 +125,14 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
             {"id": 2, "parent": 0, "rotation": [0, 0, 0, 1], "scale": [1, 1, 1], "translation": [0, 1, 0]}],
             "clip": {"additive": true, "duration": 1.0, "fps": 30, "frames": 31, "tracks": [
                 {"bone": 1, "positions": [[0, 0, 0, 0], [30, 0, 3, 0]]}]}}
+        },
+        "door_animations": {"0x0400000000001307": {"bones": [
+            {"id": 1, "parent": null, "rotation": [0, 0, 0, 1], "scale": [1, 1, 1], "translation": [0, 0, 0]},
+            {"id": 2, "parent": 0, "rotation": [0, 0, 0, 1], "scale": [1, 1, 1], "translation": [0, 1, 0]}],
+            "open": {"duration": 2.0, "fps": 30, "frames": 61, "tracks": [
+                {"bone": 1, "positions": [[0, 0, 1, 0], [60, 0, -11, 0]]}]},
+            "close": {"duration": 2.0, "fps": 30, "frames": 61, "tracks": [
+                {"bone": 1, "positions": [[0, 0, -11, 0], [60, 0, 1, 0]]}]}
         }}"#,
     )
     .unwrap();
@@ -155,19 +163,19 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
     };
     assert_eq!(placed(&none), [340]);
     assert_eq!(placed(&listed), [340, 341, 342]);
-    let bodies = |identifiers| -> Vec<(u32, BodySwitch)> {
+    let bodies = |identifiers| -> Vec<(u32, bool)> {
         data.placeable_bodies(&map, identifiers)
             .iter()
-            .map(|body| (body.entity(), body.switch))
+            .map(|body| (body.entity(), body.team_wall))
             .collect()
     };
-    assert_eq!(bodies(&none), [(0x8000_0154, BodySwitch::Standing)]);
+    assert_eq!(bodies(&none), [(0x8000_0154, false)]);
     assert_eq!(
         bodies(&listed),
         [
-            (0x8000_0154, BodySwitch::Standing),
-            (0x8000_0155, BodySwitch::Standing),
-            (0x8000_0156, BodySwitch::TeamWall)
+            (0x8000_0154, false),
+            (0x8000_0155, false),
+            (0x8000_0156, true)
         ]
     );
     let listed_bodies = data.placeable_bodies(&map, &listed);
@@ -185,8 +193,8 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
     // s · 30 · 2 = 37.5 frames, 7.5 into its 30-frame loop, a quarter of
     // the 1 s clip, whose delta lifts bone 1 by a quarter of 3 m: the
     // sphere rises 0.75 m, 1.5 m at the placeable's scale 2.
-    let idle = listed_bodies[0].idle().unwrap();
-    let [(1, frame)] = idle.frames(0.125)[..] else {
+    let idle = listed_bodies[0].moving().unwrap();
+    let [(1, frame)] = idle.frames(0.125, 0.125)[..] else {
         panic!("one part, the sphere");
     };
     let expected = [1.5, 3.5, -3.0];
@@ -195,7 +203,7 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
     }
     assert_eq!(frame.rotation, [0.0, 0.0, 0.0, 1.0]);
     // A whole loop later (0.5 s at twice the rate) it is there again.
-    let [(1, again)] = idle.frames(0.625)[..] else {
+    let [(1, again)] = idle.frames(0.625, 0.625)[..] else {
         panic!("one part, the sphere");
     };
     for (axis, value) in again.translation.iter().enumerate() {
@@ -206,15 +214,15 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
     // unscaled (the state carries no scale; the map's 3 is left out).
     let door = &data.placed_scripts(&map, &listed)[1];
     assert_eq!(
-        door.posed,
-        Some(Posed {
+        door.state_place,
+        Some(StatePlace {
             position: [5.0, 0.0, 5.0],
             yaw: 16384,
             pitch: 0,
             roll: 0,
         })
     );
-    assert!(listed_bodies[1].idle().is_none());
+    assert!(listed_bodies[1].moving().is_none());
     let shapes = listed_bodies[1].shapes().unwrap();
     assert_eq!(shapes.len(), 2);
     // The capsule (radius 0.25, 1 m tall) and the sphere (radius 0.5, 1 m
@@ -224,6 +232,33 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
     assert!((bounds.low[1] - -0.25).abs() < 0.2 && (bounds.high[1] - 1.25).abs() < 0.2);
     let bounds = shapes[1].fat_bounds().unwrap();
     assert!((bounds.low[1] - 0.5).abs() < 0.2 && (bounds.high[1] - 1.5).abs() < 0.2);
+    // The animated part's collision follows the door clip, not the bind
+    // pose: shut, half sunk at 1 s, held open, then closed again. The
+    // capsule is not animated and remains fixed at the create's place.
+    use lucy_physics::contact::{math::ContactBounds, world::ContactWorld};
+    let door = listed_bodies[1].door().unwrap();
+    assert!(!shapes[0].is_moving() && shapes[1].is_moving());
+    let world = ContactWorld::new(Vec::new()).unwrap().with_switched(vec![shapes]).unwrap();
+    world.switch(0, true);
+    let upper = |y| ContactBounds {
+        low: [4.95, y - 0.02, 4.95],
+        high: [5.05, y + 0.02, 5.05],
+    };
+    assert_eq!(world.query(upper(1.4)), [1]);
+    for (clip, elapsed, height) in [
+        (DoorClip::Open, 1.0, -5.0),
+        (DoorClip::Open, 5.0, -11.0),
+        (DoorClip::Close, 1.0, -5.0),
+        (DoorClip::Close, 2.0, 1.0),
+    ] {
+        let frames = door.frames(Some(DoorPlay { clip, start: 0.0, elapsed }));
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].0, 1);
+        assert_eq!(frames[0].1.translation, [5.0, height - 1.0, 5.0]);
+        world.place(frames).unwrap();
+        assert_eq!(world.query(upper(height + 0.4)), [1]);
+        assert_eq!(world.query(upper(1.4)), if height == 1.0 { vec![1] } else { vec![] });
+    }
     let shapes = listed_bodies[2].shapes().unwrap();
     assert_eq!(shapes.len(), 1);
     assert_eq!(shapes[0].geometry().mask(), 0x88);
@@ -291,4 +326,92 @@ fn the_tag_queries_find_the_maps_tagged_entities_of_the_mode() {
             .with_tag(0x0D60_0000_0000_0310),
         Some(Vec::new())
     );
+}
+
+/// The Practice Range's four platforms (`0516`, component 98) walk their
+/// path where the client walks them: in the client's physics world
+/// (session `D:/Temp/mm/p1`, dump 0, 2026-11-23) all four polytopes stood,
+/// to 0.2 mm across the floor, where the path puts each at one time of
+/// the path clock, 82.759 s (each 1/4 lap apart: offsets 0.75, 0.99, 0.25,
+/// 0.5 of a 143 m loop at 4 m/s). The height and turn differ by
+/// millimetres: they bob on the idle clock, which the dump didn't time.
+#[test]
+#[ignore = "requires the derived 104319 data"]
+fn the_range_platforms_walk_their_path_where_the_clients_physics_world_had_them() {
+    let data = MapAreaData::load(&lucy_testkit::runtime_dir().join("data")).unwrap();
+    let bodies = data.placeable_bodies(&GameMap::practice_range(), &BTreeSet::new());
+    let client = [
+        (0x81, [50.657_726, -7.009_680_3]),
+        (0xC2, [79.549_58, 9.312_379]),
+        (0x10F, [86.566_52, -20.054_947]),
+        (0x193, [55.161_19, -34.559_75]),
+    ];
+    for (placeable, [x, z]) in client {
+        let body = bodies
+            .iter()
+            .find(|body| body.placeable.placeable == placeable)
+            .unwrap();
+        let [(_, frame)] = body.moving().unwrap().frames(82.759, 82.759)[..] else {
+            panic!("one polytope");
+        };
+        let [px, _, pz] = frame.translation;
+        assert!(
+            (px - x).abs() < 3e-4 && (pz - z).abs() < 3e-4,
+            "{placeable:X}: {frame:?}"
+        );
+    }
+}
+
+/// A placeable whose transform comes from a movement state (Volskaya's lift
+/// `3CD8`, component 28 by component 34) stands where its create puts it:
+/// on the 1/1024 m grid, turned by its angle words, unscaled.
+#[test]
+fn a_state_placed_placeable_stands_where_its_create_puts_it() {
+    let lift = StatePlace::new(
+        [-64.685_005, -1.961_539_3, 53.190_575],
+        [0.0, 0.269_654_36, 0.0, -0.962_957_14],
+    );
+    assert_eq!(
+        lift,
+        StatePlace {
+            position: [-64.684_570_312_5, -1.961_914_062_5, 53.190_429_687_5],
+            yaw: -5696,
+            pitch: 0,
+            roll: 0,
+        }
+    );
+    // A quarter turn about z (tilted doors also need the Euler words).
+    let tilted = StatePlace::new([0.0; 3], [0.0, 0.0, 0.707_106_77, 0.707_106_77]);
+    assert_eq!((tilted.pitch, tilted.roll), (0, 16384));
+    let data = MapAreaData::read(
+        br#"{"maps": {
+            "0x0800000000000001": {"server_placeables": [{"placeable": 341,
+                "definition": "0x0400000000001307", "position": [5.0001, 0, 5],
+                "rotation": [0, 0.7071068, 0, 0.7071068], "scale": [3, 3, 3], "state_placed": true}]}
+        },
+        "models": {
+            "0x0400000000001307": [{"kind": "capsule", "category": 1, "mask": 24,
+                "a": [0, 0, 0], "b": [1, 0, 0], "radius": 0.25}]
+        }}"#,
+    )
+    .unwrap();
+    let mut map = GameMap::practice_range();
+    map.map_guid = 0x0800_0000_0000_0001;
+    let none = BTreeSet::new();
+    let placed = &data.placed_scripts(&map, &none)[0];
+    assert_eq!(
+        placed.state_place,
+        Some(StatePlace {
+            position: [5.0, 0.0, 5.0],
+            yaw: 16384,
+            pitch: 0,
+            roll: 0,
+        })
+    );
+    // The capsule's 1 m along x, unscaled, turned a quarter about y: it
+    // runs from (5, 0, 5) along -z.
+    let shapes = data.placeable_bodies(&map, &none)[0].shapes().unwrap();
+    let bounds = shapes[0].fat_bounds().unwrap();
+    assert!((bounds.low[0] - 4.75).abs() < 0.2 && (bounds.high[0] - 5.25).abs() < 0.2);
+    assert!((bounds.low[2] - 3.75).abs() < 0.2 && (bounds.high[2] - 5.25).abs() < 0.2);
 }
