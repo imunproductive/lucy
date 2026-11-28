@@ -173,7 +173,8 @@ pub struct FlightEnd {
     /// It ended with its explosion: an impact, sticking fuse, or a
     /// range/lifetime expiry whose authored explosion enables it.
     pub exploded: bool,
-    /// Seconds from the launch to the end, a fuse included.
+    /// Physical seconds flown and held, a sticking fuse included. The
+    /// creation frame advances deadline age but adds no physical time.
     pub travelled: f64,
     /// The velocity its explosion adds to its shooter's own body
     /// ([`ProjectileFlight::own_blast`]); the match fills it in.
