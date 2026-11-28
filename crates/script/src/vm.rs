@@ -18,6 +18,7 @@ mod flow;
 mod grapple;
 mod health;
 mod hero_select;
+mod interception;
 mod landing;
 mod lifecycle;
 mod links;
@@ -55,6 +56,7 @@ use std::{
 
 pub use auras::{AURA_APPLIED, AuraChange, AuraSource};
 pub use health::HealthChange;
+pub use interception::{InterceptionBox, InterceptionResult, InterceptionToken, InterceptionVolume};
 use indexmap::IndexMap;
 pub use pickups::Pickup;
 pub use play::HEALTH_PACK;
@@ -1599,6 +1601,8 @@ pub enum StateKind {
     /// casts at its begin and each tick and writes its outputs. Forms the
     /// server can't run write nothing.
     Ray,
+    /// An active DeflectProjectiles native registration (`vm/interception.rs`).
+    Interception,
     /// A wall check (`STU_FBFF5DE7`, `vm/walls.rs`): a trial move of the
     /// body each tick, its output true when a wall turns it.
     WallCheck,
@@ -1784,6 +1788,7 @@ pub struct State {
     pub scopes: Vec<ScopeHit>,
     /// A presenter's fades while active (`vm/presenter.rs`).
     pub presenter: Option<Presenter>,
+    interception: Option<interception::InterceptionState>,
 }
 
 impl State {
@@ -1808,6 +1813,7 @@ impl State {
             ability_stack: None,
             scopes: Vec::new(),
             presenter: None,
+            interception: None,
         }
     }
 }
@@ -3304,6 +3310,7 @@ enum Event {
     /// The walker's report that an AI movement state's walk is over
     /// ([`Component::ai_move_arrived`]).
     AiMoveArrived(u16),
+    Interception(u16),
     WatchChanged(u16),
     /// A reusing scope state took this scope instance
     /// ([`Component::change_scope`]): the client's state event of kind 2,
@@ -3332,6 +3339,7 @@ impl Event {
             | Self::Check(state)
             | Self::ChaseReached(state)
             | Self::AiMoveArrived(state)
+            | Self::Interception(state)
             | Self::WatchChanged(state)
             | Self::Rescope(state)
             | Self::Timer(state, _) => Some(state),
@@ -3664,6 +3672,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                     }
                 }
                 Event::AiMoveArrived(raw) => self.ai_move_arrived(key(raw))?,
+                Event::Interception(raw) => self.deliver_interception(key(raw))?,
                 Event::WatchChanged(raw) => self.deliver_watch(key(raw))?,
                 Event::Rescope(raw) => {
                     if self.state(key(raw)).is_some_and(|state| state.active) {
