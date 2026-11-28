@@ -1687,6 +1687,13 @@ mod tests {
                     1,
                 );
                 let script = world.entity(entity).unwrap();
+                if !script.running() {
+                    eprintln!(
+                        "{map} {entity:08X}: {:?}; {:?}",
+                        script.fault(),
+                        world.gaps()
+                    );
+                }
                 for graph in reference_graphs {
                     if script.running() {
                         *running.entry(graph).or_default() += 1;
