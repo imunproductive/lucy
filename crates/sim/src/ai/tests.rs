@@ -385,6 +385,36 @@ fn a_team_spreads_over_the_objective_and_leaves_staggered() {
         }
         first_steps.push(first.unwrap());
         cells.push(feet);
+        // The next life has the same entity. It still gets the spawn
+        // stagger rather than retaining the previous life's departure.
+        let mut dead = senses(
+            4000,
+            feet,
+            &[],
+            Goal::Objective(objective),
+            Some(&nav),
+            &paths,
+            &clear,
+        );
+        dead.feet = None;
+        ai.command(&dead);
+        let mut revived_first = None;
+        for tick in 4001..4300 {
+            let command = ai.command(&senses(
+                tick,
+                start,
+                &[],
+                Goal::Objective(objective),
+                Some(&nav),
+                &paths,
+                &clear,
+            ));
+            if command.forward != 0 || command.right != 0 {
+                revived_first = Some(tick);
+                break;
+            }
+        }
+        assert_eq!(revived_first, Some(4001 + ticks(STAGGER * rank as f64)));
     }
     assert_eq!(first_steps, [0, ticks(1.5), ticks(3.0)]);
     for (index, a) in cells.iter().enumerate() {
@@ -581,6 +611,8 @@ fn a_team_gets_each_roster_hero_once() {
 fn open_the_doors(scene: &mut crate::scene_assets::PreparedScene) {
     use crate::messages::{HeldReach, deliver_held};
     use lucy_script::{mode::EVERY_ENTITY, vm::GameMessage, wire::Value as ScriptValue};
+    let mode = crate::mode_script::ModeRunner::start(scene, 0, Vec::new());
+    assert!(mode.holds_rooms(), "{:?}", mode.gaps());
     let held = [GameMessage {
         sender: lucy_wire::entity::GAME_MODE_ENTITY,
         target: EVERY_ENTITY,

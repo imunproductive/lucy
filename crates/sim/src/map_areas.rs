@@ -122,6 +122,13 @@
 //! - a movement state alone (component 28 from `STU_E272A026` or
 //!   `STU_6235CCE1`, component 34: Volskaya's lift `3CD8`): the same
 //!   placement path ([`StatePlace`]), unscaled;
+//!
+//! Collision-bearing `0D32` doors temporarily receive that state only
+//! when the selected runner runs the mode's own graph. Otherwise their
+//! root stays at the identity. Every part, including fixed frames, is a
+//! kinematic shape so this startup choice updates the same contact and
+//! ray worlds already shared with scripts and movers.
+//!
 //! - an idle animation (`STUMirroredIdleAnimComponent`): the static parts
 //!   (category 1 or 0x80) at the placeable's place (Hanamura's `13C7`), the
 //!   animated ones (category 0x1000) where the animation puts their bones:
@@ -178,7 +185,7 @@
 //! Anubis (Practice vs AI): no wall on in assemble, setup or the round.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, VecDeque},
     fs, io,
     path::Path,
     sync::Arc,
@@ -202,6 +209,7 @@ use lucy_script::{
     graph::{GraphBinding, GraphStore},
     map_tags::{MapTags, TaggedEntity},
     placed::{EntityReferences, EntityVolumes, PlacedEntity, Placement},
+    track::{Track, TrackPoint},
     wire::{Value as ScriptValue, Variables},
 };
 use serde::Deserialize;
@@ -427,6 +435,11 @@ pub struct PlacedScript {
     /// Its definition gives it component 28 (`STU_E272A026`,
     /// `STU_6235CCE1`, or component 39): its create carries this place.
     pub state_place: Option<StatePlace>,
+    /// The parametric track read by the placeable's own graph.
+    pub track: Option<Arc<Track>>,
+    /// A collision-bearing `0D32` door whose model is placed only while
+    /// the selected runner runs the mode's own graph.
+    pub mode_door: bool,
 }
 
 impl PlacedScript {
@@ -517,12 +530,14 @@ pub struct PlaceableBody {
     /// A team wall (graph `0FA8`): its script turns it on
     /// ([`team_wall_on`]); any other body stands while its placeable does.
     pub team_wall: bool,
+    mode_door: bool,
     /// What poses its model on the clients.
     pose: ModelPose,
     /// The path it follows (component 98, [`PathFollower`]): the whole
     /// model goes where the path puts it, its animated parts then on their
     /// bones.
     path: Option<Arc<PathFollower>>,
+    track: bool,
     /// The share of its velocity a mover standing on it takes, when it is
     /// a platform the mover rides (component 77 and any of components 28,
     /// 39, 27 or 98; `lucy_physics` `Platform`).
@@ -536,10 +551,6 @@ enum ModelPose {
     /// Nothing but where it stands: the map's place, or a placeable with
     /// component 28's as its create carries it ([`StatePlace`]).
     Placed,
-    /// A component-39 model with mover shapes is not placed by the
-    /// collision-less visual path. Its create still has no transform, so
-    /// keep the existing client-matching origin placement, unscaled.
-    Origin,
     /// Its idle animation (`STUMirroredIdleAnimComponent`,
     /// [`PlacedScript::moving`]): its animated parts follow the animation
     /// ([`MovingBody`]; none without the definition's idle animation), the
@@ -547,7 +558,7 @@ enum ModelPose {
     Idle(Option<IdleMotion>),
     /// A spawn door's animation (component 39 and graph `0D32`): its
     /// animated parts follow the clip its script plays ([`DoorBody`]).
-    Door(Arc<DoorRig>),
+    Door(Option<Arc<DoorRig>>),
 }
 
 /// One physics shape of a placeable's model, in model space, with the
@@ -585,8 +596,8 @@ enum ShapePlace {
     /// times its scale, moved by its bone's move when it hangs on a bone of
     /// the idle rig ([`MovingBody`]).
     Moving(Option<usize>),
-    /// On a bone of the door's rig, posed from its script ([`DoorBody`]).
-    Door(usize),
+    /// On the door's root, optionally moved by a bone of its rig.
+    Door(Option<usize>),
 }
 
 impl ModelPose {
@@ -599,14 +610,21 @@ impl ModelPose {
         frame: ContactFrame,
         scale: [f32; 3],
         path: bool,
+        mode_door: bool,
     ) -> Option<ShapePlace> {
         match self {
-            Self::Origin => Some(ShapePlace::Fixed(ContactFrame::IDENTITY, [1.0; 3])),
             Self::Idle(motion) if shape.category == ANIMATED => motion
                 .as_ref()
                 .and(shape.bone)
                 .map(|bone| ShapePlace::Moving(Some(bone))),
-            Self::Door(_) if shape.category == ANIMATED => shape.bone.map(ShapePlace::Door),
+            Self::Door(rig) if mode_door => Some(ShapePlace::Door(
+                (shape.category == ANIMATED && rig.is_some())
+                    .then_some(shape.bone)
+                    .flatten(),
+            )),
+            Self::Door(_) if shape.category == ANIMATED => {
+                shape.bone.map(|bone| ShapePlace::Door(Some(bone)))
+            }
             _ if path => Some(ShapePlace::Moving(None)),
             Self::Placed | Self::Idle(_) | Self::Door(_) => Some(ShapePlace::Fixed(frame, scale)),
         }
@@ -625,6 +643,50 @@ pub struct MovingBody {
     motion: Option<IdleMotion>,
     path: Option<Arc<PathFollower>>,
     parts: Vec<(u32, Option<usize>, u32)>,
+    /// Server-driven movement records sampled at world time. Kept for
+    /// posing at a rider's delayed view time and one tick before it.
+    track: Option<Arc<std::sync::Mutex<TrackMotion>>>,
+}
+
+/// A bounded history of the exact grid positions sent to clients.
+#[derive(Debug)]
+struct TrackMotion {
+    positions: VecDeque<(f64, [f32; 3])>,
+}
+
+impl TrackMotion {
+    const CAPACITY: usize = 256;
+
+    fn new(position: [f32; 3]) -> Self {
+        let mut positions = VecDeque::with_capacity(Self::CAPACITY);
+        positions.push_back((0.0, position));
+        Self { positions }
+    }
+
+    fn record(&mut self, time: f64, position: [f32; 3]) {
+        if self.positions.back().is_some_and(|&(last, _)| last >= time) {
+            return;
+        }
+        if self.positions.len() == Self::CAPACITY {
+            self.positions.pop_front();
+        }
+        self.positions.push_back((time, position));
+    }
+
+    fn at(&self, time: f64) -> [f32; 3] {
+        let &(mut before, mut position) = self.positions.front().expect("initial position");
+        for &(after, next) in self.positions.iter().skip(1) {
+            if time <= after {
+                let share = ((time - before) / (after - before)).clamp(0.0, 1.0) as f32;
+                return std::array::from_fn(|axis| {
+                    position[axis] + (next[axis] - position[axis]) * share
+                });
+            }
+            before = after;
+            position = next;
+        }
+        position
+    }
 }
 
 impl MovingBody {
@@ -633,11 +695,17 @@ impl MovingBody {
     /// does), after its bone's move at the idle clock's `idle_time`.
     pub fn frames(&self, idle_time: f32, path_time: f64) -> Vec<(u32, ContactFrame)> {
         let moves = self.motion.as_ref().map(|motion| motion.moves(idle_time));
-        let (translation, rotation) = self
+        let (mut translation, rotation) = self
             .path
             .as_ref()
             .and_then(|path| path.place(path_time, self.frame.rotation))
             .unwrap_or((self.frame.translation, self.frame.rotation));
+        if let Some(track) = &self.track {
+            translation = track
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .at(path_time);
+        }
         let base = ContactFrame {
             translation,
             rotation,
@@ -663,26 +731,36 @@ impl MovingBody {
     }
 }
 
-/// The animated parts of a spawn door: where its create puts it, its rig
-/// and each part's index among its shapes with its bone.
+/// Every part of a mode-controlled door, or only the animated parts of an
+/// ungated model: its root, optional rig and each part's optional bone.
 #[derive(Clone, Debug)]
 pub struct DoorBody {
     frame: ContactFrame,
-    rig: Arc<DoorRig>,
-    parts: Vec<(u32, usize)>,
+    rig: Option<Arc<DoorRig>>,
+    mode_door: bool,
+    parts: Vec<(u32, Option<usize>)>,
 }
 
 impl DoorBody {
     /// Each part's index and frame while its script plays `play`
-    /// ([`door_play`]; none: shut).
-    pub fn frames(&self, play: Option<DoorPlay>) -> Vec<(u32, ContactFrame)> {
-        let moves = self.rig.moves(play);
-        let rotation = self.frame.rotation.map(f64::from);
-        let translation = self.frame.translation.map(f64::from);
+    /// ([`door_play`]; none: shut). A gated door without its own mode
+    /// runner keeps its whole model at the identity root, as its create
+    /// carries no movement state.
+    pub fn frames(&self, play: Option<DoorPlay>, place_door: bool) -> Vec<(u32, ContactFrame)> {
+        let moves = self.rig.as_ref().map(|rig| rig.moves(play));
+        let frame = if self.mode_door && !place_door {
+            ContactFrame::IDENTITY
+        } else {
+            self.frame
+        };
+        let rotation = frame.rotation.map(f64::from);
+        let translation = frame.translation.map(f64::from);
         self.parts
             .iter()
             .map(|&(index, bone)| {
-                let moved = &moves[bone];
+                let Some(moved) = bone.zip(moves.as_ref()).map(|(bone, moves)| &moves[bone]) else {
+                    return (index, frame);
+                };
                 let turned = rotate(rotation, moved.translation);
                 (
                     index,
@@ -717,6 +795,27 @@ impl MovingBodies {
 
     pub fn is_empty(&self) -> bool {
         self.bodies.is_empty()
+    }
+
+    /// Keep the positions that the next movement packets carry. Paths
+    /// and idle animations keep their existing independent clocks.
+    pub fn record_tracks(&self, world: Option<&lucy_script::placed::MapEntityWorld>, time: f64) {
+        let Some(world) = world else {
+            return;
+        };
+        for (_, body) in &self.bodies {
+            if let Some(track) = &body.track
+                && let Some(placed) = world.entity(body.entity)
+            {
+                let position = placed
+                    .position
+                    .map(|axis| ((axis * 1024.0).round_ties_even() / 1024.0) as f32);
+                track
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .record(time, position);
+            }
+        }
     }
 
     /// Each body's group and its moving shapes' indexes and frames at the
@@ -771,9 +870,13 @@ impl PlaceableBody {
     /// Each of its shapes the client places, with where.
     fn placed(&self) -> impl Iterator<Item = (&ModelShape, ShapePlace)> + '_ {
         self.model.iter().filter_map(|shape| {
-            let place = self
-                .pose
-                .place(shape, self.frame, self.scale, self.path.is_some())?;
+            let place = self.pose.place(
+                shape,
+                self.frame,
+                self.scale,
+                self.path.is_some() || self.track,
+                self.mode_door,
+            )?;
             Some((shape, place))
         })
     }
@@ -843,7 +946,7 @@ impl PlaceableBody {
             .collect();
         let motion = match &self.pose {
             ModelPose::Idle(motion) => motion.clone(),
-            ModelPose::Placed | ModelPose::Origin | ModelPose::Door(_) => None,
+            ModelPose::Placed | ModelPose::Door(_) => None,
         };
         (!parts.is_empty()).then(|| MovingBody {
             entity: self.entity(),
@@ -851,16 +954,21 @@ impl PlaceableBody {
             scale: self.scale,
             motion,
             path: self.path.clone(),
+            track: self.track.then(|| {
+                Arc::new(std::sync::Mutex::new(TrackMotion::new(
+                    self.frame.translation,
+                )))
+            }),
             parts,
         })
     }
 
-    /// Its animated parts, when it is a spawn door whose animation poses any.
+    /// Its door parts, including fixed parts whose root the mode runner gates.
     pub fn door(&self) -> Option<DoorBody> {
         let ModelPose::Door(rig) = &self.pose else {
             return None;
         };
-        let parts: Vec<(u32, usize)> = self
+        let parts: Vec<(u32, Option<usize>)> = self
             .placed()
             .zip(0..)
             .filter_map(|((_, place), index)| match place {
@@ -868,9 +976,14 @@ impl PlaceableBody {
                 _ => None,
             })
             .collect();
-        (!parts.is_empty()).then(|| DoorBody {
+        let rig = rig
+            .as_ref()
+            .filter(|_| parts.iter().any(|(_, bone)| bone.is_some()))
+            .cloned();
+        (!parts.is_empty()).then_some(DoorBody {
             frame: self.frame,
-            rig: Arc::clone(rig),
+            rig,
+            mode_door: self.mode_door,
             parts,
         })
     }
@@ -1136,6 +1249,9 @@ struct RawServerPlaceable {
     /// one ([`PathFollower`]).
     #[serde(default)]
     path: Option<RawPath>,
+    /// Native parametric movement, not a client path follower.
+    #[serde(default)]
+    track: Option<Vec<crate::objective_data::WaypointData>>,
     /// The share of its velocity a mover standing on it takes, when it is
     /// a platform ([`PlaceableBody`]).
     #[serde(default)]
@@ -1461,12 +1577,7 @@ impl MapAreaData {
                 };
                 let definition = guid("definition", raw.definition)?.unwrap_or_default();
                 let second_identifier = guid("second identifier", raw.second_identifier)?;
-                let model = models.get(&definition);
-                // The visual-only placement path must not place doors or
-                // any other model with mover shapes, animated ones included.
-                let state_placed = raw.state_placed
-                    && (!raw.posed || model.is_none_or(|shapes| shapes.is_empty()));
-                let state_place = match (state_placed, raw.rotation) {
+                let state_place = match (raw.state_placed, raw.rotation) {
                     (false, _) => None,
                     (true, Some(rotation)) => Some(StatePlace::new(raw.position, rotation)),
                     (true, None) => {
@@ -1476,7 +1587,41 @@ impl MapAreaData {
                         )));
                     }
                 };
-                if let Some(model) = model {
+                let track = raw
+                    .track
+                    .take()
+                    .map(|points| {
+                        let points: Vec<_> = points
+                            .into_iter()
+                            .map(|point| TrackPoint {
+                                entity: 0x8000_0000 | point.placeable,
+                                position: point.position,
+                                curve: point.curve,
+                                length: point.length,
+                                barrier: point.barrier,
+                                objective: None,
+                            })
+                            .collect();
+                        Track::new(&points).map(Arc::new).map_err(|error| {
+                            invalid(format!(
+                                "{FILE}: map {key}: placeable {}: {error}",
+                                placeable.placeable
+                            ))
+                        })
+                    })
+                    .transpose()?;
+                let mode_door = raw.posed
+                    && state_place.is_some()
+                    && models
+                        .get(&definition)
+                        .is_some_and(|model| !model.is_empty())
+                    && raw
+                        .script
+                        .overrides
+                        .iter()
+                        .chain(&raw.script.extra)
+                        .any(|binding| binding.graph == Some(DOOR_GRAPH));
+                if let Some(model) = models.get(&definition) {
                     let (Some(rotation), Some(scale)) = (raw.rotation, raw.scale) else {
                         return Err(invalid(format!(
                             "{FILE}: map {key}: placeable {}: shapes without rotation or scale",
@@ -1520,8 +1665,9 @@ impl MapAreaData {
                         },
                         model: Arc::clone(model),
                         team_wall,
+                        mode_door,
                         pose: match rigs.get(&definition).filter(|_| raw.moving) {
-                            _ if raw.posed && state_place.is_none() => ModelPose::Origin,
+                            _ if mode_door => ModelPose::Door(doors.get(&definition).cloned()),
                             Some(rig) => {
                                 let start = raw.idle.as_ref();
                                 ModelPose::Idle(Some(IdleMotion {
@@ -1532,11 +1678,12 @@ impl MapAreaData {
                             }
                             None if raw.moving => ModelPose::Idle(None),
                             None => match doors.get(&definition).filter(|_| raw.posed) {
-                                Some(rig) => ModelPose::Door(Arc::clone(rig)),
+                                Some(rig) => ModelPose::Door(Some(Arc::clone(rig))),
                                 None => ModelPose::Placed,
                             },
                         },
                         path,
+                        track: track.is_some(),
                         platform: raw.platform,
                     });
                 }
@@ -1549,6 +1696,8 @@ impl MapAreaData {
                     moving: raw.moving,
                     second_identifier,
                     state_place,
+                    track,
+                    mode_door,
                 }));
                 server_placeables.push(placeable);
             }

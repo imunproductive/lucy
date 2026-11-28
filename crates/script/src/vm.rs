@@ -37,6 +37,7 @@ mod switches;
 mod targets;
 mod time_scale;
 mod timers;
+mod track;
 mod turn;
 mod view_limits;
 mod volleys;
@@ -75,6 +76,7 @@ use crate::{
     },
     graph::{Body, Graph, GraphStore, Node, asset_guid, member},
     timeline::{ButtonEdge, FRAME_MS, QueueFull, Timeline, button_edges, frame_start},
+    track::Track,
     vitals::PoolKind,
     wheel,
     wire::{Value, Variables},
@@ -147,7 +149,9 @@ impl Root {
     }
 }
 
-/// Initial body bindings use their asset order. Entries run after all roots exist.
+/// Initial body bindings use their asset order. Entries run after all roots
+/// exist. A hero body's roots then take their graphs' public schema
+/// defaults under the bindings ([`body_defaults`]).
 pub fn body_roots(body: &Body) -> Result<Vec<Root>, InitFault> {
     let mut roots = Vec::new();
     for (offset, binding) in body.graphs.iter().enumerate() {
@@ -187,9 +191,39 @@ pub fn bind_values<'a>(
     Ok(())
 }
 
+/// Write the graph's public schema defaults (`m_publicSchema.m_entries`)
+/// into the root for the variables no binding set: a binding names only
+/// what it changes. Hero bodies: `004B` declares the emote camera's
+/// distance #2286 3.0, height #2287 0.25 and bone #2296 `0003`, which
+/// Soldier: 76's binding leaves out (EmoteWalk, refs `Emotes.md`).
+pub fn bind_defaults(root: &mut Root, graph: &Graph) -> Result<(), InitFault> {
+    let entries = graph
+        .fields
+        .get("m_publicSchema")
+        .and_then(|schema| schema.get("m_entries"))
+        .and_then(Json::as_array);
+    let mut defaults = Root::new(root.id, root.graph);
+    bind_values(&mut defaults, entries.into_iter().flatten())?;
+    for (key, value) in defaults.variables {
+        root.variables.entry(key).or_insert(value);
+    }
+    Ok(())
+}
+
+/// [`bind_defaults`] for each of a body's roots whose graph is known.
+pub fn body_defaults(roots: &mut [Root], graphs: &GraphStore) -> Result<(), InitFault> {
+    for root in roots {
+        if let Some(graph) = graphs.graph(root.graph) {
+            bind_defaults(root, graph)?;
+        }
+    }
+    Ok(())
+}
+
 /// Initial body bindings, then the manager and equipped weapon slots in asset order.
 pub fn player_roots(body: &Body, graphs: &GraphStore) -> Result<Vec<Root>, InitFault> {
     let mut roots = body_roots(body)?;
+    body_defaults(&mut roots, graphs)?;
     let mut id = roots.last().map_or(0, |root| root.id);
     let mut append = |graph, slot: Option<usize>| {
         id = id.checked_add(1).ok_or(InitFault::InstanceIdExhausted)?;
@@ -255,6 +289,8 @@ pub struct TargetTagEffect {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TargetCandidate {
     pub entity: u32,
+    /// The actual native movement parent, not the entity's owner.
+    pub movement_parent: Option<u32>,
     /// Its team; none in a free-for-all, where a body is only its own ally.
     pub team: Option<u8>,
     pub dead: bool,
@@ -477,6 +513,13 @@ pub fn listed_relation(
         })
     };
     match relation {
+        EntityRelation::MovementParent => Some(
+            bodies
+                .iter()
+                .find(|body| body.entity == entity)
+                .and_then(|body| body.movement_parent)
+                .unwrap_or(0),
+        ),
         EntityRelation::Controller => bodies
             .iter()
             .find(|body| body.entity == entity)
@@ -838,6 +881,22 @@ pub trait World {
     /// (`STU_F7FD94F9`). None: unknown here.
     fn body_radius(&self, _site: Site, _entity: u32) -> Option<f64> {
         None
+    }
+
+    /// The immutable parametric track belonging to this entity.
+    fn track(&self, _site: Site, _entity: u32) -> Option<Arc<Track>> {
+        None
+    }
+
+    /// Its native distance along that track, including when the graph
+    /// binds no distance output (`2ABA`).
+    fn track_distance(&self, _site: Site, _entity: u32) -> Option<f64> {
+        None
+    }
+
+    /// Place an entity at a distance along its parametric track.
+    fn place_on_track(&mut self, _site: Site, _entity: u32, _distance: f64) -> bool {
+        false
     }
 
     /// The rate (radians a second, movement state `+0xD0`) of the turn
@@ -1636,6 +1695,10 @@ pub enum StateKind {
     /// listed value (`STU_77E13026`) or a played graph per target
     /// (`STU_CB4905E9`); its scope instances are [`State::scopes`].
     Scope,
+    /// A parametric mover (`STU_49FE0019`), last advanced at this time.
+    TrackMove {
+        last_ms: u64,
+    },
     /// A UX presenter (`STU_4BD2E886`, `vm/presenter.rs`): its fades and
     /// bit are [`State::presenter`].
     Presenter,
@@ -1702,6 +1765,9 @@ pub struct State {
     /// A target search's bodies, in the order they came in, while it runs
     /// (`vm/targets.rs`).
     pub tracked: Vec<TrackedTarget>,
+    /// TrackTargets' dropped bodies waiting out `m_93AB8C13`; timestamps
+    /// are when each body stopped passing the search.
+    pub dropped_targets: Vec<TrackedTarget>,
     watch_seen: Option<Value>,
     ending: bool,
     pending_change: bool,
@@ -1728,6 +1794,7 @@ impl State {
             chase: None,
             ability_cooldown: None,
             tracked: Vec::new(),
+            dropped_targets: Vec::new(),
             watch_seen: None,
             ending: false,
             pending_change: false,
@@ -1809,7 +1876,9 @@ impl ChasePayload {
             let share = f64::from((elapsed as f64 / remaining as f64) as f32);
             return chase_lerp(self.current.clone(), timed.destination.clone(), share);
         }
-        let seconds = (f64::from(elapsed as f32) * 0.001) as f32;
+        // `0x7FF78AAAFD57` / `0x7FF78AAAFD5C`: cvtsi2ss, then mulss
+        // by the f32 0.001 at `0x7FF78B4F1868`, not an f64 intermediate.
+        let seconds = elapsed as f32 * 0.001;
         let step = f64::from(seconds * timed.rate as f32);
         if chase_distance(&self.current, &timed.destination) > step + expr::EPSILON {
             chase_step(self.current.clone(), timed.destination.clone(), step).0

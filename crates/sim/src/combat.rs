@@ -565,6 +565,7 @@ pub struct BotReplacement {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlayerTarget {
     pub body: u32,
+    pub movement_parent: Option<u32>,
     pub team: u8,
     pub pose: TargetPose,
     pub dead: bool,
@@ -798,6 +799,7 @@ impl Combat {
                 tags,
                 health,
                 spawned: Vec::new(),
+                movement_parent: None,
                 hardpoints: None,
             };
         self.players
@@ -811,6 +813,7 @@ impl Combat {
                     ai_control: target.ai,
                     spawned: self.spawned.owned_by(target.body),
                     hardpoints: target.hardpoints.clone(),
+                    movement_parent: target.movement_parent,
                     ..candidate(
                         target.body,
                         target.team,
@@ -829,6 +832,7 @@ impl Combat {
                 let vitals = self.targets.get(slot).map(|target| &target.vitals);
                 TargetCandidate {
                     hardpoints: scene.body_hardpoints(bot.spawn.body),
+                    movement_parent: bot.movement_parent(),
                     ..candidate(
                         bot.entity,
                         bot.spawn.team,
@@ -1454,12 +1458,13 @@ impl Combat {
         for impact in &step.impacts {
             tracing::debug!(
                 target: "lucy::hits",
-                "projectile of {:08X} at tick {}: struck {:08X} at {:.3} m{}",
+                "projectile of {:08X} at tick {}: struck {:08X} at {:.3} m{} for {:.3}",
                 shooter.source,
                 context.tick,
                 impact.entity,
                 impact.distance,
-                if impact.critical { ", critical" } else { "" }
+                if impact.critical { ", critical" } else { "" },
+                impact.damage
             );
             if self.enemy_of(scene, shooter, impact.entity) {
                 flight.strike(impact.critical);
@@ -1473,6 +1478,13 @@ impl Combat {
                 impact,
                 flight.launch_modifiers(),
             ));
+        }
+        if let Some(end) = &step.end {
+            tracing::debug!(
+                target: "lucy::hits",
+                "projectile of {:08X} ended at tick {} after {:.6} s at {:.3?}, exploded {}",
+                shooter.source, context.tick, end.travelled, end.point, end.exploded
+            );
         }
         if step.end.is_some() && flight.damaging() {
             self.count_shot(shooter, flight.struck());

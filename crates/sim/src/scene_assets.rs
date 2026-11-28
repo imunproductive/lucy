@@ -11,7 +11,10 @@ use std::{
     fs::{self, File},
     io::{self, BufReader, Read},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -313,9 +316,12 @@ pub struct PreparedScene {
     /// The moving shapes of the ones that follow a path or play an idle
     /// animation, by switched group ([`Self::pose_moving_bodies`]).
     moving_bodies: Arc<map_areas::MovingBodies>,
-    /// The animated parts of the spawn doors, by switched group, with each
-    /// door's entity ([`Self::pose_door_bodies`]).
+    /// All parts of mode-controlled doors and other doors' animated parts,
+    /// by switched group, with each door's entity ([`Self::pose_door_bodies`]).
     door_bodies: Vec<(usize, u32, map_areas::DoorBody)>,
+    /// The selected runner runs its own mode graph, so collision-bearing
+    /// `0D32` doors receive their map placement in both creates and physics.
+    mode_doors_placed: AtomicBool,
     /// Their scripts (`placed_script`).
     placed_scripts: PlacedScripts,
     /// Where a falling body dies on a map with neither damage areas nor
@@ -748,6 +754,7 @@ impl SceneAssets {
             placeable_bodies,
             moving_bodies: Arc::new(map_areas::MovingBodies::new(moving_bodies)),
             door_bodies,
+            mode_doors_placed: AtomicBool::new(false),
         };
         scene.switch_placeable_bodies();
         scene.pose_moving_bodies(0);
@@ -1179,6 +1186,10 @@ impl PreparedScene {
     /// ([`Self::switch_placeable_bodies`]).
     pub fn advance_placed(&mut self, tick: u32, holds: &[(u32, Option<u8>)]) {
         self.placed_scripts.advance(tick, holds);
+        self.moving_bodies.record_tracks(
+            self.placed_scripts.world(),
+            f64::from(tick) * TICK_PERIOD.as_secs_f64(),
+        );
         let removed = self.placed_scripts.take_removed();
         if !removed.is_empty() {
             self.server_placeables
@@ -1190,18 +1201,26 @@ impl PreparedScene {
         self.pose_door_bodies();
     }
 
-    /// Put each spawn door's animated parts where the clip its script plays
-    /// has them now ([`map_areas::door_play`]).
+    /// Finalize the selected runner's door placement before any creates go.
+    /// The shared contact/ray worlds remain the same objects.
+    pub(crate) fn set_mode_door_placement(&self, place_doors: bool) {
+        self.mode_doors_placed.store(place_doors, Ordering::Relaxed);
+        self.pose_door_bodies();
+    }
+
+    /// Put each door's parts at their root and, where animated, on the
+    /// clip its script plays ([`map_areas::door_play`]).
     fn pose_door_bodies(&self) {
         let Some(contacts) = &self.contacts else {
             return;
         };
         let world = self.placed_scripts.world();
+        let place_doors = self.mode_doors_placed.load(Ordering::Relaxed);
         for (group, entity, body) in &self.door_bodies {
             let play = map_areas::door_play(world.and_then(|world| world.entity(*entity)));
             let first = contacts.group_shapes(*group).start;
             let moves = body
-                .frames(play)
+                .frames(play, place_doors)
                 .into_iter()
                 .map(|(index, frame)| (first + index, frame));
             contacts
@@ -1768,6 +1787,7 @@ impl PreparedScene {
             }
         }
         // After the placeables, the player and the mode, before the bots.
+        let place_doors = self.mode_doors_placed.load(Ordering::Relaxed);
         let at = self.map.placeables.len() + 2;
         updates.splice(
             at..at,
@@ -1776,7 +1796,7 @@ impl PreparedScene {
                 operation: Some(Operation::Placeable(
                     placed.placeable,
                     placeable_components(placed),
-                    placeable_movement(placed),
+                    placeable_movement(placed, place_doors),
                 )),
                 ..EntityUpdate::default()
             }),
@@ -2262,6 +2282,7 @@ mod tests {
             health: None,
             hardpoints: None,
             spawned: Vec::new(),
+            movement_parent: None,
         };
         let count = |candidates: &[TargetCandidate]| {
             let mut runtime = scene.owner_body_runtime(hero, spawn).unwrap().unwrap();
@@ -2370,6 +2391,7 @@ mod tests {
             health: None,
             hardpoints: None,
             spawned: Vec::new(),
+            movement_parent: None,
         };
         let swing = |candidates: &[TargetCandidate]| {
             let mut runtime = scene.owner_body_runtime(hero, spawn).unwrap().unwrap();
@@ -2484,6 +2506,7 @@ mod tests {
             tags: None,
             ai: None,
             dealt: Vec::new(),
+            movement_parent: None,
         };
         // Yaw 0 looks along +z.
         let players = |frame: u32| {
@@ -2778,6 +2801,7 @@ mod tests {
             tags: scene.body_tags(hero.body),
             ai: None,
             dealt: Vec::new(),
+            movement_parent: None,
         };
         // The visor's search begins about 1.2 s after the press.
         for frame in spawn.frame + 1..spawn.frame + 120 {
