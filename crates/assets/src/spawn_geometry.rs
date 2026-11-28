@@ -20,7 +20,7 @@ pub(crate) fn derive(install: &Install, out: &Path) -> Result<Vec<Output>> {
     collect_definitions(&bundle, &mut definitions);
     let mut models = serde_json::Map::new();
     for definition in definitions {
-        let Some((model, parts)) = props::definition_query_shapes(install, definition, u16::MAX)? else {
+        let Some((model, parts)) = props::definition_query_shapes(install, definition, u16::MAX, None)? else {
             continue;
         };
         if parts.is_empty() {

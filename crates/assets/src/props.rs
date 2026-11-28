@@ -71,7 +71,7 @@ use lucy_stu::{Asset, Value as Stu};
 
 use crate::{
     Install, Result, asset_error, guid_name,
-    map_chunk::{ENTITY, entities, read_chunk},
+    map_chunk::{ENTITY, Entity, entities, read_chunk},
 };
 
 /// STUModelComponent.
@@ -177,6 +177,7 @@ pub(crate) type Record = ([i32; 6], u16, u16);
 #[derive(Clone, Debug)]
 pub(crate) struct Hull {
     pub mask: u16,
+    pub surface_flags: u16,
     pub centroid: [f32; 3],
     pub points: Vec<[f32; 3]>,
     pub planes: Vec<[f32; 4]>,
@@ -191,8 +192,8 @@ pub(crate) enum Shape {
     /// stop the category (each with its own mask).
     Mesh(u16, Vec<[f32; 3]>, Vec<Record>),
     Hull(Hull),
-    Capsule(u16, [f32; 3], [f32; 3], f32),
-    Sphere(u16, [f32; 3], f32),
+    Capsule(u16, u16, [f32; 3], [f32; 3], f32),
+    Sphere(u16, u16, [f32; 3], f32),
 }
 
 /// A placed prop: its model's number, its identifier (0 or the one the
@@ -214,9 +215,9 @@ pub(crate) fn map_shapes(
         return Ok((Vec::new(), Vec::new()));
     };
     let mut models: Vec<Vec<Shape>> = Vec::new();
-    // Model GUID -> its number, `None` when it isn't a prop's.
-    let mut index: HashMap<u64, Option<usize>> = HashMap::new();
-    let mut roots: HashMap<u64, Option<u64>> = HashMap::new();
+    // Geometry is shared only by an identical model and effective look.
+    let mut index: HashMap<(u64, u64), Option<usize>> = HashMap::new();
+    let mut roots: HashMap<u64, Option<(u64, u64)>> = HashMap::new();
     let mut placed = Vec::new();
     for entity in entities(&data)? {
         if entity.client_id == 0 {
@@ -230,17 +231,18 @@ pub(crate) fn map_shapes(
                 model
             }
         };
-        let Some(model) = model else { continue };
-        let number = match index.get(&model) {
+        let Some((model, look)) = model else { continue };
+        let look = model_look_override(&entity).unwrap_or(look);
+        let number = match index.get(&(model, look)) {
             Some(number) => *number,
             None => {
-                let read = read_model(&install.raw(model)?, category)
+                let read = read_model(install, &install.raw(model)?, category, look)
                     .map_err(|reason| asset_error(format!("{}: {reason}", guid_name(model))))?;
                 let number = read.catalogued.then(|| {
                     models.push(read.shapes);
                     models.len() - 1
                 });
-                index.insert(model, number);
+                index.insert((model, look), number);
                 number
             }
         };
@@ -275,12 +277,46 @@ pub(crate) fn map_shapes(
 /// models stored as their own files): 17 definitions placed on its maps.
 /// They are props here; on the Practice Range these are 049A to 049F, six
 /// models without static shapes (see the collision test).
-fn root_model(install: &Install, definition: u64) -> Option<u64> {
+fn root_model(install: &Install, definition: u64) -> Option<(u64, u64)> {
     let asset = install.stu(definition).ok()?;
-    model_components(&asset)
-        .into_iter()
-        .find(|(_, client_only)| !client_only)
-        .map(|(model, _)| model)
+    first_model(&asset, false)
+}
+
+fn first_model(asset: &Asset, include_client_only: bool) -> Option<(u64, u64)> {
+    let Stu::Map(entries) = asset.root()?.get("m_componentMap")? else {
+        return None;
+    };
+    entries
+        .iter()
+        .filter_map(|(_, index)| asset.instances.get((*index)?)?.as_ref())
+        .filter(|object| object.class == MODEL_COMPONENT)
+        .find_map(|component| {
+            let Some(Stu::Guid(model)) = component.get("m_model") else {
+                return None;
+            };
+            let client_only = component
+                .get("m_breakableConfig")
+                .and_then(|config| asset.resolve(config))
+                .and_then(|config| config.get("m_clientOnly"))
+                .is_some_and(|value| matches!(value, Stu::Int(1) | Stu::UInt(1)));
+            let look = match component.get("m_look") {
+                Some(Stu::Guid(look)) => *look,
+                _ => 0,
+            };
+            (*model != 0 && (include_client_only || !client_only)).then_some((*model, look))
+        })
+}
+
+/// STUModelComponentInstanceData's look reference overrides the definition.
+/// The native STUv1 reference is at +8, with its GUID at +16.
+pub(crate) fn model_look_override(entity: &Entity<'_>) -> Option<u64> {
+    entity.instances().find_map(|stu| {
+        let root = stu.root()?;
+        (stu.class(root)? == 0x02DE_EEA0)
+            .then(|| stu.u64(root + 16))
+            .flatten()
+            .filter(|look| *look != 0)
+    })
 }
 
 /// One static physics shape of a server placeable's model: the category
@@ -301,12 +337,18 @@ pub(crate) fn definition_shapes(
     install: &Install,
     definition: u64,
     category: u16,
+    look_override: Option<u64>,
 ) -> Result<Option<(u64, Vec<ModelPart>)>> {
-    let Some(model) = root_model(install, definition) else {
+    let Some((model, look)) = root_model(install, definition) else {
         return Ok(None);
     };
-    let read = read_model(&install.raw(model)?, category)
-        .map_err(|reason| asset_error(format!("{}: {reason}", guid_name(model))))?;
+    let read = read_model(
+        install,
+        &install.raw(model)?,
+        category,
+        look_override.unwrap_or(look),
+    )
+    .map_err(|reason| asset_error(format!("{}: {reason}", guid_name(model))))?;
     let parts = read
         .categories
         .into_iter()
@@ -330,12 +372,13 @@ pub(crate) fn definition_query_shapes(
     install: &Install,
     definition: u64,
     mask: u16,
+    look_override: Option<u64>,
 ) -> Result<Option<(u64, Vec<ModelPart>)>> {
     let asset = install.stu(definition)?;
-    let Some((model, _)) = model_components(&asset).into_iter().next() else {
+    let Some((model, look)) = first_model(&asset, true) else {
         return Ok(None);
     };
-    let read = read_model_parts(&install.raw(model)?, mask, false)
+    let read = read_model_parts(install, &install.raw(model)?, mask, look_override.unwrap_or(look), false)
         .map_err(|reason| asset_error(format!("{}: {reason}", guid_name(model))))?;
     let parts = read
         .categories
@@ -791,6 +834,7 @@ fn at_node(shape: Shape, frame: ([f32; 3], [f32; 4])) -> Shape {
                 .collect();
             Shape::Hull(Hull {
                 mask: hull.mask,
+                surface_flags: hull.surface_flags,
                 centroid: moved(hull.centroid, frame),
                 points: hull.points.into_iter().map(|p| moved(p, frame)).collect(),
                 planes,
@@ -798,10 +842,12 @@ fn at_node(shape: Shape, frame: ([f32; 3], [f32; 4])) -> Shape {
                 half: hull.half,
             })
         }
-        Shape::Capsule(mask, a, b, radius) => {
-            Shape::Capsule(mask, moved(a, frame), moved(b, frame), radius)
+        Shape::Capsule(mask, flags, a, b, radius) => {
+            Shape::Capsule(mask, flags, moved(a, frame), moved(b, frame), radius)
         }
-        Shape::Sphere(mask, centre, radius) => Shape::Sphere(mask, moved(centre, frame), radius),
+        Shape::Sphere(mask, flags, centre, radius) => {
+            Shape::Sphere(mask, flags, moved(centre, frame), radius)
+        }
     }
 }
 
@@ -825,12 +871,116 @@ struct Model {
     catalogued: bool,
 }
 
-/// Read a model's shapes that stop `category`, which holds the mover's bits.
-fn read_model(data: &[u8], category: u16) -> Result<Model, String> {
-    read_model_parts(data, category, true)
+/// A6BB550 copies this MDLC table to runtime model+96.
+fn model_material_slot(model: &[u8], index: usize) -> Result<u64, String> {
+    let mdlc = chunk(model, b"MDLC")?.ok_or("material binding without MDLC")?;
+    let count = u16::from_le_bytes(read(mdlc, 76)?) as usize;
+    if index >= count {
+        return Err("material slot index out of range".into());
+    }
+    let offset = usize::try_from(i64_at(mdlc, 96)?).map_err(|_| "negative MDLC material table")?;
+    Ok(u64::from_le_bytes(read(mdlc, offset + 8 * index)?))
 }
 
-fn read_model_parts(data: &[u8], category: u16, static_only: bool) -> Result<Model, String> {
+/// The first matching ModelLook material, as A6BD4B0 walks the look array.
+fn look_material(look: &Asset, identifier: u64) -> Result<Option<u64>, String> {
+    let root = look.root().ok_or("model look without a decoded root")?;
+    if root.class != 0x5207_484B {
+        return Err("material binding asset is not a model look".into());
+    }
+    let bindings = match root.get("m_materials") {
+        None | Some(Stu::Null) => return Ok(None),
+        Some(Stu::Array(bindings)) => bindings,
+        _ => return Err("model look materials are not an array".into()),
+    };
+    for value in bindings {
+        let binding = look
+            .resolve(value)
+            .ok_or("undecoded model material binding")?;
+        let Some(Stu::UInt(slot)) = binding.get("m_DC05EA3B") else {
+            return Err("model material binding has no slot identifier".into());
+        };
+        if *slot == identifier {
+            return match binding.get("m_material") {
+                Some(Stu::Guid(0)) | Some(Stu::Null) | None => Ok(None),
+                Some(Stu::Guid(material)) => Ok(Some(*material)),
+                _ => Err("model material binding has no material reference".into()),
+            };
+        }
+    }
+    Ok(None)
+}
+
+fn material_surface_flags(raw: &[u8]) -> Result<u16, String> {
+    if raw.len() < 64 {
+        return Err("truncated compiled material header".into());
+    }
+    Ok(u16::from_le_bytes(read(raw, 56)?))
+}
+
+/// A6BD4B0 maps MDLC's slot identifiers through the effective model look,
+/// then reads the bound compiled .008 material's native query word at +56.
+struct QueryMaterials<'a> {
+    install: &'a Install,
+    model: &'a [u8],
+    look_guid: u64,
+    look: Option<Asset>,
+    flags: HashMap<u64, u16>,
+    slots: HashMap<u16, u16>,
+}
+
+impl QueryMaterials<'_> {
+    fn surface_flags(&mut self, material: u16) -> Result<u16, String> {
+        // A9FD400/A9CC460: a direct physical-surface index has zero flags.
+        if material & 0x8000 == 0 || self.look_guid == 0 {
+            return Ok(0);
+        }
+        let slot = material & 0x7FFF;
+        if let Some(flags) = self.slots.get(&slot) {
+            return Ok(*flags);
+        }
+        let identifier = model_material_slot(self.model, usize::from(slot))?;
+        if self.look.is_none() {
+            self.look = Some(
+                self.install
+                    .stu(self.look_guid)
+                    .map_err(|error| error.to_string())?,
+            );
+        }
+        let look = self.look.as_ref().expect("loaded effective look");
+        let Some(material) = look_material(look, identifier)? else {
+            // Native default: no bound material, not an unreadable source.
+            self.slots.insert(slot, 0);
+            return Ok(0);
+        };
+        let flags = match self.flags.get(&material) {
+            Some(flags) => *flags,
+            None => {
+                let raw = self
+                    .install
+                    .raw(material)
+                    .map_err(|error| error.to_string())?;
+                let flags = material_surface_flags(&raw)?;
+                self.flags.insert(material, flags);
+                flags
+            }
+        };
+        self.slots.insert(slot, flags);
+        Ok(flags)
+    }
+}
+
+fn read_model(install: &Install, data: &[u8], category: u16, look: u64) -> Result<Model, String> {
+    read_model_parts(install, data, category, look, true)
+}
+
+fn read_model_parts(
+    install: &Install,
+    data: &[u8],
+    category: u16,
+    look: u64,
+    static_only: bool,
+) -> Result<Model, String> {
     let mut model = Model {
         shapes: Vec::new(),
         categories: Vec::new(),
@@ -853,6 +1003,14 @@ fn read_model_parts(data: &[u8], category: u16, static_only: bool) -> Result<Mod
         return Err("model without instances".into());
     }
     let table = stu.nodes()?;
+    let mut materials = QueryMaterials {
+        install,
+        model: data,
+        look_guid: look,
+        look: None,
+        flags: HashMap::new(),
+        slots: HashMap::new(),
+    };
     for item in stu.array(0, SHAPES, 8)? {
         let wrapper = i32_at(item, 0)?;
         let Some(wrapper) = usize::try_from(wrapper)
@@ -868,7 +1026,7 @@ fn read_model_parts(data: &[u8], category: u16, static_only: bool) -> Result<Mod
         let holder = stu.reference(wrapper, HOLDER);
         if stu.byte(&stu.fields[wrapper], MOTION, 0) != 2 {
             model.catalogued |= match kind {
-                MESH => mesh_records(&stu, shape, MOVER)?
+                MESH => mesh_records(&stu, shape, MOVER, None)?
                     .1
                     .iter()
                     .any(|record| record.1 & MOVER != 0),
@@ -893,9 +1051,14 @@ fn read_model_parts(data: &[u8], category: u16, static_only: bool) -> Result<Mod
             stu.query_mask(holder)?
         };
         let fields = &stu.fields[shape];
+        let material = stu
+            .instance_raw(wrapper, 0x1DE8_3A05)
+            .map(|raw| read(raw, 0).map(u16::from_le_bytes))
+            .transpose()?
+            .unwrap_or(0);
         let made = match kind {
             MESH => {
-                let (points, records) = mesh_records(&stu, shape, category)?;
+                let (points, records) = mesh_records(&stu, shape, category, Some(&mut materials))?;
                 (!records.is_empty()).then_some(Shape::Mesh(mask, points, records))
             }
             _ if mask & category == 0 => None,
@@ -924,9 +1087,11 @@ fn read_model_parts(data: &[u8], category: u16, static_only: bool) -> Result<Mod
                     .map(|edge| edge.try_into().unwrap())
                     .collect();
                 let faces: Vec<u8> = stu.array(shape, FACES, 1)?.concat();
+                let surface_flags = materials.surface_flags(material)?;
                 (!points.is_empty() && planes.len() == faces.len()).then(|| {
                     Shape::Hull(Hull {
                         mask,
+                        surface_flags,
                         centroid: vector(stu.raw(fields, CENTROID)),
                         points,
                         planes,
@@ -937,12 +1102,14 @@ fn read_model_parts(data: &[u8], category: u16, static_only: bool) -> Result<Mod
             }
             CAPSULE => Some(Shape::Capsule(
                 mask,
+                materials.surface_flags(material)?,
                 vector(stu.raw(fields, POINT_A)),
                 vector(stu.raw(fields, POINT_B)),
                 float(stu.raw(fields, RADIUS)),
             )),
             SPHERE => Some(Shape::Sphere(
                 mask,
+                materials.surface_flags(material)?,
                 vector(stu.raw(fields, CENTRE)),
                 float(stu.raw(fields, RADIUS)),
             )),
@@ -972,6 +1139,7 @@ fn mesh_records(
     stu: &Structured<'_>,
     shape: usize,
     category: u16,
+    mut materials: Option<&mut QueryMaterials<'_>>,
 ) -> Result<(Vec<[f32; 3]>, Vec<Record>), String> {
     let points: Vec<[f32; 3]> = stu
         .array(shape, VERTICES, 16)?
@@ -990,6 +1158,14 @@ fn mesh_records(
                 .iter()
                 .all(|corner| (*corner as usize) < points.len())
         {
+            let surface = if half(12) & 0x8000 != 0 {
+                match materials.as_mut() {
+                    Some(materials) => materials.surface_flags(half(12))?,
+                    None => surface,
+                }
+            } else {
+                surface
+            };
             let wing = |k: usize| {
                 let w = word(k) as i32;
                 if w >= 0 && (w as usize) < points.len() {
@@ -1003,4 +1179,80 @@ fn mesh_records(
         }
     }
     Ok((points, records))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lucy_stu::Object;
+
+    #[test]
+    fn material_flags_read_the_query_word_not_render_flags_or_shader_type() {
+        let mut raw = [0u8; 64];
+        raw[52..56].copy_from_slice(&0xBEEF_8802u32.to_le_bytes());
+        raw[56..58].copy_from_slice(&0xA105u16.to_le_bytes());
+        raw[58..60].copy_from_slice(&0x0200u16.to_le_bytes());
+        assert_eq!(material_surface_flags(&raw).unwrap(), 0xA105);
+        assert!(material_surface_flags(&raw[..57]).is_err());
+    }
+
+    #[test]
+    fn model_slots_resolve_by_identifier_in_each_effective_look() {
+        let mut model = vec![0u8; 16 + 16 + 128];
+        model[..4].copy_from_slice(&CHUNK_MAGIC.to_le_bytes());
+        let length = model.len() as u32;
+        model[8..12].copy_from_slice(&length.to_le_bytes());
+        model[16..20].copy_from_slice(&u32::from_be_bytes(*b"MDLC").to_le_bytes());
+        model[20..24].copy_from_slice(&128i32.to_le_bytes());
+        model[24..28].copy_from_slice(&128i32.to_le_bytes());
+        model[28..30].copy_from_slice(&CHUNK_TAG.to_le_bytes());
+        let mdlc = &mut model[32..];
+        mdlc[76..78].copy_from_slice(&2u16.to_le_bytes());
+        mdlc[96..104].copy_from_slice(&112u64.to_le_bytes());
+        mdlc[112..120].copy_from_slice(&0x1111u64.to_le_bytes());
+        mdlc[120..128].copy_from_slice(&0x2222u64.to_le_bytes());
+        let look = |material| Asset {
+            instances: vec![Some(Object::new(
+                0x5207_484B,
+                vec![(
+                    0xBAFD_AFBA,
+                    Stu::Array(vec![
+                        Stu::Object(Object::new(
+                            0x494B_66C1,
+                            vec![
+                                (0xDC05_EA3B, Stu::UInt(0x2222)),
+                                (0x33E5_1FDC, Stu::Guid(0x22)),
+                            ],
+                        )),
+                        Stu::Object(Object::new(
+                            0x494B_66C1,
+                            vec![
+                                (0xDC05_EA3B, Stu::UInt(0x1111)),
+                                (0x33E5_1FDC, Stu::Guid(material)),
+                            ],
+                        )),
+                    ]),
+                )],
+            ))],
+        };
+        let identifier = model_material_slot(&model, 0).unwrap();
+        assert_eq!(identifier, 0x1111);
+        assert_eq!(look_material(&look(0x11), identifier).unwrap(), Some(0x11));
+        assert_eq!(look_material(&look(0x33), identifier).unwrap(), Some(0x33));
+        assert_eq!(
+            look_material(&look(0x11), model_material_slot(&model, 1).unwrap()).unwrap(),
+            Some(0x22)
+        );
+        assert_eq!(look_material(&look(0x11), 0x3333).unwrap(), None);
+        assert!(model_material_slot(&model, 2).is_err());
+        assert!(
+            look_material(
+                &Asset {
+                    instances: vec![None]
+                },
+                identifier
+            )
+            .is_err()
+        );
+    }
 }

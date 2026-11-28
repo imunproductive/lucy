@@ -166,6 +166,8 @@ pub struct ModelQueryPart {
     pub frame: ContactFrame,
     pub scene: CollisionScene,
     pub native: Arc<StaticGeometry>,
+    /// Solid highword flags; meshes preserve their flags per triangle.
+    pub surface_flags: Option<u16>,
 }
 
 struct ModelQueryGeometry {
@@ -176,6 +178,7 @@ struct ModelQueryGeometry {
     category: u16,
     scene: CollisionScene,
     native: Arc<StaticGeometry>,
+    surface_flags: Option<u16>,
 }
 
 /// The server placeables' models that the client's rays meet
@@ -190,12 +193,14 @@ struct ModelQueryGeometry {
 /// only by the profile's hit-shapes bit, not physics masks or categories.
 #[derive(Default)]
 pub struct PlaceableRays {
-    contacts: Option<Arc<ContactWorld>>,
+    pub(crate) contacts: Option<Arc<ContactWorld>>,
     scenes: Vec<(usize, u32, u16, CollisionScene)>,
     moving: Vec<(usize, u32, u32, u16, CollisionScene)>,
     models: Vec<ModelQueryGeometry>,
     model_slots: HashMap<(usize, u32), usize>,
     poses: RwLock<PlaceablePoses>,
+    pub(crate) query_parts: Vec<(u32, u32, u16)>,
+    receivers: Vec<(u32, u64)>,
 }
 
 #[derive(Default)]
@@ -220,11 +225,15 @@ impl PlaceableRays {
     /// `models`: authored parts with their initial query frames. Category
     /// zero is model-only geometry whose masks must already be normalized
     /// to `u16::MAX`; physics parts retain their authored geometry masks.
+    /// `query_parts`: legacy mover-shape IDs, entities and categories,
+    /// not a second model-geometry registry; `receivers`: entity receiver IDs.
     pub fn new(
         contacts: Arc<ContactWorld>,
         scenes: Vec<(usize, u32, u16, CollisionScene)>,
         moving: Vec<(usize, u32, u32, u16, CollisionScene)>,
         models: Vec<ModelQueryPart>,
+        query_parts: Vec<(u32, u32, u16)>,
+        receivers: Vec<(u32, u64)>,
     ) -> Self {
         let mut model_slots = HashMap::with_capacity(models.len());
         let mut model_frames = Vec::with_capacity(models.len());
@@ -242,6 +251,7 @@ impl PlaceableRays {
                     category: model.category,
                     scene: model.scene,
                     native: model.native,
+                    surface_flags: model.surface_flags,
                 }
             })
             .collect();
@@ -255,6 +265,8 @@ impl PlaceableRays {
                 query_frames: model_frames,
                 ..PlaceablePoses::default()
             }),
+            query_parts,
+            receivers,
         }
     }
 
@@ -306,7 +318,7 @@ impl PlaceableRays {
     pub(crate) fn for_each_model_part(
         &self,
         caster: Option<u32>,
-        mut visit: impl FnMut(u32, u32, u32, u32, u16, ContactFrame, &StaticGeometry),
+        mut visit: impl FnMut(u32, u32, u32, u32, u16, ContactFrame, &StaticGeometry, Option<u16>),
     ) {
         let Some(contacts) = &self.contacts else {
             return;
@@ -322,6 +334,7 @@ impl PlaceableRays {
                     part.category,
                     *frame,
                     &part.native,
+                    part.surface_flags,
                 );
             }
         }
@@ -332,7 +345,7 @@ impl PlaceableRays {
     pub(crate) fn with_model_part<R>(
         &self,
         id: u32,
-        visit: impl FnOnce(u32, u32, u32, u32, u16, ContactFrame, &StaticGeometry) -> R,
+        visit: impl FnOnce(u32, u32, u32, u32, u16, ContactFrame, &StaticGeometry, Option<u16>) -> R,
     ) -> Option<R> {
         if id & 0x8000_0000 == 0 {
             return None;
@@ -352,6 +365,7 @@ impl PlaceableRays {
             part.category,
             poses.query_frames[slot],
             &part.native,
+            part.surface_flags,
         ))
     }
 
@@ -611,8 +625,8 @@ impl PlaceableRays {
 #[derive(Debug)]
 pub struct SceneRays {
     scene: Arc<CollisionScene>,
-    placeables: Arc<PlaceableRays>,
-    profiles: Arc<RayProfiles>,
+    pub(crate) placeables: Arc<PlaceableRays>,
+    pub(crate) profiles: Arc<RayProfiles>,
 }
 
 impl SceneRays {
@@ -631,6 +645,27 @@ impl SceneRays {
 }
 
 impl MapRays for SceneRays {
+    fn placement_cast(
+        &self,
+        query: &lucy_script::vm::placement::PlacementCast<'_>,
+    ) -> Option<Option<lucy_script::vm::placement::PlacementHit>> {
+        crate::placement::cast(self, query)
+    }
+
+    fn placement_overlap(
+        &self,
+        query: &lucy_script::vm::placement::PlacementOverlap<'_>,
+    ) -> Option<Option<u32>> {
+        crate::placement::overlap(self, query)
+    }
+
+    fn placement_overlap_ignored(&self, entity: u32) -> Option<bool> {
+        self.placeables
+            .receivers
+            .iter()
+            .find(|&&(id, _)| id == entity)
+            .map(|&(_, receiver)| receiver == 0x0E90_0000_0000_002A)
+    }
     fn cast(
         &self,
         caster: Option<u32>,
@@ -1518,6 +1553,7 @@ mod tests {
                 mask: 0x1FDF,
             },
             Some(ContactFrame::IDENTITY),
+            0,
         )
         .unwrap()
         .moving();
@@ -1534,6 +1570,8 @@ mod tests {
                 (1, 0x8000_0002, 0x80, wall(15.0)),
             ],
             vec![(2, 0x8000_0003, 0, 0x1000, wall(0.0))],
+            Vec::new(),
+            vec![(0, 0x8000_0003, 0x1000)],
             Vec::new(),
         );
         let cast = |caster: Option<u32>, mask, body_mask| {
@@ -1753,7 +1791,7 @@ mod tests {
                 corners: [0, 1, 2],
                 wings: [-1; 3],
                 mask,
-                surface: 0,
+                surface: 0x6021,
             }],
         };
         let wall = |z: f32, mask| {
@@ -1790,6 +1828,7 @@ mod tests {
                 mask: 0x98,
             },
             Some(frame),
+            0,
         )
         .unwrap()
         .moving();
@@ -1817,6 +1856,7 @@ mod tests {
                     frame,
                     scene: wall(0.0, u16::MAX),
                     native: Arc::clone(&native_model),
+                    surface_flags: None,
                 },
                 ModelQueryPart {
                     group: 0,
@@ -1827,8 +1867,11 @@ mod tests {
                     frame,
                     scene: wall(0.0, 0x98),
                     native: Arc::clone(&native_physics),
+                    surface_flags: None,
                 },
             ],
+            Vec::new(),
+            Vec::new(),
         );
         // Query frames are bone deltas, not component-1 or world-node
         // transforms. The shared registry exposes only explicitly published
@@ -2037,9 +2080,14 @@ mod tests {
         assert!((physical_sphere.fraction * 50.0 - 2.75).abs() < 0.0001);
         assert_eq!(physical_sphere.mask, 0x98);
         let mut visited = 0;
-        rays.for_each_model_part(None, |id, owner, part, node, category, current, geometry| {
+        rays.for_each_model_part(None, |id, owner, part, node, category, current, geometry, flags| {
             visited += 1;
             assert_eq!(owner, entity);
+            assert_eq!(flags, None);
+            let StaticGeometry::Mesh(mesh) = geometry else {
+                panic!("registered native mesh");
+            };
+            assert_eq!(mesh.surface_flags(0), Some(0x6021));
             if category == 0 {
                 assert_eq!((part, node), (7, 23));
                 assert_eq!(id, 0x8000_0000);
@@ -2054,13 +2102,14 @@ mod tests {
             }
         });
         assert_eq!(visited, 2);
-        rays.for_each_model_part(Some(entity), |_, _, _, _, _, _, _| {
+        rays.for_each_model_part(Some(entity), |_, _, _, _, _, _, _, _| {
             panic!("a caster must not visit its own model");
         });
         let revisited = rays.with_model_part(
             0x8000_0000,
-            |id, owner, part, node, category, current, geometry| {
+            |id, owner, part, node, category, current, geometry, flags| {
                 assert!(std::ptr::eq(geometry, native_model.as_ref()));
+                assert_eq!(flags, None);
                 (id, owner, part, node, category, current.translation)
             },
         );
@@ -2068,18 +2117,134 @@ mod tests {
             revisited,
             Some((0x8000_0000, entity, 7, 23, 0, [0.0, 3.0, 0.0]))
         );
-        assert!(rays.with_model_part(0, |_, _, _, _, _, _, _| ()).is_none());
+        assert!(rays.with_model_part(0, |_, _, _, _, _, _, _, _| ()).is_none());
         assert!(
-            rays.with_model_part(0x8000_0002, |_, _, _, _, _, _, _| ())
+            rays.with_model_part(0x8000_0002, |_, _, _, _, _, _, _, _| ())
                 .is_none()
         );
         contacts.switch(0, false);
-        rays.for_each_model_part(None, |_, _, _, _, _, _, _| {
+        rays.for_each_model_part(None, |_, _, _, _, _, _, _, _| {
             panic!("a disabled group must not expose model geometry");
         });
         assert!(
-            rays.with_model_part(0x8000_0000, |_, _, _, _, _, _, _| ())
+            rays.with_model_part(0x8000_0000, |_, _, _, _, _, _, _, _| ())
                 .is_none()
         );
+    }
+
+    #[test]
+    fn selector_queries_preserve_body_categories_entities_flags_and_exclusions() {
+        use lucy_physics::{
+            collision::cache::Placement,
+            contact::{
+                round::{RoundShape, Sphere},
+                world::{StaticGeometry, StaticShape},
+            },
+        };
+        use lucy_script::vm::placement::{PlacementCast, PlacementOverlap};
+        let shape = |z| {
+            StaticShape::new(
+                StaticGeometry::Round {
+                    shape: RoundShape::Sphere(Sphere {
+                        center: [0.0, 0.0, z],
+                        radius: 1.0,
+                    }),
+                    mask: 0x40,
+                },
+                None,
+                1,
+            )
+            .unwrap()
+        };
+        let contacts = Arc::new(
+            ContactWorld::new(vec![shape(8.0)])
+                .unwrap()
+                .with_switched(vec![vec![shape(4.0)]])
+                .unwrap(),
+        );
+        // Switched groups start off; this models a published live model.
+        assert!(contacts.switch(0, true));
+        let shape_id = contacts.group_shapes(0).start;
+        let scene = CollisionScene::placed_model(
+            &[],
+            Placement {
+                model: 0,
+                group: 0,
+                translation: [0.0; 3],
+                scale: [1.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            },
+        )
+        .unwrap();
+        const ENTITY: u32 = 0x8000_0001;
+        const PROFILE: u64 = 0x0690_0000_0000_012F;
+        const STATIC_PROFILE: u64 = 0x0690_0000_0000_012E;
+        let map = SceneRays {
+            scene: Arc::new(scene),
+            placeables: Arc::new(PlaceableRays::new(
+                Arc::clone(&contacts),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                vec![(shape_id, ENTITY, 0x1000)],
+                vec![(ENTITY, 0x0E90_0000_0000_002A)],
+            )),
+            profiles: Arc::new(RayProfiles {
+                profiles: HashMap::from([
+                    (
+                        PROFILE,
+                        RayProfile {
+                            map: 0x40,
+                            body: 0x1081,
+                            hit_shapes: false,
+                        },
+                    ),
+                    (
+                        STATIC_PROFILE,
+                        RayProfile {
+                            map: 0x40,
+                            body: 0x81,
+                            hit_shapes: false,
+                        },
+                    ),
+                ]),
+            }),
+        };
+        let mut query = PlacementCast {
+            start: [0.0; 3],
+            end: [0.0, 0.0, 12.0],
+            radius: 0.0,
+            profile: Some(PROFILE),
+            ignore: &[],
+        };
+        let hit = map.placement_cast(&query).unwrap().unwrap();
+        assert_eq!(
+            (hit.entity, hit.point, hit.surface),
+            (ENTITY, [0.0, 0.0, 3.0], 0x10000)
+        );
+        assert_eq!(map.placement_overlap_ignored(ENTITY), Some(true));
+        let ignore = [ENTITY];
+        query.ignore = &ignore;
+        let hit = map.placement_cast(&query).unwrap().unwrap();
+        assert_eq!((hit.entity, hit.point), (0, [0.0, 0.0, 7.0]));
+        query.ignore = &[];
+        // Authored profile 0001 includes animated category 0x1000.
+        query.profile = None;
+        assert_eq!(map.placement_cast(&query).unwrap().unwrap().entity, ENTITY);
+        query.profile = Some(STATIC_PROFILE);
+        assert_eq!(map.placement_cast(&query).unwrap().unwrap().entity, 0);
+        let mut overlap = PlacementOverlap {
+            a: [0.0, 0.0, 4.0],
+            b: [0.0, 0.0, 4.5],
+            radius: 0.1,
+            profile: Some(PROFILE),
+            ignore: &[],
+        };
+        assert_eq!(map.placement_overlap(&overlap), Some(Some(ENTITY)));
+        overlap.ignore = &ignore;
+        assert_eq!(map.placement_overlap(&overlap), Some(None));
+        overlap.ignore = &[];
+        contacts.switch(0, false);
+        assert_eq!(map.placement_overlap(&overlap), Some(None));
     }
 }

@@ -494,6 +494,14 @@ impl AiCells {
         })
     }
 
+    /// The native walk lookup's entry word (`AECFF0`'s fifth output).
+    /// Its boundary bits26..29 steer the kind-2 ledge cursor inward.
+    pub(crate) fn walk_entry(&self, voxel: Voxel) -> Option<u32> {
+        let hit = self.find(Graph::Walk, voxel)?;
+        self.block(voxel.key())?
+            .u32(Graph::Walk.layout().entries, hit.entry as usize)
+    }
+
     /// A node's voxel mask, bit `y | z << 2 | x << 4` of the voxel in its
     /// unit.
     pub fn mask(&self, graph: Graph, node: Node) -> u64 {
@@ -799,6 +807,7 @@ mod ledge;
 mod query;
 mod walk;
 
+pub(crate) use ledge::mantle_path;
 pub use ledge::{
     LedgePath, Refusal, START_SEARCH, ledge_path, lift, lift_goal, mode_one, polyline,
 };

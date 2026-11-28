@@ -124,7 +124,7 @@ use crate::{
     },
     guid_hex,
     hitboxes::Skeleton,
-    map_chunk::{COLLISION, StuV1, areas, chunk_kind, guid_of, name_index, short},
+    map_chunk::{COLLISION, Entity, StuV1, areas, chunk_kind, guid_of, name_index, short},
     props::{self, Shape},
 };
 
@@ -189,6 +189,10 @@ const WAYPOINT_NEXT: usize = 0x80;
 /// (`0x7FF789B6E4E0`; `lucy_physics`' mover notes).
 const PLATFORM: u32 = 0xFBBC_6291;
 const PLATFORM_FACTOR: u32 = 0x2F52_8438;
+/// `STURayCastReceiverComponent` and its `m_raycastReceiver` asset GUID
+/// (+16; `crates/stu/data/types.txt`).
+const RAYCAST_RECEIVER: u32 = 0x5ECE_FF67;
+const RAYCAST_RECEIVER_GUID: u32 = 0x6ADA_2BDF;
 /// The definition component classes that give the entity component 28,
 /// 39, 27 or 98: `STU_E272A026` (28), `STU_6235CCE1` (34, which brings
 /// 28; refs `Payloads.md` "ModeGraph5"), [`POSED`] (39),
@@ -250,7 +254,9 @@ its damage (m_B81F7395) and its boxes; its server placeables: every entity place
 whose definition (003) has neither component 0x737C5C41 nor 0xCA1FB0B8 (those are on the loading \
 list), with its definition, its first identifier and its second identifier (body +16), and when its \
 definition's model has static physics shapes that stop the team proxies 0x18 (STUModel m_CB4D298D) \
-its rotation x y z w and scale; when its definition has STU_496257B5, posed: true; when its \
+its rotation x y z w and scale; its definition's STURayCastReceiverComponent m_raycastReceiver \
+GUID when nonzero (no receiver without that component); when its \
+definition has STU_496257B5, posed: true; when its \
 definition has STU_E272A026, STU_6235CCE1 or STU_496257B5, state_placed: true and its rotation \
 x y z w and scale (even without shapes); when its \
 definition has STUMirroredIdleAnimComponent, moving: true, \
@@ -268,6 +274,8 @@ mask, surface; polytopes: mask, centroid, vertices, planes, faces, half edges as
 next; capsules and spheres: mask and geometry), the model node it hangs on (m_30F925F4) and that \
 node's place in the model (translation, rotation x y z w), and for a moving definition with \
 animated shapes the index of that node's bone in the skeleton; its idle \
+query_models: the complete native model-query and physics pieces, including motion-1 category0 meshes; \
+the same model/look keys, node placement, skeleton bones and native solid/triangle surface flags; \
 animations: each moving definition's with animated shapes: its model's skeleton (mskl: id, parent, \
 rotation, scale, translation relative to the parent), its idle clip's keys on those bones (006 \
 m_idleAnimation) and the loop's length in 30 fps frames (embedded STUAnimGameData_Animation \
@@ -331,6 +339,7 @@ pub(crate) fn derive(install: &Install, _out: &Path) -> Result<Vec<Output>> {
         queries,
         idle_animations,
         door_animations,
+        ..
     } = models;
     shapes.retain(|_, shapes| !shapes.is_null());
     Ok(vec![Output::json(
@@ -591,23 +600,27 @@ fn server_placeables(
         }
         entry.insert("position".into(), json!(entity.translation.map(short)));
         let found = components.of(entity.definition);
+        let receiver = match models.raycast_receivers.entry(entity.definition) {
+            std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                *entry.insert(raycast_receiver(install, entity.definition)?)
+            }
+        };
+        if receiver != 0 {
+            entry.insert("raycast_receiver".into(), json!(guid_hex(receiver)));
+        }
         let moving = found.is_some_and(|found| found.contains(&MIRRORED_IDLE_ANIM));
         let posed = found.is_some_and(|found| found.contains(&POSED));
         let state_placed = posed
             || found.is_some_and(|found| STATE_PLACED.iter().any(|class| found.contains(class)));
         // The idle animation poses the animated parts on their bones,
         // where the path (component 98) puts the model when it has one.
-        if placeable_shapes(
-            install,
-            models,
-            entity.definition,
-            moving,
-            posed,
-            state_placed,
-        )? || state_placed
-        {
+        if placeable_shapes(install, models, entity, moving, posed, state_placed)? || state_placed {
             entry.insert("rotation".into(), json!(entity.rotation.map(short)));
             entry.insert("scale".into(), json!(entity.scale.map(short)));
+            if let Some(look) = props::model_look_override(entity) {
+                entry.insert("model_look".into(), json!(guid_hex(look)));
+            }
         }
         if found.is_some_and(|found| found.contains(&PATH_FOLLOWER))
             && let Some(path) = follower_path(placed, entities, &by_uuid)
@@ -651,6 +664,25 @@ fn server_placeables(
         out.push(Json::Object(entry));
     }
     Ok(out)
+}
+
+/// The definition's receiver GUID, or zero without the component or a
+/// receiver reference. Native placement filtering reads this same
+/// component-map key and its `m_raycastReceiver` at +16.
+fn raycast_receiver(install: &Install, definition: u64) -> Result<u64> {
+    let asset = install.stu(definition)?;
+    let Some(Stu::Map(entries)) = asset.root().and_then(|root| root.get("m_componentMap")) else {
+        return Ok(0);
+    };
+    let receiver = entries
+        .iter()
+        .find(|(key, _)| *key == u64::from(RAYCAST_RECEIVER))
+        .and_then(|(_, index)| asset.instances.get((*index)?)?.as_ref())
+        .and_then(|component| match component.stored(RAYCAST_RECEIVER_GUID) {
+            Some(Stu::Guid(receiver)) => Some(*receiver),
+            _ => None,
+        });
+    Ok(receiver.unwrap_or_default())
 }
 
 /// The factor of a platform's velocity that the mover standing on it takes
@@ -733,13 +765,14 @@ fn follower_path(
 }
 
 /// The server placeable definitions' models (see the module notes), by
-/// definition: the shapes (null without any), the idle animations and the
-/// door animations.
+/// definition: the shapes (null without any), idle and door animations,
+/// and cached receiver GUIDs.
 #[derive(Default)]
 struct Models {
     shapes: Map<String, Json>,
     queries: Map<String, Json>,
     idle_animations: Map<String, Json>,
+    raycast_receivers: HashMap<u64, u64>,
     door_animations: Map<String, Json>,
 }
 
@@ -754,21 +787,26 @@ struct Models {
 fn placeable_shapes(
     install: &Install,
     models: &mut Models,
-    definition: u64,
+    entity: &Entity<'_>,
     moving: bool,
     posed: bool,
     state_placed: bool,
 ) -> Result<bool> {
-    let key = guid_hex(definition);
+    let definition = entity.definition;
+    let look = props::model_look_override(entity);
+    let key = match look {
+        Some(look) => format!("{}/{}", guid_hex(definition), guid_hex(look)),
+        None => guid_hex(definition),
+    };
     if let Some(found) = models.shapes.get(&key) {
         return Ok(!found.is_null());
     }
-    let queried = props::definition_query_shapes(install, definition, u16::MAX)?;
+    let queried = props::definition_query_shapes(install, definition, u16::MAX, look)?;
     let Some((model, query_parts)) = queried else {
         models.shapes.insert(key, Json::Null);
         return Ok(false);
     };
-    let physical = props::definition_shapes(install, definition, props::MOVER)?;
+    let physical = props::definition_shapes(install, definition, props::MOVER, look)?;
     let parts = physical.map_or_else(Vec::new, |(_, parts)| parts);
     if parts.is_empty() && query_parts.is_empty() {
         models.shapes.insert(key, Json::Null);
@@ -817,11 +855,15 @@ fn placeable_shapes(
     let shapes = parts.iter().map(serialize).collect::<Vec<_>>();
     let queries = query_parts.iter().map(serialize).collect::<Vec<_>>();
     models.queries.insert(key.clone(), Json::from(queries));
-    models.shapes.insert(key.clone(), Json::from(shapes));
+    models.shapes.insert(key, Json::from(shapes));
     if let Some((_, animation)) = idle {
-        models.idle_animations.insert(key, animation);
+        models
+            .idle_animations
+            .insert(guid_hex(definition), animation);
     } else if let Some((_, animation)) = door {
-        models.door_animations.insert(key, animation);
+        models
+            .door_animations
+            .insert(guid_hex(definition), animation);
     }
     Ok(true)
 }
@@ -959,6 +1001,7 @@ pub(crate) fn shape_json(shape: &Shape) -> Json {
         Shape::Hull(hull) => json!({
             "kind": "hull",
             "mask": hull.mask,
+            "surface_flags": hull.surface_flags,
             "centroid": hull.centroid.map(short),
             "vertices": points(&hull.points),
             "planes": hull.planes.iter().map(|plane| plane.map(short)).collect::<Vec<_>>(),
@@ -969,16 +1012,18 @@ pub(crate) fn shape_json(shape: &Shape) -> Json {
                 .map(|[twin, origin, face, next]| [i64::from(*twin as i8), i64::from(*origin), i64::from(*face), i64::from(*next)])
                 .collect::<Vec<_>>(),
         }),
-        Shape::Capsule(mask, a, b, radius) => json!({
+        Shape::Capsule(mask, surface_flags, a, b, radius) => json!({
             "kind": "capsule",
             "mask": mask,
+            "surface_flags": surface_flags,
             "a": a.map(short),
             "b": b.map(short),
             "radius": short(*radius),
         }),
-        Shape::Sphere(mask, center, radius) => json!({
+        Shape::Sphere(mask, surface_flags, center, radius) => json!({
             "kind": "sphere",
             "mask": mask,
+            "surface_flags": surface_flags,
             "center": center.map(short),
             "radius": short(*radius),
         }),
@@ -1189,17 +1234,13 @@ mod tests {
         assert_eq!(slab(open, 0), 0.0);
         assert!((slab(close, 0) + 12.642525).abs() < 1e-5);
         let mut models = Models::default();
-        assert!(
-            placeable_shapes(
-                &install,
-                &mut models,
-                0x0400_0000_0000_230A,
-                false,
-                true,
-                true
-            )
-            .unwrap()
-        );
+        let range_entities = install.raw(0x0DD0_000B_0000_0688).unwrap();
+        let range_entities = crate::map_chunk::entities(&range_entities).unwrap();
+        let door = range_entities
+            .iter()
+            .find(|entity| entity.definition == 0x0400_0000_0000_230A)
+            .expect("the Range has its spawn door");
+        assert!(placeable_shapes(&install, &mut models, door, false, true, true).unwrap());
         let bones: Vec<i64> = models.shapes["0x040000000000230A"]
             .as_array()
             .unwrap()

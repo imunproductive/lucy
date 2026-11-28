@@ -10,7 +10,9 @@ mod abilities;
 mod actions;
 mod arrays;
 mod auras;
+mod blink;
 mod buttons;
+mod climb;
 mod context;
 mod entities;
 mod filter_array;
@@ -25,6 +27,7 @@ mod links;
 mod machine;
 mod nodes;
 mod pickups;
+pub mod placement;
 mod play;
 mod pools;
 mod pets;
@@ -584,6 +587,26 @@ pub trait MapRays: fmt::Debug + Send + Sync {
     /// The map's collision categories a cast of ray profile `profile` (none:
     /// the default profile) meets.
     fn map_mask(&self, profile: Option<u64>) -> u16;
+
+    /// Native selector casts retain the hit entity and scene flags and
+    /// accept an exact radius and exclusion list. None means unavailable.
+    fn placement_cast(
+        &self,
+        _query: &placement::PlacementCast<'_>,
+    ) -> Option<Option<placement::PlacementHit>> {
+        None
+    }
+
+    /// Native selector clearance: first overlapping entity (0 for the
+    /// static map); Some(None) means clear, None means unavailable.
+    fn placement_overlap(&self, _query: &placement::PlacementOverlap<'_>) -> Option<Option<u32>> {
+        None
+    }
+
+    /// Whether the native BA6670 receiver exclusion applies to this entity.
+    fn placement_overlap_ignored(&self, _entity: u32) -> Option<bool> {
+        None
+    }
 }
 
 /// External authored queries for this initialization. The caller owns mode,
@@ -665,6 +688,18 @@ pub trait World {
 
     /// The implicit owner's movement sample, if the world knows all its bits.
     fn movement_sample(&self, _site: Site) -> Option<u16> {
+        None
+    }
+
+    /// The implicit owner's current movement-record frame (component 28
+    /// state +8), captured by BlinkEffect's input before its dash moves.
+    fn movement_frame(&self, site: Site) -> Option<u32> {
+        self.owner_movement(site)?.frame
+    }
+
+    /// The owner's native movement record, borrowed for movement-state
+    /// output callbacks (C388E0/C39A50), including nested wall/ledge modes.
+    fn owner_movement(&self, _site: Site) -> Option<&lucy_wire::entity::Movement> {
         None
     }
 
@@ -946,6 +981,24 @@ pub trait World {
         _profile: Option<u64>,
     ) -> Option<Option<[f64; 3]>> {
         None
+    }
+
+    /// Native BC45C0 target endpoint: authored hardpoint when present,
+    /// otherwise the model's eye (a mover) or model position plus normal.
+    fn placement_sight_target(
+        &self,
+        _site: Site,
+        _target: u32,
+        _hardpoint: Option<u64>,
+        _normal: [f32; 3],
+    ) -> Option<[f32; 3]> {
+        None
+    }
+
+    /// Receiver exclusion in native BA6670. Authored tag exclusions are
+    /// evaluated separately by the VM.
+    fn placement_overlap_ignored(&self, _site: Site, entity: u32) -> Option<bool> {
+        self.map_rays()?.placement_overlap_ignored(entity)
     }
 
     /// Whether the ground walk of a shockwave on `site` reaches a body, its
@@ -1492,8 +1545,19 @@ pub struct MessageEnd {
 pub struct MoveRequest {
     pub instance: u16,
     pub raw_state: u16,
+    pub node_rid: u16,
     pub activation: u16,
+    pub priority: f32,
+    /// C407D0 stamps the first participating native frame as script frame+1.
+    pub start_frame: u32,
     pub params: Behaviour,
+}
+
+#[derive(Clone, Copy)]
+struct NativeMovement {
+    params: Behaviour,
+    priority: f32,
+    start_frame: u32,
 }
 
 /// An AI movement state's (`STU_ECAEE401`) point to walk to, from its move
@@ -1636,6 +1700,11 @@ pub enum StateKind {
     /// A placement selector's landing search (`STU_4C96470A`,
     /// `vm/landing.rs`): it searches each tick while its gate holds.
     Landing,
+    /// Native `STU_43DB06B1` selector: frozen byte and retained outputs.
+    Placement {
+        frozen: u8,
+        result: placement::PlacementResult,
+    },
     /// The view limits around a facing (`STU_9935FBC8`,
     /// `vm/view_limits.rs`): the f32 bits of its yaw, pitch, least yaw,
     /// least pitch, greatest yaw and greatest pitch, in radians.
@@ -1646,6 +1715,11 @@ pub enum StateKind {
     /// each update its wave grows and sends its hits; it finishes once the
     /// wave reaches its radius.
     Shockwave,
+    /// BlinkEffect's last input movement stamp (`STU_99B885B8`); observers
+    /// use its predecessor's movement history for the pre-blink effect.
+    Blink {
+        frame: u32,
+    },
     /// A health change (`vm/health.rs`): a rate keeps when it last applied
     /// its share.
     ModifyHealth {
@@ -1700,6 +1774,10 @@ pub enum StateKind {
     /// kind 10, `vm/grapple.rs`): its walk is in
     /// [`Component::move_requests`] while it runs.
     NavPath,
+    /// Native kind2 ledge traversal (`92ED01D0`), not continuous climbing.
+    Ledge,
+    /// Native kind3 continuous wall traversal (`798B41F4`).
+    WallClimb,
     /// Reinhardt's Charge's turn (`STU_C168636D`, kind 7, `vm/turn.rs`): its
     /// block is in [`Component::move_requests`] while it runs, and each
     /// tick it writes the mover's rate to its output.
@@ -3032,20 +3110,22 @@ impl Component {
         self.machine
             .movements
             .iter()
-            .filter_map(|(key, &params)| {
-                let state = self
-                    .machine
-                    .snapshot
-                    .instances
-                    .get(&key.instance)?
-                    .states
-                    .get(&key.raw)
-                    .filter(|state| state.active)?;
+            .filter_map(|(key, registered)| {
+                let instance = self.machine.snapshot.instances.get(&key.instance)?;
+                let state = instance.states.get(&key.raw).filter(|state| state.active)?;
+                let node_rid = self
+                    .graphs
+                    .graph(instance.graph)?
+                    .state(usize::from(key.raw))?
+                    .rid;
                 Some(MoveRequest {
                     instance: key.instance,
                     raw_state: key.raw,
+                    node_rid,
                     activation: state.activation,
-                    params,
+                    priority: registered.priority,
+                    start_frame: registered.start_frame,
+                    params: registered.params,
                 })
             })
             .collect()
@@ -3473,7 +3553,7 @@ struct Machine {
     disabled: BTreeMap<i64, Vec<StateKey>>,
     /// The blocks the running `MoveTo` and path walk states handed the mover
     /// at their begin.
-    movements: BTreeMap<StateKey, Behaviour>,
+    movements: BTreeMap<StateKey, NativeMovement>,
     /// The running Grappling Hook casts (`STU_4BBC5D09`, `vm/grapple.rs`).
     grapples: BTreeMap<StateKey, grapple::Cast>,
     /// The running AI movement states' points to walk to ([`AiMoveRequest`]).
@@ -4746,23 +4826,17 @@ fn is_server_ended(node: &Node) -> bool {
 
 /// The owner's own movement sampler. Its edge plugs (Doomfist, Baptiste)
 /// and membership of a subgraph (`m_0B1AA8CA`, Bastion) don't change what it
-/// samples; another entity's (`m_entity`, Mei) and the extra output
-/// `m_A10CC74B` aren't supported.
+/// samples; another entity's (`m_entity`, Mei) isn't supported.
 fn is_owner_movement_sampler(node: &Node) -> bool {
     node.is_networked()
         && node.remote == -1
-        && [
-            "m_entity",
-            "m_A10CC74B",
-            "m_4F8F2F3F",
-            "m_8BF03679",
-            "m_BF5B22B7",
-        ]
-        .iter()
-        .all(|name| field(&node.fields, name).is_null())
+        && ["m_entity", "m_4F8F2F3F", "m_8BF03679", "m_BF5B22B7"]
+            .iter()
+            .all(|name| field(&node.fields, name).is_null())
         && MOVEMENT_BOOLEAN_OUTPUTS
             .iter()
             .all(|name| expr::lvalue(field(&node.fields, name)).is_ok())
+        && expr::lvalue(field(&node.fields, "m_A10CC74B")).is_ok()
 }
 
 fn is_networked_for_code_synced(node: &Node) -> bool {

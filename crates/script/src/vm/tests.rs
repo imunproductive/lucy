@@ -8,11 +8,13 @@ use serde_json::json;
 const SOLDIER_BODY: u64 = 0x0400_0000_0000_03cf;
 
 mod auras;
+mod blink;
 mod death_cam;
 mod entities;
 mod flow;
 mod messages;
 mod motions;
+mod placement;
 mod rays;
 mod track;
 
@@ -3190,7 +3192,7 @@ fn buffered_action_press_uses_the_shared_clock_and_releases_after_one_millisecon
         json!([0]),
     );
     fixture["fields"]["m_680A2CB2"] = json!([0]);
-    let graphs = Arc::new(store(vec![fixture]));
+    let graphs = Arc::new(store(vec![fixture.clone()]));
     for (dead, delay) in [(false, 0), (false, 2), (true, 0)] {
         let mut component = Component::start(
             Arc::clone(&graphs),
@@ -3256,6 +3258,68 @@ fn buffered_action_press_uses_the_shared_clock_and_releases_after_one_millisecon
             assert!(instance.variables.get(&10).is_none());
             assert!(snapshot.pending_timers.is_empty());
         }
+    }
+
+    // LogicalButton OnEnter treats an absent m_246438AD as 0 seconds,
+    // and converts the integer millisecond age with float32 * 0.001.
+    // In particular Genji's 0157 rid4 has no authored early-press time.
+    for (duration, age_ms, held, expected) in [
+        (None, 0, false, true),
+        (None, 0, true, true),
+        (None, 1, true, false),
+        (Some(0.1), 99, false, true),
+        // AAACB74..AAACB87 rounds the product to binary32: both100ms
+        // and authored0.1 have bits0x3DCCCCCD, so equality is accepted.
+        (Some(0.1), 100, false, true),
+        (Some(0.1), 101, false, false),
+        // The strict float32 boundary is30ms: product0x3CF5C290 is
+        // greater than authored0.03 (0x3CF5C28F).
+        (Some(0.03), 29, false, true),
+        (Some(0.03), 30, false, false),
+    ] {
+        let mut fixture = fixture.clone();
+        fixture["nodes"][1]["fields"]["m_logicalButton"]["m_logicalButton"] = json!(11);
+        fixture["nodes"][1]["fields"]["m_246438AD"] = duration.map_or(
+            Json::Null,
+            |value| json!({"$":"STUConfigVarFloat","m_value":value}),
+        );
+        let graphs = Arc::new(store(vec![fixture]));
+        let mut component = start(graphs, 100, &mut EmptyWorld);
+        component
+            .run(&mut EmptyWorld, |vm| {
+                vm.button_edge(
+                    1,
+                    ButtonEdge {
+                        button: 11,
+                        pressed: true,
+                    },
+                )?;
+                if !held {
+                    vm.button_edge(
+                        1,
+                        ButtonEdge {
+                            button: 11,
+                            pressed: false,
+                        },
+                    )?;
+                }
+                vm.machine.now_ms += age_ms;
+                Ok(())
+            })
+            .unwrap();
+        message(&mut component, 1, &mut EmptyWorld);
+        let snapshot = component.snapshot().unwrap();
+        assert_eq!(
+            snapshot.instances[&1].variables.get(&10),
+            expected.then_some(&Value::Bool(true)),
+            "duration {duration:?}, age {age_ms} ms"
+        );
+        assert_eq!(
+            snapshot.instances[&1].states[&0].kind,
+            StateKind::LogicalButton {
+                down: held || expected
+            }
+        );
     }
 }
 
@@ -3993,12 +4057,17 @@ fn move_to_exposes_only_a_fixed_target_while_active() {
     let mut component = start(fixture(json!(0)), 100, &mut EmptyWorld);
     // The block: the destination and the speed; every unset number is 0 but
     // the exit limits, 10000 (the client's block filler `0x7FF789C43A60`).
+    // Native C407D0 samples the owner's frame100 and schedules101,
+    // not frame1 from an unrelated default clock.
     assert_eq!(
         component.move_requests(),
         [MoveRequest {
             instance: 1,
             raw_state: 0,
+            node_rid: 1,
             activation: 1,
+            priority: 0.0,
+            start_frame: 101,
             params: lucy_physics::mover::Behaviour::MoveTo(lucy_physics::mover::MoveTo {
                 destination: [1.0, 2.0, -3.0],
                 surface: [0.0; 3],

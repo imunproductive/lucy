@@ -97,11 +97,13 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
                     {"placeable": 702, "identifier": "0x0D80000000002962", "damage": 9999.0,
                      "boxes": [{"centre": [0, -40, 0], "half": [1, 1, 1], "rotation": [0, 0, 0, 1]}]}],
                 "server_placeables": [{"placeable": 340, "definition": "0x0400000000001307",
+                    "raycast_receiver": "0x0E9000000000002A",
                     "position": [1.5, 2, -3], "rotation": [0, 0, 0, 1], "scale": [2, 2, 2], "moving": true,
                     "idle": {"start": 15, "rate": 2.0},
                     "script": {"overrides": [{"graph": 246,
                     "m_1EB5A024": [], "m_75408640": 0}], "extra": []}},
                     {"placeable": 341, "definition": "0x0400000000001307", "identifier": "0x0D80000000002962",
+                     "raycast_receiver": "0x0E9000000000002A",
                      "position": [5.0001, 0, 5], "rotation": [0, 0.7071068, 0, 0.7071068], "scale": [3, 3, 3],
                      "posed": true, "state_placed": true,
                      "script": {"overrides": [{"graph": 3378, "m_1EB5A024": [], "m_75408640": 0}]}},
@@ -116,9 +118,9 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
             "0x0400000000001C90": [{"kind": "mesh", "category": 1, "mask": 136,
                 "vertices": [[0, 0, 0], [1, 0, 0], [0, 2, 0]],
                 "triangles": [[0, 1, 2, -1, -1, -1, 136, 0]]}],
-            "0x0400000000001307": [{"kind": "capsule", "category": 128, "mask": 24,
+            "0x0400000000001307": [{"kind": "capsule", "category": 128, "mask": 24, "surface_flags": 0,
                 "a": [0, 0, 0], "b": [0, 1, 0], "radius": 0.25},
-                {"kind": "sphere", "category": 4096, "mask": 24, "center": [0, 1, 0], "radius": 0.5,
+                {"kind": "sphere", "category": 4096, "mask": 24, "surface_flags": 0, "center": [0, 1, 0], "radius": 0.5,
                  "bone": 1}]
         },
         "idle_animations": {"0x0400000000001307": {"frames": 30, "bones": [
@@ -180,6 +182,18 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
         ]
     );
     let listed_bodies = data.placeable_bodies(&map, &listed);
+    assert_eq!(listed_bodies[0].raycast_receiver(), 0x0E90_0000_0000_002A);
+    assert_eq!(listed_bodies[1].raycast_receiver(), 0x0E90_0000_0000_002A);
+    assert_eq!(listed_bodies[2].raycast_receiver(), 0);
+    assert_eq!(
+        listed_bodies[0].shape_categories().collect::<Vec<_>>(),
+        [0x80, 0x1000]
+    );
+    assert_eq!(
+        listed_bodies[1].shape_categories().collect::<Vec<_>>(),
+        [0x80, 0x1000]
+    );
+    assert_eq!(listed_bodies[2].shape_categories().collect::<Vec<_>>(), [1]);
     // The idle-animated door's capsule, 0.5 m round and 2 m long once
     // scaled, stands upright on its position; its animated sphere
     // (category 0x1000) is a moving shape on bone 1 of its idle rig.
@@ -271,6 +285,15 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
             .map(|(index, category, scene)| (0, listed_bodies[1].entity(), index, category, scene))
             .collect(),
         Vec::new(),
+        listed_bodies[1]
+            .shape_categories()
+            .enumerate()
+            .map(|(index, category)| (index as u32, listed_bodies[1].entity(), category))
+            .collect(),
+        vec![(
+            listed_bodies[1].entity(),
+            listed_bodies[1].raycast_receiver(),
+        )],
     );
     let empty = CollisionScene::placed_model(
         &[],
@@ -612,11 +635,13 @@ fn a_state_placed_placeable_stands_where_its_create_puts_it() {
     let data = MapAreaData::read(
         br#"{"maps": {
             "0x0800000000000001": {"server_placeables": [{"placeable": 341,
-                "definition": "0x0400000000001307", "position": [5.0001, 0, 5],
+                "definition": "0x0400000000001307", "model_look": "0x0980000000000001", "position": [5.0001, 0, 5],
                 "rotation": [0, 0.7071068, 0, 0.7071068], "scale": [3, 3, 3], "state_placed": true}]}
         },
         "models": {
-            "0x0400000000001307": [{"kind": "capsule", "category": 1, "mask": 24,
+            "0x0400000000001307": [{"kind": "capsule", "category": 1, "mask": 24, "surface_flags": 48879,
+                "a": [0, 0, 0], "b": [1, 0, 0], "radius": 0.25}],
+            "0x0400000000001307/0x0980000000000001": [{"kind": "capsule", "category": 1, "mask": 24, "surface_flags": 4660,
                 "a": [0, 0, 0], "b": [1, 0, 0], "radius": 0.25}]
         }}"#,
     )
@@ -637,6 +662,7 @@ fn a_state_placed_placeable_stands_where_its_create_puts_it() {
     // The capsule's 1 m along x, unscaled, turned a quarter about y: it
     // runs from (5, 0, 5) along -z.
     let shapes = data.placeable_bodies(&map, &none)[0].shapes().unwrap();
+    assert_eq!(shapes[0].surface_flags(), 0x1234);
     let bounds = shapes[0].fat_bounds().unwrap();
     assert!((bounds.low[0] - 4.75).abs() < 0.2 && (bounds.high[0] - 5.25).abs() < 0.2);
     assert!((bounds.low[2] - 3.75).abs() < 0.2 && (bounds.high[2] - 5.25).abs() < 0.2);
@@ -685,7 +711,7 @@ fn only_collision_doors_need_the_selected_modes_placement() {
             ]}
         }, "models": {
             "0x0400000000001307": [{"kind": "sphere", "category": 1, "mask": 24,
-                "center": [0, 0, 0], "radius": 0.25}],
+                "surface_flags": 0, "center": [0, 0, 0], "radius": 0.25}],
             "0x0400000000001308": []
         }}"#,
     )
@@ -742,8 +768,9 @@ fn model_query_parts_share_door_poses_but_publish_actual_affine_node_frames() {
                 {"kind": "mesh", "category": 0, "mask": 152, "bone": 1, "node": 17,
                  "node_place": {"translation": [2, 1, 0], "rotation": [0, 0, 0, 1]},
                  "vertices": [[1, 0, 0], [3, 0, 0], [2, 2, 0]],
-                 "triangles": [[0, 1, 2, -1, -1, -1, 152, 0]]},
-                {"kind": "sphere", "category": 4096, "mask": 152, "bone": 1, "node": 17,
+                 "triangles": [[0, 1, 2, -1, -1, -1, 152, 24609]]},
+                {"kind": "sphere", "category": 4096, "mask": 152, "surface_flags": 65,
+                 "bone": 1, "node": 17,
                  "node_place": {"translation": [2, 1, 0], "rotation": [0, 0, 0, 1]},
                  "center": [2, 1, 0], "radius": 0.25}
             ],
@@ -779,7 +806,13 @@ fn model_query_parts_share_door_poses_but_publish_actual_affine_node_frames() {
     assert_eq!((parts[0].group, parts[0].entity, parts[0].part), (0, entity, 0));
     assert_eq!((parts[0].node, parts[0].category), (17, 0));
     assert!(matches!(parts[0].native.as_ref(), StaticGeometry::Mesh(_)));
+    assert_eq!(parts[0].surface_flags, None);
+    let StaticGeometry::Mesh(mesh) = parts[0].native.as_ref() else {
+        panic!("the model-only part is a native mesh");
+    };
+    assert_eq!(mesh.surface_flags(0), Some(0x6021));
     assert_eq!((parts[1].node, parts[1].category), (17, 0x1000));
+    assert_eq!(parts[1].surface_flags, Some(65));
     parts.extend(bodies[1].query_parts(1).unwrap());
     let world = Arc::new(
         ContactWorld::new(Vec::new())
@@ -787,7 +820,14 @@ fn model_query_parts_share_door_poses_but_publish_actual_affine_node_frames() {
             .with_switched(vec![bodies[0].shapes().unwrap(), Vec::new()])
             .unwrap(),
     );
-    let rays = PlaceableRays::new(Arc::clone(&world), Vec::new(), Vec::new(), parts);
+    let rays = PlaceableRays::new(
+        Arc::clone(&world),
+        Vec::new(),
+        Vec::new(),
+        parts,
+        Vec::new(),
+        Vec::new(),
+    );
     let publish = |entity, group, pose: &BodyPose<'_>| {
         rays.pose_models(pose.queries().map(|(part, frame)| (group, part, frame)));
         rays.pose_frame(entity, None, pose.root());
@@ -825,6 +865,13 @@ fn model_query_parts_share_door_poses_but_publish_actual_affine_node_frames() {
     };
     assert!(cast([7.0, 1.0, 0.0], 0, true).is_none());
     world.switch(0, true);
+    rays.for_each_model_part(
+        None,
+        |_, owner, part, _, _, _, _, surface_flags| {
+            assert_eq!(owner, entity);
+            assert_eq!(surface_flags, if part == 0 { None } else { Some(65) });
+        },
+    );
     // The authored 0x98 mesh omits the shot bit, just like its physics
     // sibling. Only the independent hit-shapes branch meets that mesh.
     assert!(cast([7.0, 1.0, 0.0], 0x1000, false).is_none());

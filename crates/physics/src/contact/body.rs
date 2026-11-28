@@ -66,6 +66,8 @@ pub struct CharacterBody {
     /// The capsules of the other characters that block the moves
     /// ([`CharacterBody::set_peers`]).
     peer_capsules: Vec<Capsule>,
+    /// Native mover scalar 22 gates peer contacts, not map contacts.
+    character_collision: bool,
     /// Their contacts during a move, with their fat AABBs.
     peers: Vec<(ContactBounds, ProxyContact)>,
     budget: u32,
@@ -95,6 +97,7 @@ impl CharacterBody {
             contacts: Vec::new(),
             pairs: HashSet::new(),
             peer_capsules: Vec::new(),
+            character_collision: true,
             peers: Vec::new(),
             budget: MAX_ROUNDS,
             constraints: Vec::new(),
@@ -116,13 +119,24 @@ impl CharacterBody {
     /// takes them as static obstacles, fresh contacts at the head of its
     /// contact list, ahead of the map's shapes, and drops them when it ends
     /// (upstream `mccree.py` `step_rialto_pose` adds its NPCs' capsules so
-    /// for each pose and takes them out after it). A move drops one sooner
-    /// once its fat AABB leaves the body's, as the map's. The ground probe,
-    /// the sweeps and the stance fit test leave them out: the body cannot
-    /// stand on another character, and nothing stops a stance change.
+    /// for each pose and takes them out after it). Broadphase exclusions
+    /// last only for the current round: a later projected sweep can meet a
+    /// peer again, as the native pair gather at `0x7FF789D105DE` does.
+    /// The ground probe, the sweeps and the stance fit test leave them out:
+    /// the body cannot stand on another character, and nothing stops a
+    /// stance change.
     pub fn set_peers(&mut self, peers: impl IntoIterator<Item = Capsule>) {
         self.peer_capsules.clear();
         self.peer_capsules.extend(peers);
+    }
+
+    /// Whether installed peer capsules block subsequent moves. Native
+    /// `0x7FF789B4CBA0` derives this from movement scalar 22, and
+    /// `0x7FF789B463F0` removes character categories from the mover mask
+    /// when it is false. Static geometry is unaffected. The installed
+    /// capsules stay available when character collision is enabled again.
+    pub fn set_character_collision(&mut self, enabled: bool) {
+        self.character_collision = enabled;
     }
 
     pub fn radius(&self) -> f32 {
@@ -276,23 +290,31 @@ impl CharacterBody {
         let target = add(add(scale([0.0; 3], dt), current), displacement);
         let mut passes_total = 0;
         self.peers.clear();
-        for &capsule in &self.peer_capsules {
-            let geometry = StaticGeometry::Round {
-                shape: RoundShape::Capsule(capsule),
-                mask: PEER_MASK,
-            };
-            let Ok(shape) = StaticShape::new(geometry, None) else {
-                continue;
-            };
-            if let Some(fat) = shape.fat_bounds() {
-                self.peers
-                    .push((fat, ProxyContact::new(&shape, self.category)));
+        if self.character_collision {
+            for &capsule in &self.peer_capsules {
+                let geometry = StaticGeometry::Round {
+                    shape: RoundShape::Capsule(capsule),
+                    mask: PEER_MASK,
+                };
+                let Ok(shape) = StaticShape::new(geometry, None, 0) else {
+                    continue;
+                };
+                if let Some(fat) = shape.fat_bounds() {
+                    self.peers
+                        .push((fat, ProxyContact::new(&shape, self.category)));
+                }
             }
         }
         for _ in 0..rounds {
             self.update_pairs();
             self.constraints.clear();
-            let peers = self.peers.iter_mut().map(|(_, contact)| contact);
+            let low = self.fat.low.map(f64::from);
+            let high = self.fat.high.map(f64::from);
+            let peers = self
+                .peers
+                .iter_mut()
+                .filter(|(bounds, _)| overlaps(low, high, *bounds))
+                .map(|(_, contact)| contact);
             for contact in peers.chain(self.contacts.iter_mut().map(|(_, contact)| contact)) {
                 let sign = contact.normal_sign();
                 let manifolds = contact.manifolds(self.pose)?;
@@ -379,8 +401,6 @@ impl CharacterBody {
         let translation = sub(target, self.pose.position);
         let low = self.fat.low.map(f64::from);
         let high = self.fat.high.map(f64::from);
-        self.peers
-            .retain(|(bounds, _)| overlaps(low, high, *bounds));
         self.contacts.retain(|(id, _)| {
             let bounds = self.world.shapes()[*id as usize].fat_bounds();
             let keep = bounds.is_some_and(|bounds| overlaps(low, high, bounds));
@@ -391,7 +411,15 @@ impl CharacterBody {
         });
         let mut fraction = 1.0;
         if translation != [0.0; 3] {
-            let peers = self.peers.iter_mut().map(|(_, contact)| contact);
+            // Keep installed peers available to later rounds. Native
+            // D102D0 refreshes the swept proxy and gathers new pairs at
+            // D10594..D105DE before every cast; a slide may reach a peer
+            // outside this round's bounds.
+            let peers = self
+                .peers
+                .iter_mut()
+                .filter(|(bounds, _)| overlaps(low, high, *bounds))
+                .map(|(_, contact)| contact);
             for contact in peers.chain(self.contacts.iter_mut().map(|(_, contact)| contact)) {
                 if let Some(candidate) = contact.cast(self.pose, swept, translation)? {
                     fraction = minps(fraction, candidate);
@@ -536,7 +564,7 @@ mod tests {
         };
         let geometry =
             StaticGeometry::Mesh(Arc::new(ContactMesh::new(mesh, [1.0; 3], 0x18).unwrap()));
-        Arc::new(ContactWorld::new(vec![StaticShape::new(geometry, None).unwrap()]).unwrap())
+        Arc::new(ContactWorld::new(vec![StaticShape::new(geometry, None, 0).unwrap()]).unwrap())
     }
 
     #[test]
@@ -583,6 +611,123 @@ mod tests {
         assert!(!body.fits(0.001, 1.0).unwrap());
     }
 
+    #[test]
+    fn high_speed_peer_capsules_block_straight_and_reenter_a_slide() {
+        let world = Arc::new(ContactWorld::new(Vec::new()).unwrap());
+        let pose = CapsulePose {
+            position: [0.0; 3],
+            radius: 0.5,
+            top: 1.5,
+        };
+        // Swift Strike's authored 50 m/s at the 16 ms command tick:
+        // 0.8 m in a single contact-solver move, not walking substeps.
+        let dt = 0.016;
+        let displacement = [50.0 * dt, 0.0, 0.0];
+        let peer = |position| CapsulePose { position, ..pose }.world_capsule();
+        let mut straight = CharacterBody::new(Arc::clone(&world), pose, 0x08);
+        straight.set_peers([peer([1.5, 0.0, 0.0])]);
+        let stopped = straight.move_capsule(displacement, dt).unwrap();
+        assert!(stopped.touching);
+        // CC9320's two projection passes use n.x=0xbf7ffffe and
+        // offset=0xbefffffe: x=0x3f0147b0 after the first impulse,
+        // then x=0x3f0147ae after the second (delta=0x34000000).
+        let peer_stop = f32::from_bits(0x3f01_47ae);
+        assert_eq!(stopped.position, [peer_stop, 0.0, 0.0]);
+        // CCAD50 clips with v - n * min(v.n, 0), not an ideal unit
+        // axis. CD6970's float32 normal need not have magnitude exactly
+        // one, so a head-on hit can retain a few velocity bits.
+        assert_eq!(stopped.planes.len(), 1);
+        let normal = stopped.planes[0].normal;
+        // First cast x=0x3f028f5b gives each endpoint gap
+        // 0x3f7d70a5; their sum is 0x3ffd70a5. The retained movement
+        // normalization's seed/refinement are 0x3f014afd/0x3f014afc.
+        assert_eq!(normal[0].to_bits(), 0xbf7f_fffe);
+        assert_eq!(normal[1..], [0.0; 2]);
+        let inward = 50.0 * normal[0];
+        let remaining = 50.0 - normal[0] * inward;
+        assert_eq!(
+            clip_velocity([50.0, 0.0, 0.0], stopped.planes),
+            [remaining, 0.0, 0.0]
+        );
+
+        // Scalar 22 disables peers during Swift Strike, but not the map.
+        // Keep the installed capsule across the disable/enable cycle.
+        let wall = quad(
+            [
+                [2.5, -1.0, 10.0],
+                [2.5, 4.0, 10.0],
+                [2.5, -1.0, -10.0],
+                [2.5, 4.0, -10.0],
+            ],
+            0x18,
+        );
+        let static_world = Arc::new(ContactWorld::new(vec![wall]).unwrap());
+        let mut driven = CharacterBody::new(static_world, pose, 0x08);
+        driven.set_peers([peer([1.5, 0.0, 0.0])]);
+        driven.set_character_collision(false);
+        assert_eq!(
+            driven.move_capsule(displacement, dt).unwrap().position,
+            displacement
+        );
+        for _ in 0..2 {
+            driven.move_capsule(displacement, dt).unwrap();
+        }
+        // CEDCF0's face separation includes radius + SKIN. CC9320
+        // then projects to that plane with TOUCH slop toward the wall:
+        // 2.5 - (0.5 + 0.01) + 0.005 = 0x3fff5c29 in binary32.
+        let wall_stop = (2.5 - (pose.radius + SKIN)) + TOUCH;
+        assert_eq!(driven.position(), [wall_stop, 0.0, 0.0]);
+        driven.set_character_collision(true);
+        driven.teleport(pose.position);
+        let restored = driven.move_capsule(displacement, dt).unwrap();
+        assert!(restored.touching);
+        assert_eq!(restored.position, [peer_stop, 0.0, 0.0]);
+
+        // The first capsule redirects +x motion toward +z. The second
+        // bot's fat box starts at z = 1.22 - 0.5 - 0.1 = 0.62,
+        // outside the original sweep's z <= 0.5 + 0.1 = 0.6.
+        // Retiring it there loses it for all remaining slide rounds.
+        let redirect = peer([1.0, 0.0, -0.6]);
+        let bot_pose = CapsulePose {
+            position: [0.45, 0.0, 1.22],
+            ..pose
+        };
+        let bot = bot_pose.world_capsule();
+        let swept = expanded(pose.swept_bounds(displacement), PROXY_MARGIN);
+        assert!(!overlaps(
+            swept.low.map(f64::from),
+            swept.high.map(f64::from),
+            expanded(bot_pose.bounds(), PROXY_MARGIN),
+        ));
+        for peers in [[redirect, bot], [bot, redirect]] {
+            let mut body = CharacterBody::new(Arc::clone(&world), pose, 0x08);
+            body.set_peers(peers);
+            let moved = body.move_capsule(displacement, dt).unwrap();
+            assert!(moved.touching);
+            assert_eq!(moved.position[1], 0.0);
+            assert!(moved.position[2] > 0.0, "{:?}", moved.position);
+            // CC9320 returns the active planes from its last bounded
+            // round; its TOUCH-sized stopping rule does not promise an
+            // ideal radius-sum clearance to every capsule. Instead prove
+            // that the previously excluded bot was discovered and now
+            // blocks motion: only that bot can supply a -z plane here.
+            // The redirecting capsule is at z=-0.6 and supplies +z.
+            assert!(
+                moved.planes.iter().any(|plane| plane.normal[2] < 0.0),
+                "second bot did not constrain the slide: {:?}",
+                moved.planes
+            );
+            // With the redirector alone, +z velocity points out of its
+            // plane and CCAD50 leaves it unchanged. The reentered bot's
+            // active plane must remove some of that inward velocity.
+            assert!(
+                clip_velocity([0.0, 0.0, 50.0], moved.planes)[2] < 50.0,
+                "second bot did not block +z motion: {:?}",
+                moved.planes
+            );
+        }
+    }
+
     /// Two triangles over the corners `a b c d` (`a b c` and `d c b`), as
     /// one static mesh of `mask`.
     fn quad(corners: [Vec3; 4], mask: u16) -> StaticShape {
@@ -605,7 +750,7 @@ mod tests {
         };
         let geometry =
             StaticGeometry::Mesh(Arc::new(ContactMesh::new(mesh, [1.0; 3], mask).unwrap()));
-        StaticShape::new(geometry, None).unwrap()
+        StaticShape::new(geometry, None, 0).unwrap()
     }
 
     /// The spawn rooms' paired team walls (`ContactWorld::with_switched`):

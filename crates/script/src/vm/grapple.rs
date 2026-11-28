@@ -362,9 +362,7 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
             (Some(Value::Vector(point)), Some(seconds))
                 if point.iter().all(|axis| axis.is_finite()) =>
             {
-                self.machine
-                    .movements
-                    .insert(key, Behaviour::PathWalk(PathWalk { point, seconds }));
+                self.register_movement(key, node, Behaviour::PathWalk(PathWalk { point, seconds }));
             }
             _ => self.assume(
                 self.site(id, node),

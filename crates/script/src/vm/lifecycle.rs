@@ -98,14 +98,21 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 button,
                 pressed: false,
             })?,
-            StateKind::MoveTo | StateKind::NavPath | StateKind::Turn | StateKind::Rise => {
+            StateKind::MoveTo
+            | StateKind::NavPath
+            | StateKind::Turn
+            | StateKind::Rise
+            | StateKind::WallClimb
+            | StateKind::Ledge => {
                 self.machine.movements.remove(&key);
             }
             StateKind::GrappleCast => {
                 self.machine.grapples.remove(&key);
                 self.unlink_outputs(key, depth + 1)?;
             }
-            StateKind::Ray => self.unlink_outputs(key, depth + 1)?,
+            StateKind::Ray | StateKind::Placement { .. } => {
+                self.unlink_outputs(key, depth + 1)?;
+            }
             StateKind::AiMove => {
                 self.machine.ai_moves.remove(&key);
             }

@@ -254,6 +254,7 @@ mod tests {
             move_to: None,
             turn_rate: None,
             nav_path: None,
+            wall_climb: None,
             parent: None,
         };
         let pose = owner_pose(source);

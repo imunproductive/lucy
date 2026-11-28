@@ -575,11 +575,27 @@ impl SceneAssets {
         });
         let ground = ground?;
         let contacts = contacts?;
+        let query_parts = bodies
+            .iter()
+            .enumerate()
+            .flat_map(|(group, body)| {
+                let first = contacts.group_shapes(group).start;
+                body.shape_categories()
+                    .enumerate()
+                    .map(move |(index, category)| (first + index as u32, body.entity(), category))
+            })
+            .collect();
+        let receivers = bodies
+            .iter()
+            .map(|body| (body.entity(), body.raycast_receiver()))
+            .collect();
         let placeable_rays = Arc::new(PlaceableRays::new(
             Arc::clone(&contacts),
             Vec::new(),
             Vec::new(),
             model_queries,
+            query_parts,
+            receivers,
         ));
         for (group, body) in bodies.iter().enumerate() {
             let first = contacts.group_shapes(group).start;
@@ -1562,19 +1578,20 @@ impl PreparedScene {
     ) -> Result<Option<WallHit>, lucy_physics::collision::index::IndexError> {
         let mask = self.ray_profiles.map_mask(profile);
         let body_mask = self.ray_profiles.body_mask(profile);
+        let hit_shapes = self.ray_profiles.meets_bodies(profile);
         let hit = match shape {
             MapShape::Ray => self
                 .placeable_rays
-                .cast_ray(&self.rays, None, origin, direction, reach, mask, body_mask),
+                .cast_ray(&self.rays, None, origin, direction, reach, mask, body_mask, hit_shapes),
             MapShape::ProjectilePoint => self.placeable_rays.cast_ray_including_origin(
-                &self.rays, None, origin, direction, reach, mask, body_mask,
+                &self.rays, None, origin, direction, reach, mask, body_mask, hit_shapes,
             ),
             MapShape::Sphere(radius) => {
                 let start = origin.map(|component| component as f32);
                 let end = std::array::from_fn(|k| (origin[k] + direction[k] * reach) as f32);
                 return self
                     .placeable_rays
-                    .sweep_sphere(&self.rays, None, start, end, radius as f32, mask, body_mask)
+                    .sweep_sphere(&self.rays, None, start, end, radius as f32, mask, body_mask, hit_shapes)
                     .map(|hit| {
                         hit.map(|hit| WallHit {
                             distance: f64::from(hit.fraction) * reach,

@@ -399,6 +399,7 @@ mod tests {
                 move_to: None,
                 turn_rate: None,
                 nav_path: None,
+                wall_climb: None,
                 parent: None,
             }));
             let correction = history.candidate(7010, true).unwrap().update();
