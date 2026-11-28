@@ -122,7 +122,7 @@ use crate::{
     },
     guid_hex,
     hitboxes::Skeleton,
-    map_chunk::{COLLISION, StuV1, areas, chunk_kind, guid_of, name_index, short},
+    map_chunk::{COLLISION, Entity, StuV1, areas, chunk_kind, guid_of, name_index, short},
     props::{self, Shape},
 };
 
@@ -571,11 +571,12 @@ fn server_placeables(
             && found.is_some_and(|found| STATE_PLACED.iter().any(|class| found.contains(class)));
         // The idle animation poses the animated parts on their bones,
         // where the path (component 98) puts the model when it has one.
-        if placeable_shapes(install, models, entity.definition, moving, state_placed)?
-            || state_placed
-        {
+        if placeable_shapes(install, models, entity, moving, state_placed)? || state_placed {
             entry.insert("rotation".into(), json!(entity.rotation.map(short)));
             entry.insert("scale".into(), json!(entity.scale.map(short)));
+            if let Some(look) = props::model_look_override(entity) {
+                entry.insert("model_look".into(), json!(guid_hex(look)));
+            }
         }
         if found.is_some_and(|found| found.contains(&PATH_FOLLOWER))
             && let Some(path) = follower_path(placed, entities, &by_uuid)
@@ -721,15 +722,20 @@ struct Models {
 fn placeable_shapes(
     install: &Install,
     models: &mut Models,
-    definition: u64,
+    entity: &Entity<'_>,
     moving: bool,
     state_placed: bool,
 ) -> Result<bool> {
-    let key = guid_hex(definition);
+    let definition = entity.definition;
+    let look = props::model_look_override(entity);
+    let key = match look {
+        Some(look) => format!("{}/{}", guid_hex(definition), guid_hex(look)),
+        None => guid_hex(definition),
+    };
     if let Some(found) = models.shapes.get(&key) {
         return Ok(!found.is_null());
     }
-    let Some((model, parts)) = props::definition_shapes(install, definition, props::MOVER)?
+    let Some((model, parts)) = props::definition_shapes(install, definition, props::MOVER, look)?
         .filter(|(_, parts)| !parts.is_empty())
     else {
         models.shapes.insert(key, Json::Null);
@@ -770,7 +776,9 @@ fn placeable_shapes(
         .collect::<Vec<_>>();
     models.shapes.insert(key.clone(), Json::from(shapes));
     if let Some((_, animation)) = idle {
-        models.idle_animations.insert(key, animation);
+        models
+            .idle_animations
+            .insert(guid_hex(definition), animation);
     }
     Ok(true)
 }
@@ -845,6 +853,7 @@ fn shape_json(shape: &Shape) -> Json {
         Shape::Hull(hull) => json!({
             "kind": "hull",
             "mask": hull.mask,
+            "surface_flags": hull.surface_flags,
             "centroid": hull.centroid.map(short),
             "vertices": points(&hull.points),
             "planes": hull.planes.iter().map(|plane| plane.map(short)).collect::<Vec<_>>(),
@@ -855,16 +864,18 @@ fn shape_json(shape: &Shape) -> Json {
                 .map(|[twin, origin, face, next]| [i64::from(*twin as i8), i64::from(*origin), i64::from(*face), i64::from(*next)])
                 .collect::<Vec<_>>(),
         }),
-        Shape::Capsule(mask, a, b, radius) => json!({
+        Shape::Capsule(mask, surface_flags, a, b, radius) => json!({
             "kind": "capsule",
             "mask": mask,
+            "surface_flags": surface_flags,
             "a": a.map(short),
             "b": b.map(short),
             "radius": short(*radius),
         }),
-        Shape::Sphere(mask, center, radius) => json!({
+        Shape::Sphere(mask, surface_flags, center, radius) => json!({
             "kind": "sphere",
             "mask": mask,
+            "surface_flags": surface_flags,
             "center": center.map(short),
             "radius": short(*radius),
         }),

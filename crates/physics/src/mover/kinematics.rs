@@ -187,6 +187,13 @@ impl MotionInput {
     pub(crate) fn forward(&self) -> f64 {
         self.forward
     }
+
+    /// Post-modifier throttle length for B5FF70's require-input gate.
+    pub(crate) fn magnitude_squared(&self) -> f32 {
+        let right = self.right as f32;
+        let forward = self.forward as f32;
+        right * right + forward * forward
+    }
 }
 
 /// Radians back to s16 turn units, rounded half away from zero.

@@ -57,6 +57,18 @@ pub fn normalize(vector: Vec3) -> Vec3 {
     scale(vector, rsqrt(dot(vector, vector)))
 }
 
+/// The scene-query kernels refine the CPU's raw `rsqrtps` estimate.
+/// Keep this separate from the legacy deterministic contact helper.
+pub(crate) fn native_rsqrt(value: f32) -> f32 {
+    let estimate = lucy_simd::reciprocal_sqrt_estimate(value);
+    let half = (value * 0.5) * (estimate * estimate);
+    (0.5 - half) * estimate + estimate
+}
+
+pub(crate) fn native_normalize(vector: Vec3) -> Vec3 {
+    scale(vector, native_rsqrt(dot(vector, vector)))
+}
+
 pub fn rotate([x, y, z, w]: [f32; 4], vector: Vec3) -> Vec3 {
     let xyz = [x, y, z];
     let t = add(scale(vector, w), cross(xyz, vector));

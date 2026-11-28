@@ -1170,6 +1170,12 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             "STUStatescriptStateMoveTo" => StateKind::MoveTo,
             "STU_4BBC5D09" => StateKind::GrappleCast,
             "STU_1F5ED928" => StateKind::NavPath,
+            "STU_92ED01D0" => StateKind::Ledge,
+            "STU_798B41F4" => StateKind::WallClimb,
+            // 54A1A6B6 has the base lifecycle and only a camera interface
+            // (vtable B533CD8 slots55..57: 8B7110/820050/820400).
+            // It changes neither commands nor physical movement.
+            "STU_54A1A6B6" => StateKind::Plain,
             "STU_C168636D" => StateKind::Turn,
             "STU_6154B909" => StateKind::Rise,
             // The scoped heroes' zoom-in input flag (Widowmaker `001B`
@@ -1389,6 +1395,8 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             StateKind::MoveTo => self.begin_move_to(key, node),
             StateKind::GrappleCast => self.begin_grapple(key, node, depth)?,
             StateKind::NavPath => self.begin_nav_path(key, node)?,
+            StateKind::Ledge => self.begin_climb(key, node, true)?,
+            StateKind::WallClimb => self.begin_climb(key, node, false)?,
             StateKind::Turn => self.begin_turn(key, node)?,
             StateKind::Rise => {
                 self.rise_block(key, node);

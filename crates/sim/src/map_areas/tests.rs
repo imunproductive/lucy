@@ -114,9 +114,9 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
             "0x0400000000001C90": [{"kind": "mesh", "category": 1, "mask": 136,
                 "vertices": [[0, 0, 0], [1, 0, 0], [0, 2, 0]],
                 "triangles": [[0, 1, 2, -1, -1, -1, 136, 0]]}],
-            "0x0400000000001307": [{"kind": "capsule", "category": 128, "mask": 24,
+            "0x0400000000001307": [{"kind": "capsule", "category": 128, "mask": 24, "surface_flags": 0,
                 "a": [0, 0, 0], "b": [0, 1, 0], "radius": 0.25},
-                {"kind": "sphere", "category": 4096, "mask": 24, "center": [0, 1, 0], "radius": 0.5,
+                {"kind": "sphere", "category": 4096, "mask": 24, "surface_flags": 0, "center": [0, 1, 0], "radius": 0.5,
                  "bone": 1}]
         },
         "idle_animations": {"0x0400000000001307": {"frames": 30, "bones": [
@@ -336,11 +336,13 @@ fn a_state_placed_placeable_stands_where_its_create_puts_it() {
     let data = MapAreaData::read(
         br#"{"maps": {
             "0x0800000000000001": {"server_placeables": [{"placeable": 341,
-                "definition": "0x0400000000001307", "position": [5.0001, 0, 5],
+                "definition": "0x0400000000001307", "model_look": "0x0980000000000001", "position": [5.0001, 0, 5],
                 "rotation": [0, 0.7071068, 0, 0.7071068], "scale": [3, 3, 3], "state_placed": true}]}
         },
         "models": {
-            "0x0400000000001307": [{"kind": "capsule", "category": 1, "mask": 24,
+            "0x0400000000001307": [{"kind": "capsule", "category": 1, "mask": 24, "surface_flags": 48879,
+                "a": [0, 0, 0], "b": [1, 0, 0], "radius": 0.25}],
+            "0x0400000000001307/0x0980000000000001": [{"kind": "capsule", "category": 1, "mask": 24, "surface_flags": 4660,
                 "a": [0, 0, 0], "b": [1, 0, 0], "radius": 0.25}]
         }}"#,
     )
@@ -359,6 +361,7 @@ fn a_state_placed_placeable_stands_where_its_create_puts_it() {
     // The capsule's 1 m along x, unscaled, turned a quarter about y: it
     // runs from (5, 0, 5) along -z.
     let shapes = data.placeable_bodies(&map, &none)[0].shapes().unwrap();
+    assert_eq!(shapes[0].surface_flags(), 0x1234);
     let bounds = shapes[0].fat_bounds().unwrap();
     assert!((bounds.low[0] - 4.75).abs() < 0.2 && (bounds.high[0] - 5.25).abs() < 0.2);
     assert!((bounds.low[2] - 3.75).abs() < 0.2 && (bounds.high[2] - 5.25).abs() < 0.2);

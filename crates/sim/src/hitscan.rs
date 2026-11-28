@@ -1167,6 +1167,7 @@ mod tests {
                 mask: 0x1FDF,
             },
             Some(ContactFrame::IDENTITY),
+            0,
         )
         .unwrap()
         .moving();

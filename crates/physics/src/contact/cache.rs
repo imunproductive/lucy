@@ -622,7 +622,7 @@ mod tests {
             }),
             mask: 1,
         };
-        let shape = StaticShape::new(geometry, None).unwrap();
+        let shape = StaticShape::new(geometry, None, 0).unwrap();
         let ProxyContact::Convex(mut contact) = ProxyContact::new(&shape, 1) else {
             panic!("convex contact");
         };
@@ -675,7 +675,7 @@ mod tests {
             ],
         };
         let geometry = StaticGeometry::Mesh(Arc::new(ContactMesh::new(mesh, [1.0; 3], 1).unwrap()));
-        let wall = StaticShape::new(geometry, None).unwrap();
+        let wall = StaticShape::new(geometry, None, 0).unwrap();
         for (z, target, manifolds, fraction) in
             [(3.0, 5.0, 0, 0x3f40_0000), (4.495, 4.695, 1, 0x3ccc_cd4e)]
         {
@@ -701,7 +701,7 @@ mod tests {
             }),
             mask: 1,
         };
-        let obstacle = StaticShape::new(geometry, None).unwrap();
+        let obstacle = StaticShape::new(geometry, None, 0).unwrap();
         let mut contact = ProxyContact::new(&obstacle, 1);
         let body = pose([0.0; 3]);
         let end = [0.0, 0.0, 2.0];
@@ -713,6 +713,37 @@ mod tests {
                 .unwrap()
                 .to_bits(),
             0x3f21_47ae
+        );
+
+        // The installed-peer path also casts round capsules. CDBA70
+        // advances by (vp - sigma) / vr, where vp and vr both use the
+        // float32-normalized search direction, not an ideal unit axis.
+        // Keep the movement entrypoint's existing deterministic seed.
+        let geometry = StaticGeometry::Round {
+            shape: RoundShape::Capsule(Capsule {
+                a: [0.0, 0.5, 1.5],
+                b: [0.0, 1.5, 1.5],
+                radius: 0.5,
+            }),
+            mask: 0x18,
+        };
+        let obstacle = StaticShape::new(geometry, None, 0).unwrap();
+        let mut contact = ProxyContact::new(&obstacle, 0x08);
+        let end = [0.0, 0.0, 50.0 * 0.016];
+        let sigma = (body.radius + 0.5) - SKIN;
+        let square = 1.5_f32 * 1.5;
+        let estimate = (1.0 / f64::from(square).sqrt()) as f32;
+        let gain = (0.5 - (square * 0.5) * (estimate * estimate)) * estimate + estimate;
+        let direction = 1.5 * gain;
+        let vp = 1.5 * direction;
+        let vr = end[2] * direction;
+        assert_eq!(
+            contact
+                .cast(body, body.swept_bounds(end), end)
+                .unwrap()
+                .unwrap()
+                .to_bits(),
+            ((vp - sigma) / vr).to_bits()
         );
     }
 }
