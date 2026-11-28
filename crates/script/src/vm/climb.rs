@@ -43,6 +43,11 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
             return Some([0.0; 3]);
         }
         match self.evaluate(key.instance, node, config, None)? {
+            // C39EE0 passes the zero vector to AA821B0 for both previous
+            // contact inputs. An uninitialized dynamic variable is null,
+            // not an unsupported vector: Lucio's 0263 has no previous wall
+            // normal/point before its first ride.
+            Value::Null => Some([0.0; 3]),
             Value::Vector(v) => Some(v.map(|v| v as f32)),
             _ => {
                 self.report(
@@ -380,6 +385,184 @@ mod tests {
             (9, 4, 0)
         );
         assert_eq!(requests[0].priority, 0.0);
+    }
+
+    #[test]
+    fn an_unset_previous_wall_contact_registers_the_native_move_and_updates_its_outputs() {
+        let dynamic = |id| serde_json::json!({
+            "$":"STUConfigVarDynamic","m_identifier":id,"m_60DB8F99":0
+        });
+        let graph = serde_json::json!({
+            "index":0x263,"items":1,"states":[0],"entries":[],"remote":[],"sync_vars":[],
+            "header":{"m_nodesBitCount":7,"m_statesBitCount":1,"m_remoteSyncNodesBitCount":0,"m_syncVarsBitCount":0},
+            "fields":{},"containers":{},"unknown_nodes":[],
+            "nodes":[{
+                "pos":0,"class":"STU_798B41F4","uid":198,"rid":13,"remote":-1,"state":0,
+                "client_only":false,"server_only":false,
+                "fields":{
+                    "m_2BBEEAB8":true,"m_ADEB6E05":false,
+                    "m_priority":{"$":"STUConfigVarInt","m_value":2},
+                    "m_82B8DE3B":[{
+                        "$":"STU_D906F79D",
+                        "m_A9EFE4DD":{"$":"STUConfigVarIdentifier","m_identifier":"0x0D800000000004E9"},
+                        "m_612CE3B3":{"$":"STUConfigVarInt","m_value":180}
+                    }],
+                    "m_4128E7C3":dynamic(5774),
+                    "m_068B20CE":dynamic(14746),
+                    "m_7F8E47ED":dynamic(1207),
+                    "m_24680BA9":dynamic(14965),
+                    "m_BA4F8248":dynamic(14980)
+                }
+            }]
+        });
+        let graphs = Arc::new(GraphStore::from_json(
+            &serde_json::to_vec(&serde_json::json!({
+                "version":1,"graphs":[graph],"bodies":{},"missing":[]
+            })).unwrap(),
+        ).unwrap());
+        let mut world = TraversalWorld(Movement::default());
+        let mut component = Component::start(
+            graphs, 7, Variables::new(), vec![Root::new(1, 0x263)],
+            0, &mut world, MAX_INIT_WORK,
+        ).unwrap();
+        component.begin_state(1, 0, &mut world).unwrap();
+        let requests = component.move_requests();
+        assert_eq!(requests.len(), 1, "null previous contacts must not discard kind3");
+        assert_eq!((requests[0].priority, requests[0].node_rid), (2.0, 13));
+        let Behaviour::WallClimb(wall) = requests[0].params else {
+            panic!("wall state must register the shared kind3 behavior");
+        };
+        assert_eq!(wall.profile.identifier, 0x4e9);
+        assert_eq!(wall.previous_normal, [0.0; 3]);
+        assert_eq!(wall.previous_point, [0.0; 3]);
+        let outputs = |component: &Component| {
+            let vars = &component.snapshot().unwrap().instances[&1].variables;
+            (vars[&1207].clone(), vars[&14965].clone(), vars[&14980].clone())
+        };
+        assert_eq!(outputs(&component), (
+            Value::Vector([0.0, 1.0, 0.0]), Value::Integer(0), Value::Integer(1),
+        ));
+        world.0.flags = WALL_CLIMB;
+        world.0.wall_climb = Some(WallClimbRecord {
+            phase: 4, side: 2, normal: [-1.0, 0.0, 0.0],
+            identifier: 0x4e9, ..Default::default()
+        });
+        component.advance_frame(1, &mut world).unwrap();
+        assert_eq!(outputs(&component), (
+            Value::Vector([-1.0, 0.0, 0.0]), Value::Integer(2), Value::Integer(4),
+        ));
+        // A retained nested buffer without flag0x80 is not a live wall.
+        world.0.flags = 0;
+        component.advance_frame(2, &mut world).unwrap();
+        assert_eq!(outputs(&component), (
+            Value::Vector([0.0, 1.0, 0.0]), Value::Integer(0), Value::Integer(1),
+        ));
+        component.end_state(1, 0, true, &mut world).unwrap();
+        assert!(component.move_requests().is_empty());
+        assert!(component.snapshot().unwrap().diagnostics.is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires derived 104319 runtime data"]
+    fn retail_0263_registers_the_ride_with_both_backward_settings_and_remembers_contact() {
+        let data = lucy_testkit::runtime_dir().join("data");
+        let graphs = Arc::new(GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap());
+        for backwards in [false, true] {
+            let mut variables = Variables::new();
+            variables.insert(9473, Value::Bool(backwards));
+            variables.insert(32856, Value::Bool(true));
+            let mut world = TraversalWorld(Movement::default());
+            let mut component = Component::start(
+                graphs.clone(), 7, variables, vec![Root::new(1, 0x263)],
+                0, &mut world, MAX_INIT_WORK,
+            ).unwrap();
+            component.begin_state(1, 8, &mut world).unwrap();
+            let requests = component.move_requests();
+            let request = requests.iter().find(|r| r.node_rid == 13).unwrap();
+            assert_eq!((request.raw_state, request.priority), (8, 2.0));
+            let Behaviour::WallClimb(wall) = request.params else {
+                panic!("0263 must use the shared native wall behavior");
+            };
+            assert_eq!(wall.profile.identifier, 0x4e9);
+            assert_eq!(wall.profile.acceleration, [1.0, 0.0]);
+            assert_eq!((wall.reach, wall.outer_reach, wall.minimum_speed), (0.5, 1.0, 1.0));
+            assert_eq!((wall.profile.startup, wall.profile.ramp), (0.3, 0.1));
+            assert_eq!((wall.profile.minimum_up, wall.profile.slowdown_inverse), (3.0, 5.0));
+            assert_eq!((wall.profile.seconds, wall.profile.gravity_after), (9999.0, 9998.0));
+            assert_eq!((wall.profile.curve_distance, wall.profile.curve_angle), (1.7, 135.0 * 0.017_453_292_f32));
+            assert_eq!(wall.profile.allow_initial_opposed, backwards);
+            assert!(wall.profile.lock_side && wall.profile.tangent && wall.scan_velocity);
+            assert!(!wall.profile.require_input && !wall.from_ground && !wall.input_direction);
+            assert_eq!(wall.previous_normal, [0.0; 3]);
+            assert_eq!(wall.previous_point, [0.0; 3]);
+            assert_eq!((wall.repeat_distance_squared, wall.repeat_angle), (9.0, 10.0 * 0.017_453_292_f32));
+            world.0.flags = WALL_CLIMB;
+            world.0.wall_climb = Some(WallClimbRecord {
+                phase: 3, side: 1, normal: [0.0, 0.0, -1.0],
+                identifier: 0x4e9, ..Default::default()
+            });
+            component.advance_frame(1, &mut world).unwrap();
+            let vars = &component.snapshot().unwrap().instances[&1].variables;
+            assert_eq!(vars[&1207], Value::Vector([0.0, 0.0, -1.0]));
+            assert_eq!(vars[&14965], Value::Integer(1));
+            assert_eq!(vars[&14980], Value::Integer(3));
+            // Actual rid24 Watch -> rid25 condition -> rid22 remembers the
+            // non-default normal. No Rust wall-normal impulse is substituted.
+            assert_eq!(vars[&5774], Value::Vector([0.0, 0.0, -1.0]));
+            component.end_state(1, 8, true, &mut world).unwrap();
+            assert!(!component.move_requests().iter().any(|r| r.node_rid == 13));
+            component.begin_state(1, 8, &mut world).unwrap();
+            let requests = component.move_requests();
+            let Behaviour::WallClimb(wall) = requests.iter().find(|r| r.node_rid == 13).unwrap().params else {
+                unreachable!()
+            };
+            assert_eq!(wall.previous_normal, [0.0, 0.0, -1.0]);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires derived 104319 runtime data"]
+    fn retail_0263_release_setting_selects_release_or_repress_and_crouch_exits() {
+        let data = lucy_testkit::runtime_dir().join("data");
+        let graphs = Arc::new(GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap());
+        for (on_release, crouch) in [(false, false), (true, false), (true, true)] {
+            let mut variables = Variables::new();
+            variables.insert(9473, Value::Bool(false));
+            variables.insert(32856, Value::Bool(on_release));
+            let mut world = TraversalWorld(Movement::default());
+            let mut component = Component::start(
+                graphs.clone(), 7, variables, vec![Root::new(1, 0x263)],
+                0, &mut world, MAX_INIT_WORK,
+            ).unwrap();
+            component.advance_command(Command {
+                frame: 1, buttons: 0x40, ..Command::default()
+            }, &mut world).unwrap();
+            // The real body's movement sampler supplies #1204e. Its change
+            // drives 0263's actual root switches, not a copied state machine.
+            component.set_entity_variable(1204, Value::Bool(true), &mut world).unwrap();
+            assert!(component.move_requests().iter().any(|r| r.node_rid == 13));
+            if crouch {
+                component.advance_command(Command {
+                    frame: 2, buttons: 0xc0, ..Command::default()
+                }, &mut world).unwrap();
+                assert!(!component.move_requests().iter().any(|r| r.node_rid == 13));
+            } else {
+                component.set_entity_variable(1204, Value::Bool(false), &mut world).unwrap();
+                let states = &component.snapshot().unwrap().instances[&1].states;
+                let active = |raw| states.get(&raw).is_some_and(|state| state.active);
+                if on_release {
+                    // rid95 -> rid92 sees held jump -> rid16 wait + rid17
+                    // listener: release takes the authored impulse path.
+                    assert!(active(11) && active(12));
+                    assert!(!active(35));
+                } else {
+                    // rid95 false -> rid97's 0.2s wait + rid96 listener:
+                    // only another down edge takes the impulse path.
+                    assert!(active(35) && active(34));
+                    assert!(!active(11));
+                }
+            }
+        }
     }
 
     #[test]
