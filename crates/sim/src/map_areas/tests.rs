@@ -498,6 +498,80 @@ fn the_range_doors_open_collision_matches_the_clients_physics_world() {
     }
 }
 
+/// Both leaves of Anubis's tilted front door, closed and held open, from
+/// `D:/Temp/sd4/anubis4/{initial,round}_physics.json` (2026-11-28).
+/// Body 1088 is node 107 (+X at rest); body 1093 is node 106 (-X).
+#[test]
+#[ignore = "requires the derived 104319 data"]
+fn the_anubis_doors_closed_and_open_collision_matches_the_clients_physics_world() {
+    let runtime = lucy_testkit::runtime_dir();
+    let data = MapAreaData::load(&runtime.join("data")).unwrap();
+    let catalog = lucy_content::maps::MapCatalog::load(runtime.join("data")).unwrap();
+    let map = catalog
+        .game_map(
+            0x0800_0000_0000_005B,
+            crate::match_flow::ASSAULT,
+            "Assault",
+            false,
+            &[6, 6],
+        )
+        .unwrap();
+    let bodies = data.placeable_bodies(&map, &BTreeSet::new());
+    let body = bodies
+        .iter()
+        .find(|body| body.placeable.placeable == 1011)
+        .unwrap();
+    let door = body.door().unwrap();
+    let captured_turn = StatePlace::new(
+        [0.0; 3],
+        [-0.089_772_01, 0.910_224_56, 0.284_722_45, 0.286_993_62],
+    );
+    for (clip, left, right) in [
+        (
+            DoorClip::Close,
+            [2.8609166145324707, 2.7656257152557373, -20.87371253967285],
+            [3.68009877204895, 2.7656240463256836, -20.30011558532715],
+        ),
+        (
+            DoorClip::Open,
+            [0.4034914970397949, 2.7656307220458984, -22.594425201416016],
+            [6.137523651123047, 2.7656192779541016, -18.579402923583984],
+        ),
+    ] {
+        let frames = door.frames(
+            Some(DoorPlay {
+                clip,
+                start: 1.0,
+                elapsed: 0.0,
+            }),
+            true,
+        );
+        assert_eq!(frames.len(), 10);
+        for (part, frame) in frames {
+            let shape = &body.model[part as usize];
+            let expected = match shape.node {
+                107 => left,
+                106 => right,
+                node => panic!("unexpected door node {node:X}"),
+            };
+            let posed = compose(frame, shape.node_place);
+            // Position and angle words use the create's quantization.
+            let grid = |coordinate: f64| (coordinate * 1024.0).round() as i64;
+            assert_eq!(
+                posed.translation.map(f64::from).map(grid),
+                expected.map(grid),
+                "{clip:?}, part {part}"
+            );
+            let turn = StatePlace::new([0.0; 3], posed.rotation);
+            assert_eq!(
+                (turn.yaw, turn.pitch, turn.roll),
+                (captured_turn.yaw, captured_turn.pitch, captured_turn.roll),
+                "{clip:?}, part {part}"
+            );
+        }
+    }
+}
+
 /// A placeable whose transform comes from a movement state (Volskaya's lift
 /// `3CD8`, component 28 by component 34) stands where its create puts it:
 /// on the 1/1024 m grid, turned by its angle words, unscaled.

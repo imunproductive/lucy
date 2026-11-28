@@ -122,6 +122,7 @@
 //! - a movement state alone (component 28 from `STU_E272A026` or
 //!   `STU_6235CCE1`, component 34: Volskaya's lift `3CD8`): the same
 //!   placement path ([`StatePlace`]), unscaled;
+//!
 //! Collision-bearing `0D32` doors temporarily receive that state only
 //! when the selected runner runs the mode's own graph. Otherwise their
 //! root stays at the identity. Every part, including fixed frames, is a
@@ -898,7 +899,7 @@ impl PlaceableBody {
             .as_ref()
             .filter(|_| parts.iter().any(|(_, bone)| bone.is_some()))
             .cloned();
-        (!parts.is_empty()).then(|| DoorBody {
+        (!parts.is_empty()).then_some(DoorBody {
             frame: self.frame,
             rig,
             mode_door: self.mode_door,
