@@ -700,6 +700,11 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         Ok(true)
     }
 
+    fn queue_projectile_output(&mut self, shot: ShotEvent, entity: u32) -> io::Result<bool> {
+        self.component.queue_projectile_entity_output(shot, entity)
+            .map_err(|error| io::Error::other(error.to_string()))
+    }
+
     fn take_knockbacks(&mut self) -> Vec<Knockback> {
         self.world.take_knockbacks()
     }
@@ -839,6 +844,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
             .map_variables
             .as_ref()
             .is_some_and(|old| Arc::ptr_eq(old, variables))
+            && !self.component.has_pending_projectile_outputs()
         {
             return Ok(());
         }

@@ -64,6 +64,7 @@ pub struct SpawnedEntities {
     failed: Vec<ProjectileActorKey>,
     ended: Vec<ShotKey>,
     ended_flights: Vec<ProjectileActorKey>,
+    projectile_births: Vec<(ProjectileActorKey, u32)>,
     auras: Vec<AuraChange>,
     messages: Vec<GameMessage>,
     message_ends: Vec<MessageEnd>,
@@ -87,6 +88,7 @@ impl SpawnedEntities {
             graphs, codecs: CodecTable::client(), spawn_graphs, mode, ruleset, mode_random, map_rays,
             candidates: Vec::new(), spawned: Vec::new(), failed: Vec::new(),
             ended: Vec::new(), ended_flights: Vec::new(), auras: Vec::new(),
+            projectile_births: Vec::new(),
             messages: Vec::new(), message_ends: Vec::new(), stats: Vec::new(),
             health_changes: Vec::new(),
             plays: Vec::new(), foreign_variables: Arc::from([]),
@@ -118,7 +120,8 @@ impl SpawnedEntities {
         for item in &mut self.spawned {
             let actor = &mut item.actor;
             if actor.world.map_variables.as_ref()
-                .is_some_and(|old| Arc::ptr_eq(old, variables)) {
+                .is_some_and(|old| Arc::ptr_eq(old, variables))
+                && !actor.component.has_pending_projectile_outputs() {
                 continue;
             }
             let previous = actor.world.install_foreign_snapshot(variables);
@@ -241,6 +244,9 @@ impl SpawnedEntities {
                            matches!(origin, ActorOrigin::Projectile(_)), &mut self.candidates) {
             Ok(actor) => {
                 self.spawned.push(Spawned { origin, actor });
+                if let ActorOrigin::Projectile(key) = origin {
+                    self.projectile_births.push((key, entity));
+                }
                 true
             }
             Err(error) => {
@@ -378,6 +384,10 @@ impl SpawnedEntities {
 
     pub(crate) fn take_ended(&mut self) -> Vec<ShotKey> { std::mem::take(&mut self.ended) }
     pub(crate) fn take_ended_flights(&mut self) -> Vec<ProjectileActorKey> { std::mem::take(&mut self.ended_flights) }
+    /// Successful physical births, once each, even if already retired.
+    pub fn take_projectile_births(&mut self) -> impl Iterator<Item = (ProjectileActorKey, u32)> + '_ {
+        self.projectile_births.drain(..)
+    }
     pub fn take_auras(&mut self) -> Vec<AuraChange> { std::mem::take(&mut self.auras) }
     pub fn take_messages(&mut self) -> (Vec<GameMessage>, Vec<MessageEnd>) {
         (std::mem::take(&mut self.messages), std::mem::take(&mut self.message_ends))
@@ -830,6 +840,9 @@ mod tests {
         // provenance, never a participant-prefix reconstruction.
         spawned.advance(10, vec![], [], &[first, second]);
         assert_eq!(spawned.entities(), [first.entity, second.entity]);
+        assert_eq!(spawned.take_projectile_births().collect::<Vec<_>>(),
+                   [(first.key, first.entity), (second.key, second.entity)]);
+        assert!(spawned.take_projectile_births().next().is_none());
         assert_eq!(
             spawned.actors().map(|actor| actor.world.position).collect::<Vec<_>>(),
             [first.position, second.position],
@@ -837,6 +850,7 @@ mod tests {
         assert!(spawned.actors().all(|actor| actor.world.actor_owner == Some(first.owner)));
         let moved = ProjectileActorFlight { position: [8.0, 9.0, 10.0], ..second };
         spawned.advance(11, vec![], [], &[moved]);
+        assert!(spawned.take_projectile_births().next().is_none());
         assert_eq!(spawned.entities(), [second.entity]);
         assert_eq!(spawned.actors().next().unwrap().world.position, moved.position);
         assert_eq!(spawned.take_ended_flights(), [first.key]);

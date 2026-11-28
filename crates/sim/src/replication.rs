@@ -497,6 +497,14 @@ pub trait OwnerBodyRuntime: Send {
         Ok(false)
     }
 
+    /// Once-only physical actor birth feedback. Native script runtimes
+    /// defer the authored output until their next shared snapshot install.
+    fn queue_projectile_output(
+        &mut self, _shot: lucy_script::vm::ShotEvent, _entity: u32,
+    ) -> io::Result<bool> {
+        Err(io::Error::other("body runtime does not support native projectile outputs"))
+    }
+
     /// The knockbacks the body's graphs reported since the last call
     /// (`STU_AFBB59E9`, `lucy_script::vm::Knockback`).
     fn take_knockbacks(&mut self) -> Vec<Knockback> {
