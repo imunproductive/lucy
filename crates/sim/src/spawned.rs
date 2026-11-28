@@ -44,6 +44,7 @@ pub struct SpawnedEntities {
     graphs: Arc<GraphStore>,
     codecs: CodecTable,
     spawn_graphs: Arc<SpawnGraphs>,
+    geometry: Arc<crate::spawn_geometry::SpawnGeometry>,
     mode: u64,
     ruleset: u64,
     mode_random: f32,
@@ -67,13 +68,15 @@ impl SpawnedEntities {
     pub fn new(
         graphs: Arc<GraphStore>,
         spawn_graphs: Arc<SpawnGraphs>,
+        geometry: Arc<crate::spawn_geometry::SpawnGeometry>,
         mode: u64,
         ruleset: u64,
         mode_random: f32,
         map_rays: Option<Arc<dyn MapRays>>,
     ) -> Self {
         Self {
-            graphs, codecs: CodecTable::client(), spawn_graphs, mode, ruleset, mode_random, map_rays,
+            graphs, codecs: CodecTable::client(), spawn_graphs, geometry,
+            mode, ruleset, mode_random, map_rays,
             candidates: Vec::new(), spawned: Vec::new(), failed: Vec::new(),
             ended: Vec::new(), ended_flights: Vec::new(), auras: Vec::new(),
             messages: Vec::new(), message_ends: Vec::new(), stats: Vec::new(),
@@ -250,9 +253,10 @@ impl SpawnedEntities {
     #[allow(clippy::too_many_arguments)]
     fn start(&mut self, entity: u32, source: Site, creation: EntityCreation, hero: u64,
              team: i64, owner: u32, tick: u32, shot: Option<ShotKey>, projectile: bool) -> bool {
+        let filter_bits = self.geometry.query_filter_bits(creation.definition);
         match Actor::start(Arc::clone(&self.graphs), entity, source, creation, hero, team,
                            owner, self.mode, self.ruleset, tick, self.mode_random,
-                           self.map_rays.clone(), &self.foreign_variables,
+                           self.map_rays.clone(), &self.foreign_variables, filter_bits,
                            projectile, &mut self.candidates) {
             Ok(actor) => {
                 self.spawned.push(Spawned { shot, projectile, actor });
@@ -499,7 +503,7 @@ mod tests {
         const ACTOR: u32 = 0x8f00_0042;
         let data = lucy_testkit::runtime_dir().join("data");
         let graphs = Arc::new(GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap());
-        let mut spawned = SpawnedEntities::new(graphs, Arc::default(), 0, 0, 0.0, None);
+        let mut spawned = SpawnedEntities::new(graphs, Arc::default(), Arc::default(), 0, 0, 0.0, None);
         let foreign: Arc<[(u32, lucy_script::wire::Variables)]> = Arc::from([
             (SOURCE, lucy_script::wire::Variables::from([(253, Value::Float(100.0))])),
         ]);
@@ -576,6 +580,7 @@ mod tests {
         let graphs = Arc::new(GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap());
         let mut fields = SpawnedEntities::new(
             Arc::clone(&graphs),
+            Arc::default(),
             Arc::default(),
             0,
             0,
@@ -714,6 +719,7 @@ mod tests {
         let mut spawned = SpawnedEntities::new(
             Arc::clone(&graphs),
             spawn_graphs,
+            Arc::default(),
             PRACTICE_RANGE_MODE,
             PRACTICE_RANGE_RULESET,
             0.0,

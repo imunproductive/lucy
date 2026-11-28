@@ -120,6 +120,7 @@ impl SpawnGeometry {
         radius: f64,
         profile: Option<u64>,
         body_mask: u16,
+        model_shapes: bool,
         hostile: bool,
     ) -> Option<ModelHit> {
         let model = self.0.get(&definition)?;
@@ -143,7 +144,8 @@ impl SpawnGeometry {
         let direction = rotate(back, direction);
         let mut hit: Option<SurfaceHit> = None;
         for part in &model.parts {
-            if part.category != 0 && part.category & body_mask == 0 {
+            if (part.category == 0 && !model_shapes)
+                || (part.category != 0 && part.category & body_mask == 0) {
                 continue;
             }
             let reach = hit.map_or(reach, |hit| hit.distance);
@@ -275,13 +277,20 @@ mod tests {
             0x0400_0000_0000_13f4,
             [10.0,0.0,0.0],[0.0,0.0,0.0,1.0],
             [10.0,0.0,-4.0],[0.0,0.0,1.0],10.0,0.25,
-            profile,0,hostile,
+            profile,0,true,hostile,
         );
         assert_eq!(cast(None,true).unwrap().distance,2.25);
         assert_eq!(cast(None,true).unwrap().receiver,7);
         assert!(cast(None,false).is_none());
         assert!(cast(Some(0x0690_0000_0000_0002),true).is_none());
         assert_eq!(cast(Some(0x0690_0000_0000_0002),false).unwrap().receiver,1);
+        assert_eq!(geometry.query_filter_bits(0x0400_0000_0000_13f4), 0x1_0000);
+        assert!(geometry.cast(
+            0x0400_0000_0000_13f4,
+            [10.0,0.0,0.0],[0.0,0.0,0.0,1.0],
+            [10.0,0.0,-4.0],[0.0,0.0,1.0],10.0,0.25,
+            None,0,false,true,
+        ).is_none());
         let without_receiver = |hostile| geometry.cast(
             0x0400_0000_0000_13f5,
             [10.0,0.0,0.0],[0.0,0.0,0.0,1.0],

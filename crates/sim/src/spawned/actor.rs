@@ -84,6 +84,7 @@ impl Actor {
         mode_random: f32,
         map_rays: Option<Arc<dyn MapRays>>,
         foreign_variables: &Arc<[(u32, lucy_script::wire::Variables)]>,
+        filter_bits: u64,
         projectile: bool,
         candidates: &mut Vec<TargetCandidate>,
     ) -> io::Result<Self> {
@@ -94,6 +95,7 @@ impl Actor {
         let variables = player_entity_variables(definition, 0.0, 0.0);
         let team_bit = u8::try_from(team).ok().and_then(|team| team_bit(team).ok()).unwrap_or(0);
         let mut world = PlayerWorld::new(Arc::clone(&graphs), owner, entity, team_bit, mode, hero);
+        world.body_filter |= filter_bits;
         world.body = Some(creation.definition);
         world.actor_owner = Some(creation.owner.unwrap_or(owner));
         world.projectile_shooter = projectile.then_some(source.entity);

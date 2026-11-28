@@ -1478,7 +1478,7 @@ impl PreparedScene {
         &self.spawn_graphs
     }
 
-    pub(crate) fn spawn_geometry(&self) -> &crate::spawn_geometry::SpawnGeometry {
+    pub(crate) fn spawn_geometry(&self) -> &Arc<crate::spawn_geometry::SpawnGeometry> {
         &self.spawn_geometry
     }
 
