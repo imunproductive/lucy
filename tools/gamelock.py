@@ -120,7 +120,12 @@ def acquire(args: argparse.Namespace) -> None:
                 return
             held = holder()
             stale = held is not None and time.time() - held[1] > args.stale * 60
-            if held and (stale or holder_died()) and not overwatch_running():
+            # Only the queue head may recover a stale or dead holder's lock, and only if the lock is still that
+            # holder's after the (slow) Overwatch check: another waiter could otherwise drop a lock the head
+            # took in between (2026-11-29, StatusEffects lost its fresh lock to a waiter that had seen the
+            # previous dead holder).
+            if first == ticket and held and (stale or holder_died()) and not overwatch_running() \
+                    and holder() == held:
                 print(f"taking over the {'stale' if stale else 'dead holder'} lock of {held[0]}")
                 drop()
                 continue
