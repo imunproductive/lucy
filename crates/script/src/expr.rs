@@ -674,36 +674,75 @@ pub fn lvalue(config: &Json) -> Result<Option<Variable>, EvalError> {
     dynamic(entry)
 }
 
-/// An assignment to an array element, `#v[index]` (`[8 v, <index>, 17]`:
-/// Set Global Variable At Index `1DDD` writes `#514[clamp(#18739[1], 0,
-/// 999)]` so): the variable and the index, evaluated now. None: not that
-/// form.
-pub fn element_lvalue(
+/// A writable variable, optionally indexed and/or followed by a typed
+/// member. These are the authored reference-output forms of bytecode
+/// 17 and 15/16 (104319 AA91210, AA90C30, AAB64F0), not value reads.
+#[derive(Debug, PartialEq)]
+pub(crate) struct AssignmentTarget {
+    pub variable: Variable,
+    pub index: Option<Value>,
+    pub member: Option<u32>,
+}
+
+pub(crate) fn nested_lvalue(
     config: &Json,
     context: &mut impl Context,
-) -> Result<Option<(Variable, Value)>, EvalError> {
+) -> Result<Option<AssignmentTarget>, EvalError> {
     if !is_expression(class(config)) {
         return Ok(None);
     }
     let parts = Expression::read(config)?;
-    let end = parts
-        .code
-        .iter()
-        .rposition(|op| op.as_u64() != Some(0))
-        .unwrap_or(0);
-    if end < 3
-        || !matches!(parts.code[0].as_u64(), Some(8 | 9))
-        || parts.code[end].as_u64() != Some(17)
-    {
+    if parts.code.len() < 2 || !matches!(parts.code.first().and_then(Json::as_u64), Some(8 | 9)) {
         return Ok(None);
     }
     let Some(variable) = dynamic(table(parts.dynamics, byte(&parts.code[1], 1)?, 0)?)? else {
         return Ok(None);
     };
     let program = Program::compile(config)?;
+    let mut end = parts
+        .code
+        .iter()
+        .rposition(|op| op.as_u64() != Some(0))
+        .unwrap_or(0);
+    let member = if matches!(parts.code[end].as_u64(), Some(15 | 16)) {
+        let Some(key_position) = end.checked_sub(2) else {
+            return Ok(None);
+        };
+        let key = program.steps[key_position]
+            .as_ref()
+            .map_err(EvalError::clone)?;
+        if key.opcode != 7 || key.next != end {
+            return Ok(None);
+        }
+        let member = to_int(&key.value()?, 0);
+        let Ok(member) = u16::try_from(member) else {
+            return Ok(None);
+        };
+        if member == 0 {
+            return Ok(None);
+        }
+        if key_position == 2 {
+            return Ok(Some(AssignmentTarget {
+                variable,
+                index: None,
+                member: Some(u32::from(member)),
+            }));
+        }
+        end = key_position - 1;
+        Some(u32::from(member))
+    } else {
+        None
+    };
+    if end < 3 || parts.code[end].as_u64() != Some(17) {
+        return Ok(None);
+    }
     let index =
         Evaluator::new(MAX_EXPRESSION_STEPS, None).run(&program, 2..end, config, context, 0)?;
-    Ok(Some((variable, index)))
+    Ok(Some(AssignmentTarget {
+        variable,
+        index: Some(index),
+        member,
+    }))
 }
 
 /// Workshop variable `index` (clamped to 0..=127) of an entity: its entity

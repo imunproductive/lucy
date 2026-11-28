@@ -205,7 +205,7 @@ fn character_categories_keep_hook_and_whip_obstacles_separate() {
     assert_eq!(logical_actor & 0x1_4080, 0);
 }
 
-fn node(position: u16, class: &str, state: Option<u16>, mut fields: Json) -> Json {
+pub(super) fn node(position: u16, class: &str, state: Option<u16>, mut fields: Json) -> Json {
     fields["m_2BBEEAB8"] = json!(state.is_some());
     fields["m_ADEB6E05"] = json!(
         class.contains("Action")
@@ -217,7 +217,7 @@ fn node(position: u16, class: &str, state: Option<u16>, mut fields: Json) -> Jso
     })
 }
 
-fn graph(index: u32, nodes: Vec<Json>, states: Json, entries: Json) -> Json {
+pub(super) fn graph(index: u32, nodes: Vec<Json>, states: Json, entries: Json) -> Json {
     json!({
         "index":index, "items":nodes.len(), "nodes":nodes, "states":states,
         "entries":entries, "remote":[], "sync_vars":[], "containers":{},
@@ -229,7 +229,7 @@ fn graph(index: u32, nodes: Vec<Json>, states: Json, entries: Json) -> Json {
     })
 }
 
-fn store(graphs: Vec<Json>) -> GraphStore {
+pub(super) fn store(graphs: Vec<Json>) -> GraphStore {
     GraphStore::from_json(
         &serde_json::to_vec(&json!({
             "version":1, "graphs":graphs, "bodies":{}, "missing":[]
@@ -239,7 +239,7 @@ fn store(graphs: Vec<Json>) -> GraphStore {
     .unwrap()
 }
 
-fn plug(links: &[(u16, &str)], states: &[u16]) -> Json {
+pub(super) fn plug(links: &[(u16, &str)], states: &[u16]) -> Json {
     json!({"$":"Plug","links":links,"m_FF3DAF1E":states})
 }
 

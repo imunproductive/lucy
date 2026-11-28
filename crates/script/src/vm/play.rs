@@ -216,33 +216,21 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
                         Value::Array(items) if items.len() == 1 => items[0].clone(),
                         value => value.clone(),
                     };
-                    self.bind_start_value(id, entry, field(row, "m_out_Var"), value)?;
+                    if !self.write_output(id, entry, field(row, "m_out_Var"), value)? {
+                        return Ok(());
+                    }
                 }
             }
             let source = field(&entry.fields, "m_B60ABDA4");
-            if !source.is_null() && expr::valid_entity(caller) {
-                self.bind_start_value(id, entry, source, Value::Entity(caller))?;
+            if !source.is_null()
+                && expr::valid_entity(caller)
+                && !self.write_output(id, entry, source, Value::Entity(caller))?
+            {
+                return Ok(());
             }
             self.post(id, Event::Entry(position))?;
         }
         Ok(())
-    }
-
-    pub(super) fn bind_start_value(
-        &mut self,
-        id: u16,
-        entry: &Node,
-        target: &Json,
-        value: Value,
-    ) -> Result<(), InitFault> {
-        match expr::lvalue(target) {
-            Ok(Some(target)) => self.write(source_key(id, target), value),
-            Ok(None) => Ok(()),
-            Err(error) => {
-                self.report(self.site(id, entry), Issue::Expression(error));
-                Ok(())
-            }
-        }
     }
 
     /// A networked action with a remote index ran: keep it for the

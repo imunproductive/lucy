@@ -757,31 +757,21 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             value
         };
         let site = self.site(id, node);
-        let target = match expr::lvalue(target) {
-            Ok(Some(target)) => source_key(id, target),
-            // `#v[index] = value` (`expr::element_lvalue`): the Workshop's
-            // Set Variable At Index graphs.
-            Ok(None) => {
-                let Some(element) =
-                    self.evaluate_with(id, node, |context| expr::element_lvalue(target, context))
-                else {
-                    return Ok(false);
-                };
-                return match element {
-                    Some((variable, index)) => match usize::try_from(expr::to_int(&index, 0)) {
-                        Ok(index) => {
-                            self.write_element(site, source_key(id, variable), index, value)
-                        }
-                        Err(_) => Ok(true),
-                    },
-                    None => Ok(true),
-                };
-            }
-            Err(error) => {
-                self.report(site, Issue::Expression(error));
+        let Some(output) = self.output_reference(id, node, target) else {
+            return Ok(false);
+        };
+        let target = source_key(id, output.variable);
+        if output.index.is_some() || output.member.is_some() {
+            if indexed && (!field(fields, "m_key").is_null() || !field(fields, "m_index").is_null())
+            {
+                self.report(
+                    site,
+                    Issue::UnsupportedField("indexed SetVar nested output"),
+                );
                 return Ok(false);
             }
-        };
+            return self.write_reference(site, target, output.index, output.member, value);
+        }
         let key = field(fields, "m_key");
         if indexed && !key.is_null() {
             // A keyed insert: an entry with an equal key is replaced by the
@@ -844,6 +834,128 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             );
             return Ok(false);
         }
+        self.extend_assignment_array(&mut items, index)?;
+        items[index] = value;
+        self.write(target, Value::Array(items))?;
+        Ok(true)
+    }
+
+    fn output_reference(
+        &mut self,
+        id: u16,
+        node: &Node,
+        target: &Json,
+    ) -> Option<expr::AssignmentTarget> {
+        match expr::lvalue(target) {
+            Ok(Some(variable)) => {
+                return Some(expr::AssignmentTarget {
+                    variable,
+                    index: None,
+                    member: None,
+                });
+            }
+            Ok(None) => {}
+            Err(error) => {
+                self.report(self.site(id, node), Issue::Expression(error));
+                return None;
+            }
+        }
+        let output =
+            self.evaluate_with(id, node, |context| expr::nested_lvalue(target, context))?;
+        if output.is_none() {
+            self.report(
+                self.site(id, node),
+                Issue::UnsupportedField("assignment output"),
+            );
+        }
+        output
+    }
+
+    /// Shared by immediate stores and message/start-entry parameter outputs.
+    /// An unset output is optional; an unknown non-null output is not a no-op.
+    pub(super) fn write_output(
+        &mut self,
+        id: u16,
+        node: &Node,
+        target: &Json,
+        value: Value,
+    ) -> Result<bool, InitFault> {
+        if target.is_null() {
+            return Ok(true);
+        }
+        let Some(output) = self.output_reference(id, node, target) else {
+            return Ok(false);
+        };
+        let key = source_key(id, output.variable);
+        if output.index.is_none() && output.member.is_none() {
+            self.write(key, value)?;
+            return Ok(true);
+        }
+        self.write_reference(self.site(id, node), key, output.index, output.member, value)
+    }
+
+    fn write_reference(
+        &mut self,
+        site: Site,
+        target: VarKey,
+        index: Option<Value>,
+        member: Option<u32>,
+        value: Value,
+    ) -> Result<bool, InitFault> {
+        let mut root = self.machine.value(target, None);
+        let slot = if let Some(index) = index {
+            let index = expr::to_int(&index, 0);
+            // AAB64F0 / E75340 reject reference indices outside [0,1000).
+            if !(0..1000).contains(&index) {
+                self.report(
+                    site,
+                    Issue::UnsupportedField("assignment array index outside native limit"),
+                );
+                return Ok(false);
+            }
+            let index = index as usize;
+            if !matches!(root, Value::Array(_)) {
+                // E75340 promotes to a fresh array, not [the old scalar].
+                root = Value::Array(Vec::new());
+            }
+            let Value::Array(items) = &mut root else {
+                unreachable!()
+            };
+            self.extend_assignment_array(items, index)?;
+            &mut items[index]
+        } else {
+            &mut root
+        };
+        if let Some(member) = member {
+            if !matches!(slot, Value::Map(_)) {
+                // E75410 discards a non-map value before making a member map.
+                *slot = Value::Map(Vec::new());
+            }
+            let Value::Map(entries) = slot else {
+                unreachable!()
+            };
+            let key = Value::Integer(i64::from(member));
+            if let Some((_, existing)) = entries
+                .iter_mut()
+                .find(|(existing, _)| equal(existing, &key))
+            {
+                *existing = value;
+            } else {
+                self.spend("SetVar member insertion")?;
+                entries.push((key, value));
+            }
+        } else {
+            *slot = value;
+        }
+        self.write(target, root)?;
+        Ok(true)
+    }
+
+    fn extend_assignment_array(
+        &mut self,
+        items: &mut Vec<Value>,
+        index: usize,
+    ) -> Result<(), InitFault> {
         if index >= items.len() {
             let extra = index + 1 - items.len();
             self.machine.work_left =
@@ -856,9 +968,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                     })?;
             items.resize(index + 1, Value::Null);
         }
-        items[index] = value;
-        self.write(target, Value::Array(items))?;
-        Ok(true)
+        Ok(())
     }
 
     pub(super) fn begin(&mut self, key: StateKey, depth: usize) -> Result<(), InitFault> {

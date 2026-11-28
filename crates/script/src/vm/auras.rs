@@ -225,22 +225,32 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
                 let Some(key) = row.get("m_B5051BCE").and_then(asset_guid) else {
                     continue;
                 };
-                if let Some((_, value)) = parameters.iter().find(|(name, _)| *name == key) {
-                    self.bind_start_value(id, node, field(row, "m_out_Var"), value.clone())?;
+                if let Some((_, value)) = parameters.iter().find(|(name, _)| *name == key)
+                    && !self.write_output(id, node, field(row, "m_out_Var"), value.clone())?
+                {
+                    return Ok(());
                 }
             }
             let source = field(&node.fields, "m_B60ABDA4");
-            if expr::valid_entity(instigator) {
-                self.bind_start_value(id, node, source, Value::Entity(instigator))?;
+            if expr::valid_entity(instigator)
+                && !self.write_output(id, node, source, Value::Entity(instigator))?
+            {
+                return Ok(());
             }
             let creator = if expr::valid_entity(creator) {
                 creator
             } else {
                 instigator
             };
-            if expr::valid_entity(creator) {
-                let target = field(&node.fields, "m_FF703F20");
-                self.bind_start_value(id, node, target, Value::Entity(creator))?;
+            if expr::valid_entity(creator)
+                && !self.write_output(
+                    id,
+                    node,
+                    field(&node.fields, "m_FF703F20"),
+                    Value::Entity(creator),
+                )?
+            {
+                return Ok(());
             }
             if !field(&node.fields, "m_44D0D060").is_null() {
                 self.assume(

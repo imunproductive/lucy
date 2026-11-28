@@ -4316,20 +4316,15 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         if !self.write_message_parameters(id, node, key)? {
             return Ok(false);
         }
-        if self.sender.is_some() || node.is_state() {
-            match expr::lvalue(field(&node.fields, "m_B60ABDA4")) {
-                Ok(Some(target)) => {
-                    self.write(
-                        source_key(id, target),
-                        Value::Entity(self.sender.unwrap_or(0)),
-                    )?;
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    self.report(self.site(id, node), Issue::Expression(error));
-                    return Ok(false);
-                }
-            }
+        if (self.sender.is_some() || node.is_state())
+            && !self.write_output(
+                id,
+                node,
+                field(&node.fields, "m_B60ABDA4"),
+                Value::Entity(self.sender.unwrap_or(0)),
+            )?
+        {
+            return Ok(false);
         }
         Ok(true)
     }
@@ -4385,7 +4380,6 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         node: &Node,
         key: Option<StateKey>,
     ) -> Result<bool, InitFault> {
-        let site = self.site(id, node);
         let collected = key
             .filter(|_| collects(node))
             .and_then(|key| self.machine.received.get(&key))
@@ -4394,14 +4388,10 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             if !field.is_object() {
                 continue;
             }
-            let target = match expr::lvalue(field.get("m_out_Var").unwrap_or(&Json::Null)) {
-                Ok(Some(target)) => source_key(id, target),
-                Ok(None) => continue,
-                Err(error) => {
-                    self.report(site, Issue::Expression(error));
-                    return Ok(false);
-                }
-            };
+            let target = field.get("m_out_Var").unwrap_or(&Json::Null);
+            if target.is_null() {
+                continue;
+            }
             let parameter = parameter_id(field);
             let value = match &collected {
                 Some(rows) => Value::Array(
@@ -4414,7 +4404,9 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 ),
                 None => self.message_parameter(parameter),
             };
-            self.write(target, value)?;
+            if !self.write_output(id, node, target, value)? {
+                return Ok(false);
+            }
         }
         Ok(true)
     }
