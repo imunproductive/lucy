@@ -188,7 +188,6 @@ fn clock_flags(lead: i32) -> u8 {
     }
 }
 
-const PHARAH: u64 = 0x02e0_0000_0000_0008;
 /// correction.py `HEROES`: the heroes whose owner gets his body's state
 /// (owner corrections): the ones whose movement the server's mover follows.
 /// Python had Soldier: 76 alone. Ana is beyond it (2026-11-12): no ability
@@ -219,12 +218,11 @@ const PHARAH: u64 = 0x02e0_0000_0000_0008;
 /// Practice Range runs ended 0.7-1.5 m off uncorrected and at 0.000 m
 /// corrected. His Rocket Punch's dash is server-only (`0D06` st42), so his
 /// client follows it from these records.
-/// Pharah's native movement port can opt in here once flight parity permits.
 /// The other heroes stay out until
 /// the server runs all of their movement (`docs/notes/behavior.md`, "Owner
 /// corrections"); they get their body's records only in windows
 /// ([`server_shows_owner_movement`]).
-const CORRECTED_HEROES: [u64; 5] = [SOLDIER, ANA, WIDOWMAKER, DOOMFIST, PHARAH];
+const CORRECTED_HEROES: [u64; 4] = [SOLDIER, ANA, WIDOWMAKER, DOOMFIST];
 
 /// How long an uncorrected hero's owner still gets his body's records after
 /// the movement that needed them (upstream `SERVER_MOTION_TAIL_US`,
@@ -977,12 +975,14 @@ impl BodyScript {
                 .pellets
                 .iter()
                 .filter_map(|&pellet| {
-                    ProjectileFlight::new(
+                    let mut flight = ProjectileFlight::new(
                         projectile.ballistics.clone(),
                         projectile.origin,
                         crate::weapon_spread::lifted(pellet, projectile.lift),
                         None,
-                    )
+                    )?;
+                    flight.set_owner_frame(projectile.shot.frame);
+                    Some(flight)
                 })
                 .collect()
         } else {
@@ -1005,6 +1005,7 @@ impl BodyScript {
         ) else {
             return;
         };
+        flight.set_owner_frame(projectile.shot.frame);
         if let Some((entity, volley)) = projectile.expiry_volley {
             flight.set_expiry_volley(volley, entity, projectile.shot.frame);
         }
@@ -6091,7 +6092,7 @@ impl WorldDelivery {
                 // Native 4C01F0 queues at that impact command and the mover
                 // consumes the impulse at the following command. A target
                 // already posed needs owner replay; this queue cannot rewind.
-                let impact_frame = flight.last_simulated_tick().unwrap_or(tick);
+                let impact_frame = flight.owner_impact_frame().unwrap_or(tick);
                 let apply_frame = impact_frame.saturating_add(1);
                 tracing::debug!(
                     target: "lucy::hits",

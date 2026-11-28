@@ -95,6 +95,8 @@ pub struct ProjectileFlight {
     /// Command frames since creation, independent of clipped physical
     /// travel. The creation frame is committed without motion.
     frame_age: u32,
+    /// The player's shot-command origin, independent of room-clock dispatch.
+    owner_frame: Option<u32>,
     stuck: Option<Stuck>,
     ended: bool,
     /// It ended with its explosion.
@@ -228,6 +230,7 @@ impl ProjectileFlight {
             flown: 0.0,
             last_tick: fired_at,
             frame_age: 0,
+            owner_frame: None,
             stuck: None,
             ended: false,
             exploded: false,
@@ -301,12 +304,13 @@ impl ProjectileFlight {
             let created_at = self
                 .last_tick
                 .expect("expiry has a simulated command frame");
+            let owner_frame = self.owner_impact_frame();
             (
                 burst, position, directions, inherited, modifiers, created_at,
             )
         });
         release.into_iter().flat_map(
-            move |(burst, position, directions, inherited, modifiers, created_at)| {
+            move |(burst, position, directions, inherited, modifiers, created_at, owner_frame)| {
                 directions.into_iter().filter_map(move |direction| {
                     let mut child = Self::new(
                         burst.volley.ballistics.clone(),
@@ -314,6 +318,7 @@ impl ProjectileFlight {
                         direction,
                         Some(created_at),
                     )?;
+                    child.owner_frame = owner_frame;
                     if inherited != [0.0; 3] {
                         let velocity: Vec3 = std::array::from_fn(|axis| {
                             f64::from(
@@ -395,10 +400,15 @@ impl ProjectileFlight {
         !self.ended && self.last_tick.is_none_or(|last| tick > last)
     }
 
-    /// The last committed birth/step boundary, including an intermediate
-    /// impact frame when room-clock catch-up ended the flight early.
-    pub(crate) fn last_simulated_tick(&self) -> Option<u32> {
-        self.last_tick
+    pub(crate) fn set_owner_frame(&mut self, frame: u32) {
+        self.owner_frame = Some(frame);
+    }
+
+    /// The owner command that produced the current impact/expiry, not the
+    /// room tick at which catch-up happened to process it.
+    pub(crate) fn owner_impact_frame(&self) -> Option<u32> {
+        self.owner_frame
+            .map(|frame| frame.wrapping_add(self.frame_age))
     }
 
     /// Advance the elapsed portion of a tick, even when it ends inside the
@@ -1041,10 +1051,12 @@ mod tests {
     #[test]
     fn an_expiry_burst_keeps_command_frame_separate_from_clipped_age() {
         let mut shell = scrap_shell(1000);
+        shell.set_owner_frame(1000);
         shell.advance(1000, &[], no_wall).unwrap();
         let end = shell.advance(1020, &[], no_wall).unwrap().end.unwrap();
         let physical = 8.0 * TICK + f64::from(0.15_f32 - 9.0 * MOTION_TICK);
         assert!((end.travelled - physical).abs() < 1e-12);
+        assert_eq!(shell.owner_impact_frame(), Some(1009));
         let mut children: Vec<_> = shell.take_expiry_children().collect();
         let config = scrap_shell(1000).expiry_volley.unwrap().volley;
         let expected = crate::weapon_spread::ring_directions(
@@ -1065,8 +1077,10 @@ mod tests {
         );
         for child in &mut children {
             assert_eq!(child.last_tick, Some(1009));
+            assert_eq!(child.owner_impact_frame(), Some(1009));
             assert!(child.advance(1020, &[], no_wall).unwrap().end.is_none());
             assert_eq!(child.frame_age, 11);
+            assert_eq!(child.owner_impact_frame(), Some(1020));
             assert!((child.flown - 80.0 * 11.0 * TICK).abs() < 1e-9);
         }
     }

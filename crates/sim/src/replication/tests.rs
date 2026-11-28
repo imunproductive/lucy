@@ -1629,7 +1629,7 @@ fn own_projectile_impulse_waits_for_native_posed_command_boundary() {
         .step_pose_to(&rays, command(4678), 0.016, None)
         .unwrap();
     world.mover = Some(mover);
-    let flight = ProjectileFlight::new(
+    let mut flight = ProjectileFlight::new(
         lucy_script::weapons::ProjectileBallistics {
             speed: 50.0,
             lifetime: 2.0,
@@ -1647,9 +1647,10 @@ fn own_projectile_impulse_waits_for_native_posed_command_boundary() {
         },
         [0.0; 3],
         [0.0, 0.0, 1.0],
-        Some(4677),
+        None,
     )
     .unwrap();
+    flight.set_owner_frame(4677);
     world
         .body_script
         .as_mut()
@@ -1661,12 +1662,14 @@ fn own_projectile_impulse_waits_for_native_posed_command_boundary() {
         .advance_projectiles(4681, |source, flight| {
             assert_eq!(source, id.entity);
             hit_callbacks += 1;
-            // The room catches up to4681, but the collision's logical
-            // command is4679, two physical steps after birth4677.
-            flight
-                .advance(4679, &[], |_, _, _, _| Ok(None))
-                .map_err(io::Error::other)?;
-            assert_eq!(flight.last_simulated_tick(), Some(4679));
+            // Room dispatch begins at4680, independently of shot4677.
+            // Two physical steps imply owner impact4679, not room4681.
+            for tick in [4680, 4681] {
+                flight
+                    .advance(tick, &[], |_, _, _, _| Ok(None))
+                    .map_err(io::Error::other)?;
+            }
+            assert_eq!(flight.owner_impact_frame(), Some(4679));
             Ok(Some(FlightEnd {
                 point: [0.0; 3],
                 exploded: true,
@@ -1693,9 +1696,7 @@ fn own_projectile_impulse_waits_for_native_posed_command_boundary() {
 
 #[test]
 fn owner_correction_respects_create_budget_and_failed_transport() {
-    for hero in [SOLDIER, PHARAH] {
-        owner_correction_for_hero(hero);
-    }
+    owner_correction_for_hero(SOLDIER);
 }
 
 fn owner_correction_for_hero(hero: u64) {
