@@ -2207,18 +2207,23 @@ impl Evaluator<'_> {
             // of that identifier; it also makes the config depend on #9527,
             // the variable the row reads). Every hero body registers it in
             // `0033` st13 (ForCodeSynced, `valueOr(#9527e, 1.0)`); Reinhardt's
-            // `0095` scales his barrier by it. With no row (or an invalid
-            // value) the client asks the entity's owner (component 72),
-            // past a Rose-hidden jump: unanswered here.
+            // `0095` scales his barrier by it. With no valid own row, the
+            // native queries the component-72 owner once, then returns 1.0
+            // (`0x7FF789B2BE56`..`0x7FF789B2BE9D`, `BarrierPools.md`).
             "STU_295F1CDE" if native_shape(config, class, None) => {
-                let unsupported = || EvalError::UnsupportedConfig(class.into());
                 let Value::Entity(entity) = context.owner() else {
-                    return Err(unsupported());
+                    return Err(EvalError::UnsupportedConfig(class.into()));
                 };
-                match context.for_code(entity, 0x0d80_0000_0000_254b) {
-                    Some(Value::Null) | None => return Err(unsupported()),
-                    Some(value) => Value::Float(rounded(to_float(&value))),
-                }
+                let identifier = 0x0d80_0000_0000_254b;
+                let own = context.for_code(entity, identifier);
+                let value = own.filter(|value| !matches!(value, Value::Null)).or_else(|| {
+                    context
+                        .related_entity(EntityRelation::Owner, entity)
+                        .filter(|&owner| valid_entity(owner))
+                        .and_then(|owner| context.for_code(owner, identifier))
+                        .filter(|value| !matches!(value, Value::Null))
+                });
+                Value::Float(value.map_or(1.0, |value| rounded(to_float(&value))))
             }
             // TeamIndex (1B860F0): the authored signed 32-bit team, -1 kept; a
             // literal, not the team of an entity (leafall903/ORPHEUS, commit
