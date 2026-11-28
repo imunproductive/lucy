@@ -5711,6 +5711,9 @@ fn melee_fixture(rate: bool) -> GraphStore {
     let modify = json!({
         "m_FA3ECC43":var(375, false),
         "m_7B2B3F5C":i32::from(rate),
+        // Actual `0043` st4 keeps polling its sweep; default 1 is a
+        // completing one-shot, not the authored quick-melee lifetime.
+        "m_8B707686":0,
         "m_95F1FB0B":if rate { json!({"$":"STUConfigVarFloat","m_value":0.5}) } else { Json::Null },
         "m_modifyHealth":{
             "$":"STUStatescriptModifyHealth",
@@ -5815,6 +5818,124 @@ fn a_modify_health_blow_strikes_each_found_body_once() {
         "STUStatescriptStateTrackTargets m_1C2A9945",
         "bodies where the match places them now, not rewound"
     )));
+}
+
+/// `010A` st3's native one-shot completion cannot depend on a recipient
+/// or a linked finished plug: even an empty landing must run its onBegin
+/// presentation, retire, and admit another landing. The default flag is 1.
+#[test]
+fn an_instant_health_attempt_retires_and_repeats_even_without_targets() {
+    for (completion, dynamic_duration) in [
+        (Json::Null, false),
+        (json!(1), false),
+        (Json::Null, true),
+        (json!(1), true),
+    ] {
+        let increment = json!({
+            "$":"STU_919FD47C",
+            "m_expression":{
+                "m_opcodes":[8,0,6,0,23,0],
+                "m_dynamicVars":[var(100,true)],
+                "m_D99EF254":[1.0]
+            }
+        });
+        let mut health = json!({
+            "m_FA3ECC43":var(375,false),
+            "m_7B2B3F5C":0,
+            "m_modifyHealth":{
+                "$":"STUStatescriptModifyHealth",
+                "m_amount":{"$":"STUConfigVarInt","m_value":30},
+                "m_93CDFD2F":1
+            },
+            "m_onBeginPlug":plug(&[(2,"m_inPlug")], &[]),
+            "m_onEndPlug":plug(&[(3,"m_inPlug")], &[])
+        });
+        if !completion.is_null() {
+            health["m_8B707686"] = completion;
+        }
+        if dynamic_duration {
+            health["m_95F1FB0B"] = var(200, false);
+        }
+        let fixture = graph(
+            42,
+            vec![
+                node(
+                    0,
+                    "STUStatescriptEntryGameMessage",
+                    None,
+                    json!({
+                        "m_gameMessage":{"m_gameMessage":"0x0240000000000001"},
+                        "m_outPlug":plug(&[(1,"m_beginPlug")], &[])
+                    }),
+                ),
+                node(1, "STUStatescriptStateModifyHealth", Some(0), health),
+                set_entity(2, 100, increment),
+                set_entity(3, 101, var(100, true)),
+            ],
+            json!([1]),
+            json!([0]),
+        );
+        let mut world = Healer {
+            bodies: Vec::new(),
+            seen: None,
+            changes: Vec::new(),
+            facing: None,
+        };
+        let mut component = start_with(
+            Arc::new(store(vec![fixture])),
+            Variables::from([(100, Value::Integer(0))]),
+            0,
+            &mut world,
+        );
+        for (attempt, target) in [
+            (1, Value::Null),
+            (2, Value::Entity(ENEMY)),
+            (3, Value::Entity(ENEMY)),
+        ] {
+            component
+                .set_instance_variable(1, 375, target, &mut world)
+                .unwrap();
+            if dynamic_duration {
+                component
+                    .set_instance_variable(
+                        1,
+                        200,
+                        match attempt {
+                            1 => Value::Null,
+                            2 => Value::Float(0.0),
+                            _ => Value::Float(-1.0),
+                        },
+                        &mut world,
+                    )
+                    .unwrap();
+            }
+            message(&mut component, 1, &mut world);
+            let snapshot = component.snapshot().unwrap();
+            assert!(active(snapshot, 1).is_empty());
+            assert_eq!(snapshot.variables[&100], Value::Float(f64::from(attempt)));
+            // End sees the onBegin output, proving retirement was queued,
+            // not performed synchronously before the presentation plugs.
+            assert_eq!(snapshot.variables[&101], snapshot.variables[&100]);
+        }
+        assert_eq!(
+            world
+                .changes
+                .iter()
+                .map(|hit| (hit.target, hit.amount))
+                .collect::<Vec<_>>(),
+            [(ENEMY, 30.0), (ENEMY, 30.0)]
+        );
+        if dynamic_duration {
+            component
+                .set_instance_variable(1, 200, Value::Float(0.5), &mut world)
+                .unwrap();
+            message(&mut component, 1, &mut world);
+            let snapshot = component.snapshot().unwrap();
+            assert_eq!(active(snapshot, 1), [0]);
+            assert_eq!(snapshot.variables[&100], Value::Float(4.0));
+            assert_eq!(snapshot.variables[&101], Value::Float(3.0));
+        }
+    }
 }
 
 /// A search that rewinds (`m_1C2A9945`, quick melee) finds the bodies
