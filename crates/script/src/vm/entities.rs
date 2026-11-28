@@ -75,6 +75,126 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         Ok(true)
     }
 
+    /// The native create action (`STU_B6E3C77D`) and Pet state share a
+    /// sixteen-field bundle. Neither has client code: B6 inherits action
+    /// record 165's `0x7FF789C44A80` success stub; Pet inherits state 160.
+    /// See refs/reports/Deployables.md for the authored evidence. Keep
+    /// unresolved fields visible instead of inventing their meanings.
+    pub(super) fn evaluate_spawn(
+        &mut self,
+        id: u16,
+        node: &Node,
+    ) -> Result<Option<EntityCreation>, InitFault> {
+        let site = self.site(id, node);
+        let Some(Value::Asset(definition)) =
+            self.evaluate(id, node, field(&node.fields, "m_entityDefinition"), None)
+        else {
+            self.report(site, Issue::UnsupportedField("native spawn definition"));
+            return Ok(None);
+        };
+        let mut creation = EntityCreation {
+            definition,
+            ..Default::default()
+        };
+        for (name, target) in [
+            ("m_D749D7D8", &mut creation.possessor),
+            ("m_AA26E7DD", &mut creation.owner),
+        ] {
+            if field(&node.fields, name).is_null() {
+                continue;
+            }
+            let Some(value) = self.evaluate(id, node, field(&node.fields, name), None) else {
+                return Ok(None);
+            };
+            match value {
+                Value::Entity(entity) => {
+                    *target = expr::valid_entity(entity).then_some(entity);
+                }
+                Value::Null => {}
+                _ => {
+                    self.report(site, Issue::UnsupportedField(name));
+                    return Ok(None);
+                }
+            }
+        }
+        for (name, target) in [
+            ("m_position", &mut creation.position),
+            ("m_552BADA4", &mut creation.up),
+            ("m_AD8E614B", &mut creation.forward),
+        ] {
+            if field(&node.fields, name).is_null() {
+                continue;
+            }
+            let Some(value) = self.evaluate(id, node, field(&node.fields, name), None) else {
+                return Ok(None);
+            };
+            *target = match value {
+                Value::Entity(entity) if name == "m_position" && expr::valid_entity(entity) => {
+                    Some(self.world.position(entity))
+                }
+                Value::Null => None,
+                value => match first_vector(&value) {
+                    Some(vector) => Some(vector),
+                    None => {
+                        self.report(site, Issue::UnsupportedField(name));
+                        return Ok(None);
+                    }
+                },
+            };
+        }
+        for (hash, name) in [
+            (0x1338_747a, "m_1338747A"),
+            (0x0d20_dafd, "m_0D20DAFD"),
+            (0xca73_4729, "m_CA734729"),
+            (0xb36d_0fdd, "m_B36D0FDD"),
+            (0xe531_2022, "m_E5312022"),
+            (0x3cce_2e6d, "m_3CCE2E6D"),
+            (0xfb3d_7c71, "m_FB3D7C71"),
+            (0x822a_9ea3, "m_822A9EA3"),
+            (0x888b_cd8b, "m_888BCD8B"),
+        ] {
+            if field(&node.fields, name).is_null() {
+                continue;
+            }
+            self.report(site, Issue::UnsupportedField(name));
+            let Some(value) = self.evaluate(id, node, field(&node.fields, name), None) else {
+                return Ok(None);
+            };
+            creation.native_fields.insert(hash, value);
+        }
+        Ok(Some(creation))
+    }
+
+    /// Native action creation leaves the entity alive after its out plug;
+    /// the entity's own authored graphs decide when it is removed.
+    pub(super) fn create_native_entity(
+        &mut self,
+        id: u16,
+        node: &Node,
+        depth: usize,
+    ) -> Result<bool, InitFault> {
+        let site = self.site(id, node);
+        let target = match expr::lvalue(field(&node.fields, "m_B3019338")) {
+            Ok(target) => target.map(|target| source_key(id, target)),
+            Err(error) => {
+                self.report(site, Issue::Expression(error));
+                return Ok(false);
+            }
+        };
+        let Some(creation) = self.evaluate_spawn(id, node)? else {
+            return Ok(false);
+        };
+        let Some(entity) = self.world.create_entity(site, creation) else {
+            self.report(site, Issue::UnsupportedAction(node.class.clone()));
+            return Ok(false);
+        };
+        if let Some(target) = target {
+            self.write(target, Value::Entity(entity))?;
+        }
+        self.follow(id, node, "m_outPlug", None, depth)?;
+        Ok(true)
+    }
+
     /// `STUStatescriptActionCreateEntity` (`STU_72C9C62F`, execute
     /// `Action_STU_72C9C62F` 0x7FF7897FA4C0): make an entity of definition
     /// `m_entityDef` (an `STU_8556841E`) at `m_position` and write it to
@@ -158,6 +278,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             EntityCreation {
                 definition,
                 position,
+                ..Default::default()
             },
         ) else {
             self.report(site, Issue::UnsupportedAction(node.class.clone()));
@@ -229,6 +350,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             EntityCreation {
                 definition,
                 position,
+                ..Default::default()
             },
         ) else {
             self.report(site, Issue::UnsupportedState(node.class.clone()));

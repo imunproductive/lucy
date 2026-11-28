@@ -1360,13 +1360,25 @@ pub struct Knockback {
 }
 
 /// An entity a graph made ([`World::create_entity`]).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct EntityCreation {
     /// Its entity definition (`003`).
     pub definition: u64,
     /// Where the action put it (`m_position`); none: where it didn't say
     /// (all the Workshop's Create Effect and Create Icon).
     pub position: Option<[f64; 3]>,
+    /// The controller named by native creation's `m_D749D7D8`, distinct
+    /// from the script entity in [`Site::entity`].
+    pub possessor: Option<u32>,
+    /// The source entity named by `m_AA26E7DD`, when authored.
+    pub owner: Option<u32>,
+    /// Authored orientation axes (`m_552BADA4`, `m_AD8E614B`).
+    pub up: Option<[f64; 3]>,
+    pub forward: Option<[f64; 3]>,
+    /// Evaluated native fields whose server-only semantics are unresolved.
+    /// The VM also emits an unsupported-field diagnostic for each; retaining
+    /// them is not an assertion that the world implements their behavior.
+    pub native_fields: BTreeMap<u32, Value>,
 }
 
 /// A criteria a graph raised ([`World::criteria`]).
