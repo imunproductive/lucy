@@ -581,6 +581,8 @@ fn a_team_gets_each_roster_hero_once() {
 fn open_the_doors(scene: &mut crate::scene_assets::PreparedScene) {
     use crate::messages::{HeldReach, deliver_held};
     use lucy_script::{mode::EVERY_ENTITY, vm::GameMessage, wire::Value as ScriptValue};
+    let mode = crate::mode_script::ModeRunner::start(scene, 0, Vec::new());
+    assert!(mode.holds_rooms(), "{:?}", mode.gaps());
     let held = [GameMessage {
         sender: lucy_wire::entity::GAME_MODE_ENTITY,
         target: EVERY_ENTITY,

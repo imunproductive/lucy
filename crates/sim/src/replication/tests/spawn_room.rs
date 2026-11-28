@@ -1107,6 +1107,8 @@ fn overtime_makes_0c8e_count_three_seconds_more() {
 #[ignore = "requires a derived 104319 Practice Range pack"]
 fn the_server_placeables_follow_the_player_and_the_mode() {
     let scene = scene();
+    let mode = ModeRunner::start(&scene, 0, Vec::new());
+    assert!(mode.holds_rooms(), "{:?}", mode.gaps());
     let card = PlayerCard::default();
     let updates = scene.initial_world(&viewer(&card)).unwrap();
     let creates: Vec<(u32, &Vec<lucy_wire::entity::Component>)> = updates
@@ -1150,10 +1152,10 @@ fn the_server_placeables_follow_the_player_and_the_mode() {
 /// Each map and mode gets its own server placeables: Rialto's 224 in
 /// Escort, and in Assault Volskaya's 159 less the 8 whose identifier
 /// `2962` only modes `1D`, `1E`, `59` and `70` list (its four `00F6`
-/// barriers, 1100 among them, and four `0D73` frames). The component-28
-/// creates, including component 39, carry their placement as a movement
-/// state at frame 0. This includes Volskaya's lift 1931 (`3CD8`) and its
-/// shape-less end-screen robot 1474 (`09BF`), not just the doors.
+/// barriers, 1100 among them, and four `0D73` frames). Component-28 creates
+/// carry their placement at frame 0, including the lift and shape-less robot.
+/// Collision doors do so only when their own mode graph controls them:
+/// Assault's `0F4A` runs, while Escort still uses the Rust flow stand-in.
 #[test]
 #[ignore = "requires a derived 104319 pack and the install (Rialto's and Volskaya's collision)"]
 fn rialto_and_volskaya_get_their_server_placeables() {
@@ -1172,6 +1174,13 @@ fn rialto_and_volskaya_get_their_server_placeables() {
         let map = catalog.game_map(map, mode, name, false, &[6, 6]).unwrap();
         let loading = map.placeables.len();
         let scene = assets.prepare(map).unwrap();
+        let runner = ModeRunner::start(&scene, 0, Vec::new());
+        assert_eq!(
+            runner.holds_rooms(),
+            name == "Assault",
+            "{:?}",
+            runner.gaps()
+        );
         let creates: Vec<(u32, Option<Box<Movement>>)> = scene
             .initial_world(&viewer(&card))
             .unwrap()
@@ -1192,9 +1201,7 @@ fn rialto_and_volskaya_get_their_server_placeables() {
         let expected: &[u32] = if name == "Assault" {
             &[437, 565, 574, 848, 1361, 1474, 1931, 1945]
         } else {
-            &[
-                354, 370, 404, 832, 1029, 1279, 1309, 1474, 1547, 1629, 1920, 1924,
-            ]
+            &[1629]
         };
         assert_eq!(
             placed.iter().map(|(entity, _)| *entity).collect::<Vec<_>>(),
@@ -1222,6 +1229,113 @@ fn rialto_and_volskaya_get_their_server_placeables() {
                 [-94.298828125, -2.361328125, 49.2373046875]
             );
             assert_eq!(movement(437).position, [-147.373046875, -4.99609375, 17.0]);
+        }
+    }
+}
+
+/// The final runner, not the mode's name or a Workshop host alone, decides
+/// whether collision doors can leave the origin. Every mode is checked on
+/// a real map with authored `0D32` hulls; the other component-39 models are
+/// outside this gate. Individual graph gaps remain visible in the audit.
+#[test]
+#[ignore = "requires a derived 104319 pack and the install (mode maps' collision)"]
+fn the_selected_mode_runner_controls_collision_door_placement() {
+    use crate::match_flow::{
+        ASSAULT, ASSAULT_TEST, CONTROL, DEATHMATCH, ELIMINATION, ESCORT, HYBRID, SKIRMISH,
+        TEAM_DEATHMATCH,
+    };
+    let runtime = lucy_testkit::runtime_dir();
+    let assets = SceneAssets::load(&runtime)
+        .unwrap()
+        .with_collision_build(install_collision_build(lucy_testkit::game_dir()));
+    let catalog = lucy_content::maps::MapCatalog::load(runtime.join("data")).unwrap();
+    let card = PlayerCard::default();
+    for (map, mode, name, count) in [
+        (0x0800_0000_0000_005b, ASSAULT, "Assault", 5),
+        (0x0800_0000_0000_0184, ESCORT, "Escort", 9),
+        (0x0800_0000_0000_00d4, HYBRID, "Hybrid", 11),
+        (0x0800_0000_0000_005b, SKIRMISH, "Skirmish", 5),
+        (0x0800_0000_0000_04b7, CONTROL, "Control", 12),
+        (0x0800_0000_0000_06d1, ELIMINATION, "Elimination", 4),
+        (0x0800_0000_0000_005b, DEATHMATCH, "Deathmatch", 5),
+        (0x0800_0000_0000_005b, TEAM_DEATHMATCH, "Team Deathmatch", 5),
+        (0x0800_0000_0000_005b, ASSAULT_TEST, "Assault Test", 5),
+    ] {
+        let free_for_all = mode == DEATHMATCH;
+        let sizes: &[u8] = if free_for_all { &[2] } else { &[1, 1] };
+        let map = catalog
+            .game_map(map, mode, name, free_for_all, sizes)
+            .unwrap();
+        let scene = assets.prepare(map).unwrap();
+        let doors: Vec<_> = scene
+            .server_placeables()
+            .iter()
+            .filter(|placed| placed.mode_door)
+            .collect();
+        assert_eq!(doors.len(), count, "{name}");
+        for workshop in [false, true] {
+            let runner = if workshop {
+                ModeRunner::workshop(&scene, 0, Vec::new())
+            } else {
+                Some(ModeRunner::start(&scene, 0, Vec::new()))
+            };
+            let own_graph = runner.as_ref().is_some_and(ModeRunner::holds_rooms);
+            if !workshop {
+                match mode {
+                    ASSAULT | SKIRMISH => {
+                        assert!(own_graph, "{name}: {:?}", runner.as_ref().unwrap().gaps())
+                    }
+                    ESCORT | HYBRID => assert!(!own_graph, "{name} still runs on the flow"),
+                    _ => {}
+                }
+            }
+            // 29A6 is absent from this build's bundle. Workshop can still
+            // host its actions on 0CBB, but that host does not control doors.
+            if workshop && mode == ASSAULT_TEST {
+                assert!(runner.as_ref().is_some_and(ModeRunner::graph_driven));
+                assert!(!own_graph);
+            }
+            eprintln!(
+                "{name}, workshop={workshop}: own_graph={own_graph}, graph_driven={}, gaps={:?}",
+                runner.as_ref().is_some_and(ModeRunner::graph_driven),
+                runner.as_ref().and_then(ModeRunner::gaps)
+            );
+            let appearance = PlayerAppearance {
+                team: if free_for_all {
+                    crate::instance::FREE_FOR_ALL_TEAM
+                } else {
+                    0
+                },
+                ..viewer(&card)
+            };
+            let updates = scene.initial_world(&appearance).unwrap();
+            for door in &doors {
+                let movement = updates
+                    .iter()
+                    .find_map(|update| {
+                        (update.entity == door.entity()).then_some(&update.operation)
+                    })
+                    .and_then(|operation| match operation {
+                        Some(Operation::Placeable(_, _, movement)) => Some(movement),
+                        _ => None,
+                    })
+                    .expect("the classified door has a create");
+                assert_eq!(
+                    movement.is_some(),
+                    own_graph,
+                    "{name}, workshop={workshop}, door {}",
+                    door.placeable
+                );
+                if let Some(movement) = movement {
+                    let place = door.state_place.unwrap();
+                    assert_eq!(movement.position, place.position);
+                    assert_eq!(
+                        (movement.yaw, movement.euler_pitch, movement.euler_roll),
+                        (place.yaw, place.pitch, place.roll)
+                    );
+                    assert_eq!(movement.input_frame, Some(lucy_wire::entity::NO_INPUT));
+                }
+            }
         }
     }
 }
