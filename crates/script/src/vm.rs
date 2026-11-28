@@ -741,6 +741,11 @@ pub trait World {
         None
     }
 
+    /// A ModifyHealth names a concrete pool handle (Sound Barrier decay).
+    fn drain_health_pool(&mut self, _site: Site, _pool: u32, _amount: f64) -> Option<f64> {
+        None
+    }
+
     /// Whether `controller` may play `hero` (`STU_9AE5FC4C`) by the heroes
     /// it may play at all; None: this world can't tell. The controller's own
     /// HeroSelect limits apply on top ([`Context::hero_available`]).

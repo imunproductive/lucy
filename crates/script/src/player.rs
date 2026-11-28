@@ -603,6 +603,13 @@ impl World for PlayerWorld {
         Some(self.vitals.drain_named(name, amount))
     }
 
+    fn drain_health_pool(&mut self, site: Site, pool: u32, amount: f64) -> Option<f64> {
+        if !self.is_player_site(site) || !self.pool_types_known {
+            return None;
+        }
+        self.vitals.drain_pool(pool, amount)
+    }
+
     fn has_target_tag(&self, site: Site, entity: u32, tag: u64) -> Option<bool> {
         if !self.is_player_site(site) {
             return None;

@@ -17,6 +17,9 @@ use lucy_wire::entity::{
     ARMOUR_POOL, Component, HEALTH_POOL, POOLS, SHIELDS_POOL, pool, pool_component,
 };
 
+/// Native bot combat and the bot's graph share one pool authority.
+pub type SharedVitals = std::sync::Arc<std::sync::Mutex<Vitals>>;
+
 const ARMOUR_BLOCK: f64 = 5.0;
 const DEATH_EPSILON: f64 = 1e-9;
 
@@ -195,6 +198,20 @@ impl Vitals {
             }
         }
         amount - left
+    }
+
+    /// Drain only this pool, without damage mitigation, death or credit.
+    pub fn drain_pool(&mut self, id: u32, amount: f64) -> Option<f64> {
+        let pool = self.pools.iter_mut().find(|pool| pool.id == id)?;
+        if !amount.is_finite() || amount <= 0.0 {
+            return Some(0.0);
+        }
+        let taken = amount.min(pool.current);
+        if taken > 0.0 {
+            pool.current -= taken;
+            self.changed |= 1 << pool.field;
+        }
+        Some(taken)
     }
 
     pub fn pool_current(&self, id: u32) -> Option<f64> {
@@ -544,6 +561,24 @@ mod tests {
         assert_eq!(vitals.heal(11.0), 11.0);
         assert_eq!(vitals.pool_current(1), Some(10.0));
         assert_eq!(vitals.pool_current(extra_armour), Some(16.0));
+    }
+
+    #[test]
+    fn handle_decay_takes_only_the_named_grant_without_damage() {
+        let mut vitals = Vitals::new(200.0, 0.0, 0.0);
+        let first = vitals
+            .add_temporary_pool(PoolKind::Shields, 100.0, 100.0, None)
+            .unwrap();
+        let second = vitals
+            .add_temporary_pool(PoolKind::Shields, 50.0, 50.0, None)
+            .unwrap();
+        assert_eq!(vitals.drain_pool(first, 40.0), Some(40.0));
+        assert_eq!(vitals.drain_pool(first, 90.0), Some(60.0));
+        assert_eq!(vitals.drain_pool(first, 90.0), Some(0.0));
+        assert_eq!(vitals.pool_current(second), Some(50.0));
+        assert_eq!(vitals.total(), 250.0);
+        assert!(vitals.death.is_none());
+        assert_eq!(vitals.drain_pool(u32::MAX, 1.0), None);
     }
 
     /// Damage takes a temporary pool first, and names what it took from a

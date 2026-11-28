@@ -12,6 +12,7 @@ mod death_cam;
 mod entities;
 mod flow;
 mod health;
+mod health_pools;
 mod messages;
 mod motions;
 mod rays;

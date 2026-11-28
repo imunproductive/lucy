@@ -268,6 +268,25 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             }
             return;
         }
+        // Sound Barrier's 073B st1 names the HealthPool output handle.
+        // Its decay is pool-local, not a combat hit against the body.
+        let handle = field(&node.fields, "m_C744A524");
+        if !handle.is_null() {
+            let pool = self
+                .evaluate(id, node, handle, None)
+                .and_then(|value| u32::try_from(expr::to_int(&value, -1)).ok());
+            for &target in targets {
+                if target != site.entity
+                    || field(change, "m_93CDFD2F").as_i64() != Some(1)
+                    || pool
+                        .and_then(|pool| self.world.drain_health_pool(site, pool, amount))
+                        .is_none()
+                {
+                    self.assume(site, &format!("{} m_C744A524", node.class), "no effect");
+                }
+            }
+            return;
+        }
         // An entity, or the first of an array: an aura's graph takes its
         // instigator as a PlayScript parameter, an array (Biotic Grenade's
         // `0C72` and `0B99` st0 read `#40`, which `0C71` passes). Read as

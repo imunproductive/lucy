@@ -64,16 +64,26 @@ fn a_finite_health_change_spreads_one_total_then_finishes() {
         // Ending the graph cancels the unpaid part of the authored total.
         let mut cancelled_world = Healer::default();
         let mut cancelled = Component::start(
-            graphs, SEARCHER, Variables::new(), vec![Root::new(1, 42)],
-            0, &mut cancelled_world, MAX_INIT_WORK,
-        ).unwrap();
+            graphs,
+            SEARCHER,
+            Variables::new(),
+            vec![Root::new(1, 42)],
+            0,
+            &mut cancelled_world,
+            MAX_INIT_WORK,
+        )
+        .unwrap();
         cancelled.advance_frame(1, &mut cancelled_world).unwrap();
         cancelled.destroy_instance(1, &mut cancelled_world).unwrap();
         for frame in 2..=10 {
-            cancelled.advance_frame(frame, &mut cancelled_world).unwrap();
+            cancelled
+                .advance_frame(frame, &mut cancelled_world)
+                .unwrap();
         }
         assert_eq!(cancelled_world.changes.len(), 1);
-        assert_eq!(cancelled_world.changes[0].amount,
-            300.0 * (31.0 / 1000.0 / f64::from(0.05_f32)));
+        assert_eq!(
+            cancelled_world.changes[0].amount,
+            300.0 * (31.0 / 1000.0 / f64::from(0.05_f32))
+        );
     }
 }

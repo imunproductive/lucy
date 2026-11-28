@@ -231,7 +231,23 @@ fn a_client_gets_the_bots_frames_nameplates_death_and_respawn() {
         .unwrap()
         .entity;
     tick += 1;
-    scene.bot_health(hit, 150.0);
+    scene
+        .bots()
+        .iter()
+        .find(|bot| bot.entity == hit)
+        .unwrap()
+        .vitals
+        .lock()
+        .unwrap()
+        .damage(
+            50.0,
+            lucy_script::vitals::Death {
+                time: 0.0,
+                frame: tick,
+                killer: OWNER | 1,
+            },
+        );
+    scene.bot_health(hit);
     assert!(scene.take_bot_events().is_empty());
 
     // A death: the script's death message, then its timers. The victim, an
@@ -246,7 +262,15 @@ fn a_client_gets_the_bots_frames_nameplates_death_and_respawn() {
         .unwrap();
     let victim = scene.bots()[slot].entity;
     tick += 1;
-    scene.bot_health(victim, 150.0);
+    scene.bots()[slot].vitals.lock().unwrap().damage(
+        50.0,
+        lucy_script::vitals::Death {
+            time: 0.0,
+            frame: tick,
+            killer: OWNER | 1,
+        },
+    );
+    scene.bot_health(victim);
     let rifle: lucy_script::weapons::DamageTags = [0x03bf, 0x09a2, 0x1e1e, 0x2d2f, 0x4d29]
         .map(|tag| 0x0d80_0000_0000_0000 | tag)
         .into_iter()
