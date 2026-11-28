@@ -578,7 +578,7 @@ mod workshop {
 
             let login = PreparedLogin {
                 account: Arc::clone(&alpha),
-                identity: matchmaker.lock().online[&alpha.account_lo].identity.clone(),
+                identity: matchmaker.lock().online[&alpha.account_lo].identity,
                 tournament: false,
             };
             matchmaker.workshop_login(&login);
