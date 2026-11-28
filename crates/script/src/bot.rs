@@ -2746,9 +2746,7 @@ mod tests {
         assert_eq!(changes(1), [(130, ENTITY, ANA, 100.0, true)]);
     }
 
-    #[test]
-    #[ignore = "requires the derived game data's bot graph bundle"]
-    fn status_auras_start_the_authored_reactions_and_keep_one_freeze_meter() {
+    fn status_fixture() -> (Arc<GraphStore>, [TargetCandidate; 2]) {
         const APPLIER: u32 = 0xa000_0101;
         let graphs = Arc::new(
             GraphStore::load_runtime(
@@ -2786,6 +2784,14 @@ mod tests {
             spawned: Vec::new(),
             movement_parent: None,
         });
+        (graphs, targets)
+    }
+
+    #[test]
+    #[ignore = "requires the derived game data's bot graph bundle"]
+    fn flashbang_and_sleep_start_the_authored_control_state() {
+        const APPLIER: u32 = 0xa000_0101;
+        let (graphs, targets) = status_fixture();
         for (aura, kind) in [(0x79, 0x4eb6), (0x26f, 0x676b)] {
             let mut bot = BotBody::start(graphs.clone(), spawn(None), Unknowns::Tolerate).unwrap();
             bot.set_target_candidates(&targets);
@@ -2837,6 +2843,13 @@ mod tests {
                 snapshot.bindings.get(&(0, 888))
             );
         }
+    }
+
+    #[test]
+    #[ignore = "missing native 00C8 contact-refresh producer; refs StatusEffects.md"]
+    fn sustained_freeze_damage_reaches_the_authored_control_state() {
+        const APPLIER: u32 = 0xa000_0101;
+        let (graphs, targets) = status_fixture();
         let mut bot = BotBody::start(graphs, spawn(None), Unknowns::Tolerate).unwrap();
         bot.set_target_candidates(&targets);
         let change = AuraChange::Apply {
