@@ -16,6 +16,18 @@ use lucy_sim::{
 use super::{RoomState, combat::room_peers};
 
 impl RoomState {
+    /// Admit body graph creations before possession, messages and plays
+    /// consume the handles returned synchronously to those graphs.
+    pub(super) fn admit_body_entities(&mut self, tick: u32) {
+        let room = &mut self.room;
+        let Some(world) = &mut room.world else { return };
+        let Some(combat) = &mut world.combat else { return };
+        let mut peers = room_peers(&mut self.peers, &self.seats, room.players.len());
+        let changes = peers.iter_mut().flatten()
+            .flat_map(|peer| peer.world.take_entity_changes());
+        combat.spawned_mut().change_entities(tick, changes);
+    }
+
     /// The game messages the room's entities sent since the last tick
     /// (`lucy_sim::messages`): from the players' and AI heroes' bodies
     /// and controllers, the mode graph and the match flow in its place
@@ -25,6 +37,7 @@ impl RoomState {
     /// After the players' steps, so a pick's hero limit broadcasts reach
     /// the other controllers in its tick.
     pub(super) fn route_messages(&mut self, tick: u32) {
+        self.admit_body_entities(tick);
         let (changes, opened, played) = {
             let room = &mut self.room;
             let next = room.next_dummy();
@@ -42,14 +55,6 @@ impl RoomState {
             // makes the re-picked dummy there (`265F` node 30).
             for world in &mut worlds {
                 world.set_next_dummy(Some(next));
-            }
-            // Creation returns its handle synchronously to the caller's
-            // graph. Its following messages/plays must find that actor in
-            // this tick, before projectile delivery later in the frame.
-            if let Some(combat) = &mut world.combat {
-                let changes = worlds.iter_mut()
-                    .flat_map(|world| world.take_entity_changes());
-                combat.spawned_mut().change_entities(tick, changes);
             }
             let mut players = Players::new(&mut worlds, tick);
             let mut messages = players.take_messages();
