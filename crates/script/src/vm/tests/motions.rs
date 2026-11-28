@@ -273,11 +273,12 @@ fn blink_action_is_delivered_once_without_a_retired_state_row() {
         json!([0]),
     )]);
     let mut component = start(Arc::new(graphs), 5970, &mut EmptyWorld);
+    // STU float configs are authored binary32, then widened by the VM.
     assert_eq!(
         component.take_motions(),
         [Motion::Dash {
             distance: 7.5,
-            seconds: 0.1
+            seconds: f64::from(0.1_f32)
         }]
     );
     assert!(component.take_motions().is_empty());
