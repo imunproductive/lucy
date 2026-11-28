@@ -154,6 +154,22 @@ impl SpawnedEntities {
             .collect()
     }
 
+    pub fn entity_variables(&self) -> Vec<(u32, lucy_script::wire::Variables)> {
+        self.world
+            .entities()
+            .iter()
+            .filter(|entity| entity.running())
+            .map(|entity| (entity.entity, entity.entity_variables()))
+            .collect()
+    }
+
+    pub fn set_foreign_variables(
+        &mut self,
+        variables: &Arc<[(u32, lucy_script::wire::Variables)]>,
+    ) {
+        self.world.set_foreign_variables(variables);
+    }
+
     /// One update at `tick`: the server projectiles move to where their
     /// `flights` are (those no longer in flight go), the running graphs
     /// advance with the bodies as `candidates` lists them, then the fields
