@@ -2612,14 +2612,22 @@ pub fn deliver_projectiles(
     let mut delivers = Vec::new();
     for (owner, caster, body, event) in events {
         match event {
-            ProjectileEvent::Ended { token, explode } => {
+            ProjectileEvent::Ended {
+                token,
+                explode,
+                drain,
+            } => {
                 for world in worlds.iter_mut().flatten() {
-                    world.finish_projectile(body, token, tick, explode);
+                    world.finish_projectile(body, token, tick, explode, drain);
                 }
             }
-            ProjectileEvent::ServerEnded { token, exploded } => {
+            ProjectileEvent::ServerEnded {
+                token,
+                exploded,
+                drain,
+            } => {
                 for world in worlds.iter_mut().flatten() {
-                    world.finish_server_projectile(body, token, tick, exploded);
+                    world.finish_server_projectile(body, token, tick, exploded, drain);
                 }
             }
             ProjectileEvent::FieldOpened { token, feet } => {
@@ -2652,7 +2660,7 @@ pub fn deliver_projectiles(
             world.end_server_flight(body, token);
         }
         for world in worlds.iter_mut().flatten() {
-            world.finish_server_projectile(body, token, tick, None);
+            world.finish_server_projectile(body, token, tick, None, false);
         }
     }
     for (shot, frame) in combat.spawned.flight_frames() {

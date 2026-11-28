@@ -764,7 +764,10 @@ impl ProjectileFlight {
         wall: &mut impl MapRay,
         step: &mut FlightStep,
     ) -> Result<(), IndexError> {
-        self.exploded = true;
+        // A collision is not necessarily an explosion: 0164 st14/st18
+        // (Zen's orbs) have no blast config. The client gates its explosion
+        // dispatch on that config's presence (0x7FF789C85110), not damage.
+        self.exploded = self.ballistics.blast.is_some();
         if let Some(blast) = self
             .ballistics
             .blast
@@ -1410,6 +1413,7 @@ mod tests {
         let end = step.end.as_ref().unwrap();
         assert_eq!(end.point, [0.0, 1.0, 2.5]);
         assert!((end.travelled - 0.05).abs() < 1e-12);
+        assert!(end.exploded);
         assert_eq!(damage(&step), [(1, 40.0), (1, 80.0), (2, 60.0)]);
         assert!(
             step.impacts
@@ -1422,6 +1426,25 @@ mod tests {
                 .unwrap(),
             FlightStep::default()
         );
+        // Absent blast versus a present, harmless blast: both still deal
+        // their direct 40, but only the latter requests an explosion.
+        for explodes in [false, true] {
+            let mut ballistics = helix();
+            if explodes {
+                ballistics.blast.as_mut().unwrap().hit.amount = 0.0;
+            } else {
+                ballistics.blast = None;
+            }
+            let mut flight =
+                ProjectileFlight::new(ballistics, [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], Some(1000))
+                    .unwrap();
+            let step = flight.advance(1004, &targets, no_wall).unwrap();
+            let end = step.end.as_ref().unwrap();
+            assert_eq!(end.point, [0.0, 1.0, 2.5]);
+            assert!((end.travelled - 0.05).abs() < 1e-12);
+            assert_eq!(end.exploded, explodes);
+            assert_eq!(damage(&step), [(1, 40.0)]);
+        }
     }
 
     /// A Helix Rocket (radius 0.2 m) flying 0.6 m beside a body's axis
@@ -1497,6 +1520,29 @@ mod tests {
             .unwrap();
         assert_eq!(step.end.as_ref().unwrap().point, [0.0, 1.0, 1.0]);
         assert_eq!(damage(&step), [(2, 80.0)]);
+        for explodes in [false, true] {
+            let mut ballistics = helix();
+            if explodes {
+                ballistics.blast.as_mut().unwrap().hit.amount = 0.0;
+            } else {
+                ballistics.blast = None;
+            }
+            let mut flight =
+                ProjectileFlight::new(ballistics, [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], Some(1000))
+                    .unwrap();
+            let step = flight
+                .advance(
+                    1002,
+                    &[(1, target(0.0, 3.0)), (2, target(1.2, 0.2))],
+                    cast(&world),
+                )
+                .unwrap();
+            let end = step.end.as_ref().unwrap();
+            assert_eq!(end.point, [0.0, 1.0, 1.0]);
+            assert!((end.travelled - 0.02).abs() < 1e-12);
+            assert_eq!(end.exploded, explodes);
+            assert!(step.impacts.is_empty());
+        }
         let short = ProjectileBallistics {
             // Creation consumes 16 ms without motion; 26 ms leaves a
             // final physical 10 ms sweep (C82C80's f32 lifetime cut).
