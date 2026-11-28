@@ -1595,6 +1595,97 @@ fn read_ack(payload: &[u8]) -> u32 {
 }
 
 #[test]
+fn own_projectile_impulse_waits_for_native_posed_command_boundary() {
+    let mut world = WorldDelivery::new(OWNER);
+    let id = avatar(1, 1);
+    activate_script(
+        &mut world,
+        id,
+        0x02e0_0000_0000_0008,
+        Arc::new(AtomicBool::new(false)),
+    );
+    let settings = MoverSettings {
+        gravity_scale: 0.0,
+        decel_ground_base: 0.0,
+        decel_ground_per_speed: 0.0,
+        decel_air_base: 0.0,
+        decel_air_per_speed: 0.0,
+        ..MoverSettings::default()
+    };
+    let mut mover = Mover::new(
+        settings,
+        Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+        [0.0; 3],
+        0,
+        0x18,
+    )
+    .unwrap();
+    let rays = TriangleIndex::new([]).unwrap();
+    let command = |frame| Command {
+        frame,
+        ..Command::default()
+    };
+    mover
+        .step_pose_to(&rays, command(4678), 0.016, None)
+        .unwrap();
+    world.mover = Some(mover);
+    let flight = ProjectileFlight::new(
+        lucy_script::weapons::ProjectileBallistics {
+            speed: 50.0,
+            lifetime: 2.0,
+            range: None,
+            definition: None,
+            direct: None,
+            blast: None,
+            radius: 0.0,
+            gravity: 0.0,
+            fuse: None,
+            bounce: None,
+            landing: None,
+            unmodelled: Vec::new(),
+            ray_profile: None,
+        },
+        [0.0; 3],
+        [0.0, 0.0, 1.0],
+        Some(4677),
+    )
+    .unwrap();
+    world
+        .body_script
+        .as_mut()
+        .unwrap()
+        .flights
+        .push((None, flight));
+    let mut hit_callbacks = 0;
+    world
+        .advance_projectiles(4681, |source, _| {
+            assert_eq!(source, id.entity);
+            hit_callbacks += 1;
+            Ok(Some(FlightEnd {
+                point: [0.0; 3],
+                exploded: true,
+                travelled: 0.022586,
+                knockback: Some([0.0, 5.0, -20.0]),
+            }))
+        })
+        .unwrap();
+    assert_eq!(hit_callbacks, 1, "the room-clock hit is not postponed");
+    let mover = world.mover.as_mut().unwrap();
+    mover
+        .step_pose_to(&rays, command(4679), 0.016, None)
+        .unwrap();
+    assert_eq!(mover.pose().velocity, [0.0; 3]);
+    // Native queue4679 is consumed by command4680, not by4679. With
+    // gravity/friction disabled the captured impulse is exact, once.
+    for frame in [4680, 4681] {
+        mover
+            .step_pose_to(&rays, command(frame), 0.016, None)
+            .unwrap();
+        assert_eq!(mover.pose().velocity, [0.0, 5.0, -20.0]);
+    }
+}
+
+#[test]
 fn owner_correction_respects_create_budget_and_failed_transport() {
     for hero in [SOLDIER, PHARAH] {
         owner_correction_for_hero(hero);

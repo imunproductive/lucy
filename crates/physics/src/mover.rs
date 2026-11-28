@@ -79,7 +79,10 @@ pub mod settings;
 pub mod trial;
 pub mod turn;
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::Arc,
+};
 
 use crate::{
     collision::index::TriangleIndex,
@@ -216,6 +219,8 @@ pub struct Mover {
     history: motion::History,
     /// The velocity [`Mover::push`] adds at the next posed frame.
     push: Option<[f64; 3]>,
+    /// Self-impulses waiting for their owner's posed command frame.
+    scheduled_pushes: VecDeque<(u32, [f64; 3])>,
     /// The next pose's mods of velocity actions ([`Mover::act_on_velocity`]).
     once: Vec<Modifier>,
     /// The next pose's velocity changes with their priorities.
@@ -269,6 +274,7 @@ impl Mover {
             motion: None,
             history: motion::History::with_capacity(motion::HISTORY),
             push: None,
+            scheduled_pushes: VecDeque::new(),
             once: Vec::new(),
             velocity_changes: Vec::new(),
             speed_scale: 1.0,
@@ -414,7 +420,23 @@ impl Mover {
         }
     }
 
-    fn take_push(&mut self) {
+    /// Add an impulse when `frame` is posed, without advancing it on room time.
+    pub fn push_at(&mut self, frame: u32, velocity: [f64; 3]) {
+        let index = self
+            .scheduled_pushes
+            .partition_point(|(at, _)| *at <= frame);
+        self.scheduled_pushes.insert(index, (frame, velocity));
+    }
+
+    fn take_push(&mut self, frame: u32) {
+        while self
+            .scheduled_pushes
+            .front()
+            .is_some_and(|(at, _)| *at <= frame)
+        {
+            let (_, velocity) = self.scheduled_pushes.pop_front().unwrap();
+            self.push(velocity);
+        }
         let Some(push) = self.push.take() else {
             return;
         };
@@ -519,7 +541,7 @@ impl Mover {
         behaviour: Option<(MoveKey, &Behaviour)>,
     ) -> Result<Option<MoveEnd>, HullContactError> {
         let rewinding = self.rewinding();
-        self.take_push();
+        self.take_push(command.frame);
         self.begin_move(behaviour)?;
         let driven = self.move_to.as_ref().is_some_and(move_to::Run::drives);
         let rising = self.rise.map(|(_, rise)| rise);

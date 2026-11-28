@@ -6087,7 +6087,21 @@ impl WorldDelivery {
                 Some(mover),
             ) = (&result, mover.as_mut().filter(|_| pushable))
             {
-                mover.push(*knockback);
+                // Native run9: room collision saw owner pose4678; 4C01F0
+                // queued at4679 and the mover consumed it at4680. Keep
+                // room-clock hits unchanged and deliver only his impulse
+                // across those two posed-command boundaries.
+                let apply_frame = mover.pose().frame.unwrap_or(tick).saturating_add(2);
+                tracing::debug!(
+                    target: "lucy::hits",
+                    body = format_args!("{:08X}", id.entity),
+                    projectile_tick = tick,
+                    command_frame = ?mover.pose().frame,
+                    apply_frame,
+                    impulse = ?knockback,
+                    "own projectile impulse queued"
+                );
+                mover.push_at(apply_frame, *knockback);
                 knocks.own_push();
             }
             result
