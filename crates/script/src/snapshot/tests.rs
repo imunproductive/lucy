@@ -1122,6 +1122,89 @@ fn initial_owner_and_corrections_match_python_bytes_in_both_views() {
         140,
         "04000080864004ddfc00081913f20f003601",
     );
+
+    // A controller's bootstrap already contains its plain owner states.
+    // Later UI changes must not replace the whole entity-variable list and
+    // transiently clear an unchanged watched hero (2931's #13161e).
+    let mut watched = encoder.project(&snapshot, View::Owner).unwrap();
+    watched.set_entity_variables([
+        (13161, Some(Value::Asset(0x02e0_0000_0000_006e))),
+        (7, Some(Value::Bool(true))),
+    ]);
+    let mut controller = BodyStream::new(ENTITY);
+    controller.create_arrived();
+    let full = encoder
+        .queue_owner_full(&mut controller, &watched, 1000, 16)
+        .unwrap();
+    assert!(controller.arrived(full.last).advanced);
+    assert!(
+        encoder
+            .queue_delta(&mut controller, &watched, DeltaKind::Correction(1001), 16)
+            .unwrap()
+            .is_none()
+    );
+    watched.set_entity_variable(7, None);
+    let remove = encoder
+        .queue_delta(&mut controller, &watched, DeltaKind::Correction(1001), 16)
+        .unwrap()
+        .unwrap();
+    let keys = controller
+        .pending()
+        .find(|(last, _, _)| *last == remove.last)
+        .unwrap()
+        .2;
+    assert_eq!(keys, &BTreeSet::from([ChangeKey::Variable(0, 7)]));
+    // Return to the acknowledged value while the removal is unacknowledged:
+    // a cumulative delta must explicitly undo that in-flight removal.
+    watched.set_entity_variable(7, Some(Value::Bool(true)));
+    let restore = encoder
+        .queue_delta(&mut controller, &watched, DeltaKind::Correction(1002), 16)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        controller
+            .pending()
+            .find(|(last, _, _)| *last == restore.last)
+            .unwrap()
+            .2,
+        &BTreeSet::from([ChangeKey::Variable(0, 7)])
+    );
+    assert!(controller.arrived(restore.last).advanced);
+    assert_eq!(
+        controller.base().unwrap().1.variables.variables.values[&13161],
+        Value::Asset(0x02e0_0000_0000_006e)
+    );
+
+    // Full owner readers omit StEC states. Retaining one as acknowledged
+    // would prevent the first sparse update from ever starting it.
+    let mut raw: Json = serde_json::from_str(CODECS).unwrap();
+    raw["classes"]["12340002"]["stec"] = json!(true);
+    let stec = CodecTable::from_json(&raw.to_string()).unwrap();
+    let encoder = SnapshotEncoder::new(&graphs, &stec).with_unknowns(crate::vm::Unknowns::Tolerate);
+    let owner = encoder.project(&snapshot, View::Owner).unwrap();
+    let mut controller = BodyStream::new(ENTITY);
+    controller.create_arrived();
+    let full = encoder
+        .queue_owner_full(&mut controller, &owner, 2000, 16)
+        .unwrap();
+    controller.arrived(full.last);
+    assert!(
+        !controller.base().unwrap().1.instances[&1]
+            .states
+            .contains_key(&0)
+    );
+    let start = encoder
+        .queue_delta(&mut controller, &owner, DeltaKind::Correction(2001), 16)
+        .unwrap()
+        .unwrap();
+    assert!(
+        controller
+            .pending()
+            .find(|(last, _, _)| *last == start.last)
+            .unwrap()
+            .2
+            .contains(&ChangeKey::State(1, 0))
+    );
 }
 
 /// Both chases begin as the Python VM wrote them. The one toward a constant

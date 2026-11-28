@@ -1838,6 +1838,46 @@ impl<'a> SnapshotEncoder<'a> {
         Ok(out)
     }
 
+    /// Bootstrap an owning host and retain precisely the state sent by the
+    /// full reader. StEC states absent from this format must still enter in
+    /// the next delta; they must not masquerade as an acknowledged state.
+    pub fn queue_owner_full(
+        &self,
+        stream: &mut BodyStream<ProjectedSnapshot>,
+        snapshot: &ProjectedSnapshot,
+        command_frame: u32,
+        frame_ms: u32,
+    ) -> Result<ScriptChunk, SnapshotError> {
+        stream.full_owner(command_frame, |frame| {
+            let payload = self.owner_full(snapshot, frame, frame_ms)?;
+            let mut baseline = snapshot.clone();
+            for (&id, instance) in &snapshot.instances {
+                let graph = self.graph(id, instance.graph)?;
+                let mut omitted = instance.states.iter().filter_map(|(&raw, state)| {
+                    if !state.active {
+                        return None;
+                    }
+                    let node = graph
+                        .state(usize::from(raw))
+                        .expect("validated by the owner-full encoder");
+                    self.codecs
+                        .node_codec(node)
+                        .is_none_or(|codec| codec.stec())
+                        .then_some(raw)
+                });
+                if let Some(first) = omitted.next() {
+                    let retained =
+                        edit_instance(baseline.instances.get_mut(&id).expect("cloned instance"));
+                    retained.states.remove(&first);
+                    for raw in omitted {
+                        retained.states.remove(&raw);
+                    }
+                }
+            }
+            Ok((payload, baseline))
+        })
+    }
+
     /// Prepare the baseline for this body's delivery stream. The body create
     /// acknowledgement still controls when the resulting chunk may be sent.
     pub fn queue_full(

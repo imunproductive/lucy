@@ -216,7 +216,7 @@ fn the_controller_gets_its_command_frame_before_the_first_body() {
     // 100 ms later.
     world.send_controller_ack(FIRST_TICK + 1, Duration::ZERO);
     assert_eq!(controller_chunks(&world), first);
-    assert!(world.controller.arrived(first[0]));
+    assert!(world.controller.arrived(first[0]).advanced);
 
     // 16 ms ticks from 0 to 1008 ms: an ack at the first tick at or past
     // each due time, 112, 224, 336, 448, 560, 672, 784 and 896 ms (the next
