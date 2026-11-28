@@ -269,18 +269,21 @@ mod tests {
                     key: wall_key,
                     priority: 2.0,
                     start_frame: Some(1),
+                    end_frame: None,
                     params: &wall,
                 }),
                 with_move.then_some(BehaviourRequest {
                     key: move_key,
                     priority: 0.0,
                     start_frame: Some(1),
+                    end_frame: None,
                     params: &movement,
                 }),
                 Some(BehaviourRequest {
                     key: ledge_key,
                     priority: 1.0,
                     start_frame: Some(1),
+                    end_frame: None,
                     params: &ledge,
                 }),
             ];

@@ -612,8 +612,9 @@ pub trait OwnerBodyRuntime: Send {
         Vec::new()
     }
 
-    /// The active `MoveTo` states' targets (match.py `_step_body_pose`).
-    fn move_requests(&self) -> Vec<MoveRequest> {
+    /// Hand native state rows to a committed posed tick, consuming expired
+    /// end notifications only after delivery to the mover.
+    fn take_move_requests(&mut self, _frame: u32) -> Vec<MoveRequest> {
         Vec::new()
     }
 
@@ -6637,7 +6638,7 @@ impl WorldDelivery {
                 // B4B1D0 visits every active row per hook, in native priority
                 // order. A prior handled result is input to later handlers,
                 // not permission to drop their graph states.
-                let requests = script.runtime.move_requests();
+                let requests = script.runtime.take_move_requests(command.frame);
                 mover.step_pose_requests(
                     rays,
                     command,
@@ -6653,6 +6654,7 @@ impl WorldDelivery {
                             },
                             priority: request.priority,
                             start_frame: Some(request.start_frame),
+                            end_frame: request.end_frame,
                             params: &request.params,
                         }),
                 )?;
@@ -6667,6 +6669,11 @@ impl WorldDelivery {
                                 && request.activation == key.activation
                         })
                         .expect("a native completion belongs to a held state");
+                    // Retired rows may still produce native hook results.
+                    // They must not finish a new activation in the same slot.
+                    if request.end_frame.is_some() {
+                        return Ok(());
+                    }
                     script
                         .runtime
                         .finish_move(*request, *end == MoveEnd::Arrived, command.frame)

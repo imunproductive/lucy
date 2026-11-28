@@ -4031,7 +4031,7 @@ fn wait_with_a_live_timeout_rechecks_it_every_tick() {
 }
 
 #[test]
-fn move_to_exposes_only_a_fixed_target_while_active() {
+fn move_to_exposes_only_a_fixed_target_through_its_scheduled_native_end() {
     let fixture = |mode: Json| {
         Arc::new(store(vec![graph(
             42,
@@ -4059,7 +4059,7 @@ fn move_to_exposes_only_a_fixed_target_while_active() {
     // Native C407D0 samples the owner's frame100 and schedules101,
     // not frame1 from an unrelated default clock.
     assert_eq!(
-        component.move_requests(),
+        component.take_move_requests(100),
         [MoveRequest {
             instance: 1,
             raw_state: 0,
@@ -4067,6 +4067,7 @@ fn move_to_exposes_only_a_fixed_target_while_active() {
             activation: 1,
             priority: 0.0,
             start_frame: 101,
+            end_frame: None,
             params: lucy_physics::mover::Behaviour::MoveTo(lucy_physics::mover::MoveTo {
                 destination: [1.0, 2.0, -3.0],
                 surface: [0.0; 3],
@@ -4086,10 +4087,17 @@ fn move_to_exposes_only_a_fixed_target_while_active() {
         }]
     );
     message(&mut component, 1, &mut EmptyWorld);
-    assert!(component.move_requests().is_empty());
+    let retired = component.take_move_requests(100);
+    assert_eq!(retired.len(), 1);
+    assert_eq!(retired[0].end_frame, Some(101));
+    component.advance_frame(101, &mut EmptyWorld).unwrap();
+    assert_eq!(component.take_move_requests(101), retired);
+    component.advance_frame(102, &mut EmptyWorld).unwrap();
+    assert_eq!(component.take_move_requests(102), retired);
+    assert!(component.take_move_requests(102).is_empty());
     for mode in [json!(1), Json::Null] {
-        let component = start(fixture(mode), 100, &mut EmptyWorld);
-        assert!(component.move_requests().is_empty());
+        let mut component = start(fixture(mode), 100, &mut EmptyWorld);
+        assert!(component.take_move_requests(100).is_empty());
         assert_eq!(active(component.snapshot().unwrap(), 1), [0]);
     }
 }
@@ -4192,7 +4200,7 @@ fn finished_movement_ends_the_move_to_state_at_the_next_advance() {
     for (arrived, plug_value) in [(true, 2), (false, 3)] {
         let mut component = start(move_to(), 100, &mut EmptyWorld);
         assert!(component.begin_state(1, 0, &mut EmptyWorld).unwrap());
-        assert_eq!(component.move_requests().len(), 1);
+        assert_eq!(component.take_move_requests(100).len(), 1);
         let delay = frame_start(101) - component.now_ms();
         component
             .finish_move(1, 0, arrived, delay, &mut EmptyWorld)
@@ -4218,7 +4226,14 @@ fn finished_movement_ends_the_move_to_state_at_the_next_advance() {
         let snapshot = component.snapshot().unwrap();
         assert!(active(snapshot, 1).is_empty());
         assert_eq!(snapshot.variables[&101], Value::Integer(plug_value));
-        assert!(component.move_requests().is_empty());
+        let retired = component.take_move_requests(101);
+        assert_eq!(retired.len(), 1);
+        assert_eq!(retired[0].end_frame, Some(102));
+        component.advance_frame(102, &mut EmptyWorld).unwrap();
+        assert_eq!(component.take_move_requests(102), retired);
+        component.advance_frame(103, &mut EmptyWorld).unwrap();
+        assert_eq!(component.take_move_requests(103), retired);
+        assert!(component.take_move_requests(103).is_empty());
     }
     // A missing instance takes no request.
     let mut component = start(move_to(), 100, &mut EmptyWorld);

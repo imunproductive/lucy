@@ -78,8 +78,8 @@ impl OwnerBodyRuntime for Faulting {
         self.inner.take_messages()
     }
 
-    fn move_requests(&self) -> Vec<MoveRequest> {
-        self.inner.move_requests()
+    fn take_move_requests(&mut self, frame: u32) -> Vec<MoveRequest> {
+        self.inner.take_move_requests(frame)
     }
 
     fn finish_move(&mut self, request: MoveRequest, arrived: bool, frame: u32) -> io::Result<()> {

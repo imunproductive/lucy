@@ -374,7 +374,7 @@ mod tests {
         component.machine.frame = 8;
         component.machine.now_ms = 5;
         assert!(component.begin_state(1, 0, &mut world).unwrap());
-        let requests = component.move_requests();
+        let requests = component.take_move_requests(8);
         assert_eq!(requests.len(), 1);
         assert_eq!(
             (
@@ -385,6 +385,75 @@ mod tests {
             (9, 4, 0)
         );
         assert_eq!(requests[0].priority, 0.0);
+        let baked = requests[0];
+        component.machine.frame = 5970;
+        component.machine.now_ms = 5;
+        assert!(component.end_state(1, 0, true, &mut world).unwrap());
+        assert!(!component.snapshot().unwrap().instances[&1].states[&0].active);
+        let retired = MoveRequest {
+            end_frame: Some(5971),
+            ..baked
+        };
+        assert_eq!(component.take_move_requests(5970), [retired]);
+        component.advance_frame(5971, &mut world).unwrap();
+        assert_eq!(component.take_move_requests(5971), [retired]);
+        assert!(component.begin_state(1, 0, &mut world).unwrap());
+        let requests = component.take_move_requests(5971);
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].activation, baked.activation.wrapping_add(1));
+        assert_eq!(requests[0].start_frame, 5972);
+        assert_eq!(requests[0].end_frame, None);
+        assert_eq!(
+            requests[1], retired,
+            "reentry must not rewrite the old key/block"
+        );
+        component.advance_frame(5972, &mut world).unwrap();
+        assert_eq!(component.take_move_requests(5972), requests);
+        assert_eq!(component.take_move_requests(5972), [requests[0]]);
+        component.end_state(1, 0, false, &mut world).unwrap();
+        component.advance_frame(5974, &mut world).unwrap();
+        let expired = component.take_move_requests(5974);
+        assert_eq!(expired.len(), 1);
+        assert_eq!(expired[0].end_frame, Some(5973));
+        assert!(component.take_move_requests(5974).is_empty());
+
+        // Both counters wrap: activation65535 -> 0 and ownerMAX+1 -> 0.
+        component.machine.frame = u32::MAX;
+        component.machine.now_ms = 5;
+        component
+            .machine
+            .snapshot
+            .instances
+            .get_mut(&1)
+            .unwrap()
+            .states
+            .get_mut(&0)
+            .unwrap()
+            .activation = u16::MAX;
+        component.begin_state(1, 0, &mut world).unwrap();
+        let wrapped = component.take_move_requests(u32::MAX)[0];
+        assert_eq!((wrapped.start_frame, wrapped.activation), (0, 0));
+        component.end_state(1, 0, false, &mut world).unwrap();
+        component.advance_frame(0, &mut world).unwrap();
+        assert_eq!(
+            component.take_move_requests(0),
+            [MoveRequest {
+                end_frame: Some(0),
+                ..wrapped
+            }]
+        );
+        component.advance_frame(1, &mut world).unwrap();
+        let expired = component.take_move_requests(1);
+        assert_eq!(expired, [MoveRequest { end_frame: Some(0), ..wrapped }]);
+        assert!(component.take_move_requests(1).is_empty());
+        // Event7/instance destruction removes even already-retired rows now.
+        component.begin_state(1, 0, &mut world).unwrap();
+        component.end_state(1, 0, true, &mut world).unwrap();
+        component.begin_state(1, 0, &mut world).unwrap();
+        assert_eq!(component.take_move_requests(1).len(), 2);
+        component.run(&mut world, |vm| vm.destroy(1)).unwrap();
+        assert!(component.take_move_requests(1).is_empty());
+        assert!(!component.snapshot().unwrap().instances.contains_key(&1));
     }
 
     #[test]
@@ -438,7 +507,7 @@ mod tests {
         )
         .unwrap();
         component.begin_state(1, 0, &mut world).unwrap();
-        let requests = component.move_requests();
+        let requests = component.take_move_requests(0);
         assert_eq!(
             requests.len(),
             1,
@@ -495,8 +564,21 @@ mod tests {
                 Value::Integer(1),
             )
         );
+        let baked = component.take_move_requests(2)[0];
+        let last_outputs = outputs(&component);
         component.end_state(1, 0, true, &mut world).unwrap();
-        assert!(component.move_requests().is_empty());
+        let retired = MoveRequest {
+            end_frame: Some(3),
+            ..baked
+        };
+        assert_eq!(component.take_move_requests(2), [retired]);
+        component.advance_frame(3, &mut world).unwrap();
+        assert_eq!(component.take_move_requests(3), [retired]);
+        assert_eq!(outputs(&component), last_outputs);
+        component.advance_frame(4, &mut world).unwrap();
+        assert_eq!(component.take_move_requests(4), [retired]);
+        assert!(component.take_move_requests(4).is_empty());
+        assert_eq!(outputs(&component), last_outputs);
         assert!(component.snapshot().unwrap().diagnostics.is_empty());
     }
 
@@ -521,7 +603,7 @@ mod tests {
             )
             .unwrap();
             component.begin_state(1, 8, &mut world).unwrap();
-            let requests = component.move_requests();
+            let requests = component.take_move_requests(0);
             let request = requests.iter().find(|r| r.node_rid == 13).unwrap();
             assert_eq!((request.raw_state, request.priority), (8, 2.0));
             let Behaviour::WallClimb(wall) = request.params else {
@@ -572,11 +654,20 @@ mod tests {
             // non-default normal. No Rust wall-normal impulse is substituted.
             assert_eq!(vars[&5774], Value::Vector([0.0, 0.0, -1.0]));
             component.end_state(1, 8, true, &mut world).unwrap();
-            assert!(!component.move_requests().iter().any(|r| r.node_rid == 13));
+            let retired = component
+                .take_move_requests(1)
+                .into_iter()
+                .find(|r| r.node_rid == 13)
+                .unwrap();
+            assert_eq!(retired.end_frame, Some(2));
             component.begin_state(1, 8, &mut world).unwrap();
-            let requests = component.move_requests();
+            let requests = component.take_move_requests(1);
             let Behaviour::WallClimb(wall) =
-                requests.iter().find(|r| r.node_rid == 13).unwrap().params
+                requests
+                    .iter()
+                    .find(|r| r.node_rid == 13 && r.end_frame.is_none())
+                    .unwrap()
+                    .params
             else {
                 unreachable!()
             };
@@ -619,7 +710,7 @@ mod tests {
             component
                 .set_entity_variable(1204, Value::Bool(true), &mut world)
                 .unwrap();
-            assert!(component.move_requests().iter().any(|r| r.node_rid == 13));
+            assert!(component.take_move_requests(1).iter().any(|r| r.node_rid == 13));
             if crouch {
                 component
                     .advance_command(
@@ -631,7 +722,13 @@ mod tests {
                         &mut world,
                     )
                     .unwrap();
-                assert!(!component.move_requests().iter().any(|r| r.node_rid == 13));
+                let retired = component
+                    .take_move_requests(2)
+                    .into_iter()
+                    .find(|r| r.node_rid == 13)
+                    .unwrap();
+                assert_eq!(retired.end_frame, Some(3));
+                assert!(!component.snapshot().unwrap().instances[&1].states[&8].active);
             } else {
                 component
                     .set_entity_variable(1204, Value::Bool(false), &mut world)
@@ -696,7 +793,7 @@ mod tests {
         // The surrounding graph remains loaded and its child plugs run normally.
         component.begin_state(1, 3, &mut world).unwrap();
         component.begin_state(1, 5, &mut world).unwrap();
-        let requests = component.move_requests();
+        let requests = component.take_move_requests(0);
         let wall = requests
             .iter()
             .find(|r| matches!(r.params, Behaviour::WallClimb(_)))
@@ -745,11 +842,13 @@ mod tests {
         assert_eq!(instance.variables[&1631], Value::Float(0.75));
         component.end_state(1, 3, true, &mut world).unwrap();
         component.end_state(1, 5, true, &mut world).unwrap();
-        assert!(
-            !component
-                .move_requests()
-                .iter()
-                .any(|r| matches!(r.params, Behaviour::WallClimb(_) | Behaviour::Ledge(_)))
-        );
+        let retired = component.take_move_requests(0);
+        assert_eq!(retired.len(), 2);
+        assert!(retired.iter().all(|r| r.end_frame == Some(1)));
+        component.advance_frame(1, &mut world).unwrap();
+        assert_eq!(component.take_move_requests(1), retired);
+        component.advance_frame(2, &mut world).unwrap();
+        assert_eq!(component.take_move_requests(2), retired);
+        assert!(component.take_move_requests(2).is_empty());
     }
 }

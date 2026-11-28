@@ -8,6 +8,8 @@ pub struct Request<'a> {
     pub key: MoveKey,
     pub priority: f32,
     pub start_frame: Option<u32>,
+    /// B45560's scheduled last participating frame, inclusive.
+    pub end_frame: Option<u32>,
     pub params: &'a Behaviour,
 }
 
@@ -25,6 +27,7 @@ pub(super) struct Row {
     pub key: MoveKey,
     pub priority: f32,
     pub start_frame: u32,
+    pub end_frame: Option<u32>,
     pub run: Run,
     /// B58FC0 stores the incoming handled flag at object+372.
     pub posture_claimed: bool,
@@ -34,6 +37,11 @@ fn same_native_identity(left: MoveKey, right: MoveKey) -> bool {
     left.instance == right.instance
         && left.node_rid == right.node_rid
         && left.activation == right.activation
+}
+
+/// Native frame counters are serial numbers; MAX+1 is frame zero.
+fn frame_after(frame: u32, other: u32) -> bool {
+    (frame.wrapping_sub(other) as i32) > 0
 }
 
 impl Row {
@@ -89,6 +97,7 @@ impl Row {
             key,
             priority: request.priority,
             start_frame: request.start_frame.unwrap_or(frame),
+            end_frame: request.end_frame,
             run,
             posture_claimed: false,
         })
@@ -144,8 +153,9 @@ impl Rows {
                     }
                     row.priority = request.priority;
                     row.key = request.key;
+                    row.end_frame = request.end_frame;
                 }
-            } else {
+            } else if request.end_frame.is_none_or(|end| !frame_after(frame, end)) {
                 self.insert(Row::start(request, mover, frame)?);
             }
         }
@@ -153,9 +163,10 @@ impl Rows {
         // making its active-row view. Ends must not be batched first:
         // a later ended row can clear a buffer an earlier active row uses.
         for row in &mut self.rows {
-            let held = requests.clone().any(|request| {
+            let present = requests.clone().any(|request| {
                 same_native_identity(request.key, row.key) && request.params.kind() == row.kind()
             });
+            let held = present && row.end_frame.is_none_or(|end| !frame_after(frame, end));
             if held {
                 match &mut row.run {
                     Run::MoveTo(run) if !self.move_to_present && run.flag() != 0 => {
@@ -191,7 +202,7 @@ impl Rows {
                     }
                     _ => {}
                 }
-            } else {
+            } else if present {
                 match &row.run {
                     Run::MoveTo(run) if self.move_to_present && run.flag() != 0 => {
                         mover.pose.velocity = run.let_go(mover.pose.velocity).map(snap);
@@ -213,10 +224,15 @@ impl Rows {
                     _ => {}
                 }
             }
+            // An absent request is event7/B4C090 destruction, not B45560's
+            // scheduled end: erase without slot5 (no exit clamp or flag
+            // clearing). Wall's destructor C44A80 is a no-op.
         }
         self.rows.retain(|row| {
             requests.clone().any(|request| {
-                same_native_identity(request.key, row.key) && request.params.kind() == row.kind()
+                same_native_identity(request.key, row.key)
+                    && request.params.kind() == row.kind()
+                    && row.end_frame.is_none_or(|end| !frame_after(frame, end))
             })
         });
         self.ends.reserve(self.rows.len());
@@ -279,6 +295,7 @@ mod tests {
             },
             priority,
             start_frame: Some(start_frame),
+            end_frame: None,
             params: &params,
         };
         let requests = [
@@ -312,7 +329,7 @@ mod tests {
 mod activation_tests {
     use super::*;
     #[test]
-    fn a_new_activation_is_a_distinct_native_row_and_runs_the_prior_end() {
+    fn reentry_keeps_activation_rows_and_distinguishes_destroy_from_scheduled_end() {
         let world = Arc::new(ContactWorld::new(vec![]).unwrap());
         let mut mover = Mover::new(MoverSettings::default(), world, [0.0; 3], 0, 0x18).unwrap();
         let params = Behaviour::WallClimb(wall_climb::WallClimb::default());
@@ -325,6 +342,7 @@ mod activation_tests {
             },
             priority: 2.0,
             start_frame: Some(1),
+            end_frame: None,
             params: &params,
         };
         let mut rows = Rows::default();
@@ -344,8 +362,48 @@ mod activation_tests {
         assert_eq!(rows.rows[0].key.activation, 0);
         assert_eq!(
             (rows.wall.phase, rows.wall.identifier, rows.wall.start_frame),
-            (1, 0, 2)
+            (4, 0x4ea, 1)
         );
+
+        // Reentry while an ordinary end is pending keeps both activation
+        // identities. The old row does not call slot5 until frame4.
+        let retired = Request {
+            end_frame: Some(3),
+            ..next
+        };
+        let again = Request {
+            key: MoveKey {
+                activation: 1,
+                ..first.key
+            },
+            start_frame: Some(3),
+            ..first
+        };
+        rows.wall.phase = 6;
+        rows.wall.identifier = 0x4ea;
+        rows.sync(&mut mover, [again, retired].into_iter(), 3)
+            .unwrap();
+        assert_eq!(rows.rows.len(), 2);
+        assert_eq!(rows.rows[0].key, retired.key);
+        assert_eq!(rows.rows[1].key, again.key);
+        assert_eq!((rows.wall.phase, rows.wall.identifier), (6, 0x4ea));
+        rows.sync(&mut mover, [again, retired].into_iter(), 4)
+            .unwrap();
+        assert_eq!(rows.rows.len(), 1);
+        assert_eq!(rows.rows[0].key, again.key);
+        assert_eq!(
+            (rows.wall.phase, rows.wall.identifier, rows.wall.start_frame),
+            (1, 0, 4)
+        );
+        // Event7 removes the entry now; unlike the ordinary end above it
+        // cannot call the wall's slot5 or clear the shared record/flag.
+        rows.wall.phase = 6;
+        let record = rows.wall;
+        rows.sync(&mut mover, std::iter::empty(), 4).unwrap();
+        assert!(rows.rows.is_empty());
+        rows.publish(&mut mover.pose);
+        assert_eq!(mover.pose.flags & 0x80, 0x80);
+        assert_eq!(mover.pose.wall_climb, Some(record));
     }
 
     #[test]
@@ -362,11 +420,69 @@ mod activation_tests {
             },
             priority: 2.0,
             start_frame: Some(0),
+            end_frame: None,
             params: &params,
         };
         let mut rows = Rows::default();
         rows.sync(&mut mover, [request].into_iter(), u32::MAX)
             .unwrap();
         assert_eq!(rows.rows[0].start_frame, 0);
+    }
+
+    #[test]
+    fn scheduled_state_end_is_inclusive_and_keeps_the_baked_row_across_frame_wrap() {
+        for frame in [5970, u32::MAX - 1, u32::MAX] {
+            let world = Arc::new(ContactWorld::new(vec![]).unwrap());
+            let mut mover =
+                Mover::new(MoverSettings::default(), world, [0.0; 3], 0, 0x18).unwrap();
+            let params = Behaviour::WallClimb(wall_climb::WallClimb::default());
+            let request = Request {
+                key: MoveKey {
+                    instance: 1,
+                    raw_state: 3,
+                    node_rid: 9,
+                    activation: u16::MAX,
+                },
+                priority: 2.0,
+                start_frame: Some(frame.wrapping_sub(10)),
+                end_frame: None,
+                params: &params,
+            };
+            let mut rows = Rows::default();
+            rows.sync(&mut mover, [request].into_iter(), frame).unwrap();
+            rows.wall.phase = 6;
+            rows.wall.identifier = 0x4ea;
+            let record = rows.wall;
+            let retired = Request {
+                end_frame: Some(frame.wrapping_add(1)),
+                ..request
+            };
+            for participating in [frame, frame.wrapping_add(1)] {
+                rows.sync(&mut mover, [retired].into_iter(), participating)
+                    .unwrap();
+                assert_eq!(rows.rows.len(), 1);
+                let row = &rows.rows[0];
+                assert_eq!(row.key, request.key);
+                assert_eq!(row.priority, request.priority);
+                assert_eq!(row.start_frame, request.start_frame.unwrap());
+                assert_eq!(row.end_frame, retired.end_frame);
+                assert!(matches!(&row.run, Run::Wall(_)));
+                rows.publish(&mut mover.pose);
+                assert_eq!(mover.pose.flags & 0x80, 0x80);
+                assert_eq!(mover.pose.wall_climb, Some(record));
+            }
+            // B4C9D0 invokes slot5 only after B45560's end frame:
+            // the captured phase6/flag80 survives5971 and clears5972.
+            rows.sync(&mut mover, [retired].into_iter(), frame.wrapping_add(2))
+                .unwrap();
+            assert!(rows.rows.is_empty());
+            rows.publish(&mut mover.pose);
+            assert_eq!(mover.pose.flags & 0x80, 0);
+            assert_eq!(mover.pose.wall_climb, None);
+            // A stale ended request cannot recreate the removed row.
+            rows.sync(&mut mover, [retired].into_iter(), frame.wrapping_add(3))
+                .unwrap();
+            assert!(rows.rows.is_empty());
+        }
     }
 }

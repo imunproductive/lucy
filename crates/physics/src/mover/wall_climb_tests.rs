@@ -5,7 +5,7 @@ use crate::{
         round::{Capsule, RoundShape},
         world::{StaticGeometry, StaticShape},
     },
-    mover::{Behaviour, MoveKey, Mover},
+    mover::{Behaviour, BehaviourRequest, MoveKey, Mover},
 };
 use lucy_wire::{commands::Command, entity::WALL_CLIMB};
 use std::sync::Arc;
@@ -232,14 +232,21 @@ fn held_wall_moves_use_native_grounded_phase_and_drop_the_record_on_end() {
         }
     }
     mover
-        .step_pose_to(
+        .step_pose_requests(
             &rays,
             Command {
                 frame: 4,
                 ..Command::default()
             },
             0.016,
-            None,
+            [BehaviourRequest {
+                key: KEY,
+                priority: 0.0,
+                start_frame: None,
+                end_frame: Some(3),
+                params: &behaviour,
+            }]
+            .into_iter(),
         )
         .unwrap();
     assert_eq!(mover.pose().flags & WALL_CLIMB, 0);

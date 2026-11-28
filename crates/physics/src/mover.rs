@@ -536,9 +536,10 @@ impl Mover {
     /// `behaviour` (a state's [`Behaviour`]) a `MoveTo` drives the body's
     /// velocity toward its target instead of following the input, a path
     /// walk sets it along its path; a new key begins a new behaviour, none
-    /// drops the running one. The result is the behaviour's end at the
-    /// frame it ends (`None` while it runs, and on frames after its end
-    /// before the state lets it go). A dash or rewind the body's graphs
+    /// destroys the running row without its native end hook. Scheduled state
+    /// ends use [`BehaviourRequest::end_frame`] with [`Mover::step_pose_requests`].
+    /// The result is the behaviour's completion at the frame it completes.
+    /// A dash or rewind the body's graphs
     /// started ([`Mover::dash`], [`Mover::rewind`]) takes the pose before
     /// either.
     pub fn step_pose_to(
@@ -553,6 +554,7 @@ impl Mover {
             params,
             priority: 0.0,
             start_frame: None,
+            end_frame: None,
         });
         self.step_pose_requests(rays, command, dt, request.into_iter())?;
         Ok(self.move_ends().first().map(|(_, end)| *end))
@@ -930,10 +932,10 @@ mod tests {
         assert_eq!(across, [2.0, 1.0, 0.0, 0.0]);
     }
 
-    /// A key the mover hasn't seen begins a new move; no request lets the
-    /// move go and the pose runs as usual (here: falls).
+    /// A key the mover hasn't seen begins a new move; a scheduled end lets
+    /// the move go after its inclusive frame and the pose runs as usual.
     #[test]
-    fn a_new_key_begins_a_move_and_none_lets_it_go() {
+    fn a_new_key_begins_a_move_and_its_scheduled_end_lets_it_go() {
         let rays = TriangleIndex::new([]).unwrap();
         let mut mover = mover_in(Vec::new());
         let params = Behaviour::MoveTo(move_to([0.0, 0.0, 5.0]));
@@ -941,7 +943,21 @@ mod tests {
             .step_pose_to(&rays, idle(1), 0.016, Some((MOVE, &params)))
             .unwrap();
         assert_eq!(mover.pose().velocity, [0.0, 0.0, 5.0]);
-        mover.step_pose_to(&rays, idle(2), 0.016, None).unwrap();
+        mover
+            .step_pose_requests(
+                &rays,
+                idle(2),
+                0.016,
+                [BehaviourRequest {
+                    key: MOVE,
+                    priority: 0.0,
+                    start_frame: None,
+                    end_frame: Some(1),
+                    params: &params,
+                }]
+                .into_iter(),
+            )
+            .unwrap();
         assert!(
             !mover
                 .native

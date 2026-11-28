@@ -1465,10 +1465,10 @@ pub struct MessageEnd {
     pub message: u64,
 }
 
-/// A running mover behaviour state's request for the mover
-/// (`lucy_physics::mover`: a `MoveTo`'s move or a `STU_1F5ED928` path
-/// walk): the state, its activation (a state begun again is a new
-/// behaviour) and the block it handed over at its begin.
+/// A native mover state row: its stable activation identity, ordering and
+/// baked block. Ordinary state ends retain the row through owner frame+1;
+/// instance destruction removes it immediately. One-shot actions are not
+/// state rows and do not acquire this scheduled lifetime.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MoveRequest {
     pub instance: u16,
@@ -1478,14 +1478,10 @@ pub struct MoveRequest {
     pub priority: f32,
     /// C407D0 stamps the first participating native frame as script frame+1.
     pub start_frame: u32,
+    /// C40B30 schedules ordinary ends at owner frame+1, inclusive.
+    /// None is a running state; destruction removes its request immediately.
+    pub end_frame: Option<u32>,
     pub params: Behaviour,
-}
-
-#[derive(Clone, Copy)]
-struct NativeMovement {
-    params: Behaviour,
-    priority: f32,
-    start_frame: u32,
 }
 
 /// An AI movement state's (`STU_ECAEE401`) point to walk to, from its move
@@ -1681,30 +1677,30 @@ pub enum StateKind {
     /// Finishes after its count of server frames (`WaitForServerFrames`).
     ServerFrames,
     /// A `MoveTo`: the move it handed the mover is in
-    /// [`Component::move_requests`] while it runs.
+    /// [`Component::take_move_requests`] through its scheduled native end.
     MoveTo,
     /// Widowmaker's Grappling Hook cast (`STU_4BBC5D09`, `vm/grapple.rs`):
     /// the hook flies each tick until it hits or reaches its range.
     GrappleCast,
     /// A mover behaviour that walks a path through the air (`STU_1F5ED928`,
     /// kind 10, `vm/grapple.rs`): its walk is in
-    /// [`Component::move_requests`] while it runs.
+    /// [`Component::take_move_requests`] through its scheduled native end.
     NavPath,
     /// Native kind2 ledge traversal (`92ED01D0`), not continuous climbing.
     Ledge,
     /// Native kind3 continuous wall traversal (`798B41F4`).
     WallClimb,
     /// Reinhardt's Charge's turn (`STU_C168636D`, kind 7, `vm/turn.rs`): its
-    /// block is in [`Component::move_requests`] while it runs, and each
-    /// tick it writes the mover's rate to its output.
+    /// block is in [`Component::take_move_requests`] through its scheduled end.
+    /// While active, each tick writes the mover's rate to its output.
     Turn,
     /// Hover Jets (`STU_A9C4FF83`, kind 6): its acceleration/damping block
-    /// is evaluated each frame and held in [`Component::move_requests`]
-    /// only while the state runs. No state payload.
+    /// is evaluated each active frame; the last block remains in
+    /// [`Component::take_move_requests`] through its scheduled end. No state payload.
     Hover,
     /// Meteor Strike's flight (`STU_6154B909`, kind 13, `vm/state_kinds.rs`
     /// `rise_block`): its block, evaluated again each frame, is in
-    /// [`Component::move_requests`] while it runs.
+    /// [`Component::take_move_requests`] through its scheduled native end.
     Rise,
     /// An AI movement state (`STU_ECAEE401`): the point its move goal names
     /// for the server's walker, in [`Component::ai_move_requests`].
@@ -2977,30 +2973,23 @@ impl Component {
             .any(|state| state.active && matches!(state.kind, StateKind::ModifyHealth { .. }))
     }
 
-    /// The active mover behaviour states' requests, for the mover.
-    pub fn move_requests(&self) -> Vec<MoveRequest> {
-        self.machine
-            .movements
-            .iter()
-            .filter_map(|(key, registered)| {
-                let instance = self.machine.snapshot.instances.get(&key.instance)?;
-                let state = instance.states.get(&key.raw).filter(|state| state.active)?;
-                let node_rid = self
-                    .graphs
-                    .graph(instance.graph)?
-                    .state(usize::from(key.raw))?
-                    .rid;
-                Some(MoveRequest {
-                    instance: key.instance,
-                    raw_state: key.raw,
-                    node_rid,
-                    activation: state.activation,
-                    priority: registered.priority,
-                    start_frame: registered.start_frame,
-                    params: registered.params,
-                })
-            })
-            .collect()
+    /// Hand native rows to the mover for a committed posed `frame`, not an
+    /// inspection or a skipped script-only tick. Active blocks remain reusable;
+    /// retired blocks remain reusable through their inclusive end frame and
+    /// are delivered once more after it so the mover can run native end even
+    /// across a script-frame gap. Only that expired delivery consumes a row.
+    pub fn take_move_requests(&mut self, frame: u32) -> Vec<MoveRequest> {
+        let mut requests = Vec::with_capacity(
+            self.machine.movements.len() + self.machine.retired_movements.len(),
+        );
+        requests.extend(self.machine.movements.values().copied());
+        self.machine.retired_movements.retain(|request| {
+            requests.push(*request);
+            request
+                .end_frame
+                .is_some_and(|end| (frame.wrapping_sub(end) as i32) <= 0)
+        });
+        requests
     }
 
     /// The running AI movement states' points to walk to, for the walker
@@ -3421,9 +3410,11 @@ struct Machine {
     deferred: BTreeMap<u16, Vec<(f64, u16)>>,
     /// The active `DisableLogicalButton` states by the button they block.
     disabled: BTreeMap<i64, Vec<StateKey>>,
-    /// The blocks the running `MoveTo` and path walk states handed the mover
-    /// at their begin.
-    movements: BTreeMap<StateKey, NativeMovement>,
+    /// Baked native rows, including their activation identity, so request
+    /// delivery never reconstructs metadata from a reused or deleted state.
+    movements: BTreeMap<StateKey, MoveRequest>,
+    /// C40B30/B45560: ordinary state ends keep the row through owner frame+1.
+    retired_movements: Vec<MoveRequest>,
     /// The running Grappling Hook casts (`STU_4BBC5D09`, `vm/grapple.rs`).
     grapples: BTreeMap<StateKey, grapple::Cast>,
     /// The running AI movement states' points to walk to ([`AiMoveRequest`]).

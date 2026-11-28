@@ -105,7 +105,13 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             | StateKind::Rise
             | StateKind::WallClimb
             | StateKind::Ledge => {
-                self.machine.movements.remove(&key);
+                if let Some(mut request) = self.machine.movements.remove(&key) {
+                    // C40B30 uses the owner frame counter even when the end
+                    // was dispatched from an older timer window. B45560 only
+                    // stamps the end; B4C9D0 calls native end after that frame.
+                    request.end_frame = Some(self.machine.frame.wrapping_add(1));
+                    self.machine.retired_movements.push(request);
+                }
             }
             StateKind::GrappleCast => {
                 self.machine.grapples.remove(&key);
@@ -357,6 +363,9 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             self.machine.deferred.remove(&id);
             self.machine.joins.remove(&id);
             self.machine.movements.retain(|key, _| key.instance != id);
+            self.machine
+                .retired_movements
+                .retain(|request| request.instance != id);
             self.machine.grapples.retain(|key, _| key.instance != id);
             self.machine.collected.retain(|key, _| key.instance != id);
             self.machine

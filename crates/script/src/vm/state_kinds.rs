@@ -50,12 +50,21 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 (priority as f32, self.machine.frame.wrapping_add(1))
             }
         };
+        let activation = self
+            .state(key)
+            .expect("registering movement state")
+            .activation;
         self.machine.movements.insert(
             key,
-            NativeMovement {
+            MoveRequest {
+                instance: key.instance,
+                raw_state: key.raw,
+                node_rid: node.rid,
+                activation,
                 params,
                 priority,
                 start_frame,
+                end_frame: None,
             },
         );
         true
