@@ -376,12 +376,27 @@ impl World for BotWorld {
         effect.entity == site.entity && self.target_tags.set(effect, active)
     }
 
-    /// Its own tags as its states hold them; the authored ones aren't
-    /// known here.
+    /// Live owner effects override its authored tags; foreign actors use
+    /// their published tags, as PlayerWorld's queries do.
     fn has_target_tag(&self, site: Site, entity: u32, tag: u64) -> Option<bool> {
-        (entity == site.entity)
-            .then(|| self.target_tags.has(tag))
-            .flatten()
+        if entity == site.entity {
+            if let Some(held) = self.target_tags.has(tag) {
+                return Some(held);
+            }
+            return self
+                .graphs
+                .entity_body(self.body)?
+                .target_tags
+                .as_ref()
+                .map(|tags| tags.contains(&tag));
+        }
+        self.targets
+            .as_deref()?
+            .iter()
+            .find(|target| target.entity == entity)?
+            .tags
+            .as_ref()
+            .map(|tags| tags.contains(&tag))
     }
 
     fn set_status(&mut self, site: Site, status: Option<i64>) -> bool {
@@ -2735,24 +2750,95 @@ mod tests {
     #[ignore = "requires the derived game data's bot graph bundle"]
     fn status_auras_start_the_authored_reactions_and_keep_one_freeze_meter() {
         const APPLIER: u32 = 0xa000_0101;
-        let graphs = Arc::new(GraphStore::load_runtime(
-            lucy_testkit::runtime_dir().join("data"), "game_graphs_bots_174.json.gz"
-        ).unwrap());
+        let graphs = Arc::new(
+            GraphStore::load_runtime(
+                lucy_testkit::runtime_dir().join("data"),
+                "game_graphs_bots_174.json.gz",
+            )
+            .unwrap(),
+        );
+        // The room supplies these before a real recipient runs.
+        // 224E pos9 tests the owner against that actor/tag registry.
+        let targets = [(ENTITY, 1), (APPLIER, 0)].map(|(entity, team)| TargetCandidate {
+            entity,
+            team: Some(team),
+            dead: false,
+            controller: Some(entity & !0xff),
+            player: Some(entity & !0xff),
+            ai: false,
+            ai_control: None,
+            feet: [0.0; 3],
+            height: 1.8,
+            radius: 0.4,
+            yaw: 0.0,
+            tags: if entity == ENTITY {
+                graphs
+                    .entity_body(BODY)
+                    .unwrap()
+                    .target_tags
+                    .clone()
+                    .map(Arc::new)
+            } else {
+                None
+            },
+            health: None,
+            hardpoints: None,
+            spawned: Vec::new(),
+            movement_parent: None,
+        });
         for (aura, kind) in [(0x79, 0x4eb6), (0x26f, 0x676b)] {
-            let mut bot = BotBody::start(graphs.clone(),spawn(None),Unknowns::Tolerate).unwrap();
+            let mut bot = BotBody::start(graphs.clone(), spawn(None), Unknowns::Tolerate).unwrap();
+            bot.set_target_candidates(&targets);
+            let site = Site {
+                entity: ENTITY,
+                instance: 1,
+                graph: 0x224e,
+                node: Some(9),
+            };
+            assert_eq!(
+                bot.world().entity_filter_flags(site, ENTITY),
+                Some(targets[0].filter_word())
+            );
+            assert_eq!(
+                bot.world()
+                    .has_target_tag(site, ENTITY, 0x0d60_0000_0000_02ed),
+                Some(true)
+            );
+            assert_eq!(
+                bot.world()
+                    .has_target_tag(site, ENTITY, 0x0d60_0000_0000_02cb),
+                Some(false)
+            );
             let change = AuraChange::Apply {
                 source:None,target:ENTITY,aura:0x04a0_0000_0000_0000 | aura,
                 instigator:APPLIER,creator:APPLIER,parameters:Vec::new()
             };
-            assert!(bot.change_aura(130,&change).unwrap());
+            assert!(bot.change_aura(130, &change).unwrap());
+            bot.advance_live(130, None).unwrap();
             let snapshot = bot.snapshot().unwrap();
             let reaction = snapshot.instances.values().find(|instance| instance.graph==0x224e)
                 .expect("the aura must start common CC graph224E");
-            assert_eq!(reaction.variables[&27606],Value::Asset(0x0d80_0000_0000_0000 | kind));
-            assert_eq!(reaction.source,APPLIER);
-            assert!(reaction.states.values().any(|state| state.active));
+            assert_eq!(
+                reaction.variables[&27606],
+                Value::Asset(0x0d80_0000_0000_0000 | kind)
+            );
+            assert_eq!(reaction.source, APPLIER);
+            assert!(
+                reaction.states.get(&11).is_some_and(|state| state.active),
+                "224E must run its control stack, not only share variables; vars={:?}; active={:?}; diagnostics={:?}; immune={:?}; camera_binding={:?}",
+                reaction.variables,
+                reaction
+                    .states
+                    .iter()
+                    .filter(|(_, state)| state.active)
+                    .collect::<Vec<_>>(),
+                snapshot.diagnostics,
+                snapshot.entity_variables().get(&2547),
+                snapshot.bindings.get(&(0, 888))
+            );
         }
-        let mut bot = BotBody::start(graphs,spawn(None),Unknowns::Tolerate).unwrap();
+        let mut bot = BotBody::start(graphs, spawn(None), Unknowns::Tolerate).unwrap();
+        bot.set_target_candidates(&targets);
         let change = AuraChange::Apply {
             source:None,target:ENTITY,aura:0x04a0_0000_0000_0169,
             instigator:APPLIER,creator:APPLIER,parameters:Vec::new()
@@ -2764,21 +2850,31 @@ mod tests {
         for number in 0..30 {
             let frame = 130 + number*3;
             // The direct aura's0011 listener must exist before its first hit.
-            assert!(bot.change_aura(frame,&change).unwrap());
-            assert!(bot.take_damage(frame,hit.clone()).unwrap());
+            assert!(bot.change_aura(frame, &change).unwrap());
+            assert!(bot.take_damage(frame, hit.clone()).unwrap());
+            bot.advance_live(frame, None).unwrap();
             let snapshot = bot.snapshot().unwrap();
-            let meters: Vec<_> = snapshot.instances.values()
-                .filter(|instance| instance.graph==0x0b77).collect();
-            assert_eq!(meters.len(),1);
-            if number==0 {
-                //0B77 rid31 clamps its initial0.0285 increment to minimum0.2.
-                assert_eq!(meters[0].variables[&499],Value::Float(0.2));
+            let meters: Vec<_> = snapshot
+                .instances
+                .values()
+                .filter(|instance| instance.graph == 0x0b77)
+                .collect();
+            assert_eq!(meters.len(), 1);
+            if number == 0 {
+                // 0B77 pos31/rid28 clamps to the authored binary32 minimum.
+                assert_eq!(meters[0].variables[&499], Value::Float(f64::from(0.2_f32)));
             }
             if number==29 {
                 //0.2 +29*0.0285 reaches the authored clamp's maximum1.
-                assert_eq!(meters[0].variables[&499],Value::Float(1.0));
-                assert!(snapshot.instances.values().any(|instance| instance.graph==0x224e),
-                    "the meter must start the authored freeze reaction");
+                assert_eq!(meters[0].variables[&499], Value::Float(1.0));
+                assert!(
+                    snapshot
+                        .instances
+                        .values()
+                        .any(|instance| instance.graph == 0x224e
+                            && instance.states.get(&11).is_some_and(|state| state.active)),
+                    "the meter must start the authored freeze reaction"
+                );
             }
         }
     }
