@@ -1804,6 +1804,7 @@ fn ordered_stack_entries_use_the_value_below_and_restore_the_hidden_base() {
         ]
     );
     assert_eq!(snapshot.resolved_bindings[&(0, 100)], Value::Float(11.0));
+    assert_eq!(snapshot.entity_variables()[&100], Value::Float(11.0));
     assert_eq!(
         snapshot.instances[&1].states[&0].kind,
         StateKind::Stack {
@@ -6068,6 +6069,85 @@ fn a_modify_health_rate_applies_a_share_each_tick() {
             (ENEMY, share(FRAME_MS as f64))
         ]
     );
+}
+
+/// Cross-entity song/amp-style reads must follow the source, not stay at
+/// the null seen at initialization. Links override stored bases in exports.
+#[test]
+fn a_foreign_snapshot_rechecks_linked_values_and_removals() {
+    const SOURCE: u32 = 0xa000_0201;
+    let condition = json!({"$":"STU_919FD47C","m_expression":{
+        "m_opcodes":[8,0,7,1,15,0],
+        "m_dynamicVars":[var(500,true),var(2381,false)]
+    }});
+    let graphs = Arc::new(store(vec![graph(
+        42,
+        vec![
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({"m_outPlug":plug(&[(1,"m_beginPlug")],&[])}),
+            ),
+            node(
+                1,
+                "STUStatescriptStateBooleanSwitch",
+                Some(0),
+                json!({"m_condition":condition,"m_trueSubgraphPlug":plug(&[(2,"m_beginPlug")],&[1])}),
+            ),
+            node(
+                2,
+                "STUStatescriptStateStack",
+                Some(1),
+                json!({"m_out_Var":var(600,true),"m_value":7}),
+            ),
+        ],
+        json!([1, 2]),
+        json!([0]),
+    )]));
+    let mut world = PlayerWorld::new(Arc::clone(&graphs), 0xa000_0100, SEARCHER, 0x41, 0, 0);
+    let mut component = Component::start(
+        graphs,
+        SEARCHER,
+        Variables::from([(500, Value::Entity(SOURCE)), (600, Value::Integer(5))]),
+        vec![Root::new(1, 42)],
+        0,
+        &mut world,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    assert_eq!(
+        component.snapshot().unwrap().entity_variables()[&600],
+        Value::Integer(5)
+    );
+    for (variables, expected) in [
+        (
+            vec![(SOURCE, Variables::from([(2381, Value::Bool(true))]))],
+            7,
+        ),
+        (
+            vec![(SOURCE, Variables::from([(2381, Value::Bool(false))]))],
+            5,
+        ),
+        (
+            vec![(SOURCE, Variables::from([(2381, Value::Bool(true))]))],
+            7,
+        ),
+        (vec![], 5),
+    ] {
+        let previous = world.map_variables.replace(Arc::from(variables));
+        let current = Arc::clone(world.map_variables.as_ref().unwrap());
+        component
+            .foreign_snapshot_changed(previous.as_deref().unwrap_or(&[]), &current, &mut world)
+            .unwrap();
+        let snapshot = component.snapshot().unwrap();
+        assert_eq!(snapshot.entity_variables()[&600], Value::Integer(expected));
+        let revision = snapshot.revision();
+        component
+            .foreign_snapshot_changed(&current, &current, &mut world)
+            .unwrap();
+        assert_eq!(component.snapshot().unwrap().revision(), revision);
+    }
 }
 
 /// A body's world that keeps its statuses, modifiers and criteria, and

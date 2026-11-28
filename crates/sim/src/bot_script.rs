@@ -237,6 +237,31 @@ impl BotScripts {
             .flatten()
     }
 
+    pub(crate) fn entity_variables(&self) -> Vec<(u32, lucy_script::wire::Variables)> {
+        self.slots
+            .iter()
+            .flatten()
+            .filter_map(|script| script.body.snapshot())
+            .map(|snapshot| (snapshot.entity, snapshot.entity_variables()))
+            .collect()
+    }
+
+    pub(crate) fn set_foreign_variables(
+        &mut self,
+        variables: &Arc<[(u32, lucy_script::wire::Variables)]>,
+    ) {
+        for slot in &mut self.slots {
+            let Some(script) = slot else { continue };
+            if let Err(error) = script.body.set_foreign_variables(variables) {
+                eprintln!(
+                    "bot {:08X}'s body script failed on foreign variables ({error})",
+                    script.entity
+                );
+                *slot = None;
+            }
+        }
+    }
+
     /// One script per update, within the loading window and off the
     /// world-create burst (match.py `update`).
     pub(crate) fn prepare_next(&mut self, bots: &[Bot], tick: u32) {

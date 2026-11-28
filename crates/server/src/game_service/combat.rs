@@ -502,7 +502,7 @@ impl RoomState {
             return;
         }
         let bot_hits = {
-            let Room { players, world, .. } = &mut self.room;
+            let Room { players, world, mode, .. } = &mut self.room;
             let world = world.as_mut().expect("room with a world");
             let targets: Vec<_> = room_peers(&mut self.peers, &self.seats, players.len())
                 .into_iter()
@@ -522,11 +522,24 @@ impl RoomState {
             let candidates = combat.target_candidates(&world.scene);
             world.scene.set_bot_target_candidates(&candidates);
             world.scene.set_placed_target_candidates(&candidates);
-            // The health packs the bodies' searches find (`0033` st11),
-            // and the placeables' entity variables their graphs read.
+            // One coherent snapshot: linked values override stored bases,
+            // and every script sees bodies, controllers and spawned actors.
             let pickups = world.scene.pickups();
-            let map_variables: Arc<[(u32, lucy_script::wire::Variables)]> =
-                world.scene.placed_scripts().entity_variables().into();
+            let mut variables = world.scene.entity_variables();
+            variables.extend(combat.spawned_entity_variables());
+            variables.extend(
+                self.peers
+                    .values()
+                    .flat_map(|peer| peer.world.entity_variables()),
+            );
+            if let Some(ModeRunner::Graph { script, .. }) = mode.as_ref()
+                && let Some(snapshot) = script.snapshot()
+            {
+                variables.push((snapshot.entity, snapshot.entity_variables()));
+            }
+            let map_variables: Arc<[(u32, lucy_script::wire::Variables)]> = variables.into();
+            world.scene.set_foreign_variables(&map_variables);
+            combat.set_foreign_variables(&map_variables);
             for peer in self.peers.values_mut() {
                 peer.world.set_target_candidates(&candidates);
                 peer.world.set_pickups(&pickups);
