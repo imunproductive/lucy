@@ -270,6 +270,7 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
             .into_iter()
             .map(|(index, category, scene)| (0, listed_bodies[1].entity(), index, category, scene))
             .collect(),
+        Vec::new(),
     );
     let empty = CollisionScene::placed_model(
         &[],
@@ -283,8 +284,17 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
     )
     .unwrap();
     let cast = |origin, body_mask| {
-        rays.cast_ray(&empty, None, origin, [0.0, 0.0, 1.0], 10.0, 0x18, body_mask)
-            .unwrap()
+        rays.cast_ray(
+            &empty,
+            None,
+            origin,
+            [0.0, 0.0, 1.0],
+            10.0,
+            0x18,
+            body_mask,
+            true,
+        )
+        .unwrap()
     };
     world.switch(0, true);
     let upper = |y| ContactBounds {
@@ -706,4 +716,156 @@ fn only_collision_doors_need_the_selected_modes_placement() {
     assert_eq!(bodies[0].moving_ray_parts().unwrap()[0].1, 1);
     assert!(!bodies[1].shapes().unwrap()[0].is_moving());
     assert!(bodies[1].door().is_none());
+}
+
+#[test]
+fn model_query_parts_share_door_poses_but_publish_actual_affine_node_frames() {
+    use crate::hitscan::PlaceableRays;
+    use lucy_physics::contact::world::{ContactWorld, StaticGeometry};
+
+    let data = MapAreaData::read(
+        br#"{"maps": {
+            "0x0800000000000001": {"server_placeables": [
+                {"placeable": 1, "definition": "0x0400000000001307",
+                 "position": [5, 0, 7], "rotation": [0, 0, 0, 1], "scale": [2, 3, 4],
+                 "posed": true, "state_placed": true,
+                 "script": {"extra": [{"graph": 3378, "m_1EB5A024": [], "m_75408640": 0}]}},
+                {"placeable": 2, "definition": "0x0400000000001308",
+                 "position": [11, 12, 13], "rotation": [0, 0, 0, 1], "scale": [2, 3, 4]}
+            ]}
+        }, "models": {
+            "0x0400000000001307": [{"kind": "sphere", "category": 4096, "mask": 152,
+                "center": [2, 1, 0], "radius": 0.25, "bone": 1, "node": 17}],
+            "0x0400000000001308": []
+        }, "query_models": {
+            "0x0400000000001307": [
+                {"kind": "mesh", "category": 0, "mask": 152, "bone": 1, "node": 17,
+                 "node_place": {"translation": [2, 1, 0], "rotation": [0, 0, 0, 1]},
+                 "vertices": [[1, 0, 0], [3, 0, 0], [2, 2, 0]],
+                 "triangles": [[0, 1, 2, -1, -1, -1, 152, 0]]},
+                {"kind": "sphere", "category": 4096, "mask": 152, "bone": 1, "node": 17,
+                 "node_place": {"translation": [2, 1, 0], "rotation": [0, 0, 0, 1]},
+                 "center": [2, 1, 0], "radius": 0.25}
+            ],
+            "0x0400000000001308": [
+                {"kind": "mesh", "category": 0, "mask": 152, "node": 18,
+                 "node_place": {"translation": [2, 1, 0], "rotation": [0, 0, 0, 1]},
+                 "vertices": [[1, 0, 0], [3, 0, 0], [2, 2, 0]],
+                 "triangles": [[0, 1, 2, -1, -1, -1, 152, 0]]}
+            ]
+        }, "door_animations": {
+            "0x0400000000001307": {"bones": [
+                {"id": 1, "parent": null, "rotation": [0, 0, 0, 1],
+                 "scale": [1, 1, 1], "translation": [0, 0, 0]},
+                {"id": 2, "parent": 0, "rotation": [0, 0, 0, 1],
+                 "scale": [1, 1, 1], "translation": [2, 1, 0]}],
+                "open": {"duration": 2.0, "fps": 30, "frames": 61, "tracks": [
+                    {"bone": 1, "positions": [[0, 2, 1, 0], [60, 2, -5, 0]]}]},
+                "close": {"duration": 2.0, "fps": 30, "frames": 61, "tracks": [
+                    {"bone": 1, "positions": [[0, 2, -5, 0], [60, 2, 1, 0]]}]}
+            }
+        }}"#,
+    )
+    .unwrap();
+    let mut map = GameMap::practice_range();
+    map.map_guid = 0x0800_0000_0000_0001;
+    let bodies = data.placeable_bodies(&map, &BTreeSet::new());
+    assert_eq!(bodies.len(), 2);
+    let door = bodies[0].door().unwrap();
+    let entity = bodies[0].entity();
+    let scaled_entity = bodies[1].entity();
+    let mut parts = bodies[0].query_parts(0).unwrap();
+    assert_eq!(parts.len(), 2);
+    assert_eq!((parts[0].group, parts[0].entity, parts[0].part), (0, entity, 0));
+    assert_eq!((parts[0].node, parts[0].category), (17, 0));
+    assert!(matches!(parts[0].native.as_ref(), StaticGeometry::Mesh(_)));
+    assert_eq!((parts[1].node, parts[1].category), (17, 0x1000));
+    parts.extend(bodies[1].query_parts(1).unwrap());
+    let world = Arc::new(
+        ContactWorld::new(Vec::new())
+            .unwrap()
+            .with_switched(vec![bodies[0].shapes().unwrap(), Vec::new()])
+            .unwrap(),
+    );
+    let rays = PlaceableRays::new(Arc::clone(&world), Vec::new(), Vec::new(), parts);
+    let publish = |entity, group, pose: &BodyPose<'_>| {
+        rays.pose_models(pose.queries().map(|(part, frame)| (group, part, frame)));
+        rays.pose_frame(entity, None, pose.root());
+        for (node, actual) in pose.nodes() {
+            rays.pose_frame(entity, Some(node), actual);
+        }
+    };
+    let closed = door.pose(None, true);
+    publish(entity, 0, &closed);
+    let scaled = bodies[1].root_pose();
+    publish(scaled_entity, 1, &scaled);
+    let empty = CollisionScene::placed_model(
+        &[],
+        CachePlacement {
+            model: 0,
+            group: 0,
+            translation: [0.0; 3],
+            rotation: ContactFrame::IDENTITY.rotation,
+            scale: [1.0; 3],
+        },
+    )
+    .unwrap();
+    let cast = |origin, body_mask, hit_shapes| {
+        rays.cast_ray(
+            &empty,
+            None,
+            origin,
+            [0.0, 0.0, 1.0],
+            20.0,
+            0x40,
+            body_mask,
+            hit_shapes,
+        )
+        .unwrap()
+    };
+    assert!(cast([7.0, 1.0, 0.0], 0, true).is_none());
+    world.switch(0, true);
+    // The authored 0x98 mesh omits the shot bit, just like its physics
+    // sibling. Only the independent hit-shapes branch meets that mesh.
+    assert!(cast([7.0, 1.0, 0.0], 0x1000, false).is_none());
+    let hit = cast([7.0, 1.0, 0.0], 0, true).unwrap();
+    assert_eq!((hit.distance, hit.point), (7.0, [7.0, 1.0, 7.0]));
+    assert_eq!(closed.queries().next().unwrap().1.translation, [5.0, 0.0, 7.0]);
+    assert_eq!(rays.entity_frame(entity, None).unwrap().translation, [5.0, 0.0, 7.0]);
+    assert_eq!(rays.entity_frame(entity, Some(17)).unwrap().translation, [7.0, 1.0, 7.0]);
+
+    // At half of the two-second clip the bone has moved down 3 m. The
+    // query frame is that delta; native node getters include its rest
+    // translation (2, 1, 0), while component 1 remains at the root.
+    let open = door.pose(
+        Some(DoorPlay {
+            clip: DoorClip::Open,
+            start: 0.0,
+            elapsed: 1.0,
+        }),
+        true,
+    );
+    publish(entity, 0, &open);
+    world.place(open.physical.iter().copied()).unwrap();
+    assert_eq!(open.queries().next().unwrap().1.translation, [5.0, -3.0, 7.0]);
+    assert_eq!(rays.entity_frame(entity, None).unwrap().translation, [5.0, 0.0, 7.0]);
+    assert_eq!(rays.entity_frame(entity, Some(17)).unwrap().translation, [7.0, -2.0, 7.0]);
+    assert!(cast([7.0, 1.0, 0.0], 0, true).is_none());
+    let hit = cast([7.0, -2.0, 0.0], 0, true).unwrap();
+    assert_eq!((hit.distance, hit.point), (7.0, [7.0, -2.0, 7.0]));
+    assert_eq!(rays.entity_frame(entity, Some(999)), None);
+
+    // Scaled geometry is queried in a rigid delta frame. The published
+    // component-1/node frames still carry their complete affine scale,
+    // whose inverse converts a world point back to model space once.
+    world.switch(1, true);
+    let root = rays.entity_frame(scaled_entity, None).unwrap();
+    assert_eq!(root.rows, [[2.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 4.0]]);
+    let node = rays.entity_frame(scaled_entity, Some(18)).unwrap();
+    assert_eq!(node.translation, [15.0, 15.0, 13.0]);
+    assert_eq!(node.rows, root.rows);
+    assert_eq!(root.inverse_point(node.translation), Some([2.0, 1.0, 0.0]));
+    assert_eq!(node.inverse_point([17.0, 12.0, 15.0]), Some([1.0, -1.0, 0.5]));
+    let hit = cast([15.0, 15.0, 0.0], 0, true).unwrap();
+    assert_eq!((hit.distance, hit.point), (13.0, [15.0, 15.0, 13.0]));
 }
