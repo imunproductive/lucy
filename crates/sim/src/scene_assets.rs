@@ -1438,7 +1438,11 @@ impl PreparedScene {
     /// body's fixed ones ([`crate::hitboxes`]), and with a rig its hit
     /// list's posed this tick ahead of them ([`crate::bot_animation`]).
     pub(crate) fn bot_target(&self, bot: &Bot) -> crate::hitscan::TargetPose {
-        let settings = self.movers.for_body(Some(bot.spawn.body));
+        Self::target_bot(&self.movers, &self.hitboxes, bot)
+    }
+
+    fn target_bot(movers: &MoverCatalog, hitboxes: &HitboxCatalog, bot: &Bot) -> crate::hitscan::TargetPose {
+        let settings = movers.for_body(Some(bot.spawn.body));
         crate::hitscan::TargetPose {
             feet: bot.position,
             height: settings.stand_height,
@@ -1447,7 +1451,7 @@ impl PreparedScene {
             yaw: bot.facing(),
             shapes: bot
                 .posed_shapes()
-                .or_else(|| self.hitboxes.for_body(bot.spawn.body)),
+                .or_else(|| hitboxes.for_body(bot.spawn.body)),
         }
     }
 
@@ -1532,20 +1536,60 @@ impl PreparedScene {
         profile: Option<u64>,
         shape: MapShape,
     ) -> Result<Option<WallHit>, lucy_physics::collision::index::IndexError> {
-        let mask = self.ray_profiles.map_mask(profile);
+        Self::query_projectile(
+            &self.rays, &self.placeable_rays, &self.ray_profiles,
+            origin, direction, reach, profile, shape,
+        )
+    }
+
+    /// Borrow the independent query and bot VM fields together. Weapon
+    /// predicates can read live bot worlds between collision queries.
+    pub(crate) fn projectile_rays_and_bots(
+        &mut self,
+    ) -> (
+        impl crate::projectile_flight::MapRay + '_,
+        &mut BotScripts,
+        &[Bot],
+        impl Fn(&Bot) -> crate::hitscan::TargetPose + '_,
+    ) {
+        let rays = &self.rays;
+        let placeables = &self.placeable_rays;
+        let profiles = &self.ray_profiles;
+        let movers = &self.movers;
+        let hitboxes = &self.hitboxes;
+        (
+            move |origin, direction, reach, profile, shape| {
+                Self::query_projectile(rays, placeables, profiles,
+                    origin, direction, reach, profile, shape)
+            },
+            &mut self.bot_scripts,
+            &self.bots,
+            move |bot| Self::target_bot(movers, hitboxes, bot),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn query_projectile(
+        rays: &CollisionScene,
+        placeables: &PlaceableRays,
+        profiles: &RayProfiles,
+        origin: [f64; 3],
+        direction: [f64; 3],
+        reach: f64,
+        profile: Option<u64>,
+        shape: MapShape,
+    ) -> Result<Option<WallHit>, lucy_physics::collision::index::IndexError> {
+        let mask = profiles.map_mask(profile);
         let hit = match shape {
-            MapShape::Ray => self
-                .placeable_rays
-                .cast_ray(&self.rays, None, origin, direction, reach, mask, false),
-            MapShape::ProjectilePoint => self
-                .placeable_rays
-                .cast_ray_including_origin(&self.rays, None, origin, direction, reach, mask, false),
+            MapShape::Ray => placeables
+                .cast_ray(rays, None, origin, direction, reach, mask, false),
+            MapShape::ProjectilePoint => placeables
+                .cast_ray_including_origin(rays, None, origin, direction, reach, mask, false),
             MapShape::Sphere(radius) => {
                 let start = origin.map(|component| component as f32);
                 let end = std::array::from_fn(|k| (origin[k] + direction[k] * reach) as f32);
-                return self
-                    .placeable_rays
-                    .sweep_sphere(&self.rays, None, start, end, radius as f32, mask, false)
+                return placeables
+                    .sweep_sphere(rays, None, start, end, radius as f32, mask, false)
                     .map(|hit| {
                         hit.map(|hit| WallHit {
                             distance: f64::from(hit.fraction) * reach,

@@ -63,7 +63,7 @@ use lucy_script::{
         DAMAGE_DEALT, DAMAGE_TAKEN, GameMessage, HEALING_DEALT, HEALING_TAKEN, HEALTH_PACK,
         Hardpoints, HealthChange, SeenBody, ShotEvent, TargetCandidate, TrackedStat, combat_scale,
     },
-    weapons::{ActorRadii, AllyHits, DamageTags, HitDefinition, ProjectileBallistics},
+    weapons::{ActorRadii, DamageTags, HitDefinition, HitFilterPath, ProjectileBallistics},
     wire::{Value, Variables},
 };
 use lucy_wire::{
@@ -313,6 +313,7 @@ pub struct Shooter {
 
 #[derive(Clone, Copy)]
 pub struct PosedHitscan {
+    pub shot: Option<ShotEvent>,
     pub source: u32,
     pub origin: [f64; 3],
     pub command: Command,
@@ -950,24 +951,19 @@ impl Combat {
         });
     }
 
-    /// The bodies a shooter's hit can strike (combat.py `_enemies`, and
-    /// `_shot_targets` for a hit that strikes allies, leafall903/ORPHEUS
-    /// (MIT) commit c239a84): other players' living bodies of another team
-    /// (any in a free-for-all) and of his team as the hit strikes allies
-    /// ([`strikes_ally`]), as `pose` places each. Bots come after them.
+    /// Living bodies other than the firing body. Operation, relationship
+    /// and native predicate eligibility are tested against each actual
+    /// target by the weapon query, not inferred from synthetic health.
     fn player_candidates<'a>(
         &'a self,
         shooter: Shooter,
         free_for_all: bool,
-        allies: AllyHits,
         pose: impl Fn(&PlayerSlot) -> Option<TargetPose> + 'a,
     ) -> impl Iterator<Item = ActorTarget> + 'a {
         self.players.iter().filter_map(move |slot| {
             let target = &slot.target;
             let enemy = free_for_all || target.team != shooter.team;
-            (target.body != shooter.source
-                && (enemy || strikes_ally(allies, target.hurt()))
-                && !target.dead)
+            (target.body != shooter.source && !target.dead)
                 .then(|| {
                     Some(ActorTarget {
                         entity: target.body,
@@ -990,6 +986,7 @@ impl Combat {
         shooter: Shooter,
         context: ShotContext,
         visible: impl Fn(u32) -> bool,
+        accepts: impl FnMut(&ShotEvent, HitFilterPath, u32) -> bool,
     ) -> io::Result<Option<BotHit>> {
         let view = ViewFrame::from_command(&shot.command, context.quanta);
         let ray = HitscanShot::along(
@@ -1002,12 +999,14 @@ impl Combat {
         );
         self.fire_hitscan(
             scene,
+            shot.shot,
             (&ray, shot.ray_profile),
             shooter,
             view,
             (shot.shot_frame, None),
             context,
             visible,
+            accepts,
         )
     }
 
@@ -1027,16 +1026,19 @@ impl Combat {
         map_radius: f64,
         ray_profile: Option<u64>,
         context: ShotContext,
+        source: Option<ShotEvent>,
     ) -> io::Result<Option<BotHit>> {
         let ray = HitscanShot::along(origin, direction, reach, hit, actor_radii, map_radius);
         self.fire_hitscan(
             scene,
+            source,
             (&ray, ray_profile),
             shooter,
             ViewFrame::at(context.tick),
             (context.tick, Some(context.tick)),
             context,
             |_| true,
+            |_, _, _| false,
         )
     }
 
@@ -1048,15 +1050,16 @@ impl Combat {
     fn fire_hitscan(
         &mut self,
         scene: &mut PreparedScene,
+        source: Option<ShotEvent>,
         (ray, ray_profile): (&HitscanShot, Option<u64>),
         shooter: Shooter,
         view: ViewFrame,
         (shot_frame, world_tick): (u32, Option<u32>),
         context: ShotContext,
         visible: impl Fn(u32) -> bool,
+        mut accepts: impl FnMut(&ShotEvent, HitFilterPath, u32) -> bool,
     ) -> io::Result<Option<BotHit>> {
         let free_for_all = scene.map().free_for_all;
-        let allies = ray.hit.allies;
         let bodies = scene.ray_meets_bodies(ray_profile);
         let mut candidates = if bodies {
             Vec::with_capacity(self.players.len() + scene.bots().len())
@@ -1065,26 +1068,16 @@ impl Combat {
         };
         if bodies {
             candidates.extend(
-                self.player_candidates(shooter, free_for_all, allies, |slot| {
+                self.player_candidates(shooter, free_for_all, |slot| {
                     slot.history.at(view, slot.target.pose.clone())
                 }),
             );
-        }
-        let bots = scene
-            .bots()
-            .iter()
-            .zip(&self.targets)
-            .filter_map(|(bot, target)| {
-                if !bodies
-                    || !eligible_bot(bot, target, shooter, free_for_all, allies)
-                    || !visible(bot.entity)
-                {
-                    return None;
-                }
-                target
-                    .history
-                    .at(view, scene.bot_target(bot))
-                    .map(|pose| ActorTarget {
+            candidates.extend(
+                scene.bots().iter().zip(&self.targets).filter_map(|(bot, target)| {
+                    if bot.dead || bot.entity == shooter.source || !visible(bot.entity) {
+                        return None;
+                    }
+                    target.history.at(view, scene.bot_target(bot)).map(|pose| ActorTarget {
                         entity: bot.entity,
                         pose,
                         relation: if free_for_all || bot.spawn.team != shooter.team {
@@ -1093,15 +1086,30 @@ impl Combat {
                             TargetRelation::Ally
                         },
                     })
-            });
-        candidates.extend(bots);
+                }),
+            );
+        }
         let traced = tracing::enabled!(target: "lucy::hits", tracing::Level::DEBUG);
         if traced {
             trace_shot(shooter, shot_frame, view, ray, &candidates);
         }
-        let impact = ray
-            .resolve(&candidates, |origin, direction, reach, radius| {
-                scene.projectile_wall(
+        let impact = {
+            let (mut wall, bot_scripts, bots, _) = scene.projectile_rays_and_bots();
+            let eligible = |entity| {
+                let enemy = target_enemy(&self.players, bots, shooter, free_for_all, entity);
+                ray.hit.admits_relation(enemy)
+                    && ray.hit.filter.is_none_or(|path| {
+                        source.is_some_and(|source| {
+                            if shooter.bot {
+                                bot_scripts.passes_weapon_filter(&source, path, entity)
+                            } else {
+                                accepts(&source, path, entity)
+                            }
+                        })
+                    })
+            };
+            ray.resolve(&candidates, eligible, |origin, direction, reach, radius| {
+                wall(
                     origin,
                     direction,
                     reach,
@@ -1113,7 +1121,8 @@ impl Combat {
                     },
                 )
             })
-            .map_err(io::Error::other)?;
+            .map_err(io::Error::other)?
+        };
         if traced {
             tracing::debug!(
                 target: "lucy::hits",
@@ -1131,13 +1140,20 @@ impl Combat {
             );
         }
         let Some(impact) = impact else {
-            self.count_shot(shooter, None);
+            if ray.hit.damage && ray.hit.amount > 0.0 {
+                self.count_shot(shooter, None);
+            }
             return Ok(None);
         };
         let struck = self
             .enemy_of(scene, shooter, impact.entity)
             .then_some(impact.critical);
-        self.count_shot(shooter, struck);
+        if ray.hit.damage && ray.hit.amount > 0.0 {
+            self.count_shot(shooter, struck);
+        }
+        if let Some(aura) = ray.hit.aura {
+            self.auras.push(AuraHit { body: impact.entity, aura, instigator: shooter.source });
+        }
         Ok(self.apply_impact(
             scene, shooter, shot_frame, world_tick, context, &impact, None,
         ))
@@ -1498,12 +1514,12 @@ impl Combat {
         flight: &mut ProjectileFlight,
         context: ShotContext,
         hits: &mut Vec<BotHit>,
+        mut accepts: impl FnMut(&ShotEvent, HitFilterPath, u32) -> bool,
     ) -> io::Result<Option<FlightEnd>> {
         let free_for_all = scene.map().free_for_all;
-        let allies = flight.direct().map_or(AllyHits::None, |hit| hit.allies);
         let mut candidates = Vec::with_capacity(self.players.len() + scene.bots().len());
         candidates.extend(
-            self.player_candidates(shooter, free_for_all, allies, |slot| {
+            self.player_candidates(shooter, free_for_all, |slot| {
                 Some(slot.target.pose.clone())
             }),
         );
@@ -1513,7 +1529,7 @@ impl Combat {
                 .bots()
                 .iter()
                 .zip(&self.targets)
-                .filter(|(bot, target)| eligible_bot(bot, target, shooter, free_for_all, allies))
+                .filter(|(bot, _)| !bot.dead && bot.entity != shooter.source)
                 .map(|(bot, _)| ActorTarget {
                     entity: bot.entity,
                     pose: scene.bot_target(bot),
@@ -1542,15 +1558,34 @@ impl Combat {
         }
         // The flight's sweeps meet the map by its volley's profile, its
         // explosion's sight tests by the explosion's.
-        let step = flight
-            .advance(
+        let source = flight.source();
+        let step = {
+            let (wall, bot_scripts, bots, _) = scene.projectile_rays_and_bots();
+            flight.advance(
                 context.tick,
                 &candidates,
-                |origin, direction, reach, profile, shape| {
-                    scene.projectile_wall(origin, direction, reach, profile, shape)
+                |hit, entity| {
+                    let enemy = target_enemy(&self.players, bots, shooter, free_for_all, entity);
+                    let Some(hit) = hit else {
+                        return enemy;
+                    };
+                    hit.admits_relation(enemy)
+                        && hit.filter.is_none_or(|path| {
+                            source.is_some_and(|source| {
+                                if shooter.bot {
+                                    bot_scripts.passes_weapon_filter(&source, path, entity)
+                                } else {
+                                    accepts(&source, path, entity)
+                                }
+                            })
+                        })
                 },
-            )
-            .map_err(io::Error::other)?;
+                wall,
+            ).map_err(io::Error::other)?
+        };
+        self.auras.extend(step.direct_auras.iter().map(|&(body, aura)| AuraHit {
+            body, aura, instigator: shooter.source,
+        }));
         for impact in &step.impacts {
             tracing::debug!(
                 target: "lucy::hits",
@@ -1562,7 +1597,7 @@ impl Combat {
                 if impact.critical { ", critical" } else { "" },
                 impact.damage
             );
-            if self.enemy_of(scene, shooter, impact.entity) {
+            if impact.damage > 0.0 && self.enemy_of(scene, shooter, impact.entity) {
                 flight.strike(impact.critical);
             }
             hits.extend(self.apply_impact(
@@ -1582,7 +1617,7 @@ impl Combat {
                 shooter.source, context.tick, end.travelled, end.point, end.exploded
             );
         }
-        if step.end.is_some() && flight.damaging() {
+        if step.end.is_some() && flight.credits_damage() {
             self.count_shot(shooter, flight.struck());
         }
         // Its explosion pushes the bodies it can reach and hurt, as it
@@ -1725,12 +1760,13 @@ impl Combat {
         if !projectile.ballistics.damaging() {
             return None;
         }
-        let flight = ProjectileFlight::new(
+        let mut flight = ProjectileFlight::new(
             projectile.ballistics,
             projectile.origin,
             crate::weapon_spread::lifted(projectile.direction, projectile.lift),
             Some(tick),
         )?;
+        flight.set_source(projectile.shot);
         self.next_rocket += 1;
         let id = self.next_rocket;
         self.rockets.push(BotRocket {
@@ -1757,6 +1793,7 @@ impl Combat {
                 &mut rocket.flight,
                 context,
                 &mut hits,
+                |_, _, _| false,
             ) {
                 Ok(end) => end.is_none(),
                 Err(error) => {
@@ -1798,6 +1835,9 @@ impl Combat {
         {
             let heal = !free_for_all && slot.target.team == shooter.team;
             let amount = if heal { impact.heal } else { impact.damage };
+            if amount <= 0.0 {
+                return None;
+            }
             let from = self.feet(scene, shooter.source);
             let direction = from.and_then(|from| damage_direction(from, slot.target.pose.feet));
             let (amount, tags) = self.dealt(
@@ -1877,6 +1917,9 @@ impl Combat {
         // the shooter) scale what it takes (Biotic Grenade's anti-heal and
         // heal boost, Nano Boost's damage reduction).
         let amount = if heal { impact.heal } else { impact.damage };
+        if amount <= 0.0 {
+            return None;
+        }
         let (amount, mut tags) = self.dealt(
             scene,
             shooter,
@@ -2863,23 +2906,17 @@ fn trace_shot(
     );
 }
 
-/// A living bot other than the shooter, of another team (any in a
-/// free-for-all) or of his as the hit strikes allies.
-fn eligible_bot(
-    bot: &Bot,
-    target: &Target,
+fn target_enemy(
+    players: &[PlayerSlot],
+    bots: &[Bot],
     shooter: Shooter,
     free_for_all: bool,
-    allies: AllyHits,
+    entity: u32,
 ) -> bool {
-    !bot.dead
-        && bot.entity != shooter.source
-        && (free_for_all
-            || bot.spawn.team != shooter.team
-            || strikes_ally(
-                allies,
-                target.vitals.lock().expect("bot vitals poisoned").hurt(),
-            ))
+    let team = players.iter().find(|slot| slot.target.body == entity)
+        .map(|slot| slot.target.team)
+        .or_else(|| bots.iter().find(|bot| bot.entity == entity).map(|bot| bot.spawn.team));
+    entity != shooter.source && team.is_some_and(|team| free_for_all || team != shooter.team)
 }
 
 /// Whether `shooter`'s hit can hurt the bot `entity` (`apply_bot_impact`'s
@@ -2894,16 +2931,6 @@ fn bot_hurtable(scene: &PreparedScene, entity: u32, shooter: Shooter, free_for_a
         .is_some_and(|effects| effects.invulnerable())
 }
 
-/// Whether a hit that strikes `allies` strikes an ally that is `hurt` or
-/// not (combat.py `_shot_targets`: the living allies below their maximum,
-/// as the Biotic Rifle's filter asks).
-fn strikes_ally(allies: AllyHits, hurt: bool) -> bool {
-    match allies {
-        AllyHits::None => false,
-        AllyHits::Hurt => hurt,
-        AllyHits::All => true,
-    }
-}
 
 #[cfg(test)]
 mod tests;

@@ -74,6 +74,11 @@ impl<W: World + ?Sized> Context for InstanceContext<'_, W> {
     }
 
     fn parameter(&mut self, id: u32) -> Value {
+        if id == 10
+            && let Some(source) = self.weapon_source
+        {
+            return Value::Entity(source);
+        }
         if let Some(candidate) = &self.candidate {
             return candidate.clone();
         }
@@ -428,6 +433,7 @@ impl<W: World + ?Sized> Context for InstanceContext<'_, W> {
             foreign_reads: Vec::new(),
             parameters: None,
             candidate: None,
+            weapon_source: None,
             sender: None,
             watcher: None,
             read_native: false,

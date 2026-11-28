@@ -115,6 +115,7 @@ pub struct BotShot {
 pub enum BotShotKind {
     Projectile(PosedProjectile),
     Hitscan {
+        source: ShotEvent,
         origin: [f64; 3],
         direction: [f64; 3],
         reach: f64,
@@ -825,6 +826,28 @@ impl BotScripts {
         Some(&script.body.world().effects)
     }
 
+    pub(crate) fn passes_weapon_filter(
+        &mut self,
+        shot: &ShotEvent,
+        path: lucy_script::weapons::HitFilterPath,
+        candidate: u32,
+    ) -> bool {
+        let Some(script) = self.slot(shot.entity)
+            .and_then(|slot| self.slots.get_mut(slot))
+            .and_then(Option::as_mut)
+        else {
+            return false;
+        };
+        match script.body.passes_weapon_filter(shot, path, candidate) {
+            Ok(passes) => passes,
+            Err(error) => {
+                tracing::debug!(target: "lucy::hits", ?shot, candidate, ?path,
+                    %error, "weapon target predicate unavailable");
+                false
+            }
+        }
+    }
+
     /// What a health change of `kind` with `tags` on the bot `entity`, with
     /// `other` its attacker or healer, becomes: its states' modifiers
     /// (their party filters tested on `other`, `BotBody::combat_scale`);
@@ -1117,6 +1140,7 @@ fn shot_kind(body: &mut BotBody, shot: &ShotEvent, bot: &Bot) -> Option<(BotShot
         let reach = authored_number(node.field("m_FEC435C6"), RANGE, &mut evaluate).ok()?;
         Some((
             BotShotKind::Hitscan {
+                source: *shot,
                 origin,
                 direction,
                 reach: if reach == 0.0 { RANGE } else { reach },

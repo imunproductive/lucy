@@ -407,6 +407,15 @@ pub trait OwnerBodyRuntime: Send {
         Vec::new()
     }
 
+    fn passes_weapon_filter(
+        &mut self,
+        _shot: &lucy_script::vm::ShotEvent,
+        _path: lucy_script::weapons::HitFilterPath,
+        _candidate: u32,
+    ) -> bool {
+        false
+    }
+
     /// What other clients must get at once of this body's statescript
     /// (observers.py `_activity`). None: every send frame may carry a delta.
     fn observer_activity(&self) -> Option<ObserverActivity> {
@@ -984,7 +993,10 @@ impl BodyScript {
                         projectile.origin,
                         crate::weapon_spread::lifted(pellet, projectile.lift),
                         None,
-                    )
+                    ).map(|mut flight| {
+                        flight.set_source(projectile.shot);
+                        flight
+                    })
                 })
                 .collect()
         } else {
@@ -1009,6 +1021,7 @@ impl BodyScript {
         ) else {
             return;
         };
+        flight.set_source(projectile.shot);
         if let Some((entity, volley)) = projectile.expiry_volley {
             flight.set_expiry_volley(volley, entity, projectile.shot.frame);
         }
@@ -4479,6 +4492,35 @@ impl WorldDelivery {
         std::mem::take(&mut self.shots)
     }
 
+    /// Split read-only client visibility from the mutable body VM while
+    /// resolving a shot. No predicate or target snapshot is copied.
+    pub fn with_weapon_query<R>(
+        &mut self,
+        frame: u32,
+        query: impl FnOnce(
+            &dyn Fn(u32) -> bool,
+            &mut dyn FnMut(&lucy_script::vm::ShotEvent, lucy_script::weapons::HitFilterPath, u32) -> bool,
+        ) -> R,
+    ) -> R {
+        let started = self.started.is_some();
+        let created = &self.created;
+        let sights = &self.bot_sights;
+        let script = &mut self.body_script;
+        let visible = |entity| {
+            started && created.contains(&entity) && matches!(
+                sights.get(&entity),
+                Some(&BotSight::Shown(from))
+                    if from.is_none_or(|from| (frame.wrapping_sub(from) as i32) > 0)
+            )
+        };
+        let mut filter = |shot: &lucy_script::vm::ShotEvent, path, candidate| {
+            script.as_mut().is_some_and(|script| {
+                script.runtime.passes_weapon_filter(shot, path, candidate)
+            })
+        };
+        query(&visible, &mut filter)
+    }
+
     /// The player's current body.
     pub fn current_body(&self) -> Option<u32> {
         self.body.map(|body| body.id.entity)
@@ -6113,7 +6155,8 @@ impl WorldDelivery {
     pub fn advance_projectiles(
         &mut self,
         tick: u32,
-        mut step: impl FnMut(u32, &mut ProjectileFlight) -> io::Result<Option<FlightEnd>>,
+        mut step: impl FnMut(u32, &mut ProjectileFlight, &mut dyn OwnerBodyRuntime)
+            -> io::Result<Option<FlightEnd>>,
     ) -> io::Result<()> {
         // His own explosion pushes him only where it could hurt him
         // ([`Self::can_be_damaged`]), and cancels the credit of another's
@@ -6125,8 +6168,9 @@ impl WorldDelivery {
         let mover = &mut self.mover;
         let knocks = &mut self.knocks;
         let id = script.id;
+        let runtime = &mut script.runtime;
         let mut advance = |flight: &mut ProjectileFlight| {
-            let result = step(id.entity, flight);
+            let result = step(id.entity, flight, &mut **runtime);
             if let (
                 Ok(Some(FlightEnd {
                     knockback: Some(knockback),

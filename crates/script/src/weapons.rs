@@ -6,9 +6,8 @@ use serde::Deserialize;
 use serde_json::Value as Json;
 
 use crate::{
-    expr::{Context, EvalError, evaluate, to_float, truthy},
+    expr::{EvalError, to_float},
     graph::{Node, asset_guid, field_at},
-    vitals::{HealthScope, PoolKind},
     wire::Value,
 };
 
@@ -21,8 +20,14 @@ pub struct HitDefinition {
     /// The health change's damage tags, which the struck body's damage
     /// message carries.
     pub tags: DamageTags,
-    /// The shooter's allies it strikes, who take `amount` as healing.
-    pub allies: AllyHits,
+    /// Whether the hit may strike allies (`m_50C84E9E`).
+    pub allies: bool,
+    /// `m_93CDFD2F`: false is healing only, never enemy damage.
+    pub damage: bool,
+    /// The authored predicate's location in its source volley.
+    pub filter: Option<HitFilterPath>,
+    /// The aura delivered by this health hit, even when its amount is zero.
+    pub aura: Option<u64>,
 }
 
 /// The most damage tags an authored health change lists in build 104319.
@@ -102,96 +107,24 @@ impl FromIterator<u64> for DamageTags {
     }
 }
 
-/// Which of the shooter's allies a hit strikes. An ally it strikes takes
-/// the hit's amount as healing, whatever the distance or the body part: the
-/// Biotic Rifle's darts heal the 70 they deal (leafall903/ORPHEUS (MIT)
-/// `combat.py` `hit_def` `ally_heal`, `_hitscan`, `_fly_step`, commit
-/// c239a84).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum AllyHits {
-    /// It passes through allies.
-    #[default]
-    None,
-    /// Allies below their maximum health; it passes through the others.
-    Hurt,
-    /// Every living ally.
-    All,
+/// A relative path into the original volley. Predicates remain in the graph;
+/// flights retain their original ShotEvent instead of copying JSON.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HitFilterPath {
+    Direct,
+    Blast,
+    ExpiryDirect,
+    ExpiryBlast,
 }
 
-/// The parameters a hit definition's target filter reads: the candidate
-/// and the shooter (the Biotic Rifle's `hostile(#8, #10) || health(#8) <
-/// max(#8)`; assumption: read from that use).
-const FILTER_CANDIDATE: u32 = 8;
-const FILTER_SHOOTER: u32 = 10;
-
-/// The allies a hit definition (`STU_00D9C7E1`) strikes. Its flag
-/// `m_50C84E9E` is set on the support heroes' volleys alone: Ana's rifle
-/// (`0B94` st5 hip, st44 scoped) and Sleep Dart (`0B97`), `0B9E`, Moira's
-/// orbs (`10E4`), Baptiste (`1932`) and `0F76` (assumption: it means "may
-/// strike allies"). Its target filter `m_DBAC4DDB` then says which: the
-/// rifle's condition is `hostile(#8, #10) || health(#8) < max(#8)`, so an
-/// ally is struck only while hurt and a full one lets the dart through
-/// (upstream's `_shot_targets`). The condition is evaluated here for an
-/// ally at full health and below it. No filter (Moira's orbs), or one it
-/// can't evaluate (Baptiste's asks for the candidate's filter flags),
-/// strikes no ally.
-fn ally_hits(config: &Json) -> AllyHits {
-    if config.get("m_50C84E9E").and_then(Json::as_u64) != Some(1) {
-        return AllyHits::None;
-    }
-    let Some(condition) = config
-        .get("m_DBAC4DDB")
-        .and_then(|filter| filter.get("m_condition"))
-        .filter(|condition| !condition.is_null())
-    else {
-        return AllyHits::None;
-    };
-    let admits =
-        |hurt| evaluate(condition, &mut AllyProbe { hurt }).is_ok_and(|value| truthy(&value));
-    match (admits(false), admits(true)) {
-        (true, true) => AllyHits::All,
-        (false, true) => AllyHits::Hurt,
-        _ => AllyHits::None,
-    }
-}
-
-/// An ally of the shooter as a hit's target filter sees it, at full health
-/// or below it.
-struct AllyProbe {
-    hurt: bool,
-}
-
-const PROBE_SHOOTER: u32 = 0x101;
-const PROBE_ALLY: u32 = 0x201;
-
-impl Context for AllyProbe {
-    fn parameter(&mut self, id: u32) -> Value {
-        match id {
-            FILTER_CANDIDATE => Value::Entity(PROBE_ALLY),
-            FILTER_SHOOTER => Value::Entity(PROBE_SHOOTER),
-            _ => Value::Null,
-        }
-    }
-
-    fn body_health(
-        &mut self,
-        entity: u32,
-        _scope: HealthScope,
-        kind: Option<PoolKind>,
-        maximum: bool,
-    ) -> Option<f64> {
-        (entity == PROBE_ALLY && kind.is_none()).then_some(if maximum || !self.hurt {
-            200.0
-        } else {
-            100.0
+impl HitFilterPath {
+    pub fn config(self, node: &Node) -> Option<&Json> {
+        node.field(match self {
+            Self::Direct => "m_6396149F.m_DBAC4DDB",
+            Self::Blast => "m_D2D11CE9.m_DBAC4DDB",
+            Self::ExpiryDirect => "m_747ECB51.m_volley.m_6396149F.m_DBAC4DDB",
+            Self::ExpiryBlast => "m_747ECB51.m_volley.m_D2D11CE9.m_DBAC4DDB",
         })
-    }
-
-    /// `STU_A58C1E63` asks whether `m_target` is hostile to `m_source`
-    /// (the client's enemy test, `expr.rs`): the shooter and his ally are
-    /// of one team.
-    fn entity_team(&mut self, entity: u32) -> Option<i64> {
-        matches!(entity, PROBE_SHOOTER | PROBE_ALLY).then_some(0)
     }
 }
 
@@ -260,27 +193,38 @@ impl HitDefinition {
             .filter(|scale| *scale > 0.0)
             .unwrap_or(1.0);
         let critical = number(field(config, "m_A872C70E")?).unwrap_or(DEFAULT_CRITICAL) * scale;
+        let aura = match field(modify, "m_277A4ECA")? {
+            Some(Value::Asset(aura)) if aura != 0 => Some(aura),
+            _ => None,
+        };
         Ok(Some(Self {
             amount,
             loadout,
             critical,
             falloff,
             tags: DamageTags::from_authored(modify, &mut evaluate),
-            allies: ally_hits(config),
+            allies: config.get("m_50C84E9E").and_then(Json::as_u64) == Some(1),
+            damage: modify.get("m_93CDFD2F").and_then(Json::as_u64) != Some(0),
+            filter: config.get("m_DBAC4DDB").filter(|filter| !filter.is_null())
+                .map(|_| HitFilterPath::Direct),
+            aura,
         }))
     }
 
-    /// What an ally it strikes is healed: its amount; nothing when it
-    /// strikes no ally.
+    /// The amount this hit gives an allied target; healing does not use
+    /// critical zones or damage falloff.
     pub fn ally_heal(self) -> f64 {
-        if self.allies == AllyHits::None {
-            0.0
-        } else {
-            self.amount
-        }
+        if self.allies { self.amount } else { 0.0 }
+    }
+
+    pub fn admits_relation(self, enemy: bool) -> bool {
+        if enemy { self.damage } else { self.allies }
     }
 
     pub fn damage_at(self, distance: f64, head: bool) -> f64 {
+        if !self.damage {
+            return 0.0;
+        }
         let scale = self.falloff.map_or(1.0, |falloff| {
             if distance <= falloff.start {
                 1.0
@@ -518,9 +462,19 @@ impl ExpiryVolley {
         let Some(child) = config.get("m_volley").filter(|child| child.is_object()) else {
             return Ok(None);
         };
-        let Some(ballistics) = ProjectileBallistics::from_fields(child, &mut evaluate)? else {
+        let Some(mut ballistics) = ProjectileBallistics::from_fields(child, &mut evaluate)? else {
             return Ok(None);
         };
+        if let Some(hit) = &mut ballistics.direct
+            && hit.filter.is_some()
+        {
+            hit.filter = Some(HitFilterPath::ExpiryDirect);
+        }
+        if let Some(blast) = &mut ballistics.blast
+            && blast.hit.filter.is_some()
+        {
+            blast.hit.filter = Some(HitFilterPath::ExpiryBlast);
+        }
         let count = authored_number(child.get("m_numProjectilesPerShot"), 1.0, &mut evaluate)?
             .clamp(0.0, MAX_PELLETS) as u8;
         let rings = pellet_rings_fields(child, &mut evaluate)?;
@@ -958,7 +912,10 @@ impl ProjectileBallistics {
         let map_radius =
             contact_map_radius(field("m_6396149F").unwrap_or(&Json::Null), &mut evaluate)?;
         let config = field("m_D2D11CE9").unwrap_or(&Json::Null);
-        let blast = if let Some(hit) = HitDefinition::from_authored(config, &mut evaluate)? {
+        let blast = if let Some(mut hit) = HitDefinition::from_authored(config, &mut evaluate)? {
+            if hit.filter.is_some() {
+                hit.filter = Some(HitFilterPath::Blast);
+            }
             let rings = authored_rings(config.get("m_0D30E40C"), "m_B399CACB", 0.0, &mut evaluate)?;
             let self_damage = authored_number(config.get("m_8A3E3883"), 0.0, &mut evaluate)?;
             let self_knockback = if flag(config.get("m_49F60FB8")) {
@@ -980,13 +937,7 @@ impl ProjectileBallistics {
                     0.0
                 },
                 knockback: Knockback::from_authored(&config["m_modifyHealth"], &mut evaluate)?,
-                aura: match config["m_modifyHealth"].get("m_277A4ECA") {
-                    Some(aura) if !aura.is_null() => match evaluate(aura)? {
-                        Value::Asset(aura) if aura != 0 => Some(aura),
-                        _ => None,
-                    },
-                    _ => None,
-                },
+                aura: hit.aura,
                 sight,
                 self_knockback: if self_knockback.is_finite() {
                     self_knockback.max(0.0)
@@ -1096,11 +1047,11 @@ impl ProjectileBallistics {
     /// Whether it does damage where it hits or explodes (combat.py `_shoot`:
     /// `damaging`).
     pub fn damaging(&self) -> bool {
-        self.direct.is_some_and(|hit| hit.amount > 0.0)
+        self.direct.is_some_and(|hit| hit.amount > 0.0 || hit.aura.is_some())
             || self
                 .blast
                 .as_ref()
-                .is_some_and(|blast| blast.hit.amount > 0.0)
+                .is_some_and(|blast| blast.hit.amount > 0.0 || blast.aura.is_some())
     }
 }
 
@@ -1580,94 +1531,90 @@ mod tests {
         assert_eq!(critical(json!({"m_BC54C84B": scale(1.25)})), 2.5);
     }
 
-    /// The Biotic Rifle's hit filter (`0B94` st5 and st44, `m_DBAC4DDB`):
-    /// `hostile(#8, #10) || health(#8) < max(#8)`.
-    fn rifle_filter() -> Json {
-        let parameter = |id| {
-            json!({"$": "STU_919FD47C", "m_expression": {"$": "STUConfigVarExpressionData",
-                "m_fragments": null, "m_opcodes": [13, 0, 0], "m_dynamicVars": [
-                    {"$": "STUConfigVarDynamic", "m_identifier": id, "m_60DB8F99": 0,
-                        "m_EE729DCB": 0}],
-                "m_D99EF254": null}, "m_configVars": null, "m_EE729DCB": 0})
-        };
-        json!({"$": "STUConfigVarFilter", "m_84065FD1": 0x3fff_ffff, "m_66747E7D": 0,
-            "m_condition": {"$": "STU_919FD47C", "m_expression": {
-                "$": "STUConfigVarExpressionData", "m_fragments": null,
-                "m_opcodes": [14, 0, 3, 7, 14, 1, 14, 2, 34, 0], "m_dynamicVars": null,
-                "m_D99EF254": null},
-            "m_configVars": [
-                {"$": "STU_A58C1E63", "m_target": parameter(8), "m_source": parameter(10),
-                    "m_AFBBE9C3": null, "m_EE729DCB": 0},
-                {"$": "STU_32E6E4D8", "m_entity": parameter(8), "m_EE729DCB": 0},
-                {"$": "STU_7D7D2470", "m_entity": parameter(8), "m_EE729DCB": 0}],
-            "m_EE729DCB": 0}})
+    #[test]
+    fn health_only_hits_preserve_operation_null_filter_and_direct_aura() {
+        let config = json!({"m_50C84E9E":1,"m_DBAC4DDB":null,"m_modifyHealth":{
+            "m_amount":{"$":"STUConfigVarFloat","m_value":3.5},"m_93CDFD2F":0,
+            "m_277A4ECA":{"$":"STU_0E766B33","m_A76A8CF6":"0x04A00000000002C8"}}});
+        let hit = HitDefinition::from_authored(&config, |value| evaluate(value, &mut EmptyContext))
+            .unwrap().unwrap();
+        assert!(hit.allies);
+        assert!(!hit.damage);
+        assert_eq!(hit.filter, None);
+        assert_eq!(hit.aura, Some(0x04a0_0000_0000_02c8));
+        assert_eq!(hit.ally_heal(), 3.5);
+        assert_eq!(hit.damage_at(0.0, false), 0.0);
+        assert_eq!(hit.damage_at(100.0, true), 0.0);
+        assert!(hit.admits_relation(false));
+        assert!(!hit.admits_relation(true));
+        let mut filtered = config;
+        filtered["m_DBAC4DDB"] = json!({"$":"STUConfigVarFilter","m_condition":{
+            "$":"STU_AC829876"}});
+        let hit = HitDefinition::from_authored(&filtered, |value| evaluate(value, &mut EmptyContext))
+            .unwrap().unwrap();
+        // Parsing records a location, never probes an imaginary ally or
+        // attempts to evaluate this deliberately incomplete native predicate.
+        assert_eq!(hit.filter, Some(HitFilterPath::Direct));
     }
 
-    /// A hit flagged `m_50C84E9E` strikes the allies its filter admits:
-    /// the rifle's, the hurt ones, for its amount; a filter that admits
-    /// any, all of them. Unflagged, or without a filter, it strikes none.
     #[test]
-    fn a_flagged_hit_strikes_the_allies_its_filter_admits() {
-        let hit = |config: Json| {
-            HitDefinition::from_authored(&config, |value| evaluate(value, &mut EmptyContext))
-                .unwrap()
-                .unwrap()
-        };
-        let amount = json!({"m_amount": {"$": "STUConfigVarInt", "m_value": 70}});
-        let rifle = hit(json!({"m_modifyHealth": amount, "m_50C84E9E": 1,
-            "m_DBAC4DDB": rifle_filter()}));
-        assert_eq!((rifle.allies, rifle.ally_heal()), (AllyHits::Hurt, 70.0));
-        let any = hit(json!({"m_modifyHealth": amount, "m_50C84E9E": 1,
-            "m_DBAC4DDB": {"m_condition": {"$": "STUConfigVarBool", "m_value": 1}}}));
-        assert_eq!(any.allies, AllyHits::All);
-        for config in [
-            json!({"m_modifyHealth": amount, "m_50C84E9E": 0, "m_DBAC4DDB": rifle_filter()}),
-            json!({"m_modifyHealth": amount, "m_50C84E9E": 1}),
-            json!({"m_modifyHealth": amount, "m_50C84E9E": 1,
-                "m_DBAC4DDB": {"m_condition": {"$": "STU_53F4CA65"}}}),
+    #[ignore = "requires the derived 104319 statescript catalog"]
+    fn support_weapon_hits_retain_native_operation_and_filter() {
+        let data = lucy_testkit::runtime_dir().join("data");
+        let graphs = crate::graph::GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap();
+        for (graph, state, amount, damage, filtered, aura) in [
+            (0x0f76, 6, 3.5, false, false, Some(0x04a0_0000_0000_02c8)),
+            (0x1932, 26, 20.0, false, true, None),
+            (0x0b94, 5, 70.0, true, true, Some(0x04a0_0000_0000_0266)),
         ] {
-            let hit = hit(config);
-            assert_eq!((hit.allies, hit.ally_heal()), (AllyHits::None, 0.0));
+            let node = graphs.graph(graph).unwrap().state(state).unwrap();
+            let config = node.field("m_6396149F").unwrap();
+            let hit = HitDefinition::from_authored(config, |value| {
+                if value.get("$").and_then(Json::as_str) == Some("STUConfigVarDynamic") {
+                    Ok(Value::Float(amount))
+                } else {
+                    evaluate(value, &mut EmptyContext)
+                }
+            }).unwrap().unwrap();
+            assert_eq!((hit.amount, hit.damage, hit.allies, hit.filter.is_some(), hit.aura),
+                (amount, damage, true, filtered, aura), "graph {graph:04X}");
         }
     }
 
-    /// In the install, Ana's rifle alone strikes allies with an amount:
-    /// its hip (`0B94` st5) and scoped (st44) volleys heal the hurt for 70.
-    /// Sleep Dart (`0B97`) admits them too but has no amount.
+    /// Preserve the whole-catalog survey: capability and operation are
+    /// authored metadata; predicates stay attached to the original volley.
+    /// Dynamic amounts read as zero here and are checked above in context.
     #[test]
     #[ignore = "requires the derived 104319 statescript catalog"]
-    fn only_anas_volleys_strike_allies() {
+    fn ally_capable_volley_survey_preserves_authored_target_predicates() {
         let data = lucy_testkit::runtime_dir().join("data");
-        let graphs =
-            crate::graph::GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap();
+        let graphs = crate::graph::GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap();
         let mut striking = Vec::new();
         for index in graphs.graph_indexes() {
             let graph = graphs.graph(index).unwrap();
             for node in &graph.nodes {
                 for field in ["m_6396149F", "m_D2D11CE9"] {
-                    let Some(config) = node.field(field) else {
-                        continue;
-                    };
+                    let Some(config) = node.field(field) else { continue; };
                     let Ok(Some(hit)) = HitDefinition::from_authored(config, |value| {
                         evaluate(value, &mut EmptyContext)
-                    }) else {
-                        continue;
-                    };
-                    if hit.allies != AllyHits::None {
-                        striking.push((index, node.pos, field, hit.allies, hit.ally_heal()));
+                    }) else { continue; };
+                    if hit.allies {
+                        striking.push((index,node.pos,field,hit.damage,hit.filter,hit.ally_heal()));
                     }
                 }
             }
         }
-        striking.sort_by_key(|&(index, pos, ..)| (index, pos));
-        assert_eq!(
-            striking,
-            [
-                (0x0b94, 7, "m_6396149F", AllyHits::Hurt, 70.0),
-                (0x0b94, 88, "m_6396149F", AllyHits::Hurt, 70.0),
-                (0x0b97, 1, "m_6396149F", AllyHits::Hurt, 0.0),
-            ]
-        );
+        striking.sort_by_key(|&(index,pos,..)| (index,pos));
+        assert_eq!(striking, [
+            (0x0b94,7,"m_6396149F",true,Some(HitFilterPath::Direct),70.0),
+            (0x0b94,88,"m_6396149F",true,Some(HitFilterPath::Direct),70.0),
+            (0x0b97,1,"m_6396149F",true,Some(HitFilterPath::Direct),0.0),
+            (0x0b9e,4,"m_6396149F",true,None,0.0),
+            (0x0f76,19,"m_6396149F",false,None,0.0),
+            (0x10e4,20,"m_6396149F",true,None,0.0),
+            (0x10e4,21,"m_6396149F",true,None,100.0),
+            (0x1932,58,"m_6396149F",false,Some(HitFilterPath::Direct),0.0),
+        ]);
     }
 
     /// The direct hits' critical multipliers in the install, by graph and

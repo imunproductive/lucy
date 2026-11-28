@@ -925,6 +925,15 @@ impl BotBody {
         Some(read(node, &mut evaluate))
     }
 
+    pub fn passes_weapon_filter(
+        &mut self,
+        shot: &ShotEvent,
+        path: crate::weapons::HitFilterPath,
+        candidate: u32,
+    ) -> Result<bool, EvalError> {
+        self.component.passes_weapon_filter(shot, path, candidate, &mut self.world)
+    }
+
     /// The volley count of the state a shot came from, which the other
     /// clients' shot record names (projectiles.py `_show_others`:
     /// `state.volleys`); 0 when that state is gone.

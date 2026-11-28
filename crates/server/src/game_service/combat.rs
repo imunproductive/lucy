@@ -136,15 +136,14 @@ impl RoomState {
                     match shot {
                         PosedShot::Hitscan(shot) => {
                             let frame = shot.command.frame;
-                            let visible = |entity| peer.world.bot_shown(entity, frame);
                             let shooter = Shooter {
                                 source: shot.source,
                                 team,
                                 bot: false,
                             };
-                            if let Ok(Some(hit)) =
-                                combat.hitscan(&mut world.scene, shot, shooter, context, visible)
-                            {
+                            if let Ok(Some(hit)) = peer.world.with_weapon_query(frame, |visible, accepts| {
+                                combat.hitscan(&mut world.scene, shot, shooter, context, visible, accepts)
+                            }) {
                                 hits.push(hit);
                             }
                         }
@@ -583,6 +582,7 @@ impl RoomState {
                         }
                     }
                     BotShotKind::Hitscan {
+                        source,
                         origin,
                         direction,
                         reach,
@@ -608,6 +608,7 @@ impl RoomState {
                             map_radius,
                             ray_profile,
                             context,
+                            Some(source),
                         ) {
                             hits.push(hit);
                         }
@@ -632,7 +633,7 @@ impl RoomState {
             };
             let world = room.world.as_mut().expect("room with a world");
             let mut hits = Vec::new();
-            let _ = peer.world.advance_projectiles(tick, |source, flight| {
+            let _ = peer.world.advance_projectiles(tick, |source, flight, runtime| {
                 let combat = world
                     .combat
                     .get_or_insert_with(|| Combat::new(&world.scene));
@@ -641,7 +642,8 @@ impl RoomState {
                     team,
                     bot: false,
                 };
-                combat.step_projectile(&mut world.scene, shooter, flight, context, &mut hits)
+                combat.step_projectile(&mut world.scene, shooter, flight, context, &mut hits,
+                    |shot, path, entity| runtime.passes_weapon_filter(shot, path, entity))
             });
             struck.push((connection, hits));
         }

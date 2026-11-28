@@ -488,6 +488,22 @@ impl PlayerBodyRuntime {
 }
 
 impl OwnerBodyRuntime for PlayerBodyRuntime {
+    fn passes_weapon_filter(
+        &mut self,
+        shot: &ShotEvent,
+        path: lucy_script::weapons::HitFilterPath,
+        candidate: u32,
+    ) -> bool {
+        match self.component.passes_weapon_filter(shot, path, candidate, &mut self.world) {
+            Ok(passes) => passes,
+            Err(error) => {
+                tracing::debug!(target: "lucy::hits", ?shot, candidate, ?path,
+                    %error, "weapon target predicate unavailable");
+                false
+            }
+        }
+    }
+
     fn vitals(&self) -> Option<&Vitals> {
         Some(&self.world.vitals)
     }
@@ -1046,7 +1062,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                 }
                 let hit = HitDefinition::from_authored(node.field("m_6396149F")?, &mut evaluate)
                     .ok()??;
-                if hit.amount <= 0.0 {
+                if hit.amount <= 0.0 && hit.aura.is_none() {
                     return None;
                 }
                 let actor_radii =
@@ -1078,6 +1094,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                         .into_iter()
                         .map(|direction| {
                             PosedShot::Hitscan(PosedHitscan {
+                                shot: Some(shot),
                                 source: shot.entity,
                                 origin,
                                 command,

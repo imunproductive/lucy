@@ -1483,6 +1483,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             foreign_reads: Vec::new(),
             parameters: self.parameters.as_deref(),
             candidate: self.candidate.clone(),
+            weapon_source: None,
             sender: self.sender,
             watcher: None,
             read_native: false,

@@ -437,7 +437,7 @@ fn lift(
         .push((None, flight));
     let floor = world.mover.as_ref().unwrap().pose().position[1];
     world
-        .advance_projectiles(*tick, |_, _| {
+        .advance_projectiles(*tick, |_, _, _| {
             Ok(Some(FlightEnd {
                 point: [0.0; 3],
                 exploded: true,
@@ -494,7 +494,7 @@ fn blasted(
 ) -> f64 {
     use crate::combat::apply_player_pushes;
     use lucy_script::weapons::{
-        AllyHits, Blast, DamageTags, HitDefinition, Knockback, ProjectileBallistics,
+        Blast, DamageTags, HitDefinition, Knockback, ProjectileBallistics,
     };
     let hit = |amount| HitDefinition {
         amount,
@@ -502,7 +502,10 @@ fn blasted(
         critical: 1.0,
         falloff: None,
         tags: DamageTags::NONE,
-        allies: AllyHits::None,
+        allies: false,
+        damage: true,
+        filter: None,
+        aura: None,
     };
     let helix = ProjectileBallistics {
         speed: 50.0,
@@ -553,7 +556,7 @@ fn blasted(
         now: Duration::ZERO,
     };
     let end = combat
-        .step_projectile(scene, enemy, &mut flight, context, &mut Vec::new())
+        .step_projectile(scene, enemy, &mut flight, context, &mut Vec::new(), |_, _, _| false)
         .unwrap();
     assert!(
         end.is_some_and(|end| end.exploded),

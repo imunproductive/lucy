@@ -2466,6 +2466,32 @@ impl Component {
         self.evaluate_state_config(shot.instance, shot.raw_state, config, world)
     }
 
+    /// Test the original weapon predicate against a live target, with
+    /// parameter 8 bound to the candidate and 10 to the firing body.
+    pub fn passes_weapon_filter(
+        &self,
+        shot: &ShotEvent,
+        path: crate::weapons::HitFilterPath,
+        candidate: u32,
+        world: &mut impl World,
+    ) -> Result<bool, EvalError> {
+        self.shot_node(shot)
+            .ok_or(EvalError::MalformedConfig("shot source"))?;
+        let world = erase(world);
+        self.evaluate_in_state(
+            shot.instance,
+            shot.raw_state,
+            Some(&Value::Entity(candidate)),
+            world,
+            |node, context| {
+                context.weapon_source = Some(shot.entity);
+                let filter = path.config(node)
+                    .ok_or(EvalError::MalformedConfig("weapon hit filter"))?;
+                expr::passes_filter_as_candidate(filter, candidate, context)
+            },
+        )
+    }
+
     pub fn evaluate_state_config(
         &self,
         instance: u16,
@@ -2562,6 +2588,7 @@ impl Component {
             foreign_reads: Vec::new(),
             parameters: None,
             candidate: candidate.cloned(),
+            weapon_source: None,
             sender: None,
             watcher: None,
             read_native: false,
@@ -4596,6 +4623,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             foreign_reads: Vec::new(),
             parameters: self.parameters.as_deref(),
             candidate: self.candidate.clone(),
+            weapon_source: None,
             sender: self.sender,
             watcher,
             read_native: false,
@@ -5117,6 +5145,9 @@ struct InstanceContext<'a, W: ?Sized> {
     /// Answers every parameter read when set: a `CycleIndex` candidate, a
     /// filter's ([`expr::Context::bind_candidate`]).
     candidate: Option<Value>,
+    /// A weapon predicate keeps its shooter parameter distinct from its
+    /// candidate, including inside nested entity-filter expressions.
+    weapon_source: Option<u32>,
     /// The delivered message's sender: parameter `0009`.
     sender: Option<u32>,
     watcher: Option<StateKey>,
