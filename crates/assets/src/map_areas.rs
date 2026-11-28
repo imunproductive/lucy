@@ -930,7 +930,7 @@ fn idle_animation(
 /// centroid, vertices, planes, faces and half edges `[twin, origin, face,
 /// next]`; a capsule's and a sphere's mask and geometry. The caller adds
 /// the shape's category.
-pub(crate) fn shape_json(shape: &Shape) -> Json {
+fn shape_json(shape: &Shape) -> Json {
     let points = |points: &[[f32; 3]]| -> Vec<[f64; 3]> {
         points.iter().map(|point| point.map(short)).collect()
     };
