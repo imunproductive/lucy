@@ -507,6 +507,119 @@ fn plain(value: &Value) -> Value {
     }
 }
 
+mod workshop {
+    use lucy_lobby::{
+        custom_game::lobby::{self as room, Member, Place},
+        handoff::{HANDOFF, HANDOFF_MESSAGE},
+        lineup::MATCH_LOBBY,
+    };
+
+    use super::*;
+
+    /// The menu path must choose the same initial seat as a custom lobby:
+    /// zero slots cannot hold the owner, and a tie starts with Team 1.
+    #[test]
+    #[ignore = "requires a derived 104319 runtime"]
+    fn workshop_start_seats_the_host_within_the_script_team_capacities() {
+        for (sizes, expected_team) in [
+            ([0, 3], Some(1)),
+            ([3, 0], Some(0)),
+            ([2, 4], Some(0)),
+            ([0, 0], None),
+        ] {
+            let fixture = Fixture::new();
+            let alpha = fixture.log_in("Alpha");
+            let matchmaker = &fixture.lobby.matchmaker;
+            let path = fixture._state.path().join("teams.txt");
+            std::fs::write(
+                &path,
+                format!(
+                    "settings\n{{\n\tlobby\n\t{{\n\t\tMax Team 1 Players: {}\n\
+                     \t\tMax Team 2 Players: {}\n\t}}\n\tmodes\n\t{{\n\t\tAssault\n\
+                     \t\t{{\n\t\t\tenabled maps\n\t\t\t{{\n\t\t\t\tHanamura\n\
+                     \t\t\t}}\n\t\t}}\n\t}}\n}}\n",
+                    sizes[0], sizes[1]
+                ),
+            )
+            .unwrap();
+            matchmaker.set_workshop(Some(&path)).unwrap();
+            let script = matchmaker.lock().workshop.clone().unwrap();
+            assert!(
+                script.script.skipped.is_empty(),
+                "{:?}",
+                script.script.skipped
+            );
+            let settings = super::super::codes::script_settings(
+                &script.script,
+                &matchmaker.catalog().unwrap(),
+                |_| Vec::new(),
+            );
+            let lobby = room::Lobby::new(
+                [1, 2],
+                "Teams".into(),
+                Member::player(alpha.account_lo, [1, 0], Fields::new(), [2, 0]),
+                settings,
+            );
+            let expected_place = expected_team.map_or(
+                Place::Queue {
+                    team: room::ANY_TEAM,
+                },
+                |team| Place::Seat { team, slot: 0 },
+            );
+            assert_eq!(lobby.members[0].place, expected_place, "{sizes:?}");
+            let (_, _, roster) = lobby.roster();
+            let decoded = fixture.decoded(MATCH_LOBBY, 53002, &roster);
+            let record = structure(&array(&decoded[&0x78])[0]);
+            assert_eq!(int(&record[&0xaf]), 0);
+            assert_eq!(
+                int(&record[&0xa8]),
+                i128::from(expected_team.unwrap_or(room::ANY_TEAM))
+            );
+            assert_eq!(int(&record[&0xac]), i128::from(expected_team.is_none()));
+
+            let login = PreparedLogin {
+                account: Arc::clone(&alpha),
+                identity: matchmaker.lock().online[&alpha.account_lo].identity.clone(),
+                tournament: false,
+            };
+            matchmaker.workshop_login(&login);
+            // Before the client's 60002, no handoff may be issued.
+            matchmaker
+                .workshop_tick(&fixture.lobby, &alpha, login.identity.session)
+                .unwrap();
+            assert!(matchmaker.lock().rooms.is_empty());
+            matchmaker.workshop_menu_ready(&fixture.lobby, &login);
+            matchmaker
+                .workshop_tick(&fixture.lobby, &alpha, login.identity.session)
+                .unwrap();
+            assert_eq!(fixture.seat(&alpha, |seat| seat.team), expected_team);
+            let games = fixture.service().snapshot().unwrap();
+            let state = matchmaker.lock();
+            assert!(!state.workshop_due.contains_key(&alpha.account_lo));
+            if let Some(team) = expected_team {
+                let [room] = state.rooms.as_slice() else {
+                    panic!("expected one match");
+                };
+                assert_eq!(room.map.team_sizes, sizes);
+                let [game] = games.as_slice() else {
+                    panic!("{games:?}");
+                };
+                assert_eq!(game.players.len(), 1);
+                assert_eq!(game.players[0].team, team);
+                assert_eq!(fixture.messages(&alpha, HANDOFF, HANDOFF_MESSAGE).len(), 1);
+            } else {
+                assert!(state.rooms.is_empty());
+                assert!(games.is_empty());
+                assert!(
+                    fixture
+                        .messages(&alpha, HANDOFF, HANDOFF_MESSAGE)
+                        .is_empty()
+                );
+            }
+        }
+    }
+}
+
 mod queue {
     use lucy_lobby::{
         passes::{PASSES, Pool},
