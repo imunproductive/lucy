@@ -59,7 +59,7 @@ use lucy_physics::{
     mover::kinematics::{
         HOLD_INPUT_FRAMES, Poses, held, neutral, poses as kinematics_poses, repeated,
     },
-    mover::modifiers::{Modifier, ModifierKey},
+    mover::modifiers::MovementModifiers,
     mover::{MoveEnd, MoveKey, Mover},
 };
 use lucy_script::controller::{
@@ -217,7 +217,8 @@ fn clock_flags(lead: i32) -> u8 {
 /// rollback, a corner contact turning a few millimetres into a metre);
 /// Practice Range runs ended 0.7-1.5 m off uncorrected and at 0.000 m
 /// corrected. His Rocket Punch's dash is server-only (`0D06` st42), so his
-/// client follows it from these records. The other heroes stay out until
+/// client follows it from these records.
+/// The other heroes stay out until
 /// the server runs all of their movement (`docs/notes/behavior.md`, "Owner
 /// corrections"); they get their body's records only in windows
 /// ([`server_shows_owner_movement`]).
@@ -393,7 +394,7 @@ pub trait OwnerBodyRuntime: Send {
         None
     }
 
-    fn movement_modifiers(&self) -> Option<&BTreeMap<ModifierKey, Modifier>> {
+    fn movement_modifiers(&self) -> Option<&MovementModifiers> {
         None
     }
 
@@ -886,7 +887,8 @@ impl BodyScript {
             return Ok(Vec::new());
         }
         if let Some(modifiers) = self.runtime.movement_modifiers() {
-            mover.track_modifiers(command.frame, modifiers);
+            mover.track_modifiers(command.frame, &modifiers.scalars);
+            mover.track_vectors(command.frame, &modifiers.vectors);
         } else if self.corrections.is_some() {
             return Err(invalid("body VM lost its movement projection"));
         }
@@ -943,40 +945,6 @@ impl BodyScript {
             projectile.direction,
             projectile.pellets
         );
-        let rings = projectile.pellets.len() > 1;
-        let pellets: Vec<_> = if rings && damaging {
-            projectile
-                .pellets
-                .iter()
-                .filter_map(|&pellet| {
-                    ProjectileFlight::new(
-                        projectile.ballistics.clone(),
-                        projectile.origin,
-                        crate::weapon_spread::lifted(pellet, projectile.lift),
-                        None,
-                    )
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let tracked = if rings {
-            ProjectileBallistics {
-                direct: None,
-                blast: None,
-                ..projectile.ballistics
-            }
-        } else {
-            projectile.ballistics
-        };
-        let Some(flight) = ProjectileFlight::new(
-            tracked,
-            projectile.origin,
-            crate::weapon_spread::lifted(projectile.direction, projectile.lift),
-            None,
-        ) else {
-            return;
-        };
         let token = match (&mut self.projectiles, definition) {
             (Some(projectiles), Some(definition)) if projectile.leased => {
                 match (projectile.field, projectile.spawn) {
@@ -1001,6 +969,51 @@ impl BodyScript {
             }
             _ => None,
         };
+        // A rejected duplicate of a predicted shot must not start an
+        // unleased damage flight (and hence another expiry child volley).
+        if projectile.leased && token.is_none() {
+            return;
+        }
+        let rings = projectile.pellets.len() > 1;
+        let pellets: Vec<_> = if rings && damaging {
+            projectile
+                .pellets
+                .iter()
+                .filter_map(|&pellet| {
+                    let mut flight = ProjectileFlight::new(
+                        projectile.ballistics.clone(),
+                        projectile.origin,
+                        crate::weapon_spread::lifted(pellet, projectile.lift),
+                        None,
+                    )?;
+                    flight.set_owner_frame(projectile.shot.frame);
+                    Some(flight)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let tracked = if rings {
+            ProjectileBallistics {
+                direct: None,
+                blast: None,
+                ..projectile.ballistics
+            }
+        } else {
+            projectile.ballistics
+        };
+        let Some(mut flight) = ProjectileFlight::new(
+            tracked,
+            projectile.origin,
+            crate::weapon_spread::lifted(projectile.direction, projectile.lift),
+            None,
+        ) else {
+            return;
+        };
+        flight.set_owner_frame(projectile.shot.frame);
+        if let Some((entity, volley)) = projectile.expiry_volley {
+            flight.set_expiry_volley(volley, entity, projectile.shot.frame);
+        }
         self.flights
             .extend(pellets.into_iter().map(|pellet| (None, pellet)));
         if token.is_none() && (rings || !damaging) {
@@ -3881,6 +3894,20 @@ impl WorldDelivery {
         self.sent(&indexes);
         let carried =
             owner_index.is_some_and(|index| sent.records.contains(&RecordSource::Movement(index)));
+        if tracing::enabled!(target: "lucy::movement", tracing::Level::DEBUG) {
+            let pose = owner_index.and_then(|index| movements[index].movement);
+            tracing::debug!(
+                target: "lucy::movement",
+                tick,
+                sequence = sent.sequence,
+                body = ?self.body.map(|body| body.id.entity),
+                carried,
+                frame = ?pose.and_then(|pose| pose.frame),
+                position = ?pose.map(|pose| pose.position),
+                flags = ?pose.map(|pose| pose.flags),
+                "owner movement record"
+            );
+        }
         let history = self
             .body_script
             .as_mut()
@@ -4032,6 +4059,7 @@ impl WorldDelivery {
             if let Some(mover) = &mut self.mover {
                 let frame = mover.pose().frame.unwrap_or(script.frame);
                 mover.track_modifiers(frame, &BTreeMap::new());
+                mover.track_vectors(frame, &BTreeMap::new());
             }
             if let Some(projectiles) = &mut script.projectiles {
                 self.queue_projectiles(script.id, projectiles.retire())
@@ -6100,10 +6128,7 @@ impl WorldDelivery {
         let mover = &mut self.mover;
         let knocks = &mut self.knocks;
         let id = script.id;
-        let mut deliveries = Vec::new();
-        let projectiles = &mut script.projectiles;
-        let events = &mut self.projectile_events;
-        script.flights.retain_mut(|(token, flight)| {
+        let mut advance = |flight: &mut ProjectileFlight| {
             let result = step(id.entity, flight);
             if let (
                 Ok(Some(FlightEnd {
@@ -6113,9 +6138,37 @@ impl WorldDelivery {
                 Some(mover),
             ) = (&result, mover.as_mut().filter(|_| pushable))
             {
-                mover.push(*knockback);
+                // Catch-up can end at a command before the room target.
+                // Native 4C01F0 queues at that impact command and the mover
+                // consumes the impulse at the following command. A target
+                // already posed needs owner replay; this queue cannot rewind.
+                let impact_frame = flight.owner_impact_frame().unwrap_or(tick);
+                let apply_frame = impact_frame.saturating_add(1);
+                tracing::debug!(
+                    target: "lucy::hits",
+                    body = format_args!("{:08X}", id.entity),
+                    projectile_tick = tick,
+                    impact_frame,
+                    command_frame = ?mover.pose().frame,
+                    apply_frame,
+                    impulse = ?knockback,
+                    "own projectile impulse queued"
+                );
+                mover.push_at(apply_frame, *knockback);
                 knocks.own_push();
             }
+            result
+        };
+        let mut deliveries = Vec::new();
+        let projectiles = &mut script.projectiles;
+        let events = &mut self.projectile_events;
+        let mut children = Vec::new();
+        script.flights.retain_mut(|(token, flight)| {
+            let result = advance(flight);
+            // Native expiry dispatch creates independent child flights.
+            // They keep flying after this parent lease is released. Owner
+            // confirmation aliases never create another physics flight.
+            children.extend(flight.take_expiry_children());
             if let Some(token) = token.filter(|token| token.is_server()) {
                 let exploded = match &result {
                     Ok(None) => return true,
@@ -6140,6 +6193,15 @@ impl WorldDelivery {
                 }
             }
         });
+        // A catch-up parent may have expired before this update's target.
+        // Advance those children through the remaining command frames
+        // now; children born at `tick` must wait for the following one.
+        children.retain_mut(|flight| {
+            !flight.needs_advance(tick) || matches!(advance(flight), Ok(None))
+        });
+        script
+            .flights
+            .extend(children.into_iter().map(|flight| (None, flight)));
         let Some(projectiles) = &mut script.projectiles else {
             return Ok(());
         };
@@ -6531,6 +6593,7 @@ impl WorldDelivery {
                 );
                 if let Err(error) = script.advance(mover, held, step, rewind, dead) {
                     mover.track_modifiers(frame, &BTreeMap::new());
+                    mover.track_vectors(frame, &BTreeMap::new());
                     pending.gap = ScriptGap::default();
                     failed = Some(error.to_string());
                     break;
@@ -6624,6 +6687,7 @@ impl WorldDelivery {
                     }
                     Err(error) => {
                         mover.track_modifiers(command.frame, &BTreeMap::new());
+                        mover.track_vectors(command.frame, &BTreeMap::new());
                         failed = Some(error.to_string());
                     }
                 }

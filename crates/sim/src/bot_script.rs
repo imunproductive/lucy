@@ -1074,6 +1074,8 @@ fn shot_kind(body: &mut BotBody, shot: &ShotEvent, bot: &Bot) -> Option<(BotShot
                     pellets: vec![direction],
                     // None for the Training Bots' rockets (`0BA3`).
                     lift: launch_lift(node, &mut evaluate).unwrap_or(0.0),
+                    // Training Bot rockets have no native child volley.
+                    expiry_volley: None,
                 }),
                 observed,
             ));

@@ -26,10 +26,7 @@ use lucy_content::{hero_settings::HeroSettings, heroes::Hero};
 #[cfg(any(test, feature = "fixtures"))]
 use lucy_content::{heroes::SOLDIER, maps::PRACTICE_RANGE_MODE};
 use lucy_core::guid::parse_guid;
-use lucy_physics::{
-    mover::Mover,
-    mover::modifiers::{Modifier, ModifierKey},
-};
+use lucy_physics::{mover::Mover, mover::modifiers::MovementModifiers};
 use lucy_script::{
     ai_definitions::AiControl,
     codecs::CodecTable,
@@ -48,8 +45,8 @@ use lucy_script::{
         TargetCandidate, TrackedStat, Unknowns, VoiceRequest, World,
     },
     weapons::{
-        DamageTags, HitDefinition, ProjectileBallistics, launch_direction, launch_lift, pellet_fan,
-        pellet_rings, ray_profile,
+        DamageTags, ExpiryVolley, HitDefinition, ProjectileBallistics, launch_direction,
+        launch_lift, pellet_fan, pellet_rings, ray_profile,
     },
     wire::{Value, Variables},
 };
@@ -439,7 +436,7 @@ pub struct PlayerBodyRuntime {
     component: Component,
     world: PlayerWorld,
     codecs: Arc<CodecTable>,
-    modifiers: Option<BTreeMap<ModifierKey, Modifier>>,
+    modifiers: Option<MovementModifiers>,
     leases: ProjectileLeases,
     frame: u32,
     /// The body's eyes and the Biotic Field.
@@ -576,7 +573,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         ))
     }
 
-    fn movement_modifiers(&self) -> Option<&BTreeMap<ModifierKey, Modifier>> {
+    fn movement_modifiers(&self) -> Option<&MovementModifiers> {
         self.modifiers.as_ref()
     }
 
@@ -934,6 +931,17 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                     let projectiles = pellets;
                     let ballistics =
                         ProjectileBallistics::from_authored(node, &mut evaluate).ok()??;
+                    // The native burst seed names the parent projectile,
+                    // not the shooter's body. Capture the evaluated child
+                    // config and canonical predicted identity together.
+                    let expiry_volley =
+                        match ExpiryVolley::from_authored(node, &mut evaluate).ok()? {
+                            Some(volley) => Some((
+                                self.leases.entity(ballistics.definition?, shot.frame, 0)?,
+                                volley,
+                            )),
+                            None => None,
+                        };
                     for class in &ballistics.unmodelled {
                         log_assumption(shot.graph, None, class, "flies as if it weren't there");
                     }
@@ -1013,6 +1021,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                         projectiles,
                         pellets,
                         lift,
+                        expiry_volley,
                     }))]);
                 }
                 let hit = HitDefinition::from_authored(node.field("m_6396149F")?, &mut evaluate)

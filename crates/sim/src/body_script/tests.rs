@@ -467,7 +467,10 @@ fn verified_body_starts_fresh_instances_and_advances_only_its_own_retail_clock()
     );
     assert_eq!(snapshot.instances[&3].variables[&28], Value::Integer(1));
     assert_eq!(snapshot.variables[&1732], Value::Float(200.0));
-    assert_eq!(first.movement_modifiers().map(BTreeMap::len), Some(0));
+    assert_eq!(
+        first.movement_modifiers().map(MovementModifiers::is_empty),
+        Some(true)
+    );
     assert_eq!(first.world.position(spawn.entity), spawn.pose.position);
     assert_eq!(first.world.movement, spawn.pose);
     assert_eq!(second.snapshot().unwrap().entity, spawn.entity + 1);
@@ -752,6 +755,33 @@ fn projectile_volleys_fly_leased_for_damage_alone_or_not_at_all() {
     // Its launch lifts the flight, not the direction the record names.
     assert_eq!(bomb.lift, f64::from(0.1f32));
     assert_eq!(bomb.direction, aim_direction(&fire));
+
+    let mut shell = fixture_projectile_fields(50.0);
+    let mut child = fixture_projectile_fields(6.6);
+    child["m_projectileSpeed"] = json!(80.0);
+    child["m_projectileLifetime"] = json!(5.0);
+    child["m_numProjectilesPerShot"] = json!(25);
+    shell["m_projectileSpeed"] = json!(60.0);
+    shell["m_projectileLifetime"] = json!(0.15);
+    shell["m_747ECB51"] = json!({
+        "$":"STU_DB5FDC79", "m_756187FA":1,
+        "m_0E10C877":180.0, "m_774BACB7":180.0, "m_volley":child
+    });
+    let runtime = fixture_volley_factory(29, true, shell.clone())
+        .start(spawn)
+        .unwrap();
+    let native_entity = runtime
+        .projectile_leases()
+        .unwrap()
+        .entity(FIXTURE_PROJECTILE_DEFINITION, fire.frame, 0)
+        .unwrap();
+    let shell = shoot(shell).unwrap();
+    assert!(shell.leased);
+    let (entity, burst) = shell.expiry_volley.unwrap();
+    assert_eq!(entity, native_entity);
+    assert_eq!(burst.count, 25);
+    assert_eq!(burst.ballistics.direct.unwrap().amount, 6.6);
+    assert_eq!(burst.ballistics.speed, 80.0);
 
     let mut fields = fixture_projectile_fields(40.0);
     fields["m_projectileMotions"] = json!([{"$":"STU_7A5DFFF8"}]);
@@ -1752,6 +1782,7 @@ fn an_emote_choice_runs_the_emote_graphs() {
                 .movement_modifiers(world)
                 .unwrap()
                 .unwrap()
+                .scalars
                 .into_iter()
                 .filter(|(key, _)| key.instance == emote_instance)
                 .map(|(_, modifier)| (modifier.index, modifier.operation, modifier.value))

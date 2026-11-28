@@ -3048,6 +3048,7 @@ fn state_payload(
             | StateKind::NavPath
             // The Charge's turn (`STU_C168636D`, reader nullsub).
             | StateKind::Turn
+            | StateKind::Hover
             | StateKind::Rise
             | StateKind::AiMove
             | StateKind::ModifyHealth { .. }

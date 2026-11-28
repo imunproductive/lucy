@@ -2421,6 +2421,7 @@ fn isolated_soldier_sprint_ability_matches_the_authored_toggle_and_modifier_stat
             .collect_movement_modifiers()
             .unwrap();
         let modifiers: Vec<_> = projected
+            .scalars
             .iter()
             .map(|(key, modifier)| {
                 (

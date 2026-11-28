@@ -956,7 +956,7 @@ struct SyntheticOwner {
     component: Component,
     graphs: Arc<GraphStore>,
     codecs: CodecTable,
-    modifiers: BTreeMap<ModifierKey, Modifier>,
+    modifiers: MovementModifiers,
     failed: Arc<AtomicBool>,
     health_update: Arc<Mutex<Option<WorldComponent>>>,
 }
@@ -986,7 +986,7 @@ impl OwnerBodyRuntime for SyntheticOwner {
         self.health_update.lock().unwrap().take()
     }
 
-    fn movement_modifiers(&self) -> Option<&BTreeMap<ModifierKey, Modifier>> {
+    fn movement_modifiers(&self) -> Option<&MovementModifiers> {
         Some(&self.modifiers)
     }
 }
@@ -1017,7 +1017,7 @@ fn synthetic_owner(entity: u32, frame: u32, failed: Arc<AtomicBool>) -> Syntheti
         component,
         graphs,
         codecs: CodecTable::from_json(r#"{"classes":{}}"#).unwrap(),
-        modifiers: BTreeMap::new(),
+        modifiers: MovementModifiers::default(),
         failed,
         health_update: Arc::default(),
     }
@@ -1122,6 +1122,149 @@ fn projectile_retirement_retries_destroys_and_ignores_stale_confirmations() {
     world.acknowledge(outcome(destroy, true), Duration::ZERO);
     assert!(world.queued.is_empty());
     assert!(world.projectile_destroys.is_empty());
+}
+
+#[test]
+fn expiry_children_outlive_parent_aliases_without_duplicating_the_shot() {
+    use lucy_script::vm::ShotEvent;
+    use lucy_script::weapons::ExpiryVolley;
+
+    const DEFINITION: u64 = 0x0400_0000_0000_0295;
+    let id = avatar(1, 1);
+    let mut world = WorldDelivery::new(OWNER);
+    world.started = Some(100);
+    activate_script(&mut world, id, SOLDIER, Arc::default());
+    let leases = ProjectileLeases::new(0, 100, [(DEFINITION, 1)]).unwrap();
+    let canonical = leases.entity(DEFINITION, 101, 0).unwrap();
+    let alias = leases.entity(DEFINITION, 102, 0).unwrap();
+    let shell = ProjectileBallistics {
+        speed: 60.0,
+        lifetime: 0.15,
+        range: Some(100.0),
+        definition: Some(DEFINITION),
+        direct: None,
+        blast: None,
+        radius: 0.0,
+        gravity: 0.0,
+        fuse: None,
+        bounce: None,
+        landing: None,
+        unmodelled: Vec::new(),
+        ray_profile: None,
+    };
+    let child = ProjectileBallistics {
+        speed: 80.0,
+        lifetime: 5.0,
+        definition: Some(0x0400_0000_0000_029a),
+        ..shell.clone()
+    };
+    let shot = ShotEvent {
+        entity: id.entity,
+        instance: 1,
+        graph: 42,
+        raw_state: 0,
+        frame: 101,
+        time_ms: 101 * FRAME_MS,
+        activation: 1,
+        activation_ms: 101 * FRAME_MS,
+        ordinal: 0,
+        spread: None,
+    };
+    let projectile = || PosedProjectile {
+        shot,
+        ballistics: shell.clone(),
+        origin: [0.0, 1.0, 0.0],
+        direction: [0.0, 0.0, 1.0],
+        leased: true,
+        server_shown: false,
+        spawn: None,
+        field: false,
+        feet: [0.0; 3],
+        volleys: 1,
+        projectiles: 1,
+        pellets: vec![[0.0, 0.0, 1.0]],
+        lift: 0.0,
+        expiry_volley: Some((
+            canonical,
+            Box::new(ExpiryVolley {
+                ballistics: child.clone(),
+                count: 25,
+                rings: None,
+                fan: None,
+                lift: 0.0,
+                cone: 0.0,
+                aim: [[180.0; 2], [0.0; 2], [0.0; 2], [0.0; 2]],
+                inherit_velocity: [0.0; 2],
+            }),
+        )),
+    };
+    let script = world.body_script.as_mut().unwrap();
+    script.projectiles = Some(OwnerProjectiles::new(id.entity, leases));
+    script.launch_projectile(projectile());
+    script.launch_projectile(projectile());
+    assert_eq!(
+        script.flights.len(),
+        1,
+        "the same predicted shot is admitted once"
+    );
+    let token = script.flights[0].0.unwrap();
+    let projectiles = script.projectiles.as_mut().unwrap();
+    projectiles.owner_sent(
+        1,
+        102,
+        |_, _| Some((shot.activation, shot.activation_ms)),
+        |_, _| true,
+    );
+    projectiles.owner_arrival(1, true);
+    for tick in 101..=111 {
+        world
+            .advance_projectiles(tick, |body, flight| {
+                assert_eq!(body, id.entity);
+                flight
+                    .advance(tick, &[], |_, _, _, _| Ok(None))
+                    .map(|step| step.end)
+                    .map_err(io::Error::other)
+            })
+            .unwrap();
+        if tick == 101 {
+            // A release can destroy an alias only after its confirmation
+            // arrived. Acknowledge both creates, not merely the owner frame.
+            let projectiles = world
+                .body_script
+                .as_mut()
+                .unwrap()
+                .projectiles
+                .as_mut()
+                .unwrap();
+            projectiles.create_arrived(token, canonical);
+            projectiles.create_arrived(token, alias);
+        }
+        // Native creation consumes a deadline frame: expiry109, then the
+        // one-frame-later alias110. Neither alias owns the child flights.
+        if tick < 109 {
+            assert!(!world.projectile_destroys.contains_key(&canonical));
+        } else {
+            assert!(world.projectile_destroys.contains_key(&canonical));
+        }
+        if tick < 110 {
+            assert!(!world.projectile_destroys.contains_key(&alias));
+        } else {
+            assert!(world.projectile_destroys.contains_key(&alias));
+        }
+    }
+    let script = world.body_script.as_ref().unwrap();
+    assert_eq!(
+        script.flights.len(),
+        25,
+        "the two aliases do not emit two bursts"
+    );
+    assert!(script.flights.iter().all(|(token, flight)| {
+        token.is_none() && flight.definition() == Some(0x0400_0000_0000_029a)
+    }));
+    // The canonical shell ends at109 (native birth-frame deadline), its
+    // +1-frame alias at110. All25 children still fly after both.
+    assert!(world.projectile_destroys.contains_key(&canonical));
+    assert!(world.projectile_destroys.contains_key(&alias));
 }
 
 /// A controller frame too big for a datagram (a Workshop match's, with
@@ -1559,12 +1702,116 @@ fn read_ack(payload: &[u8]) -> u32 {
 }
 
 #[test]
+fn own_projectile_impulse_waits_for_native_posed_command_boundary() {
+    let mut world = WorldDelivery::new(OWNER);
+    let id = avatar(1, 1);
+    activate_script(
+        &mut world,
+        id,
+        0x02e0_0000_0000_0008,
+        Arc::new(AtomicBool::new(false)),
+    );
+    let settings = MoverSettings {
+        gravity_scale: 0.0,
+        decel_ground_base: 0.0,
+        decel_ground_per_speed: 0.0,
+        decel_air_base: 0.0,
+        decel_air_per_speed: 0.0,
+        ..MoverSettings::default()
+    };
+    let mut mover = Mover::new(
+        settings,
+        Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+        [0.0; 3],
+        0,
+        0x18,
+    )
+    .unwrap();
+    let rays = TriangleIndex::new([]).unwrap();
+    let command = |frame| Command {
+        frame,
+        ..Command::default()
+    };
+    mover
+        .step_pose_to(&rays, command(4678), 0.016, None)
+        .unwrap();
+    world.mover = Some(mover);
+    let mut flight = ProjectileFlight::new(
+        lucy_script::weapons::ProjectileBallistics {
+            speed: 50.0,
+            lifetime: 2.0,
+            range: None,
+            definition: None,
+            direct: None,
+            blast: None,
+            radius: 0.0,
+            gravity: 0.0,
+            fuse: None,
+            bounce: None,
+            landing: None,
+            unmodelled: Vec::new(),
+            ray_profile: None,
+        },
+        [0.0; 3],
+        [0.0, 0.0, 1.0],
+        None,
+    )
+    .unwrap();
+    flight.set_owner_frame(4677);
+    world
+        .body_script
+        .as_mut()
+        .unwrap()
+        .flights
+        .push((None, flight));
+    let mut hit_callbacks = 0;
+    world
+        .advance_projectiles(4681, |source, flight| {
+            assert_eq!(source, id.entity);
+            hit_callbacks += 1;
+            // Room dispatch begins at4680, independently of shot4677.
+            // Two physical steps imply owner impact4679, not room4681.
+            for tick in [4680, 4681] {
+                flight
+                    .advance(tick, &[], |_, _, _, _| Ok(None))
+                    .map_err(io::Error::other)?;
+            }
+            assert_eq!(flight.owner_impact_frame(), Some(4679));
+            Ok(Some(FlightEnd {
+                point: [0.0; 3],
+                exploded: true,
+                travelled: 0.022586,
+                knockback: Some([0.0, 5.0, -20.0]),
+            }))
+        })
+        .unwrap();
+    assert_eq!(hit_callbacks, 1, "the room-clock hit is not postponed");
+    let mover = world.mover.as_mut().unwrap();
+    mover
+        .step_pose_to(&rays, command(4679), 0.016, None)
+        .unwrap();
+    assert_eq!(mover.pose().velocity, [0.0; 3]);
+    // Native queue4679 is consumed by command4680, not by4679. With
+    // gravity/friction disabled the captured impulse is exact, once.
+    for frame in [4680, 4681] {
+        mover
+            .step_pose_to(&rays, command(frame), 0.016, None)
+            .unwrap();
+        assert_eq!(mover.pose().velocity, [0.0, 5.0, -20.0]);
+    }
+}
+
+#[test]
 fn owner_correction_respects_create_budget_and_failed_transport() {
+    owner_correction_for_hero(SOLDIER);
+}
+
+fn owner_correction_for_hero(hero: u64) {
     let mut world = WorldDelivery::new(OWNER);
     let id = avatar(1, 1);
     world.started = Some(100);
     let failed = Arc::new(AtomicBool::new(false));
-    activate_script(&mut world, id, SOLDIER, Arc::clone(&failed));
+    activate_script(&mut world, id, hero, Arc::clone(&failed));
     world.input.processed = Some(125);
     let history = world
         .body_script

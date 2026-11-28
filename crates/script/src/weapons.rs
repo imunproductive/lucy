@@ -7,7 +7,7 @@ use serde_json::Value as Json;
 
 use crate::{
     expr::{Context, EvalError, evaluate, to_float, truthy},
-    graph::{Node, asset_guid},
+    graph::{Node, asset_guid, field_at},
     vitals::PoolKind,
     wire::Value,
 };
@@ -363,6 +363,81 @@ pub struct ProjectileBallistics {
     pub ray_profile: Option<u64>,
 }
 
+/// A native child volley emitted at projectile expiry (`STU_DB5FDC79`,
+/// `m_747ECB51.m_756187FA`). The client evaluates it when the parent is
+/// fired (`0x7FF789C97AF0`), not when it expires (`0x7FF789C84EC0` ->
+/// `0x7FF789C89250`). Surface-triggered uses of this block are separate.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExpiryVolley {
+    pub ballistics: ProjectileBallistics,
+    pub count: u8,
+    pub rings: Option<PelletRings>,
+    pub fan: Option<(f32, f32)>,
+    pub lift: f64,
+    /// The child's additional shot cone, radians (block `+0x54`).
+    pub cone: f32,
+    /// Uniform ranges of the parent's forward, right, up and world-up
+    /// contributions to the child's aim (block `+0x34..+0x50`).
+    pub aim: [[f32; 2]; 4],
+    /// Uniform range of the parent's velocity added to each child's
+    /// launch velocity (block `+0x2C..+0x30`).
+    pub inherit_velocity: [f32; 2],
+}
+
+impl ExpiryVolley {
+    pub fn from_authored(
+        node: &Node,
+        mut evaluate: impl FnMut(&Json) -> Result<Value, EvalError>,
+    ) -> Result<Option<Box<Self>>, EvalError> {
+        let Some(config) = node.field("m_747ECB51").filter(|config| config.is_object()) else {
+            return Ok(None);
+        };
+        if authored_number(config.get("m_756187FA"), 0.0, &mut evaluate)? == 0.0 {
+            return Ok(None);
+        }
+        let Some(child) = config.get("m_volley").filter(|child| child.is_object()) else {
+            return Ok(None);
+        };
+        let Some(ballistics) = ProjectileBallistics::from_fields(child, &mut evaluate)? else {
+            return Ok(None);
+        };
+        let count = authored_number(child.get("m_numProjectilesPerShot"), 1.0, &mut evaluate)?
+            .clamp(0.0, MAX_PELLETS) as u8;
+        let rings = pellet_rings_fields(child, &mut evaluate)?;
+        let fan = pellet_fan_fields(child, &mut evaluate)?;
+        let lift = authored_number(field_at(child, "m_5EC1EB38.m_22CE7F30"), 0.0, &mut evaluate)?;
+        let cone = authored_number(config.get("m_spread"), 0.0, &mut evaluate)? as f32
+            * RADIANS_PER_DEGREE;
+        let mut aim = [[0.0; 2]; 4];
+        // The setup copier maps these pairs to the native burst block's
+        // +0x34, +0x3C, +0x44 and +0x4C. Unset floats default to zero.
+        for (range, names) in aim.iter_mut().zip([
+            ["m_0E10C877", "m_774BACB7"],
+            ["m_A1F5B528", "m_6F8895DC"],
+            ["m_F8BCDB0D", "m_4ADF90EA"],
+            ["m_9BD8268A", "m_51DC4874"],
+        ]) {
+            for (bound, name) in range.iter_mut().zip(names) {
+                *bound = authored_number(config.get(name), 0.0, &mut evaluate)? as f32;
+            }
+        }
+        let inherit_velocity = [
+            authored_number(config.get("m_0C1511C3"), 0.0, &mut evaluate)? as f32,
+            authored_number(config.get("m_FE864313"), 0.0, &mut evaluate)? as f32,
+        ];
+        Ok(Some(Box::new(Self {
+            ballistics,
+            count,
+            rings,
+            fan,
+            lift,
+            cone,
+            aim,
+            inherit_velocity,
+        })))
+    }
+}
+
 /// What the side of a surface a projectile hits is, by the up part of the
 /// surface's normal toward the projectile: a ceiling at or below the
 /// volley's `m_7E3AEA51` (−cos 45° when unset), a floor at or above its
@@ -447,11 +522,11 @@ impl Bounce {
     /// The volley `node`'s bounces, if it names a bounce block; each field
     /// it sets that the server ignores goes to `unmodelled`.
     fn from_authored(
-        node: &Node,
+        node: &Json,
         evaluate: &mut impl FnMut(&Json) -> Result<Value, EvalError>,
         unmodelled: &mut Vec<String>,
     ) -> Result<Option<Self>, EvalError> {
-        let Some(block) = node.field("m_E365DB20").filter(|block| block.is_object()) else {
+        let Some(block) = node.get("m_E365DB20").filter(|block| block.is_object()) else {
             return Ok(None);
         };
         let mut flags = [false; 6];
@@ -468,8 +543,8 @@ impl Bounce {
         let restitution = authored_number(block.get("m_0D20DAFD"), 1.0, evaluate)?;
         let tangent_deceleration = authored_number(block.get("m_CE33458D"), 0.0, evaluate)?;
         let tangent_scale = authored_number(block.get("m_C29D35E8"), 1.0, evaluate)?;
-        let ceiling = authored_number(node.field("m_7E3AEA51"), -SURFACE_COS, evaluate)?;
-        let floor = authored_number(node.field("m_B752FBAE"), SURFACE_COS, evaluate)?;
+        let ceiling = authored_number(node.get("m_7E3AEA51"), -SURFACE_COS, evaluate)?;
+        let floor = authored_number(node.get("m_B752FBAE"), SURFACE_COS, evaluate)?;
         if ![
             count,
             restitution,
@@ -707,24 +782,32 @@ impl ProjectileBallistics {
         node: &Node,
         mut evaluate: impl FnMut(&Json) -> Result<Value, EvalError>,
     ) -> Result<Option<Self>, EvalError> {
-        let speed = authored_number(node.field("m_projectileSpeed"), 0.0, &mut evaluate)?;
+        Self::from_fields(&node.fields, &mut evaluate)
+    }
+
+    fn from_fields(
+        fields: &Json,
+        mut evaluate: impl FnMut(&Json) -> Result<Value, EvalError>,
+    ) -> Result<Option<Self>, EvalError> {
+        let field = |path| field_at(fields, path);
+        let speed = authored_number(field("m_projectileSpeed"), 0.0, &mut evaluate)?;
         if !speed.is_finite() || speed <= 0.0 {
             return Ok(None);
         }
         let mut lifetime = authored_number(
-            node.field("m_projectileLifetime"),
+            field("m_projectileLifetime"),
             DEFAULT_LIFETIME,
             &mut evaluate,
         )?;
         if lifetime == 0.0 {
             lifetime = DEFAULT_LIFETIME;
         }
-        let range = authored_number(node.field("m_FEC435C6"), 0.0, &mut evaluate)?;
+        let range = authored_number(field("m_FEC435C6"), 0.0, &mut evaluate)?;
         if !lifetime.is_finite() || lifetime <= 0.0 || !range.is_finite() || range < 0.0 {
             return Ok(None);
         }
         let range = (range > 0.0).then_some(range);
-        let definition = match node.field("m_projectileEntity.m_entityDef") {
+        let definition = match field("m_projectileEntity.m_entityDef") {
             Some(config) => match evaluate(config)? {
                 Value::Asset(definition) => Some(definition),
                 _ => None,
@@ -732,16 +815,16 @@ impl ProjectileBallistics {
             None => None,
         };
         let direct = HitDefinition::from_authored(
-            node.field("m_6396149F").unwrap_or(&Json::Null),
+            field("m_6396149F").unwrap_or(&Json::Null),
             &mut evaluate,
         )?;
-        let radius = authored_number(node.field("m_6396149F.m_57DAE1B5"), 0.0, &mut evaluate)?;
+        let radius = authored_number(field("m_6396149F.m_57DAE1B5"), 0.0, &mut evaluate)?;
         let radius = if radius.is_finite() {
             radius.max(0.0)
         } else {
             0.0
         };
-        let config = node.field("m_D2D11CE9").unwrap_or(&Json::Null);
+        let config = field("m_D2D11CE9").unwrap_or(&Json::Null);
         let blast = if let Some(hit) = HitDefinition::from_authored(config, &mut evaluate)? {
             let rings = authored_rings(config.get("m_0D30E40C"), "m_B399CACB", 0.0, &mut evaluate)?;
             let self_damage = authored_number(config.get("m_8A3E3883"), 0.0, &mut evaluate)?;
@@ -786,7 +869,7 @@ impl ProjectileBallistics {
         // whether it sticks.
         let mut gravity = 0.0;
         let mut unmodelled = Vec::new();
-        if let Some(motions) = node.field("m_projectileMotions").and_then(Json::as_array) {
+        if let Some(motions) = field("m_projectileMotions").and_then(Json::as_array) {
             for motion in motions.iter().filter(|motion| motion.is_object()) {
                 match motion.get("$").and_then(Json::as_str) {
                     Some(GRAVITY_MOTION) => {
@@ -805,29 +888,28 @@ impl ProjectileBallistics {
         // The collision config's `m_47999E82` is set on the volleys that
         // stick to what they hit and on no other (assumption: its meaning
         // is read from those two, the Pulse Bomb and Echo's Sticky Bombs).
-        let sticks =
-            authored_number(node.field("m_55E8761C.m_47999E82"), 0.0, &mut evaluate)? != 0.0;
+        let sticks = authored_number(field("m_55E8761C.m_47999E82"), 0.0, &mut evaluate)? != 0.0;
         // A projectile that sticks doesn't bounce (no volley has both).
         let bounce = if sticks {
             None
         } else {
-            Bounce::from_authored(node, &mut evaluate, &mut unmodelled)?
+            Bounce::from_authored(fields, &mut evaluate, &mut unmodelled)?
         };
-        let landing =
-            if let Some(config) = node.field("m_8236947A").filter(|config| config.is_object()) {
-                Some(Landing {
-                    surfaces: [
-                        flag(config.get("m_C5B4A50A")),
-                        flag(config.get("m_C29C25F2")),
-                        flag(config.get("m_8E31802B")),
-                    ],
-                    speed: authored_number(config.get("m_B3F821A8"), 0.0, &mut evaluate)?,
-                    lifetime: authored_number(config.get("m_9655ED90"), 0.0, &mut evaluate)?,
-                    minimum_age: authored_number(config.get("m_BECDD49B"), 0.0, &mut evaluate)?,
-                })
-            } else {
-                None
-            };
+        let landing = if let Some(config) = field("m_8236947A").filter(|config| config.is_object())
+        {
+            Some(Landing {
+                surfaces: [
+                    flag(config.get("m_C5B4A50A")),
+                    flag(config.get("m_C29C25F2")),
+                    flag(config.get("m_8E31802B")),
+                ],
+                speed: authored_number(config.get("m_B3F821A8"), 0.0, &mut evaluate)?,
+                lifetime: authored_number(config.get("m_9655ED90"), 0.0, &mut evaluate)?,
+                minimum_age: authored_number(config.get("m_BECDD49B"), 0.0, &mut evaluate)?,
+            })
+        } else {
+            None
+        };
         Ok(Some(Self {
             speed,
             lifetime,
@@ -841,7 +923,7 @@ impl ProjectileBallistics {
             bounce,
             landing,
             unmodelled,
-            ray_profile: ray_profile(node, &mut evaluate),
+            ray_profile: profile_reference(field("m_C1903771"), &mut evaluate),
         }))
     }
 
@@ -1055,11 +1137,18 @@ pub fn pellet_rings(
     node: &Node,
     mut evaluate: impl FnMut(&Json) -> Result<Value, EvalError>,
 ) -> Result<Option<PelletRings>, EvalError> {
-    let launch = match node.field("m_5EC1EB38") {
+    pellet_rings_fields(&node.fields, &mut evaluate)
+}
+
+fn pellet_rings_fields(
+    node: &Json,
+    mut evaluate: impl FnMut(&Json) -> Result<Value, EvalError>,
+) -> Result<Option<PelletRings>, EvalError> {
+    let launch = match node.get("m_5EC1EB38") {
         Some(launch) if launch.get("$").and_then(Json::as_str) == Some(RING_LAUNCH) => launch,
         _ => return Ok(None),
     };
-    let count = authored_number(node.field("m_numProjectilesPerShot"), 1.0, &mut evaluate)?;
+    let count = authored_number(node.get("m_numProjectilesPerShot"), 1.0, &mut evaluate)?;
     if !(2.0..=MAX_PELLETS).contains(&count) {
         return Ok(None);
     }
@@ -1116,7 +1205,14 @@ pub fn pellet_fan(
     node: &Node,
     mut evaluate: impl FnMut(&Json) -> Result<Value, EvalError>,
 ) -> Result<Option<(f32, f32)>, EvalError> {
-    let launch = match node.field("m_5EC1EB38") {
+    pellet_fan_fields(&node.fields, &mut evaluate)
+}
+
+fn pellet_fan_fields(
+    node: &Json,
+    mut evaluate: impl FnMut(&Json) -> Result<Value, EvalError>,
+) -> Result<Option<(f32, f32)>, EvalError> {
+    let launch = match node.get("m_5EC1EB38") {
         Some(launch) if launch.get("$").and_then(Json::as_str) == Some(FAN_LAUNCH) => launch,
         _ => return Ok(None),
     };
@@ -1194,6 +1290,98 @@ mod tests {
     use super::*;
     use crate::expr::{EmptyContext, evaluate};
     use serde_json::json;
+
+    #[test]
+    fn expiry_volley_captures_the_nested_shot_config() {
+        let float = |value| json!({"$":"STUConfigVarFloat", "m_value":value});
+        let fields = json!({
+            "m_747ECB51": {
+                "$":"STU_DB5FDC79",
+                "m_756187FA":{"$":"STUConfigVarBool","m_value":true},
+                "m_0E10C877":float(180.0), "m_774BACB7":float(180.0),
+                "m_volley": {
+                    "m_projectileEntity":{"m_entityDef":{
+                        "$":"STU_8556841E","m_entityDef":"0x040000000000029A"
+                    }},
+                    "m_projectileSpeed":float(80.0), "m_projectileLifetime":float(5.0),
+                    "m_FEC435C6":float(100.0),
+                    "m_numProjectilesPerShot":{"$":"STUConfigVarInt","m_value":25},
+                    "m_6396149F":{
+                        "m_EAD7F104":float(15.0), "m_157E5BC5":float(30.0),
+                        "m_72A81154":float(0.3),
+                        "m_modifyHealth":{
+                            "m_amount":{"$":"STUConfigVarDynamic","m_identifier":476},
+                            "m_loadout":{"$":"STUConfigVarLoadout","m_loadout":"0x0B9000000000007B"},
+                            "m_148F3152":[
+                                {"m_EE3055BD":{"$":"STUConfigVarIdentifier","m_identifier":"0x0D800000000009A2"}},
+                                {"m_EE3055BD":{"$":"STUConfigVarIdentifier","m_identifier":"0x0D80000000002D57"}}
+                            ]
+                        }
+                    },
+                    "m_5EC1EB38":{
+                        "$":"STU_613BDDB0", "m_spread":float(5.0),
+                        "m_92308789":float(0.6), "m_391F15AF":float(0.0),
+                        "m_0D30E40C":[
+                            {"m_6425FFB9":float(0.0),"m_B19BD35D":float(1.0)},
+                            {"m_6425FFB9":float(0.3),"m_B19BD35D":float(5.0)},
+                            {"m_6425FFB9":float(0.6),"m_B19BD35D":float(10.0)},
+                            {"m_6425FFB9":float(1.0),"m_B19BD35D":float(9.0)}
+                        ]
+                    }
+                }
+            }
+        });
+        let read = |config: &Json| {
+            if config.get("m_identifier").and_then(Json::as_u64) == Some(476) {
+                Ok(Value::Float(6.6))
+            } else {
+                evaluate(config, &mut EmptyContext)
+            }
+        };
+        let burst = ExpiryVolley::from_authored(&volley(fields.clone()), read)
+            .unwrap()
+            .unwrap();
+        assert_eq!(burst.count, 25);
+        assert_eq!(
+            (burst.ballistics.speed, burst.ballistics.lifetime),
+            (80.0, 5.0)
+        );
+        assert_eq!(burst.ballistics.definition, Some(0x0400_0000_0000_029a));
+        assert_eq!(burst.ballistics.direct.unwrap().amount, 6.6);
+        let direct = burst.ballistics.direct.unwrap();
+        assert_eq!(
+            direct.falloff,
+            Some(DamageFalloff {
+                start: 15.0,
+                end: 30.0,
+                // STUConfigVarFloat evaluates through IEEE-754 f32.
+                floor: f64::from(0.3_f32)
+            })
+        );
+        assert_eq!(direct.loadout, Some(0x0b90_0000_0000_007b));
+        assert_eq!(direct.critical, 2.0);
+        assert_eq!(
+            direct.tags.iter().collect::<Vec<_>>(),
+            [0x0d80_0000_0000_09a2, 0x0d80_0000_0000_2d57]
+        );
+        assert_eq!(burst.ballistics.range, Some(100.0));
+        assert_eq!(burst.aim, [[180.0, 180.0], [0.0; 2], [0.0; 2], [0.0; 2]]);
+        assert_eq!(burst.inherit_velocity, [0.0; 2]);
+        assert_eq!((burst.cone, burst.lift), (0.0, 0.0));
+        let rings = burst.rings.as_ref().unwrap();
+        assert_eq!(rings.rows, [(0.0, 1), (0.3, 5), (0.6, 10), (1.0, 9)]);
+        assert_eq!(
+            (rings.spread, rings.jitter, rings.roll),
+            (5.0, 0.6, Some(0.0))
+        );
+        let mut disabled = fields;
+        disabled["m_747ECB51"]["m_756187FA"] = float(0.0);
+        assert!(
+            ExpiryVolley::from_authored(&volley(disabled), read)
+                .unwrap()
+                .is_none()
+        );
+    }
 
     #[test]
     fn evaluates_authored_hit_config_with_the_shared_expression_engine() {
