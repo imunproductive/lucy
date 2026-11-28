@@ -256,9 +256,7 @@ impl SpawnedEntities {
                 };
                 item.actor.world.position = flight.position;
             }
-            let result = item.actor.run(&mut self.candidates, |component, world| {
-                component.advance_frame(tick, world)
-            });
+            let result = item.actor.advance_frame(tick, &mut self.candidates);
             if let Err(error) = result {
                 eprintln!("spawned actor {:08X} stopped: {error}", item.actor.entity);
                 self.remove(index);
