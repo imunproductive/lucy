@@ -3054,6 +3054,9 @@ fn state_payload(
         (StateKind::Landing, Some("none+u8")) => {
             StatePayload::from([("value".into(), Value::Integer(0))])
         }
+        (StateKind::Placement { frozen, .. }, Some("none+u8")) => {
+            StatePayload::from([("value".into(), Value::Integer(i64::from(frozen)))])
+        }
         // Shockwave (`STU_01D67FA0`, Doomfist's slam `0B27` st44,
         // `vm/shockwave.rs`): its block's list (8-byte records,
         // `Read_STU_01D67FA0` 0x7FF789BA11B0 replaces the client's with it)

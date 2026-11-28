@@ -25,7 +25,10 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
             self.report(site, Issue::UnsupportedField("owner movement frame"));
             return false;
         };
-        let state = self.machine.snapshot.instances
+        let state = self
+            .machine
+            .snapshot
+            .instances
             .get_mut(&key.instance)
             .expect("blink instance")
             .states

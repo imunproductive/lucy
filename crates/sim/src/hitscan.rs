@@ -89,6 +89,7 @@ pub struct RayProfiles {
 struct RayProfile {
     map: u16,
     hit_shapes: bool,
+    body: u16,
 }
 
 #[derive(Deserialize)]
@@ -132,6 +133,11 @@ impl RayProfiles {
             .map_or(DEFAULT_MAP_MASK, |profile| profile.map)
     }
 
+    pub(crate) fn body_mask(&self, profile: Option<u64>) -> u16 {
+        self.profile(profile)
+            .map_or(SHOT_CATEGORIES, |profile| profile.body)
+    }
+
     /// Whether a ray of a volley's profile meets the living bodies:
     /// [`DEFAULT_MEETS_BODIES`] when it names none, or one the install
     /// lacks.
@@ -154,9 +160,11 @@ impl RayProfiles {
 /// shape, category and its geometry in the shape's own frame).
 #[derive(Default)]
 pub struct PlaceableRays {
-    contacts: Option<Arc<ContactWorld>>,
+    pub(crate) contacts: Option<Arc<ContactWorld>>,
     scenes: Vec<(usize, u32, CollisionScene)>,
     moving: Vec<(usize, u32, u32, u16, CollisionScene)>,
+    pub(crate) query_parts: Vec<(u32, u32, u16)>,
+    receivers: Vec<(u32, u64)>,
 }
 
 /// The categories the client's world ray meets for a shot (body mask &
@@ -181,11 +189,15 @@ impl PlaceableRays {
         contacts: Arc<ContactWorld>,
         scenes: Vec<(usize, u32, CollisionScene)>,
         moving: Vec<(usize, u32, u32, u16, CollisionScene)>,
+        query_parts: Vec<(u32, u32, u16)>,
+        receivers: Vec<(u32, u64)>,
     ) -> Self {
         Self {
             contacts: Some(contacts),
             scenes,
             moving,
+            query_parts,
+            receivers,
         }
     }
 
@@ -261,8 +273,8 @@ impl PlaceableRays {
 #[derive(Debug)]
 pub struct SceneRays {
     scene: Arc<CollisionScene>,
-    placeables: Arc<PlaceableRays>,
-    profiles: Arc<RayProfiles>,
+    pub(crate) placeables: Arc<PlaceableRays>,
+    pub(crate) profiles: Arc<RayProfiles>,
 }
 
 impl SceneRays {
@@ -281,6 +293,27 @@ impl SceneRays {
 }
 
 impl MapRays for SceneRays {
+    fn placement_cast(
+        &self,
+        query: &lucy_script::vm::placement::PlacementCast<'_>,
+    ) -> Option<Option<lucy_script::vm::placement::PlacementHit>> {
+        crate::placement::cast(self, query)
+    }
+
+    fn placement_overlap(
+        &self,
+        query: &lucy_script::vm::placement::PlacementOverlap<'_>,
+    ) -> Option<Option<u32>> {
+        crate::placement::overlap(self, query)
+    }
+
+    fn placement_overlap_ignored(&self, entity: u32) -> Option<bool> {
+        self.placeables
+            .receivers
+            .iter()
+            .find(|&&(id, _)| id == entity)
+            .map(|&(_, receiver)| receiver == 0x0E90_0000_0000_002A)
+    }
     fn cast(
         &self,
         caster: Option<u32>,
@@ -1181,6 +1214,8 @@ mod tests {
             Arc::clone(&contacts),
             vec![(0, 0x8000_0001, wall(5.0)), (1, 0x8000_0002, wall(15.0))],
             vec![(2, 0x8000_0003, 0, 0x1000, wall(0.0))],
+            vec![(0, 0x8000_0003, 0x1000)],
+            Vec::new(),
         );
         let cast = |caster: Option<u32>, mask, animated| {
             rays.cast_ray(
@@ -1216,5 +1251,104 @@ mod tests {
         let hit = cast(None, 0x1FDF, true).unwrap();
         assert_eq!((hit.distance, hit.point), (3.0, [0.0, 1.0, 3.0]));
         assert_eq!(distance(None), 10.0);
+    }
+
+    #[test]
+    fn selector_queries_preserve_body_categories_entities_flags_and_exclusions() {
+        use lucy_physics::{
+            collision::cache::Placement,
+            contact::{
+                round::{RoundShape, Sphere},
+                world::{StaticGeometry, StaticShape},
+            },
+        };
+        use lucy_script::vm::placement::{PlacementCast, PlacementOverlap};
+        let shape = |z| {
+            StaticShape::new(
+                StaticGeometry::Round {
+                    shape: RoundShape::Sphere(Sphere {
+                        center: [0.0, 0.0, z],
+                        radius: 1.0,
+                    }),
+                    mask: 0x40,
+                },
+                None,
+                1,
+            )
+            .unwrap()
+        };
+        let contacts = Arc::new(
+            ContactWorld::new(vec![shape(8.0)])
+                .unwrap()
+                .with_switched(vec![vec![shape(4.0)]])
+                .unwrap(),
+        );
+        let shape_id = contacts.group_shapes(0).start;
+        let scene = CollisionScene::placed_model(
+            &[],
+            Placement {
+                model: 0,
+                group: 0,
+                translation: [0.0; 3],
+                scale: [1.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            },
+        )
+        .unwrap();
+        const ENTITY: u32 = 0x8000_0001;
+        const PROFILE: u64 = 0x0690_0000_0000_012F;
+        let map = SceneRays {
+            scene: Arc::new(scene),
+            placeables: Arc::new(PlaceableRays::new(
+                Arc::clone(&contacts),
+                Vec::new(),
+                Vec::new(),
+                vec![(shape_id, ENTITY, 0x1000)],
+                vec![(ENTITY, 0x0E90_0000_0000_002A)],
+            )),
+            profiles: Arc::new(RayProfiles {
+                profiles: HashMap::from([(
+                    PROFILE,
+                    RayProfile {
+                        map: 0x40,
+                        body: 0x1081,
+                        hit_shapes: false,
+                    },
+                )]),
+            }),
+        };
+        let mut query = PlacementCast {
+            start: [0.0; 3],
+            end: [0.0, 0.0, 12.0],
+            radius: 0.0,
+            profile: Some(PROFILE),
+            ignore: &[],
+        };
+        let hit = map.placement_cast(&query).unwrap().unwrap();
+        assert_eq!(
+            (hit.entity, hit.point, hit.surface),
+            (ENTITY, [0.0, 0.0, 3.0], 0x10000)
+        );
+        assert_eq!(map.placement_overlap_ignored(ENTITY), Some(true));
+        let ignore = [ENTITY];
+        query.ignore = &ignore;
+        let hit = map.placement_cast(&query).unwrap().unwrap();
+        assert_eq!((hit.entity, hit.point), (0, [0.0, 0.0, 7.0]));
+        query.ignore = &[];
+        query.profile = None; // Default body mask 0x81 excludes animated category0x1000.
+        assert_eq!(map.placement_cast(&query).unwrap().unwrap().entity, 0);
+        let mut overlap = PlacementOverlap {
+            a: [0.0, 0.0, 4.0],
+            b: [0.0, 0.0, 4.5],
+            radius: 0.1,
+            profile: Some(PROFILE),
+            ignore: &[],
+        };
+        assert_eq!(map.placement_overlap(&overlap), Some(Some(ENTITY)));
+        overlap.ignore = &ignore;
+        assert_eq!(map.placement_overlap(&overlap), Some(None));
+        overlap.ignore = &[];
+        contacts.switch(0, false);
+        assert_eq!(map.placement_overlap(&overlap), Some(None));
     }
 }

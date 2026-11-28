@@ -12,7 +12,7 @@ struct MovementWorld(Option<u32>);
 
 impl World for MovementWorld {
     fn movement_frame(&self, site: Site) -> Option<u32> {
-        assert_eq!((site.graph, site.node), (0x0024, 9));
+        assert_eq!((site.graph, site.node), (0x0024, Some(9)));
         self.0
     }
 }
@@ -62,7 +62,9 @@ fn blink_component(world: &mut MovementWorld, begin: bool) -> Component {
 }
 
 fn deliver(component: &mut Component, world: &mut MovementWorld, message: u64) {
-    component.queue_message(1, message, Variables::new()).unwrap();
+    component
+        .queue_message(1, message, Variables::new())
+        .unwrap();
     component.run_now(world).unwrap();
 }
 
@@ -119,7 +121,10 @@ fn a_dormant_blink_input_is_consumed_and_a_missing_movement_frame_is_not_guessed
     world.0 = None;
     deliver(&mut component, &mut world, PULSE);
     let snapshot = component.snapshot().unwrap();
-    assert_eq!(snapshot.instances[&1].states[&6].kind, StateKind::Blink { frame: 987_654 });
+    assert_eq!(
+        snapshot.instances[&1].states[&6].kind,
+        StateKind::Blink { frame: 987_654 }
+    );
     assert!(matches!(
         snapshot.diagnostics.as_slice(),
         [Diagnostic {
@@ -135,7 +140,9 @@ fn assert_blink_projection(component: &Component, frame: u32) {
     for unknowns in [Unknowns::Refuse, Unknowns::Tolerate] {
         let encoder = SnapshotEncoder::new(&component.graphs, &codecs).with_unknowns(unknowns);
         for view in [View::Owner, View::Observer] {
-            let projected = encoder.project(component.snapshot().unwrap(), view).unwrap();
+            let projected = encoder
+                .project(component.snapshot().unwrap(), view)
+                .unwrap();
             let payload = projected.state_payload(1, 6).unwrap();
             assert_eq!(payload["id"], Value::Integer(i64::from(frame)));
             for full in [false, true] {
@@ -173,7 +180,10 @@ fn blink_projects_the_same_native_stamp_for_strict_and_tolerant_observers_only()
     assert_blink_projection(&component, 0x8765_4321);
 
     deliver(&mut component, &mut world, ABORT);
-    assert_eq!(blink_state(&component).kind, StateKind::Blink { frame: 0x8765_4321 });
+    assert_eq!(
+        blink_state(&component).kind,
+        StateKind::Blink { frame: 0x8765_4321 }
+    );
     world.0 = Some(0x7654_3210);
     deliver(&mut component, &mut world, PULSE);
     assert!(!blink_state(&component).active);

@@ -187,6 +187,10 @@ const WAYPOINT_NEXT: usize = 0x80;
 /// (`0x7FF789B6E4E0`; `lucy_physics`' mover notes).
 const PLATFORM: u32 = 0xFBBC_6291;
 const PLATFORM_FACTOR: u32 = 0x2F52_8438;
+/// `STURayCastReceiverComponent` and its `m_raycastReceiver` asset GUID
+/// (+16; `crates/stu/data/types.txt`).
+const RAYCAST_RECEIVER: u32 = 0x5ECE_FF67;
+const RAYCAST_RECEIVER_GUID: u32 = 0x6ADA_2BDF;
 /// The definition component classes that give the entity component 28,
 /// 39, 27 or 98: `STU_E272A026` (28), `STU_6235CCE1` (34, which brings
 /// 28; refs `Payloads.md` "ModeGraph5"), [`POSED`] (39),
@@ -230,7 +234,9 @@ its damage (m_B81F7395) and its boxes; its server placeables: every entity place
 whose definition (003) has neither component 0x737C5C41 nor 0xCA1FB0B8 (those are on the loading \
 list), with its definition, its first identifier and its second identifier (body +16), and when its \
 definition's model has static physics shapes that stop the team proxies 0x18 (STUModel m_CB4D298D) \
-its rotation x y z w and scale; when its definition has STU_496257B5, posed: true; when its \
+its rotation x y z w and scale; its definition's STURayCastReceiverComponent m_raycastReceiver \
+GUID when nonzero (no receiver without that component); when its \
+definition has STU_496257B5, posed: true; when its \
 definition has STU_E272A026 or STU_6235CCE1 and not STU_496257B5, state_placed: true and its rotation \
 x y z w and scale; when its \
 definition has STUMirroredIdleAnimComponent, moving: true, \
@@ -307,6 +313,7 @@ pub(crate) fn derive(install: &Install, _out: &Path) -> Result<Vec<Output>> {
     let Models {
         mut shapes,
         idle_animations,
+        ..
     } = models;
     shapes.retain(|_, shapes| !shapes.is_null());
     Ok(vec![Output::json(
@@ -565,6 +572,15 @@ fn server_placeables(
         }
         entry.insert("position".into(), json!(entity.translation.map(short)));
         let found = components.of(entity.definition);
+        let receiver = match models.raycast_receivers.entry(entity.definition) {
+            std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                *entry.insert(raycast_receiver(install, entity.definition)?)
+            }
+        };
+        if receiver != 0 {
+            entry.insert("raycast_receiver".into(), json!(guid_hex(receiver)));
+        }
         let moving = found.is_some_and(|found| found.contains(&MIRRORED_IDLE_ANIM));
         let posed = found.is_some_and(|found| found.contains(&POSED));
         let state_placed = !posed
@@ -620,6 +636,25 @@ fn server_placeables(
         out.push(Json::Object(entry));
     }
     Ok(out)
+}
+
+/// The definition's receiver GUID, or zero without the component or a
+/// receiver reference. Native placement filtering reads this same
+/// component-map key and its `m_raycastReceiver` at +16.
+fn raycast_receiver(install: &Install, definition: u64) -> Result<u64> {
+    let asset = install.stu(definition)?;
+    let Some(Stu::Map(entries)) = asset.root().and_then(|root| root.get("m_componentMap")) else {
+        return Ok(0);
+    };
+    let receiver = entries
+        .iter()
+        .find(|(key, _)| *key == u64::from(RAYCAST_RECEIVER))
+        .and_then(|(_, index)| asset.instances.get((*index)?)?.as_ref())
+        .and_then(|component| match component.stored(RAYCAST_RECEIVER_GUID) {
+            Some(Stu::Guid(receiver)) => Some(*receiver),
+            _ => None,
+        });
+    Ok(receiver.unwrap_or_default())
 }
 
 /// The factor of a platform's velocity that the mover standing on it takes
@@ -702,11 +737,13 @@ fn follower_path(
 }
 
 /// The server placeable definitions' models (see the module notes), by
-/// definition: the shapes (null without any) and the idle animations.
+/// definition: the shapes (null without any), idle animations and cached
+/// receiver GUIDs.
 #[derive(Default)]
 struct Models {
     shapes: Map<String, Json>,
     idle_animations: Map<String, Json>,
+    raycast_receivers: HashMap<u64, u64>,
 }
 
 /// Whether a server placeable's definition has static physics shapes that

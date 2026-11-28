@@ -307,6 +307,11 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                         taken = self.blink_input(key, target) || taken;
                         continue;
                     }
+                    if target.class == "STU_43DB06B1" && input == "m_6647ED22" {
+                        self.freeze_placement(key);
+                        taken = true;
+                        continue;
+                    }
                     if target.class == "STU_ECAEE401" && input == "m_8CBFEBB9" {
                         // The AI movement state's request input (an
                         // `STU_A1AAB8C4`, client slot 51 `0x7FF789B8A1A0`
@@ -1232,6 +1237,10 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             "STU_FBFF5DE7" => StateKind::WallCheck,
             "STU_96F571ED" => StateKind::AreaResidency,
             "STU_4C96470A" => StateKind::Landing,
+            "STU_43DB06B1" => StateKind::Placement {
+                frozen: 0,
+                result: placement::PlacementResult::default(),
+            },
             "STU_9935FBC8" => StateKind::ViewLimits { radians: [0; 6] },
             "STUStatescriptStateShockwave" => StateKind::Shockwave,
             "STUStatescriptStateBlinkEffect" => match self.state(key).map(|state| state.kind) {
@@ -1444,6 +1453,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             StateKind::WallCheck => self.begin_wall_check(key, node)?,
             StateKind::AreaResidency => self.begin_area_residency(key, node)?,
             StateKind::Landing => self.begin_landing(key, node)?,
+            StateKind::Placement { .. } => self.begin_placement(key, node, depth)?,
             StateKind::ViewLimits { .. } => self.refresh_view_limits(key),
             StateKind::Shockwave => self.begin_shockwave(key, node)?,
             StateKind::ModifyHealth { .. } => self.begin_modify_health(key, node)?,
