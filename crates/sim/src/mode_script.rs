@@ -188,10 +188,13 @@ impl ModeRunner {
     /// starts the mode. Escort and Hybrid stay on the match flow
     /// ([`PAYLOAD_ON_FLOW`]).
     pub fn start(scene: &PreparedScene, frame: u32, players: Vec<ModePlayer>) -> Self {
-        if PAYLOAD_ON_FLOW.contains(&scene.map().mode_guid) {
-            return Self::HandBuilt { gaps: Gaps::new() };
-        }
-        Self::start_graph(scene, frame, players)
+        let runner = if PAYLOAD_ON_FLOW.contains(&scene.map().mode_guid) {
+            Self::HandBuilt { gaps: Gaps::new() }
+        } else {
+            Self::start_graph(scene, frame, players)
+        };
+        Self::finish_start(scene, Some(&runner));
+        runner
     }
 
     /// The mode graph whole when it runs so, else the hand-built frame.
@@ -232,24 +235,33 @@ impl ModeRunner {
     /// neither starts.
     pub fn workshop(scene: &PreparedScene, frame: u32, players: Vec<ModePlayer>) -> Option<Self> {
         let started = Self::start_graph(scene, frame, players.clone());
-        if started.graph_driven() {
-            return Some(started);
-        }
-        match ModeScript::start(mode_world(scene, players), SHARED_MODE_GRAPH, frame) {
-            Ok(script) => {
-                if !script.complete() {
-                    eprintln!(
-                        "the Workshop's mode entity runs {SHARED_MODE_GRAPH:04X} with gaps: {:?}",
-                        script.gaps()
-                    );
+        let runner = if started.graph_driven() {
+            Some(started)
+        } else {
+            match ModeScript::start(mode_world(scene, players), SHARED_MODE_GRAPH, frame) {
+                Ok(script) => {
+                    if !script.complete() {
+                        eprintln!(
+                            "the Workshop's mode entity runs {SHARED_MODE_GRAPH:04X} with gaps: {:?}",
+                            script.gaps()
+                        );
+                    }
+                    Some(Self::graph(scene, script, false))
                 }
-                Some(Self::graph(scene, script, false))
+                Err(error) => {
+                    eprintln!("{SHARED_MODE_GRAPH:04X} does not start ({error}); no Workshop host");
+                    None
+                }
             }
-            Err(error) => {
-                eprintln!("{SHARED_MODE_GRAPH:04X} does not start ({error}); no Workshop host");
-                None
-            }
-        }
+        };
+        Self::finish_start(scene, runner.as_ref());
+        runner
+    }
+
+    /// Only the final selection controls door placement: a Workshop's
+    /// shared `0CBB` host is graph-driven but does not open spawn doors.
+    fn finish_start(scene: &PreparedScene, runner: Option<&Self>) {
+        scene.set_mode_door_placement(runner.is_some_and(Self::holds_rooms));
     }
 
     fn graph(scene: &PreparedScene, script: ModeScript, mode_graph: bool) -> Self {

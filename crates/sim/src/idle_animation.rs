@@ -81,7 +81,7 @@ impl RawIdleRig {
 }
 
 /// Each bone's place in the model: the local pose composed, parents first.
-fn places(parents: &[Option<usize>], mut pose: Vec<Transform>) -> Vec<Transform> {
+pub(crate) fn places(parents: &[Option<usize>], mut pose: Vec<Transform>) -> Vec<Transform> {
     for index in 0..pose.len() {
         if let Some(parent) = parents[index] {
             pose[index] = pose[parent].then(&pose[index]);
@@ -93,6 +93,28 @@ fn places(parents: &[Option<usize>], mut pose: Vec<Transform>) -> Vec<Transform>
 /// The conjugate of a unit quaternion.
 fn conjugate([x, y, z, w]: [f64; 4]) -> [f64; 4] {
     [-x, -y, -z, w]
+}
+
+/// Each bone's move from its rest place in the model (`rest_places`) to
+/// its place in the local `pose` (`posed · rest⁻¹`; see the module notes).
+pub(crate) fn moves_from_rest(
+    parents: &[Option<usize>],
+    rest_places: &[Transform],
+    pose: Vec<Transform>,
+) -> Vec<Transform> {
+    places(parents, pose)
+        .into_iter()
+        .zip(rest_places)
+        .map(|(posed, rest)| {
+            let rotation = multiply(posed.rotation, conjugate(rest.rotation));
+            let turned = rotate(rotation, rest.translation);
+            Transform {
+                rotation,
+                scale: [1.0; 3],
+                translation: std::array::from_fn(|k| posed.translation[k] - turned[k]),
+            }
+        })
+        .collect()
 }
 
 impl IdleRig {
@@ -125,19 +147,7 @@ impl IdleRig {
         } else {
             self.clip.replace(frame, &mut pose);
         }
-        places(&self.parents, pose)
-            .into_iter()
-            .zip(&self.rest_places)
-            .map(|(posed, rest)| {
-                let rotation = multiply(posed.rotation, conjugate(rest.rotation));
-                let turned = rotate(rotation, rest.translation);
-                Transform {
-                    rotation,
-                    scale: [1.0; 3],
-                    translation: std::array::from_fn(|k| posed.translation[k] - turned[k]),
-                }
-            })
-            .collect()
+        moves_from_rest(&self.parents, &self.rest_places, pose)
     }
 }
 
