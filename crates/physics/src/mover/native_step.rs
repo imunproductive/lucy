@@ -36,13 +36,9 @@ impl Mover {
         project_fall: impl FnOnce(f32, &posture::FallProjection) -> f32,
     ) -> Result<(), HullContactError> {
         let mut rows = std::mem::take(&mut self.native);
-        let result = rows
-            .sync(self, requests, command.frame)
-            .and_then(|()| {
-                self.step_native_rows(
-                    rays, command, dt, &mut rows, velocity_step, project_fall,
-                )
-            });
+        let result = rows.sync(self, requests, command.frame).and_then(|()| {
+            self.step_native_rows(rays, command, dt, &mut rows, velocity_step, project_fall)
+        });
         self.native = rows;
         result
     }

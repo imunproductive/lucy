@@ -497,7 +497,7 @@ fn pull_from_the_spawn(
     walk: Option<[f64; 3]>,
     after: u32,
 ) -> Pulled {
-    use lucy_physics::mover::{Behaviour, MoveKey, MoveTo, PathWalk, Speed};
+    use lucy_physics::mover::{Behaviour, BehaviourRequest, MoveKey, MoveTo, PathWalk, Speed};
     const WIDOWMAKER: u64 = 0x02e0_0000_0000_000a;
     let assets = SceneAssets::load(lucy_testkit::runtime_dir()).unwrap();
     let scene = assets.prepare(GameMap::practice_range()).unwrap();
@@ -560,12 +560,23 @@ fn pull_from_the_spawn(
     };
     let (end, driven) = run(&mut mover, Some((key(1, 2), &pull)), None);
     let velocity = mover.pose().velocity;
-    let walked = walk.map_or(0, |point| {
-        let walk = Behaviour::PathWalk(PathWalk {
+    let walk = walk.map(|point| {
+        Behaviour::PathWalk(PathWalk {
             point,
             seconds: f64::from(0.2_f32),
-        });
-        run(&mut mover, Some((key(30, 46), &walk))).1 - driven
+        })
+    });
+    // These captured ordinary state exits call slot5 on the next pose.
+    // Omitting a request means event7 destruction, which is not that exit.
+    let ended_pull = BehaviourRequest {
+        key: key(1, 2),
+        params: &pull,
+        priority: 0.0,
+        start_frame: Some(1),
+        end_frame: Some(driven + 1),
+    };
+    let walked = walk.as_ref().map_or(0, |walk| {
+        run(&mut mover, Some((key(30, 46), walk)), Some(ended_pull)).1 - driven
     });
     let mut frame = driven + walked;
     let ending = walk.as_ref().map_or(ended_pull, |walk| BehaviourRequest {

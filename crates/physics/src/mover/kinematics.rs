@@ -746,7 +746,10 @@ mod tests {
             };
             let previous = [0.0, -2.607421875, 0.0];
             // F5125: B416A0's return and the exact captured B4F530 input.
-            assert_eq!(native_drag(&step, step.horizontal_friction(previous)), -2.605306625366211);
+            assert_eq!(
+                native_drag(&step, step.horizontal_friction(previous)),
+                -2.605306625366211
+            );
             assert_eq!(step.advance(previous)[1], -2.8853065967559814);
             assert_eq!(step.advance(previous), reference::native(&step, previous));
 
@@ -785,9 +788,15 @@ mod tests {
                         );
                         assert_eq!(step.advance(previous), reference::native(&step, previous));
                         if terminal <= 1.1920929e-5_f32 {
-                            assert_eq!(native_drag(&step, step.horizontal_friction(previous)), previous[1]);
+                            assert_eq!(
+                                native_drag(&step, step.horizontal_friction(previous)),
+                                previous[1]
+                            );
                         } else if gravity != 0.0 && previous[1] < 0.0 {
-                            assert!(native_drag(&step, step.horizontal_friction(previous)) > previous[1]);
+                            assert!(
+                                native_drag(&step, step.horizontal_friction(previous))
+                                    > previous[1]
+                            );
                         }
                     }
                 }
@@ -812,7 +821,10 @@ mod tests {
             assert!(clamped > 0.0);
         }
         let standing = VelocityStep { input, ..step };
-        assert_eq!(standing.horizontal_friction([0.0, -2.607421875, 0.0])[1], -2.607421875);
+        assert_eq!(
+            standing.horizontal_friction([0.0, -2.607421875, 0.0])[1],
+            -2.607421875
+        );
         assert_eq!(standing.advance([0.0, -2.607421875, 0.0])[1], -2.607421875);
     }
 

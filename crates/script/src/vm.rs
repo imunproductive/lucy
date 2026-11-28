@@ -2984,9 +2984,7 @@ impl Component {
         requests.extend(self.machine.movements.values().copied());
         self.machine.retired_movements.retain(|request| {
             requests.push(*request);
-            request
-                .end_frame
-                .is_some_and(|end| frame < end)
+            request.end_frame.is_some_and(|end| frame < end)
         });
         requests
     }
