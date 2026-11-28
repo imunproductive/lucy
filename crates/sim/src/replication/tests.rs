@@ -1108,6 +1108,17 @@ fn projectile_retirement_retries_destroys_and_ignores_stale_confirmations() {
     world.sent(&[0]);
 
     world.cancel_body_script();
+    assert_eq!(
+        world.projectile_events,
+        [(
+            id,
+            ProjectileEvent::Ended {
+                token,
+                explode: false,
+                drain: false
+            }
+        )]
+    );
     activate_script(&mut world, avatar(2, 2), SOLDIER, Arc::default());
     world.acknowledge(outcome(old, false), Duration::ZERO);
     let destroy = Arc::clone(&world.queued[0]);
@@ -1128,7 +1139,9 @@ fn projectile_retirement_retries_destroys_and_ignores_stale_confirmations() {
 fn a_tracked_pellet_flight_keeps_its_explosion_without_duplicating_damage_or_auras() {
     use crate::hitscan::TargetPose;
     use lucy_script::vm::ShotEvent;
-    use lucy_script::weapons::{AllyHits, Blast, DamageTags, HitDefinition, Knockback};
+    use lucy_script::weapons::{
+        AllyHits, Blast, DamageTags, HitDefinition, Knockback, ProjectileBallistics,
+    };
 
     let id = avatar(1, 1);
     let mut world = WorldDelivery::new(OWNER);

@@ -79,7 +79,7 @@ use lucy_script::{
         ParentWrite, Pickup, PlayRequest, RaisedCriteria, Revision, Scaled, ScopeChange,
         ScopeSource, Snapshot, TargetCandidate, TrackedStat, VoiceRequest, combat_scale,
     },
-    weapons::{DamageTags, ProjectileBallistics},
+    weapons::DamageTags,
     wire::{Value as ScriptValue, Variables},
 };
 use lucy_wire::{
@@ -6069,12 +6069,22 @@ impl WorldDelivery {
                 knocks.own_push();
             }
             if let Some(token) = token.filter(|token| token.is_server()) {
-                let exploded = match &result {
+                let (exploded, drain) = match &result {
                     Ok(None) => return true,
-                    Ok(Some(end)) => end.exploded.then(|| end.point.map(|value| value as f32)),
-                    Err(_) => None,
+                    Ok(Some(end)) => (
+                        end.exploded.then(|| end.point.map(|value| value as f32)),
+                        true,
+                    ),
+                    Err(_) => (None, false),
                 };
-                events.push((id, ProjectileEvent::ServerEnded { token, exploded }));
+                events.push((
+                    id,
+                    ProjectileEvent::ServerEnded {
+                        token,
+                        exploded,
+                        drain,
+                    },
+                ));
                 return false;
             }
             let (Some(token), Some(projectiles)) = (*token, projectiles.as_mut()) else {
@@ -6227,8 +6237,10 @@ impl WorldDelivery {
         token: ProjectileToken,
         tick: u32,
         explode: bool,
+        drain: bool,
     ) {
-        self.others.finish_projectile(body, token, tick, explode);
+        self.others
+            .finish_projectile(body, token, tick, explode, drain);
     }
 
     /// A server projectile's flight ended (`ProjectileEvent::ServerEnded`):
@@ -6239,10 +6251,12 @@ impl WorldDelivery {
         token: ProjectileToken,
         tick: u32,
         exploded: Option<[f32; 3]>,
+        drain: bool,
     ) {
         self.others
-            .finish_server_projectile(body, token, tick, exploded);
-        self.server_copies.finish(body, token, tick, exploded);
+            .finish_server_projectile(body, token, tick, exploded, drain);
+        self.server_copies
+            .finish(body, token, tick, exploded, drain);
     }
 
     /// The graphs of a server projectile's entity have a frame

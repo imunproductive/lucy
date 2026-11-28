@@ -360,6 +360,9 @@ pub enum ProjectileEvent {
     Ended {
         token: ProjectileToken,
         explode: bool,
+        /// Physical completion lets a delayed copy finish its flight;
+        /// cancellation and body teardown retire it immediately.
+        drain: bool,
     },
     /// A server projectile's flight ended ([`ServerCopies`]): the copies
     /// on every client, its shooter's included, finish, and a copy that
@@ -368,6 +371,7 @@ pub enum ProjectileEvent {
     ServerEnded {
         token: ProjectileToken,
         exploded: Option<[f32; 3]>,
+        drain: bool,
     },
     /// The field opens where the shooter stood: the match spawns its entity
     /// and runs its graph (`crate::spawned`).
@@ -741,7 +745,11 @@ impl OwnerProjectiles {
                     .is_some_and(|(end, _)| tick >= end.saturating_add(DELIVERY_GRACE));
             if (retired || unconfirmable) && !pending.ended {
                 pending.ended = true;
-                events.push(ProjectileEvent::Ended { token, explode });
+                events.push(ProjectileEvent::Ended {
+                    token,
+                    explode,
+                    drain: true,
+                });
             }
             // The shot stays while an owner frame may still bring an alias.
             !(unconfirmable
@@ -762,6 +770,7 @@ impl OwnerProjectiles {
                 self.events.push(ProjectileEvent::Ended {
                     token: pending.token,
                     explode: false,
+                    drain: false,
                 });
             }
         }
@@ -781,6 +790,7 @@ impl OwnerProjectiles {
                 self.events.push(ProjectileEvent::Ended {
                     token,
                     explode: false,
+                    drain: false,
                 });
             }
         }
@@ -1410,8 +1420,8 @@ impl ObservedProjectile {
     /// launched a round trip after the server's flight began) plays it
     /// there, not out of sight. Assumption: the client's own impact, when
     /// it had one, plays at its own point as for the other copies.
-    pub fn finish_at(&mut self, tick: u32, exploded: Option<[f32; 3]>) {
-        self.finish(tick, exploded.is_some(), false);
+    pub fn finish_at(&mut self, tick: u32, exploded: Option<[f32; 3]>, drain: bool) {
+        self.finish(tick, exploded.is_some(), drain);
         if let Some(point) = exploded {
             self.release_at = point;
         }
@@ -1629,13 +1639,14 @@ impl ServerCopies {
         token: ProjectileToken,
         tick: u32,
         exploded: Option<[f32; 3]>,
+        drain: bool,
     ) {
         for copy in self
             .copies
             .iter_mut()
             .filter(|copy| copy.body == body && copy.token == token)
         {
-            copy.projectile.finish_at(tick, exploded);
+            copy.projectile.finish_at(tick, exploded, drain);
         }
     }
 
@@ -1969,7 +1980,8 @@ mod tests {
             tracker.take_events(),
             [ProjectileEvent::Ended {
                 token,
-                explode: true
+                explode: true,
+                drain: true
             }]
         );
         assert!(!tracker.confirmation_current(token, original));
@@ -2034,7 +2046,8 @@ mod tests {
             tracker.take_events(),
             [ProjectileEvent::Ended {
                 token,
-                explode: true
+                explode: true,
+                drain: true
             }]
         );
         tracker.create_arrived(token, ids[2]);
@@ -2130,7 +2143,8 @@ mod tests {
             tracker.take_events(),
             [ProjectileEvent::Ended {
                 token,
-                explode: true
+                explode: true,
+                drain: true
             }]
         );
     }
@@ -2213,7 +2227,8 @@ mod tests {
                 tracker.take_events(),
                 [ProjectileEvent::Ended {
                     token,
-                    explode: point.is_some()
+                    explode: point.is_some(),
+                    drain: true
                 }]
             );
             assert!(tracker.advance(1002).is_empty());
@@ -2315,6 +2330,21 @@ mod tests {
                 .as_bytes()
         );
         assert_eq!(out[1], ObservedOut::Done);
+        let mut quiet = observed(2000);
+        assert!(quiet.open(true).is_some());
+        quiet.creation_arrived();
+        assert!(matches!(
+            quiet.advance(1005, true, true, true).as_slice(),
+            [ObservedOut::Launch(_)]
+        ));
+        quiet.launch_arrived();
+        quiet.finish(1010, false, true);
+        assert!(quiet.advance(1010, true, true, true).is_empty());
+        assert!(quiet.advance(1014, true, true, true).is_empty());
+        let out = quiet.advance(1015, true, true, true);
+        assert_eq!(out.len(), 2);
+        assert_eq!(destroy(&out[0]).ch2, None);
+        assert_eq!(out[1], ObservedOut::Done);
     }
 
     /// A server projectile's copy (Biotic Grenade, `ServerCopies`) plays
@@ -2331,7 +2361,7 @@ mod tests {
             [ObservedOut::Launch(_)]
         ));
         seen.launch_arrived();
-        seen.finish_at(1010, Some(landed));
+        seen.finish_at(1010, Some(landed), true);
         let out = seen.advance(1011, true, true, true);
         assert_eq!(
             destroy(&out[0]).ch2.as_ref().unwrap().as_bytes(),
@@ -2346,9 +2376,22 @@ mod tests {
         seen.creation_arrived();
         seen.advance(1001, true, true, true);
         seen.launch_arrived();
-        seen.finish_at(1010, None);
+        seen.finish_at(1010, None, true);
+        assert!(seen.advance(1010, true, true, true).is_empty());
         let out = seen.advance(1011, true, true, true);
         assert_eq!(destroy(&out[0]).ch2, None);
+        // An error or explicit script removal does not drain that last
+        // tick of a delayed flight.
+        let mut canceled = observed(2000);
+        assert!(canceled.open(true).is_some());
+        canceled.creation_arrived();
+        canceled.advance(1001, true, true, true);
+        canceled.launch_arrived();
+        canceled.finish_at(1010, None, false);
+        let out = canceled.advance(1010, true, true, true);
+        assert_eq!(out.len(), 2);
+        assert_eq!(destroy(&out[0]).ch2, None);
+        assert_eq!(out[1], ObservedOut::Done);
     }
 
     #[test]
