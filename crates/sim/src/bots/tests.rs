@@ -809,8 +809,17 @@ fn graph_modifiers_reach_a_new_flying_mover_and_retire_on_its_next_frame() {
         Mover::new(settings, Arc::clone(&world), from, yaw, 0x10).ok()
     });
     let active = BTreeMap::from([(
-        ModifierKey { instance: 7, state: 1, slot: 0 },
-        Modifier { index: 11, priority: 99.0, operation: Operation::Set, value: 0.0 },
+        ModifierKey {
+            instance: 7,
+            state: 1,
+            slot: 0,
+        },
+        Modifier {
+            index: 11,
+            priority: 99.0,
+            operation: Operation::Set,
+            value: 0.0,
+        },
     )]);
     bot.track_modifiers(0, &active);
     bot.fly(1, &rays);
