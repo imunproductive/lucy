@@ -322,18 +322,11 @@ impl World for PlayerWorld {
     }
 
     /// A criteria on the body itself or its controller that the body's
-    /// voice set answers with a line (ClientInVoice 27500): the
-    /// communication wheel's (`0686` raises the choice's, Hello `0AEB`) and
-    /// the hero's reactions ([`REACTION_GRAPHS`]: the pain lines after a
-    /// hit, `0608` / `0609`; the respawn line `05D8` and the revenge kill
-    /// `0A22`, on the controller or the body). The hero graphs' other
-    /// criteria (ability lines) are left out: nothing has checked them in
-    /// the game yet.
+    /// voice set may answer with a line (ClientInVoice 27500). Ability
+    /// graphs use the same routing as the wheel and reaction graphs;
+    /// the authored voice set decides whether the identifier has a line.
     fn criteria(&mut self, site: Site, raised: RaisedCriteria) {
-        if site.entity == self.entity
-            && self.speaks_for(raised.target)
-            && (crate::wheel::GRAPHS.contains(&site.graph) || REACTION_GRAPHS.contains(&site.graph))
-        {
+        if site.entity == self.entity && self.speaks_for(raised.target) {
             self.criteria.push(raised);
         }
     }
@@ -1309,6 +1302,41 @@ mod tests {
             ..site
         };
         assert_eq!(world.entity_exists(other_site, BODY), None);
+
+        // Ability graphs raise criteria on their own speaker too. Keep the
+        // audience (including a bot recipient), but never speak for a
+        // foreign source or target.
+        let ability_site = Site {
+            graph: 0x0b9e,
+            ..site
+        };
+        let raised = RaisedCriteria {
+            identifier: 0x0d80_0000_0000_1fdd,
+            target: BODY,
+            audience: Some(vec![BODY, 0x8000_8805]),
+        };
+        world.criteria(ability_site, raised.clone());
+        let controller_line = RaisedCriteria {
+            target: CONTROLLER,
+            ..raised.clone()
+        };
+        world.criteria(ability_site, controller_line.clone());
+        world.criteria(
+            Site {
+                entity: 0xa000_0102,
+                ..ability_site
+            },
+            raised.clone(),
+        );
+        world.criteria(
+            ability_site,
+            RaisedCriteria {
+                target: 0xa000_0102,
+                ..raised.clone()
+            },
+        );
+        assert_eq!(world.take_criteria(), [raised, controller_line]);
+        assert!(world.take_criteria().is_empty());
     }
 
     /// An AI hero's body is possessed by its AI entity, which has component

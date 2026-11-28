@@ -2669,11 +2669,12 @@ fn the_charge_graph_charges_d_va_and_fills_on_its_ruleset_key() {
 /// scoring `m_84E5DE4E`: the screen distance to the crosshair, then 1 % of
 /// the distance over 40 m; the limit `m_C39691D9` 1); a third 2 m aside at
 /// 10 m (11°) is out of the 5° half-angle, and an enemy straight ahead never
-/// counts.
+/// counts. The caster criteria `1FDD` must survive the world's admission
+/// gate with the graph's audience, and resolve to Ana's authored line.
 #[test]
 #[ignore = "requires the derived 104319 statescript catalog"]
 fn anas_ultimate_puts_nano_boost_on_the_ally_in_her_sights() {
-    use lucy_content::heroes::ANA;
+    use lucy_content::{heroes::ANA, voice_sets::VoiceCatalog};
     use lucy_script::vm::AuraChange;
 
     const NANO_BOOST: u64 = 0x04a0_0000_0000_0269;
@@ -2702,6 +2703,7 @@ fn anas_ultimate_puts_nano_boost_on_the_ally_in_her_sights() {
     )
     .unwrap();
     let mut auras = Vec::new();
+    let mut criteria = Vec::new();
     // One press at frame 30, then 60 frames (0.96 s) for st11's 0.13 s.
     for frame in spawn.frame + 1..=spawn.frame + 90 {
         let buttons = if frame == spawn.frame + 30 {
@@ -2721,6 +2723,12 @@ fn anas_ultimate_puts_nano_boost_on_the_ally_in_her_sights() {
             )
             .unwrap();
         auras.extend(runtime.take_aura_changes());
+        criteria.extend(
+            runtime
+                .take_criteria()
+                .into_iter()
+                .map(|raised| (frame, raised)),
+        );
     }
     let applied: Vec<_> = auras
         .iter()
@@ -2734,6 +2742,35 @@ fn anas_ultimate_puts_nano_boost_on_the_ally_in_her_sights() {
         [(FAR_ALLY, NANO_BOOST)],
         "assumptions: {:#?}",
         runtime.snapshot().unwrap().assumptions
+    );
+    let [(frame, raised)]: [_; 1] = criteria
+        .into_iter()
+        .filter(|(_, raised)| raised.identifier == 0x0d80_0000_0000_1fdd)
+        .collect::<Vec<_>>()
+        .try_into()
+        .expect("one caster line for one Nano Boost application");
+    assert_eq!(raised.target, spawn.entity);
+    assert_eq!(raised.audience, Some(vec![spawn.entity, FAR_ALLY]));
+    let voices = VoiceCatalog::load(
+        lucy_testkit::runtime_dir().join("data/game_voice_sets_174.json"),
+    )
+    .unwrap();
+    let voice = crate::voice_lines::VoiceState::default()
+        .answer(
+            voices.for_body(runtime.world.body.expect("Ana's body definition")),
+            spawn.entity,
+            raised,
+            frame,
+        )
+        .expect("the caster's retail voice set answers the graph's criterion");
+    assert_eq!(
+        (voice.speaker, voice.stimulus, voice.line, voice.audience),
+        (
+            spawn.entity,
+            0x0ee0_0000_0000_0678,
+            0x0760_0000_0000_8596,
+            Some(vec![spawn.entity, FAR_ALLY]),
+        )
     );
 }
 
