@@ -273,9 +273,9 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             // alone (0x7FF789BB8A3C), not against a DisableLogicalButton.
             return self.stop_ability(key, node, depth);
         }
-        if !self.ability_condition(key, node, "m_F495731F")
-            || !self.ability_stack_allows(key, node, "m_343E99EE")
-        {
+        let continuing = self.ability_condition(key, node, "m_F495731F");
+        let stack_allows = self.ability_stack_allows(key, node, "m_343E99EE");
+        if !continuing || !stack_allows {
             self.stop_ability(key, node, depth)?;
         }
         Ok(())
@@ -339,13 +339,15 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             }
             latch = true;
         }
-        if self.cooldown_remaining(key) > 0.0
-            || !self.ability_condition(key, node, "m_150F0D92")
-            || !self.ability_condition(key, node, "m_F495731F")
-            || ["m_3C0EB4A6", "m_343E99EE", "m_5E561E77"]
-                .into_iter()
-                .any(|priority| !self.ability_stack_allows(key, node, priority))
-        {
+        // Native evaluates every gate before combining them (0x7FF789BB9151
+        // through 0x7FF789BB9328). Reads register dependencies, so a failed
+        // earlier gate must not hide later reads or their diagnostics.
+        let cooldown = self.cooldown_remaining(key);
+        let start_allows = self.ability_condition(key, node, "m_150F0D92");
+        let continuing = self.ability_condition(key, node, "m_F495731F");
+        let stack_allows = ["m_3C0EB4A6", "m_343E99EE", "m_5E561E77"]
+            .map(|priority| self.ability_stack_allows(key, node, priority));
+        if cooldown > 0.0 || !start_allows || !continuing || stack_allows.contains(&false) {
             return Ok(());
         }
         if let Some(button) = taken {

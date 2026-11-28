@@ -1278,7 +1278,7 @@ struct RawNodePlace {
 /// a sphere's mask and geometry.
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
-enum RawShape {
+pub(crate) enum RawShape {
     Mesh {
         mask: u16,
         vertices: Vec<[f32; 3]>,
@@ -1307,6 +1307,13 @@ enum RawShape {
 
 impl RawShape {
     fn read(self) -> Result<ModelGeometry, &'static str> {
+        Ok(match self.read_shape()? {
+            Shape::Mesh { mask, mesh } => ModelGeometry::Mesh(mask, Arc::new(mesh)),
+            solid => ModelGeometry::Solid(solid),
+        })
+    }
+
+    pub(crate) fn read_shape(self) -> Result<Shape, &'static str> {
         Ok(match self {
             Self::Mesh {
                 mask,
@@ -1332,13 +1339,13 @@ impl RawShape {
                         })
                     })
                     .collect::<Result<_, _>>()?;
-                ModelGeometry::Mesh(
+                Shape::Mesh {
                     mask,
-                    Arc::new(Mesh {
+                    mesh: Mesh {
                         vertices,
                         triangles,
-                    }),
-                )
+                    },
+                }
             }
             Self::Hull {
                 mask,
@@ -1380,27 +1387,27 @@ impl RawShape {
                 {
                     return Err("a polytope's face or edge is out of range");
                 }
-                ModelGeometry::Solid(Shape::Hull(Hull {
+                Shape::Hull(Hull {
                     mask,
                     centroid,
                     vertices,
                     planes,
                     faces,
                     half_edges,
-                }))
+                })
             }
             Self::Capsule { mask, a, b, radius } => {
-                ModelGeometry::Solid(Shape::Capsule { mask, a, b, radius })
+                Shape::Capsule { mask, a, b, radius }
             }
             Self::Sphere {
                 mask,
                 center,
                 radius,
-            } => ModelGeometry::Solid(Shape::Sphere {
+            } => Shape::Sphere {
                 mask,
                 center,
                 radius,
-            }),
+            },
         })
     }
 }

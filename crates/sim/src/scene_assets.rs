@@ -176,6 +176,7 @@ pub struct SceneAssets {
     /// The initial graphs of the entities the game spawns during the match
     /// (`crate::spawned`); an entity without any doesn't run.
     spawn_graphs: Arc<SpawnGraphs>,
+    spawn_geometry: Arc<crate::spawn_geometry::SpawnGeometry>,
     stats: Arc<StatsCatalog>,
     /// The stats the server counts (the Tab board's player list).
     board: BoardStats,
@@ -277,6 +278,7 @@ pub struct PreparedScene {
     /// The spawned entities' initial graphs (`03DC.003`, the Biotic Field,
     /// starts `0258`; `1E60.003`, the healing Biotic Orb, `10FF`).
     spawn_graphs: Arc<SpawnGraphs>,
+    spawn_geometry: Arc<crate::spawn_geometry::SpawnGeometry>,
     /// The mode posts hero switches in the chat (notices.py).
     switch_notices: bool,
     /// The map's AI navigation, when the data has it (Practice vs AI).
@@ -389,6 +391,9 @@ impl SceneAssets {
                 mode_props: read_mode_props(&data.join("collision_props_174.json"))?,
                 scripts: OnceLock::new(),
                 spawn_graphs: Arc::new(spawn_graphs),
+                spawn_geometry: Arc::new(crate::spawn_geometry::SpawnGeometry::load(
+                    data.join(crate::spawn_geometry::FILE),
+                )?),
                 codecs,
                 owner_bodies: Mutex::default(),
                 bot_unknowns: Unknowns::for_build(),
@@ -733,6 +738,7 @@ impl SceneAssets {
             board: self.board,
             owner_body_factory: None,
             spawn_graphs: Arc::clone(&self.spawn_graphs),
+            spawn_geometry: Arc::clone(&self.spawn_geometry),
             switch_notices: switch_notices(self.modes.get(map_mode)),
             navigation,
             paths: PathBudget::default(),
@@ -1364,6 +1370,18 @@ impl PreparedScene {
         self.placed_scripts.set_target_candidates(candidates);
     }
 
+    /// Variables of every native Training Bot and map placeable script.
+    pub fn entity_variables(&self) -> Vec<(u32, Variables)> {
+        let mut variables = self.placed_scripts.entity_variables();
+        variables.extend(self.bot_scripts.entity_variables());
+        variables
+    }
+
+    pub fn set_foreign_variables(&mut self, variables: &Arc<[(u32, Variables)]>) {
+        self.bot_scripts.set_foreign_variables(variables);
+        self.placed_scripts.set_foreign_variables(variables);
+    }
+
     /// The mode entity's variables as the mode's graph keeps them, for the
     /// placed scripts that read them (`PlacedScripts::set_mode_variables`).
     pub fn set_placed_mode_variables(&mut self, variables: &Variables) {
@@ -1455,6 +1473,14 @@ impl PreparedScene {
     /// (`crate::spawned`).
     pub(crate) fn spawn_graphs(&self) -> &Arc<SpawnGraphs> {
         &self.spawn_graphs
+    }
+
+    pub(crate) fn spawn_geometry(&self) -> &crate::spawn_geometry::SpawnGeometry {
+        &self.spawn_geometry
+    }
+
+    pub(crate) fn ray_body_mask(&self, profile: Option<u64>) -> u16 {
+        self.ray_profiles.body_mask(profile)
     }
 
     /// A player's body as a target (combat.py `_targets`): standing, the

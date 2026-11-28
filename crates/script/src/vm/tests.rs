@@ -280,8 +280,8 @@ fn networked_for_code_state_keeps_its_subgraph_lifetime() {
 
 /// `STU_295F1CDE` reads the entity's ForCode row `254B` (`0033` st13's
 /// `valueOr(#9527e, 1.0)`, evaluated when read: 0x7FF789B2BBB0 →
-/// 0x7FF789C6ACC0); without a registering state it is unanswered (the
-/// client asks the entity's owner then).
+/// 0x7FF789C6ACC0); without a registering state or owner row it returns 1.0
+/// (`0x7FF789B2BE56`..`0x7FF789B2BE9D`).
 #[test]
 fn the_barrier_scale_reads_the_entitys_for_code_row() {
     let scale = |registered: bool, variables: Variables| {
@@ -353,11 +353,10 @@ fn the_barrier_scale_reads_the_entitys_for_code_row() {
         Some(&Value::Float(1.0))
     );
     let unregistered = scale(false, Variables::new());
-    assert!(matches!(
-        unregistered.snapshot().unwrap().diagnostics.as_slice(),
-        [Diagnostic { issue: Issue::Expression(EvalError::UnsupportedConfig(class)), .. }]
-            if class == "STU_295F1CDE"
-    ));
+    assert_eq!(
+        unregistered.snapshot().unwrap().instances[&1].variables.get(&200),
+        Some(&Value::Float(1.0))
+    );
 }
 
 #[test]
@@ -1796,6 +1795,7 @@ fn ordered_stack_entries_use_the_value_below_and_restore_the_hidden_base() {
         ]
     );
     assert_eq!(snapshot.resolved_bindings[&(0, 100)], Value::Float(11.0));
+    assert_eq!(snapshot.entity_variables()[&100], Value::Float(11.0));
     assert_eq!(
         snapshot.instances[&1].states[&0].kind,
         StateKind::Stack {
@@ -5964,6 +5964,85 @@ fn a_modify_health_rate_applies_a_share_each_tick() {
     );
 }
 
+/// Cross-entity song/amp-style reads must follow the source, not stay at
+/// the null seen at initialization. Links override stored bases in exports.
+#[test]
+fn a_foreign_snapshot_rechecks_linked_values_and_removals() {
+    const SOURCE: u32 = 0xa000_0201;
+    let condition = json!({"$":"STU_919FD47C","m_expression":{
+        "m_opcodes":[8,0,7,1,15,0],
+        "m_dynamicVars":[var(500,true),var(2381,false)]
+    }});
+    let graphs = Arc::new(store(vec![graph(
+        42,
+        vec![
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({"m_outPlug":plug(&[(1,"m_beginPlug")],&[])}),
+            ),
+            node(
+                1,
+                "STUStatescriptStateBooleanSwitch",
+                Some(0),
+                json!({"m_condition":condition,"m_trueSubgraphPlug":plug(&[(2,"m_beginPlug")],&[1])}),
+            ),
+            node(
+                2,
+                "STUStatescriptStateStack",
+                Some(1),
+                json!({"m_out_Var":var(600,true),"m_value":7}),
+            ),
+        ],
+        json!([1, 2]),
+        json!([0]),
+    )]));
+    let mut world = PlayerWorld::new(Arc::clone(&graphs), 0xa000_0100, SEARCHER, 0x41, 0, 0);
+    let mut component = Component::start(
+        graphs,
+        SEARCHER,
+        Variables::from([(500, Value::Entity(SOURCE)), (600, Value::Integer(5))]),
+        vec![Root::new(1, 42)],
+        0,
+        &mut world,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    assert_eq!(
+        component.snapshot().unwrap().entity_variables()[&600],
+        Value::Integer(5)
+    );
+    for (variables, expected) in [
+        (
+            vec![(SOURCE, Variables::from([(2381, Value::Bool(true))]))],
+            7,
+        ),
+        (
+            vec![(SOURCE, Variables::from([(2381, Value::Bool(false))]))],
+            5,
+        ),
+        (
+            vec![(SOURCE, Variables::from([(2381, Value::Bool(true))]))],
+            7,
+        ),
+        (vec![], 5),
+    ] {
+        let previous = world.map_variables.replace(Arc::from(variables));
+        let current = Arc::clone(world.map_variables.as_ref().unwrap());
+        component
+            .foreign_snapshot_changed(previous.as_deref().unwrap_or(&[]), &current, &mut world)
+            .unwrap();
+        let snapshot = component.snapshot().unwrap();
+        assert_eq!(snapshot.entity_variables()[&600], Value::Integer(expected));
+        let revision = snapshot.revision();
+        component
+            .foreign_snapshot_changed(&current, &current, &mut world)
+            .unwrap();
+        assert_eq!(component.snapshot().unwrap().revision(), revision);
+    }
+}
+
 /// A body's world that keeps its statuses, modifiers and criteria, and
 /// knows where the entities it lists stand (its own body faces yaw 0,
 /// along +z).
@@ -6779,4 +6858,79 @@ fn mercys_damage_boost_is_the_beamed_bodys_and_credits_mercy() {
             .collect();
         assert_eq!(heard, [Some(vec![SEARCHER, MERCY])], "{aura:X}");
     }
+}
+
+#[test]
+fn nested_recipient_plays_use_caller_overrides_defaults_and_entry_parameters() {
+    #[derive(Default)]
+    struct Plays {
+        requests: Vec<PlayRequest>,
+    }
+    impl World for Plays {
+        fn play_script(&mut self, _site: Site, request: PlayRequest) -> bool {
+            self.requests.push(request);
+            true
+        }
+    }
+    let entry = |next| {
+        node(0, "STUStatescriptEntry", None,
+            json!({"m_outPlug":plug(&[(next, "m_inPlug")], &[])}))
+    };
+    let mut helper = graph(43, vec![
+        entry(1),
+        node(1, "STUStatescriptActionPlayScript", None, json!({
+            "m_69F4B52C":{"$":"STU_9DB46B98","m_6525E98B":{
+                "m_graph":"0x058000000000002C",
+                "m_1EB5A024":[{"m_0D09D2D9":"0x0D800000000000D7","m_value":var(100,false)}]
+            }},
+            "m_script":{"$":"STU_105E1BCC","m_graph":"0x058000000000FFFF"},
+            "m_targets":{"$":"STU_B5A0CAF0"},
+            "m_AA4DE426":2,
+            "m_params":[{"m_B5051BCE":"0x0A4000000000002A","m_value":var(101,false)}],
+        })),
+    ], json!([]), json!([0]));
+    helper["fields"]["m_publicSchema"] = json!({"m_entries":[
+        {"m_0D09D2D9":"0x0D80000000000064","m_value":0.8},
+        {"m_0D09D2D9":"0x0D80000000000065","m_value":7}
+    ]});
+    let mut reaction = graph(44, vec![
+        node(0,"STU_BB4AC733",None,json!({
+            "m_params":[{"m_B5051BCE":"0x0A4000000000002A","m_out_Var":var(102,false)}],
+            "m_B60ABDA4":var(40,false),
+            "m_outPlug":plug(&[(1,"m_beginPlug")],&[])
+        })),
+        node(1,"STUStatescriptStateWait",Some(0),json!({"m_timeout":var(215,false)})),
+    ],json!([1]),json!([0]));
+    reaction["fields"]["m_publicSchema"] = json!({"m_entries":[
+        {"m_0D09D2D9":"0x0D800000000000D7","m_value":5.0},
+        {"m_0D09D2D9":"0x0D80000000000067","m_value":11}
+    ]});
+    let source = graph(42,vec![
+        entry(1),
+        node(1,"STUStatescriptActionPlayScript",None,json!({
+            "m_69F4B52C":{"$":"STU_9DB46B98"},
+            "m_script":{"$":"STU_105E1BCC","m_graph":"0x058000000000002B"},
+            "m_targets":var(200,true)
+        })),
+    ],json!([]),json!([0]));
+    let graphs = Arc::new(store(vec![source,helper,reaction]));
+    let mut world = Plays::default();
+    let _source = Component::start(graphs.clone(),SEARCHER,
+        Variables::from([(200,Value::Entity(ENEMY))]),vec![Root::new(1,42)],
+        0,&mut world,MAX_INIT_WORK).unwrap();
+    assert_eq!(world.requests.len(),1);
+    let request = world.requests.pop().unwrap();
+    assert_eq!((request.graph,request.target,request.creator),(43,ENEMY,SEARCHER));
+    let mut target = Component::start(graphs,ENEMY,Variables::new(),Vec::new(),
+        0,&mut EmptyWorld,MAX_INIT_WORK).unwrap();
+    target.play_script(&request,&mut EmptyWorld).unwrap();
+    let snapshot = target.snapshot().unwrap();
+    assert!(snapshot.initialization_complete(),"{:?}",snapshot.diagnostics);
+    let reacted = snapshot.instances.values().find(|instance| instance.graph==44).unwrap();
+    assert_eq!(reacted.source,SEARCHER);
+    assert_eq!(reacted.variables[&215],Value::Float(0.8));
+    assert_eq!(reacted.variables[&102],Value::Integer(7));
+    assert_eq!(reacted.variables[&103],Value::Integer(11));
+    assert_eq!(reacted.variables[&40],Value::Entity(ENEMY));
+    assert!(reacted.states[&0].active);
 }

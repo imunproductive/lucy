@@ -24,6 +24,7 @@ struct World {
     team_sizes: BTreeMap<i64, i64>,
     flags: BTreeMap<u32, u64>,
     speed_scales: BTreeMap<u32, f64>,
+    parent_velocities: BTreeMap<u32, [f64; 3]>,
     map_modes: Option<Vec<u64>>,
     /// The map's floor, the plane `y = a + b·x + c·z` (`[a, b, c]`); None:
     /// no map.
@@ -61,6 +62,10 @@ impl Context for World {
 
     fn entity_position(&mut self, entity: u32) -> Option<[f64; 3]> {
         self.positions.get(&entity).copied()
+    }
+
+    fn parent_translation_velocity(&mut self, entity: u32) -> Option<[f64; 3]> {
+        self.parent_velocities.get(&entity).copied()
     }
 
     fn entity_facing(&mut self, entity: u32) -> Option<[i32; 2]> {
@@ -897,4 +902,76 @@ fn the_clients_arcsine_is_its_polynomial() {
     ] {
         assert!((client_asin(sine) - expected).abs() < 1e-4, "{sine}");
     }
+}
+
+/// The native barrier scale's owner fallback is one hop, not a recursive
+/// walk through pet owners (`0x7FF789B2BE56`..`0x7FF789B2BE9D`).
+#[test]
+fn barrier_scale_prefers_own_row_then_owner_then_one() {
+    struct ScaleWorld {
+        own: Option<Value>,
+        parent: Option<Value>,
+        queries: Vec<u32>,
+    }
+    impl Context for ScaleWorld {
+        fn variable(&mut self, _: Variable) -> Value {
+            Value::Null
+        }
+        fn owner(&mut self) -> Value {
+            Value::Entity(BODY)
+        }
+        fn related_entity(&mut self, relation: EntityRelation, entity: u32) -> Option<u32> {
+            assert_eq!(relation, EntityRelation::Owner);
+            assert_eq!(entity, BODY);
+            Some(OTHER)
+        }
+        fn for_code(&mut self, entity: u32, identifier: u64) -> Option<Value> {
+            assert_eq!(identifier, 0x0d80_0000_0000_254b);
+            self.queries.push(entity);
+            match entity {
+                BODY => self.own.clone(),
+                OTHER => self.parent.clone(),
+                _ => panic!("unexpected owner traversal"),
+            }
+        }
+    }
+    for (own, parent, expected, queries) in [
+        (Some(Value::Float(1.5)), Some(Value::Float(2.0)), 1.5, vec![BODY]),
+        (Some(Value::Null), Some(Value::Float(2.0)), 2.0, vec![BODY, OTHER]),
+        (None, None, 1.0, vec![BODY, OTHER]),
+    ] {
+        let mut world = ScaleWorld {
+            own,
+            parent,
+            queries: Vec::new(),
+        };
+        let value = evaluate(
+            &json!({"$":"STU_295F1CDE", "m_EE729DCB":0}),
+            &mut world,
+        )
+        .unwrap();
+        assert_eq!(value, Value::Float(expected));
+        assert_eq!(world.queries, queries);
+    }
+}
+
+#[test]
+fn the_parent_translation_vector_is_not_the_body_velocity_or_a_missing_source() {
+    let config = json!({"$":"STU_A851EEDD","m_entity":var(20)});
+    let mut world = World::default();
+    world.variables.insert(20, Value::Entity(BODY));
+    assert_eq!(
+        evaluate(&config, &mut world),
+        Err(EvalError::UnsupportedConfig("STU_A851EEDD".into()))
+    );
+    world.parent_velocities.insert(BODY, [1.25, -2.0, 4.5]);
+    assert_eq!(
+        evaluate(&config, &mut world),
+        Ok(Value::Vector([1.25, -2.0, 4.5]))
+    );
+    world.variables.insert(20, Value::Null);
+    assert_eq!(
+        evaluate(&config, &mut world),
+        Ok(Value::Vector([0.0; 3]))
+    );
 }

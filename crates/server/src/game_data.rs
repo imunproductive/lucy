@@ -45,6 +45,7 @@ pub const FILES: &[&str] = &[
     "game_maps_174.json",
     "game_respawns_174.json",
     "game_spawns_174.json",
+    "game_spawn_geometry_174.json",
     "game_modes_174.json",
     "game_movers_174.json",
     "game_objectives_174.json",

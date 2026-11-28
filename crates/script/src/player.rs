@@ -10,7 +10,10 @@
 //! answers false.
 //! VM tests of hero graphs use this world, so they test what the server does.
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, atomic::{AtomicU32, Ordering}},
+};
 
 use serde_json::Value as Json;
 
@@ -23,7 +26,7 @@ use crate::{
     target_tags::{TargetTagLists, TargetTags},
     vitals::{PoolKind, Vitals},
     vm::{
-        AssistLink, AuraChange, BodyEffects, CombatMod, DEAD_FILTER_BIT, DummyBot,
+        AssistLink, AuraChange, BodyEffects, CombatMod, DEAD_FILTER_BIT, DummyBot, EntityCreation,
         EnvironmentCredit, GameMessage, HealthChange, Knockback, MapRays, MessageEnd, ParentWrite,
         Pickup, PlayRequest, RaisedCriteria, ScopeChange, SeenBodies, SeenBody, Site,
         TargetCandidate, TargetTagEffect, TrackedStat, Unknowns, VoiceRequest, World,
@@ -52,6 +55,42 @@ pub const REACTION_GRAPHS: [u32; 2] = [0x01ca, 0x14b1];
 
 /// The mode entity's overtime flag #3392e (its ForCode identifier `0D40`).
 pub const MODE_OVERTIME: u32 = 0x0d40;
+
+/// Native creations return their id immediately; the match consumes these
+/// changes after the graph run, before publishing its frame.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EntityChange {
+    Create {
+        entity: u32,
+        source: Site,
+        creation: EntityCreation,
+        hero: u64,
+        team: i64,
+        owner: u32,
+    },
+    Destroy(u32),
+}
+
+// Server-created dynamic ids, disjoint from map placements and predicted
+// leases. Never wrap/reuse an id: the client remembers destroyed handles.
+static NEXT_ENTITY: AtomicU32 = AtomicU32::new(0x8f00_0000);
+
+/// Reserve a dynamic native entity handle for a graph or projectile
+/// contact. A match never reuses a destroyed handle.
+pub fn allocate_entity() -> Option<u32> {
+    let mut next = NEXT_ENTITY.load(Ordering::Relaxed);
+    loop {
+        if next >= 0x9000_0000 {
+            return None;
+        }
+        match NEXT_ENTITY.compare_exchange_weak(
+            next, next + 1, Ordering::Relaxed, Ordering::Relaxed,
+        ) {
+            Ok(entity) => return Some(entity),
+            Err(current) => next = current,
+        }
+    }
+}
 
 pub struct PlayerWorld {
     pub graphs: Arc<GraphStore>,
@@ -129,10 +168,13 @@ pub struct PlayerWorld {
     /// points), for `STU_73E1C5F0` and the area residency of `0F00`; none:
     /// no map.
     pub volumes: Option<Arc<dyn EntityVolumes>>,
-    /// The map placeables' entity variables as the match gave them this
-    /// tick (the capture point's owner #99e that its area aura's `0F00`
-    /// reads); none: unknown.
+    /// Other entities' effective variables as the match published them this
+    /// tick: bodies, controllers, placeables and spawned entities.
     pub map_variables: Option<Arc<[(u32, Variables)]>>,
+    /// Native component1+0x1D0 vectors, at this command's frame, keyed by
+    /// source entity. `STU_A851EEDD` reads the movement parent's vector;
+    /// a known parent absent from this table stays unknown.
+    pub entity_translation_velocities: Option<Arc<[(u32, [f64; 3])]>>,
     /// How the body treats graph content the VM doesn't implement; by
     /// default as every script does ([`Unknowns::for_build`]).
     pub unknowns: Unknowns,
@@ -185,6 +227,13 @@ pub struct PlayerWorld {
     plays: Vec<PlayRequest>,
     /// The knockbacks the body's graphs reported (`STU_AFBB59E9`).
     knockbacks: Vec<Knockback>,
+    /// A spawned actor's component-72 owner and optional projectile source.
+    /// None for an ordinary possessed hero body.
+    pub actor_owner: Option<u32>,
+    pub projectile_shooter: Option<u32>,
+    pub projectile_speed: f64,
+    entity_changes: Vec<EntityChange>,
+    created_entities: BTreeMap<u32, [f64; 3]>,
     /// The statuses and combat modifiers its states hold.
     pub effects: BodyEffects,
 }
@@ -439,6 +488,43 @@ impl World for PlayerWorld {
         true
     }
 
+    fn create_entity(&mut self, site: Site, mut creation: EntityCreation) -> Option<u32> {
+        if site.entity != self.entity {
+            return None;
+        }
+        let entity = allocate_entity()?;
+        creation.position.get_or_insert(self.position);
+        self.created_entities.insert(entity, creation.position.unwrap_or(self.position));
+        self.entity_changes.push(EntityChange::Create {
+            entity,
+            source: site,
+            creation,
+            hero: self.hero,
+            owner: self.controller,
+            team: team_from_filter(self.body_filter),
+        });
+        Some(entity)
+    }
+
+    fn destroy_entity(&mut self, site: Site, entity: u32) -> bool {
+        if site.entity != self.entity
+            || !(self.created_entities.remove(&entity).is_some()
+                || (self.actor_owner.is_some() && entity == self.entity))
+        {
+            return false;
+        }
+        self.entity_changes.push(EntityChange::Destroy(entity));
+        true
+    }
+
+    fn set_projectile_speed(&mut self, site: Site, scale: Option<f64>) -> bool {
+        if site.entity != self.entity || self.projectile_shooter.is_none() {
+            return false;
+        }
+        self.projectile_speed = scale.unwrap_or(1.0);
+        true
+    }
+
     /// A knockback the body's graphs reported (`STU_AFBB59E9`: a punch's
     /// `0D07` on this body, a self boost), for the match.
     fn knockback(&mut self, site: Site, knockback: Knockback) -> bool {
@@ -491,16 +577,19 @@ impl World for PlayerWorld {
         self.is_player_site(site) && self.effects.assist(site, link, now_ms)
     }
 
-    /// The mode entity's variables (its mode's, and overtime); a map
-    /// placeable's as the match gave them ([`Self::map_variables`]).
+    /// Other entities' effective variables, with the mode defaults when no
+    /// live mode variable overrides them.
     fn entity_variable(&mut self, entity: u32, id: u32) -> Value {
+        if let Some(value) = self
+            .map_variables
+            .as_deref()
+            .and_then(|map| map.iter().find(|(other, _)| *other == entity))
+            .and_then(|(_, variables)| variables.get(&id))
+        {
+            return value.clone();
+        }
         if entity != GAME_MODE_ENTITY {
-            return self
-                .map_variables
-                .as_deref()
-                .and_then(|map| map.iter().find(|(placed, _)| *placed == entity))
-                .and_then(|(_, variables)| variables.get(&id).cloned())
-                .unwrap_or(Value::Null);
+            return Value::Null;
         }
         if id == MODE_OVERTIME && self.mode_overtime {
             return Value::Bool(true);
@@ -518,6 +607,9 @@ impl World for PlayerWorld {
     fn position(&mut self, entity: u32) -> [f64; 3] {
         if entity == self.entity {
             return self.position;
+        }
+        if let Some(position) = self.created_entities.get(&entity) {
+            return *position;
         }
         self.listed(entity)
             .map(|body| body.feet)
@@ -692,6 +784,7 @@ impl World for PlayerWorld {
                     .mode_variables(self.mode, self.ruleset)
                     .is_some())
             || self.listed(entity).is_some()
+            || self.created_entities.contains_key(&entity)
             || self.map_entity(entity).is_some();
         known.then_some(true)
     }
@@ -705,6 +798,9 @@ impl World for PlayerWorld {
         }
         if entity == self.entity {
             return Some(self.position);
+        }
+        if let Some(position) = self.created_entities.get(&entity) {
+            return Some(*position);
         }
         self.listed(entity)
             .map(|body| body.feet)
@@ -849,12 +945,35 @@ impl World for PlayerWorld {
             .map(|_| self.controller_on_fire)
     }
 
+    fn parent_translation_velocity(&self, _site: Site, entity: u32) -> Option<[f64; 3]> {
+        let parent = if entity == self.entity {
+            self.movement.parent.map_or(0, |parent| parent.entity)
+        } else {
+            self.listed(entity).and_then(|body| body.movement_parent).unwrap_or(0)
+        };
+        if !valid_entity(parent) {
+            return Some([0.0; 3]);
+        }
+        self.entity_translation_velocities
+            .as_deref()?
+            .iter()
+            .find_map(|(source, velocity)| (*source == parent).then_some(*velocity))
+    }
+
     fn related_entity(&mut self, site: Site, relation: EntityRelation, entity: u32) -> Option<u32> {
         if relation == EntityRelation::MovementParent {
             return if entity == self.entity {
                 Some(self.movement.parent.map_or(0, |parent| parent.entity))
             } else {
                 crate::vm::listed_relation(self.targets.as_deref().unwrap_or(&[]), relation, entity)
+            };
+        }
+        if entity == self.entity && self.actor_owner.is_some() {
+            return match relation {
+                EntityRelation::Owner => self.actor_owner,
+                EntityRelation::Shooter => Some(self.projectile_shooter.unwrap_or(0)),
+                EntityRelation::Controller | EntityRelation::CurrentPossessor => Some(0),
+                _ => crate::vm::listed_relation(self.targets.as_deref()?, relation, entity),
             };
         }
         if !self.is_player_site(site)
@@ -1036,6 +1155,7 @@ impl PlayerWorld {
             map_tags: None,
             volumes: None,
             map_variables: None,
+            entity_translation_velocities: None,
             controller_on_fire: false,
             targets: None,
             seen: None,
@@ -1059,8 +1179,17 @@ impl PlayerWorld {
             parent_writes: Vec::new(),
             plays: Vec::new(),
             knockbacks: Vec::new(),
+            actor_owner: None,
+            projectile_shooter: None,
+            projectile_speed: 1.0,
+            entity_changes: Vec::new(),
+            created_entities: BTreeMap::new(),
             effects: BodyEffects::default(),
         }
+    }
+
+    pub fn take_entity_changes(&mut self) -> Vec<EntityChange> {
+        std::mem::take(&mut self.entity_changes)
     }
 
     /// The health changes the body's graphs made since the last call, in
@@ -1256,11 +1385,43 @@ mod tests {
             graph: 42,
             node: None,
         };
+        let definition = 0x0400_0000_0000_1f0e;
+        let anchor = world.create_entity(site, EntityCreation {
+            definition, ..EntityCreation::default()
+        }).unwrap();
+        assert_eq!(world.entity_position(site, anchor), Some([1.0, 2.0, 3.0]));
+        assert_eq!(world.entity_exists(site, anchor), Some(true));
+        assert_eq!(world.take_entity_changes(), [EntityChange::Create {
+            entity: anchor,
+            source: site,
+            creation: EntityCreation {
+                definition, position: Some([1.0, 2.0, 3.0]), ..EntityCreation::default()
+            },
+            hero: 0, team: 1, owner: CONTROLLER,
+        }]);
+        assert!(world.destroy_entity(site, anchor));
+        assert!(!world.destroy_entity(site, anchor));
+        assert_eq!(world.entity_position(site, anchor), None);
+        assert_eq!(world.take_entity_changes(), [EntityChange::Destroy(anchor)]);
+        assert_eq!(world.parent_translation_velocity(site, BODY), Some([0.0; 3]));
         world.movement.parent = Some(lucy_wire::entity::MovementParent {
             entity: 0x8000_0011,
             node: 0,
         });
         world.targets.as_mut().unwrap()[1].movement_parent = Some(0x8000_0022);
+        assert_eq!(world.parent_translation_velocity(site, BODY), None);
+        world.entity_translation_velocities = Some(Arc::from([
+            (0x8000_0011, [1.0, 2.0, 3.0]),
+            (0x8000_0022, [-4.0, 0.0, 6.0]),
+        ]));
+        for (entity, velocity) in [
+            (BODY, [1.0, 2.0, 3.0]),
+            (0xa000_0102, [-4.0, 0.0, 6.0]),
+            (0xa000_0103, [0.0; 3]),
+            (CONTROLLER, [0.0; 3]),
+        ] {
+            assert_eq!(world.parent_translation_velocity(site, entity), Some(velocity));
+        }
         for (entity, parent) in [
             (BODY, 0x8000_0011),
             (0xa000_0102, 0x8000_0022),

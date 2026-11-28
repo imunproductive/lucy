@@ -41,7 +41,7 @@ use crate::{
     hitscan::{HitscanShot, Impact, TargetHistory, TargetPose, ViewFrame},
     projectile_flight::{FlightEnd, ProjectileFlight},
     projectiles::{
-        FIELD_ENTITY, FieldDeliver, FieldIds, FiredProjectile, ProjectileEvent, SeenIds, ShotKey,
+        FieldDeliver, FieldIds, FiredProjectile, ProjectileEvent, SeenIds, ShotKey,
     },
     replication::WorldDelivery,
     scene::{bot_controller_entity, bot_controller_link, bot_create, bot_filter},
@@ -726,11 +726,6 @@ impl Combat {
             field_ids: FieldIds::default(),
             spawned: SpawnedEntities::new(
                 scene.shared_graphs(),
-                scene
-                    .spawn_graphs()
-                    .get(&FIELD_ENTITY)
-                    .cloned()
-                    .unwrap_or_default(),
                 Arc::clone(scene.spawn_graphs()),
                 scene.map().mode_guid,
                 scene.map().ruleset,
@@ -1327,6 +1322,16 @@ impl Combat {
     /// the bodies' scripts.
     pub fn take_field_auras(&mut self) -> Vec<AuraChange> {
         self.spawned.take_auras()
+    }
+
+    /// The room's spawned scripts participate in the same variable snapshot
+    /// as bodies and map placeables.
+    pub fn spawned_entity_variables(&self) -> Vec<(u32, Variables)> {
+        self.spawned.entity_variables()
+    }
+
+    pub fn set_foreign_variables(&mut self, variables: &Arc<[(u32, Variables)]>) {
+        self.spawned.set_foreign_variables(variables);
     }
 
     /// The stats the room counted since the last call, for the players
@@ -2600,6 +2605,9 @@ pub fn deliver_projectiles(
     tick: u32,
 ) {
     let mut events = Vec::new();
+    let changes: Vec<_> = worlds.iter_mut().flatten()
+        .flat_map(|world| world.take_entity_changes()).collect();
+    combat.spawned.change_entities(tick, changes);
     for world in worlds.iter_mut().flatten() {
         let (owner, caster) = (world.owner(), (world.skin(), world.team_bit()));
         events.extend(
@@ -2711,6 +2719,7 @@ pub fn deliver_projectiles(
     for world in worlds.iter_mut().flatten() {
         world.end_fields(&live);
         world.advance_observed(tick);
+        world.update_spawned_entities(&combat.spawned);
     }
 }
 

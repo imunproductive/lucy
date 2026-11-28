@@ -18,6 +18,7 @@ mod flow;
 mod grapple;
 mod health;
 mod hero_select;
+mod interception;
 mod landing;
 mod lifecycle;
 mod links;
@@ -25,6 +26,8 @@ mod machine;
 mod nodes;
 mod pickups;
 mod play;
+mod pools;
+mod pets;
 mod presenter;
 mod rays;
 mod residency;
@@ -54,6 +57,7 @@ use std::{
 
 pub use auras::{AURA_APPLIED, AuraChange, AuraSource};
 pub use health::HealthChange;
+pub use interception::{InterceptionBox, InterceptionResult, InterceptionToken, InterceptionVolume};
 use indexmap::IndexMap;
 pub use pickups::Pickup;
 pub use play::HEALTH_PACK;
@@ -829,6 +833,13 @@ pub trait World {
             .map(|body| body.feet)
     }
 
+    /// `STU_A851EEDD`: the movement parent's component 1 +0x1D0
+    /// vector, not the body's own velocity or angular contact-point carry.
+    /// None means the source is unknown, not a stationary parent.
+    fn parent_translation_velocity(&self, _site: Site, _entity: u32) -> Option<[f64; 3]> {
+        None
+    }
+
     /// Where `entity`'s model hardpoint `hardpoint` is (`STU_FC99C77E`):
     /// a listed body's hardpoint, turned by its yaw about its feet, where
     /// the searcher's player saw it when the world rewinds
@@ -1328,6 +1339,10 @@ pub trait World {
 pub struct PlayRequest {
     pub target: u32,
     pub graph: u32,
+    /// Caller-evaluated schema overrides, separate from entry parameters.
+    pub variables: Variables,
+    /// The played instance's creator (#27).
+    pub creator: u32,
     pub parameters: Vec<(u64, Value)>,
     pub policy: i64,
     /// The entity that played it (the start entries' caller).
@@ -1356,13 +1371,25 @@ pub struct Knockback {
 }
 
 /// An entity a graph made ([`World::create_entity`]).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct EntityCreation {
     /// Its entity definition (`003`).
     pub definition: u64,
     /// Where the action put it (`m_position`); none: where it didn't say
     /// (all the Workshop's Create Effect and Create Icon).
     pub position: Option<[f64; 3]>,
+    /// The controller named by native creation's `m_D749D7D8`, distinct
+    /// from the script entity in [`Site::entity`].
+    pub possessor: Option<u32>,
+    /// The source entity named by `m_AA26E7DD`, when authored.
+    pub owner: Option<u32>,
+    /// Authored orientation axes (`m_552BADA4`, `m_AD8E614B`).
+    pub up: Option<[f64; 3]>,
+    pub forward: Option<[f64; 3]>,
+    /// Evaluated native fields whose server-only semantics are unresolved.
+    /// The VM also emits an unsupported-field diagnostic for each; retaining
+    /// them is not an assertion that the world implements their behavior.
+    pub native_fields: BTreeMap<u32, Value>,
 }
 
 /// A criteria a graph raised ([`World::criteria`]).
@@ -1598,6 +1625,8 @@ pub enum StateKind {
     /// casts at its begin and each tick and writes its outputs. Forms the
     /// server can't run write nothing.
     Ray,
+    /// An active DeflectProjectiles native registration (`vm/interception.rs`).
+    Interception,
     /// A wall check (`STU_FBFF5DE7`, `vm/walls.rs`): a trial move of the
     /// body each tick, its output true when a wall turns it.
     WallCheck,
@@ -1783,6 +1812,7 @@ pub struct State {
     pub scopes: Vec<ScopeHit>,
     /// A presenter's fades while active (`vm/presenter.rs`).
     pub presenter: Option<Presenter>,
+    interception: Option<interception::InterceptionState>,
 }
 
 impl State {
@@ -1807,6 +1837,7 @@ impl State {
             ability_stack: None,
             scopes: Vec::new(),
             presenter: None,
+            interception: None,
         }
     }
 }
@@ -2225,6 +2256,18 @@ impl Snapshot {
     pub fn revision(&self) -> Revision {
         self.revision
     }
+
+    /// Entity variables as another script reads them: active linked values
+    /// override their stored bases, including links with no stored base.
+    pub fn entity_variables(&self) -> Variables {
+        let mut values = self.variables.clone();
+        for (&(instance, id), value) in &self.resolved_bindings {
+            if instance == 0 {
+                values.insert(id, value.clone());
+            }
+        }
+        values
+    }
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -2642,6 +2685,40 @@ impl Component {
             .foreign_watchers
             .range((entity, 0)..=(entity, u32::MAX))
             .map(|(&(_, id), _)| id)
+    }
+
+    /// A replacement snapshot has already been installed in `world`.
+    /// Re-evaluate only foreign variables an active state read, including
+    /// removal of an entity or of one of its variables (now null).
+    pub fn foreign_snapshot_changed(
+        &mut self,
+        previous: &[(u32, Variables)],
+        current: &[(u32, Variables)],
+        world: &mut impl World,
+    ) -> Result<(), InitFault> {
+        fn value(snapshot: &[(u32, Variables)], entity: u32, id: u32) -> &Value {
+            snapshot
+                .iter()
+                .find(|(other, _)| *other == entity)
+                .and_then(|(_, variables)| variables.get(&id))
+                .unwrap_or(&Value::Null)
+        }
+        let changed: Vec<_> = self
+            .machine
+            .foreign_watchers
+            .keys()
+            .filter(|&&(entity, id)| {
+                !value(previous, entity, id).identical(&value(current, entity, id))
+            })
+            .copied()
+            .collect();
+        if changed.is_empty() {
+            return Ok(());
+        }
+        for (entity, id) in changed {
+            self.foreign_variable_changed(entity, id, world)?;
+        }
+        self.run_now(world)
     }
 
     /// Another entity's variable `id` changed in the world (as
@@ -3303,6 +3380,7 @@ enum Event {
     /// The walker's report that an AI movement state's walk is over
     /// ([`Component::ai_move_arrived`]).
     AiMoveArrived(u16),
+    Interception(u16),
     WatchChanged(u16),
     /// A reusing scope state took this scope instance
     /// ([`Component::change_scope`]): the client's state event of kind 2,
@@ -3331,6 +3409,7 @@ impl Event {
             | Self::Check(state)
             | Self::ChaseReached(state)
             | Self::AiMoveArrived(state)
+            | Self::Interception(state)
             | Self::WatchChanged(state)
             | Self::Rescope(state)
             | Self::Timer(state, _) => Some(state),
@@ -3663,6 +3742,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                     }
                 }
                 Event::AiMoveArrived(raw) => self.ai_move_arrived(key(raw))?,
+                Event::Interception(raw) => self.deliver_interception(key(raw))?,
                 Event::WatchChanged(raw) => self.deliver_watch(key(raw))?,
                 Event::Rescope(raw) => {
                     if self.state(key(raw)).is_some_and(|state| state.active) {
@@ -4714,13 +4794,10 @@ fn for_code_transport(node: &Node) -> bool {
     node.class == FOR_CODE_SYNCED && field(&node.fields, "m_598E32D5").as_u64() == Some(1)
 }
 
-/// The HealthPool forms the VM runs, or None: the body's own pools (`0033`:
-/// `m_4895B8B6`, an output `m_CEAB19E8`, no name), Some(false); and the
-/// temporary ones (`m_0E8A5C8E`: Doomfist's `0DF3` st0, Wrecking Ball's
-/// `1566` st6, `073B`, `12C1`, `1721`, `1D03`), named (`m_7BE02F89`, an
-/// identifier) or not, with or without the outputs `m_CEAB19E8` (its
-/// current amount) and `m_C99FAFDD` (its pool, which `073B`'s ModifyHealth
-/// names in `m_C744A524`), Some(true).
+/// Supported HealthPool forms: permanent pools, including the outputless
+/// barrier pools (`0096`, `0EE4`, `1A2A`, `0256`), Some(false); temporary
+/// overhealth (`0DF3`, `1566` and others), Some(true). Both forms can publish
+/// their current amount and handle; only temporary pools finish at zero.
 fn health_pool_form(node: &Node) -> Option<bool> {
     let config = |name| field(&node.fields, name);
     let is_owner = |value| expr::native_shape(value, "STU_B5A0CAF0", None);
@@ -4752,9 +4829,9 @@ fn health_pool_form(node: &Node) -> Option<bool> {
     }
     if flag("m_0E8A5C8E", false)
         && config("m_7BE02F89").is_null()
-        && config("m_C99FAFDD").is_null()
-        && flag("m_4895B8B6", true)
-        && matches!(expr::lvalue(config("m_CEAB19E8")), Ok(Some(_)))
+        && (config("m_4895B8B6").is_null() || flag("m_4895B8B6", true))
+        && output("m_CEAB19E8")
+        && output("m_C99FAFDD")
     {
         return Some(false);
     }

@@ -680,6 +680,10 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         self.world.take_play_requests()
     }
 
+    fn take_entity_changes(&mut self) -> Vec<lucy_script::player::EntityChange> {
+        self.world.take_entity_changes()
+    }
+
     fn play_script(&mut self, request: &PlayRequest) -> io::Result<bool> {
         self.component
             .play_script(request, &mut self.world)
@@ -821,8 +825,23 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         self.world.pickups = Some(pickups.to_vec());
     }
 
-    fn set_map_variables(&mut self, variables: &Arc<[(u32, Variables)]>) {
-        self.world.map_variables = Some(Arc::clone(variables));
+    fn set_map_variables(&mut self, variables: &Arc<[(u32, Variables)]>) -> io::Result<()> {
+        if self
+            .world
+            .map_variables
+            .as_ref()
+            .is_some_and(|old| Arc::ptr_eq(old, variables))
+        {
+            return Ok(());
+        }
+        let previous = self.world.map_variables.replace(Arc::clone(variables));
+        self.component
+            .foreign_snapshot_changed(
+                previous.as_deref().unwrap_or(&[]),
+                variables,
+                &mut self.world,
+            )
+            .map_err(unsupported)
     }
 
     fn set_cosmetics(&mut self, cosmetics: lucy_script::wheel::Cosmetics) {
