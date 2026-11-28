@@ -80,12 +80,11 @@
 //! (category 0x1000, animated). The server's mover takes them
 //! (`lucy_sim` `map_areas::PlaceableBody`).
 //!
-//! A component-28 placeable without component 39, or a component-39
-//! placeable with no mover shapes, carries its place in its create
-//! (`state_placed` plus rotation and scale). Component-39 models with any
-//! mover shapes, including hulls on animated bones, stay on the existing
-//! origin-placement path; their doors are a separate change. The
-//! collision-less case includes Volskaya's robot `09BF` and `0A9A`.
+//! Component-28 and component-39 placeables carry their map transform in
+//! the same frame-0 create movement state (`state_placed` plus rotation
+//! and scale), including Volskaya's collision-less `09BF` and `0A9A`.
+//! Collision doors use that placement only when their own mode graph
+//! controls them (the scene's door-placement gate).
 //!
 //! The team walls are among them: the server placeables that run graph
 //! `0FA8` (definitions `1C90` and `1C91`: 263 and 264 placeables on 24 map
@@ -593,8 +592,8 @@ fn server_placeables(
         let found = components.of(entity.definition);
         let moving = found.is_some_and(|found| found.contains(&MIRRORED_IDLE_ANIM));
         let posed = found.is_some_and(|found| found.contains(&POSED));
-        let state_placed = !posed
-            && found.is_some_and(|found| STATE_PLACED.iter().any(|class| found.contains(class)));
+        let state_placed = posed
+            || found.is_some_and(|found| STATE_PLACED.iter().any(|class| found.contains(class)));
         // The idle animation poses the animated parts on their bones,
         // where the path (component 98) puts the model when it has one.
         let shapes = placeable_shapes(
@@ -605,9 +604,6 @@ fn server_placeables(
             posed,
             state_placed,
         )?;
-        // This includes hulls attached to animated bones: a door is not a
-        // collision-less visual just because it has no fixed mesh.
-        let state_placed = state_placed || (posed && !shapes);
         if shapes || state_placed {
             entry.insert("rotation".into(), json!(entity.rotation.map(short)));
             entry.insert("scale".into(), json!(entity.scale.map(short)));

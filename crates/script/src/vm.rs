@@ -203,7 +203,11 @@ pub fn bind_defaults(root: &mut Root, graph: &Graph) -> Result<(), InitFault> {
         .and_then(|schema| schema.get("m_entries"))
         .and_then(Json::as_array);
     let mut defaults = Root::new(root.id, root.graph);
-    bind_values(&mut defaults, entries.into_iter().flatten())?;
+    bind_values(
+        &mut defaults,
+        entries.into_iter().flatten(),
+        &mut EmptyContext,
+    )?;
     for (key, value) in defaults.variables {
         root.variables.entry(key).or_insert(value);
     }
