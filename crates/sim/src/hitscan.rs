@@ -210,8 +210,8 @@ impl PlaceableRays {
                 continue;
             }
             let reach = hit.map_or(length, |hit| hit.distance);
-            if let Some(found) = model.cast_ray(origin, direction, reach, mask)? {
-                if found.distance < reach {
+            if let Some(found) = cast(model, origin, direction, reach)? {
+                if found.distance < reach || (INCLUDING_ORIGIN && hit.is_none()) {
                     hit = Some(found);
                 }
             }
@@ -236,9 +236,10 @@ impl PlaceableRays {
             let back = [-turn[0], -turn[1], -turn[2], turn[3]];
             let offset = std::array::from_fn(|k| origin[k] - f64::from(frame.translation[k]));
             let reach = hit.map_or(length, |hit| hit.distance);
-            let local =
-                part.cast_ray(rotate(back, offset), rotate(back, direction), reach, mask)?;
-            if let Some(found) = local.filter(|found| found.distance < reach) {
+            let local = cast(part, rotate(back, offset), rotate(back, direction), reach)?;
+            if let Some(found) =
+                local.filter(|found| found.distance < reach || (INCLUDING_ORIGIN && hit.is_none()))
+            {
                 let point = rotate(turn, found.point);
                 hit = Some(RayHit {
                     point: std::array::from_fn(|k| point[k] + f64::from(frame.translation[k])),
@@ -1265,6 +1266,33 @@ mod tests {
             )
             .unwrap()
         };
+        let point_cast = |origin, length, caster, animated, including_origin| {
+            let cast = if including_origin {
+                PlaceableRays::cast_ray_including_origin
+            } else {
+                PlaceableRays::cast_ray
+            };
+            cast(
+                &rays,
+                &map,
+                caster,
+                origin,
+                [0.0, 0.0, 1.0],
+                length,
+                0x1FDF,
+                animated,
+            )
+            .unwrap()
+        };
+        // Native point queries retain exact and sub-micrometre contacts;
+        // hitscan and script rays keep their existing positive-distance cutoff.
+        let near = f64::from(f32::EPSILON) * 2.0;
+        for distance in [0.0, near] {
+            let origin = [0.0, 1.0, 10.0 - distance];
+            assert!(point_cast(origin, 1.0, None, false, false).is_none());
+            let hit = point_cast(origin, 1.0, None, false, true).unwrap();
+            assert_eq!((hit.distance, hit.point), (distance, [0.0, 1.0, 10.0]));
+        }
         let swept_distance = |caster| sweep(caster, 0x1FDF, false).unwrap().fraction * 50.0;
         let distance = |caster: Option<u32>| cast(caster, 0x1FDF, false).unwrap().distance;
         assert_eq!(distance(None), 10.0);
@@ -1302,6 +1330,23 @@ mod tests {
         let own = sweep(Some(0x8000_0003), 0x1FDF, true).unwrap();
         assert!((own.fraction * 50.0 - 9.75).abs() < 0.0001);
         assert!(sweep(None, 0x2000, true).is_none());
+        for distance in [0.0, near] {
+            let origin = [0.0, 1.0, 3.0 - distance];
+            assert!(point_cast(origin, 1.0, None, true, false).is_none());
+            let hit = point_cast(origin, 1.0, None, true, true).unwrap();
+            assert_eq!((hit.distance, hit.point), (distance, [0.0, 1.0, 3.0]));
+            assert!(point_cast(origin, 1.0, None, false, true).is_none());
+            assert!(point_cast(origin, 1.0, Some(0x8000_0003), true, true).is_none());
+        }
+        let origin = [0.0, 1.0, 3.0 - near];
+        assert_eq!(
+            point_cast(origin, near, None, true, true).unwrap().distance,
+            near
+        );
+        assert!(point_cast(origin, near * 0.5, None, true, true).is_none());
+        contacts.switch(2, false);
+        assert!(point_cast(origin, 1.0, None, true, true).is_none());
+        contacts.switch(2, true);
 
         // Turn the local wall into a floor. The sphere reaches it while
         // its centre ray still ends above it; the witness stays on the

@@ -1138,7 +1138,7 @@ fn projectile_retirement_retries_destroys_and_ignores_stale_confirmations() {
 #[test]
 fn expiry_children_outlive_parent_aliases_without_duplicating_the_shot() {
     use lucy_script::vm::ShotEvent;
-    use lucy_script::weapons::ExpiryVolley;
+    use lucy_script::weapons::{ExpiryVolley, ProjectileBallistics};
 
     const DEFINITION: u64 = 0x0400_0000_0000_0295;
     let id = avatar(1, 1);

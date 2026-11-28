@@ -37,7 +37,7 @@ use crate::{
     objectives::CaptureBox,
     placed_script::PlacedScripts,
     pools::PoolCatalog,
-    projectile_flight::WallHit,
+    projectile_flight::{MapShape, WallHit},
     replication::OwnerBodyRuntime,
     scene::{PlayerAppearance, initial_world, mode_ui, placeable_components, placeable_movement},
     spawned::SpawnGraphs,
@@ -1460,23 +1460,23 @@ impl PreparedScene {
         reach: f64,
         profile: Option<u64>,
     ) -> Result<Option<f64>, lucy_physics::collision::index::IndexError> {
-        self.projectile_wall(origin, direction, reach, profile, 0.0)
+        self.projectile_wall(origin, direction, reach, profile, MapShape::Ray)
             .map(|hit| hit.map(|hit| hit.distance))
     }
 
     /// [`Self::hitscan_wall`] with the obstacle witness and normal, using
-    /// the native sphere sweep for a positive authored map radius.
+    /// the requested legacy ray, native projectile point or sphere policy.
     pub(crate) fn projectile_wall(
         &self,
         origin: [f64; 3],
         direction: [f64; 3],
         reach: f64,
         profile: Option<u64>,
-        radius: f64,
+        shape: MapShape,
     ) -> Result<Option<WallHit>, lucy_physics::collision::index::IndexError> {
         let mask = self.ray_profiles.map_mask(profile);
-        if radius == 0.0 {
-            return self
+        let hit = match shape {
+            MapShape::Ray => self
                 .placeable_rays
                 .cast_ray(&self.rays, None, origin, direction, reach, mask, false)
                 .map(|hit| {
@@ -1498,6 +1498,7 @@ impl PreparedScene {
                     normal: hit.normal.map(f64::from),
                 })
             })
+        })
     }
 
     /// Whether a shot or a projectile's sweep of the volley's ray profile

@@ -14,7 +14,9 @@ use crate::contact::gjk::sweep::{CastOptions, CastShape, shape_cast};
 use crate::contact::math::ContactFrame;
 use crate::contact::triangle::SKIN;
 use crate::nav::FastSet;
-use crate::static_ray::{Vec3, inside_xz, triangle_distance};
+use crate::static_ray::{
+    MIN_SURFACE_DISTANCE, SurfaceStart, Vec3, inside_xz, triangle_distance_with_start,
+};
 
 const MAX_RAY_COLUMNS: usize = 1 << 16;
 const PLANE_EPSILON: f64 = 1e-12;
@@ -266,10 +268,44 @@ impl TriangleIndex {
         length: f64,
         category: u16,
     ) -> Result<Option<RayHit>, IndexError> {
+        self.cast_ray_with_start(
+            origin,
+            direction,
+            length,
+            category,
+            SurfaceStart::After(MIN_SURFACE_DISTANCE),
+        )
+    }
+
+    /// First triangle hit in the inclusive interval `0..=length`.
+    /// A zero-length ray can report origin contact; direction must still be unit.
+    pub fn cast_ray_including_origin(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        length: f64,
+        category: u16,
+    ) -> Result<Option<RayHit>, IndexError> {
+        self.cast_ray_with_start(
+            origin,
+            direction,
+            length,
+            category,
+            SurfaceStart::IncludingOrigin,
+        )
+    }
+
+    pub(super) fn cast_ray_with_start(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        length: f64,
+        category: u16,
+        surface_start: SurfaceStart,
+    ) -> Result<Option<RayHit>, IndexError> {
         if category == 0
             || self.triangles.is_empty()
-            || length <= 0.0
-            || !length.is_finite()
+            || !surface_start.valid_length(length)
             || direction == [0.0; 3]
             || !origin.into_iter().chain(direction).all(f64::is_finite)
         {
@@ -301,9 +337,12 @@ impl TriangleIndex {
                 {
                     continue;
                 }
-                let Some(distance) =
-                    triangle_distance(origin, direction, &candidate.triangle.vertices)
-                else {
+                let Some(distance) = triangle_distance_with_start(
+                    origin,
+                    direction,
+                    &candidate.triangle.vertices,
+                    surface_start,
+                ) else {
                     continue;
                 };
                 if distance < best && distance <= length {
@@ -348,7 +387,8 @@ impl TriangleIndex {
     }
 
     /// Sweep a sphere through the indexed triangles in first-column order.
-    /// Exact ties keep the first candidate. Initial touching is not a hit.
+    /// Exact ties keep the first candidate. Projectile queries admit initial
+    /// overlap, including outward motion (`C8A6C0` / `CECE40`).
     pub fn sweep_sphere(
         &self,
         start: [f32; 3],
@@ -403,12 +443,12 @@ impl TriangleIndex {
                 CastOptions {
                     translation,
                     max_fraction: best,
-                    hit_touching: false,
+                    hit_touching: true,
                     shrink: false,
                 },
             )
             .expect("a triangle and a sphere fit the native support point limit");
-            if let Some(hit) = hit {
+            if let Some(hit) = hit.filter(|hit| nearest.is_none() || hit.fraction < best) {
                 best = hit.fraction;
                 nearest = Some(SphereHit {
                     fraction: hit.fraction,
@@ -583,6 +623,52 @@ mod tests {
     }
 
     #[test]
+    fn inclusive_ray_retains_submicrometre_origin_and_endpoint_contacts() {
+        let index = TriangleIndex::new([
+            wall(4.0, TEAM1, 1),
+            wall(4.0, TEAM0, 2),
+            wall(4.0, TEAM0, 3),
+        ])
+        .unwrap();
+        let z = f64::from(f32::from_bits(4.0_f32.to_bits() - 1));
+        let gap = 4.0 - z;
+        let origin = [0.0, 0.0, z];
+        let forward = [0.0, 0.0, 1.0];
+        let cast = |origin, length, mask| {
+            index
+                .cast_ray_including_origin(origin, forward, length, mask)
+                .unwrap()
+        };
+        let expected = RayHit {
+            distance: gap,
+            point: [0.0, 0.0, 4.0],
+            normal: [0.0, 0.0, -1.0],
+            mask: TEAM0,
+            surface: 2,
+        };
+        assert_eq!(index.cast_ray(origin, forward, gap, TEAM0), Ok(None));
+        assert_eq!(cast(origin, gap, TEAM0), Some(expected));
+        assert_eq!(cast(origin, f64::from_bits(gap.to_bits() - 1), TEAM0), None);
+        assert_eq!(cast(origin, gap, TEAM1).unwrap().surface, 1);
+        assert_eq!(cast(origin, gap, MOVER).unwrap().surface, 1);
+        assert_eq!(cast(origin, gap, 0), None);
+        for length in [0.0, gap] {
+            assert_eq!(
+                cast(expected.point, length, TEAM0),
+                Some(RayHit {
+                    distance: 0.0,
+                    ..expected
+                })
+            );
+            assert_eq!(
+                index.cast_ray(expected.point, forward, length, TEAM0),
+                Ok(None)
+            );
+        }
+        assert_eq!(cast([0.0, 0.0, 4.0 + gap], gap, TEAM0), None);
+    }
+
+    #[test]
     fn sphere_reaches_floor_before_centre_ray_and_returns_padded_obstacle_witness() {
         let index = TriangleIndex::new([floor(1.0, 5.0, TEAM0, 7)]).unwrap();
         let start = [0.0, 2.0, 0.0];
@@ -630,6 +716,16 @@ mod tests {
                 .surface,
             1
         );
+        for (origin, surface) in [([0.0, 1.0, 0.0], 2), ([100.0, 1.0, 0.0], 1)] {
+            assert_eq!(
+                index
+                    .cast_ray_including_origin(origin, down, 1.0, MOVER)
+                    .unwrap()
+                    .unwrap()
+                    .surface,
+                surface
+            );
+        }
         assert_eq!(
             index.ground(100.0, 0.0, 0.0, 0.0, MOVER).unwrap().surface,
             1

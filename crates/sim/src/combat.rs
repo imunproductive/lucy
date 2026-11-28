@@ -1453,8 +1453,8 @@ impl Combat {
             .advance(
                 context.tick,
                 &candidates,
-                |origin, direction, reach, profile, radius| {
-                    scene.projectile_wall(origin, direction, reach, profile, radius)
+                |origin, direction, reach, profile, shape| {
+                    scene.projectile_wall(origin, direction, reach, profile, shape)
                 },
             )
             .map_err(io::Error::other)?;
@@ -1511,8 +1511,8 @@ impl Combat {
                     continue;
                 }
                 let push = flight
-                    .blast_push(pose, |origin, direction, reach, profile, radius| {
-                        scene.projectile_wall(origin, direction, reach, profile, radius)
+                    .blast_push(pose, |origin, direction, reach, profile, shape| {
+                        scene.projectile_wall(origin, direction, reach, profile, shape)
                     })
                     .map_err(io::Error::other)?;
                 if let Some(push) = push {
@@ -1529,8 +1529,8 @@ impl Combat {
                     continue;
                 }
                 let push = flight
-                    .blast_push(pose, |origin, direction, reach, profile, radius| {
-                        scene.projectile_wall(origin, direction, reach, profile, radius)
+                    .blast_push(pose, |origin, direction, reach, profile, shape| {
+                        scene.projectile_wall(origin, direction, reach, profile, shape)
                     })
                     .map_err(io::Error::other)?;
                 if let Some(push) = push {
@@ -1553,8 +1553,8 @@ impl Combat {
             let mut reached = Vec::new();
             for (body, pose) in living_players.chain(living_bots) {
                 let aura = flight
-                    .blast_aura(&pose, |origin, direction, reach, profile, radius| {
-                        scene.projectile_wall(origin, direction, reach, profile, radius)
+                    .blast_aura(&pose, |origin, direction, reach, profile, shape| {
+                        scene.projectile_wall(origin, direction, reach, profile, shape)
                     })
                     .map_err(io::Error::other)?;
                 if let Some(aura) = aura {

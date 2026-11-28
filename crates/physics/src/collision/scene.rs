@@ -19,7 +19,7 @@ use crate::contact::gjk::sweep::{CastOptions, CastShape, shape_cast};
 use crate::contact::math::ContactFrame;
 use crate::contact::triangle::SKIN;
 use crate::nav::FastSet;
-use crate::static_ray::{Vec3, round_hit};
+use crate::static_ray::{MIN_SURFACE_DISTANCE, SurfaceStart, Vec3, round_hit_with_start};
 
 const PRISM_SIDES: usize = 12;
 const MAX_SCENE_SHAPES: usize = 2_000_000;
@@ -240,8 +240,14 @@ impl CollisionScene {
             if prop.mask & category == 0 {
                 continue;
             }
-            let Some(surface) = round_hit(origin, direction, best, prop.a, prop.b, prop.radius)
-            else {
+            let Some(surface) = round_hit_with_start(
+                origin,
+                direction,
+                best,
+                [prop.a, prop.b],
+                prop.radius,
+                surface_start,
+            ) else {
                 continue;
             };
             if hit.is_none() || surface.distance < best {
@@ -318,7 +324,7 @@ impl CollisionScene {
                 CastOptions {
                     translation,
                     max_fraction: best,
-                    hit_touching: false,
+                    hit_touching: true,
                     shrink: false,
                 },
             )
@@ -725,6 +731,10 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!((tie.distance, tie.surface), (1.0, 7));
+        assert_eq!(
+            mode.cast_ray_including_origin(ORIGIN, FORWARD, 8.0, TEAM0 | TEAM1),
+            Ok(Some(tie))
+        );
         let mesh = mode
             .cast_ray([4.0, 0.0, 0.0], FORWARD, 8.0, EXTRA)
             .unwrap()
@@ -778,6 +788,75 @@ mod tests {
             );
             let ray = scene.cast_ray(ORIGIN, FORWARD, 4.0, TEAM1).unwrap().unwrap();
             assert_eq!((ray.distance, ray.point), (2.0, [0.0, 0.0, 2.0]));
+            let gap = 4.0 - f64::from(f32::from_bits(4.0_f32.to_bits() - 1));
+            let origin = [0.0, 0.0, 2.0 - gap];
+            let expected = RayHit {
+                distance: gap,
+                point: [0.0, 0.0, 2.0],
+                normal: [0.0, 0.0, -1.0],
+                mask: TEAM1,
+                surface: 0,
+            };
+            assert_eq!(scene.cast_ray(origin, FORWARD, gap, TEAM1), Ok(None));
+            assert_eq!(
+                scene.cast_ray_including_origin(origin, FORWARD, gap, TEAM1),
+                Ok(Some(expected))
+            );
+            assert_eq!(
+                scene.cast_ray_including_origin(origin, FORWARD, gap, TEAM0),
+                Ok(None)
+            );
+            assert_eq!(
+                scene.cast_ray_including_origin(
+                    origin,
+                    FORWARD,
+                    f64::from_bits(gap.to_bits() - 1),
+                    TEAM1,
+                ),
+                Ok(None)
+            );
+            for length in [0.0, gap] {
+                assert_eq!(
+                    scene.cast_ray_including_origin(expected.point, FORWARD, length, TEAM1),
+                    Ok(Some(RayHit {
+                        distance: 0.0,
+                        ..expected
+                    }))
+                );
+                assert_eq!(
+                    scene.cast_ray(expected.point, FORWARD, length, TEAM1),
+                    Ok(None)
+                );
+            }
+            let mut props = scene.round_props.clone();
+            props.push(RoundProp {
+                mask: TEAM0,
+                ..props[0]
+            });
+            let ordered = CollisionScene::new(vec![], props.clone()).unwrap();
+            assert_eq!(
+                ordered
+                    .cast_ray_including_origin(origin, FORWARD, gap, TEAM0 | TEAM1)
+                    .unwrap(),
+                Some(expected)
+            );
+            let triangles = vec![SceneTriangle {
+                vertices: [[-1.0, -1.0, 2.0], [1.0, -1.0, 2.0], [0.0, 1.0, 2.0]],
+                mask: TEAM0,
+                surface: 7,
+            }];
+            let tied = CollisionScene::new(triangles, props).unwrap();
+            for (origin, length, distance) in [(origin, gap, gap), (expected.point, 0.0, 0.0)] {
+                assert_eq!(
+                    tied.cast_ray_including_origin(origin, FORWARD, length, TEAM0 | TEAM1),
+                    Ok(Some(RayHit {
+                        distance,
+                        mask: TEAM0,
+                        surface: 7,
+                        ..expected
+                    }))
+                );
+            }
         }
     }
 
