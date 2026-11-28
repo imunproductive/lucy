@@ -2786,7 +2786,7 @@ impl Component {
             .foreign_watchers
             .keys()
             .filter(|&&(entity, id)| {
-                !value(previous, entity, id).identical(&value(current, entity, id))
+                !value(previous, entity, id).identical(value(current, entity, id))
             })
             .copied()
             .collect();

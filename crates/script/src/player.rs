@@ -92,6 +92,9 @@ pub fn allocate_entity() -> Option<u32> {
     }
 }
 
+/// Immutable component-1 translation vectors published for an entity frame.
+pub type EntityTranslationVelocitySnapshot = Arc<[(u32, [f64; 3])]>;
+
 pub struct PlayerWorld {
     pub graphs: Arc<GraphStore>,
     /// The player's controller (his participant entity, `0C90`'s).
@@ -174,7 +177,7 @@ pub struct PlayerWorld {
     /// Native component1+0x1D0 vectors, at this command's frame, keyed by
     /// source entity. `STU_A851EEDD` reads the movement parent's vector;
     /// a known parent absent from this table stays unknown.
-    pub entity_translation_velocities: Option<Arc<[(u32, [f64; 3])]>>,
+    pub entity_translation_velocities: Option<EntityTranslationVelocitySnapshot>,
     /// How the body treats graph content the VM doesn't implement; by
     /// default as every script does ([`Unknowns::for_build`]).
     pub unknowns: Unknowns,
