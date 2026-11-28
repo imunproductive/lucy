@@ -1720,6 +1720,59 @@ fn an_owner_delta_lists_a_state_that_ended_and_began_again() {
     assert_eq!(send(&mut stream, &again, DeltaKind::Correction(1021)), None);
 }
 
+/// The client can predict a state whose complete server lifetime falls between
+/// two snapshots. Plain0 ends it in 91C620; an omitted state changes nothing.
+#[test]
+fn an_owner_delta_ends_a_plain_state_that_began_and_ended_between_snapshots() {
+    let (graphs, mut snapshot) = fixture();
+    let codecs = CodecTable::from_json(CODECS).unwrap();
+    let encoder = SnapshotEncoder::new(&graphs, &codecs);
+    let plain = ChangeKey::State(1, 2);
+    let state = snapshot.instances[&1].states.get_mut(&2).unwrap();
+    state.active = false;
+    state.activation = 0;
+    let idle = encoder.project(&snapshot, View::Owner).unwrap();
+    assert!(!idle.instances[&1].states.contains_key(&2));
+    let mut stream = BodyStream::new(ENTITY);
+    let baseline = encoder.queue_full(&mut stream, &idle).unwrap();
+    stream.create_arrived();
+    stream.arrived(baseline.last);
+    let initial = encoder
+        .queue_delta(&mut stream, &idle, DeltaKind::InitialOwner(1000), 16)
+        .unwrap()
+        .unwrap();
+    assert!(!stream.sent(initial.last).unwrap().changes.contains(&plain));
+    stream.arrived(initial.last);
+
+    let send = |stream: &mut BodyStream<_>, owner: &ProjectedSnapshot, frame| {
+        let chunk = encoder
+            .queue_delta(stream, owner, DeltaKind::Correction(frame), 16)
+            .unwrap()?;
+        let listed = stream.sent(chunk.last).unwrap().changes.clone();
+        Some((chunk.last, listed))
+    };
+    let state = snapshot.instances[&1].states.get_mut(&2).unwrap();
+    state.activation = 1;
+    let ended = encoder.project(&snapshot, View::Owner).unwrap();
+    assert!(!ended.instances[&1].states[&2].active);
+    assert_eq!(ended.instances[&1].states[&2].payload, StatePayload::new());
+    let (lost, listed) = send(&mut stream, &ended, 1016).unwrap();
+    assert!(listed.contains(&plain));
+    assert_eq!(send(&mut stream, &ended, 1017), None);
+    stream.lost(lost);
+    let (resent, relisted) = send(&mut stream, &ended, 1018).unwrap();
+    assert_eq!(relisted, listed);
+    stream.arrived(resent);
+    assert_eq!(send(&mut stream, &ended, 1019), None);
+
+    snapshot.instances[&1].states.get_mut(&2).unwrap().activation = 2;
+    let ended_again = encoder.project(&snapshot, View::Owner).unwrap();
+    let (last, listed) = send(&mut stream, &ended_again, 1020).unwrap();
+    assert!(listed.contains(&plain));
+    stream.arrived(last);
+    assert_eq!(send(&mut stream, &ended_again, 1021), None);
+}
+
 /// A listed StEC state with a present bit of 0 changes nothing on the owner's
 /// client (0x7FF78991C620), so a running one that leaves the projection goes
 /// out as an explicit off with the payload it had: the same entry as its
