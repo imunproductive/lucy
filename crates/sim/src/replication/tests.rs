@@ -2319,6 +2319,9 @@ fn every_physical_index_keeps_its_damage_and_frozen_canonical_identity() {
                 // physical terminal record, not a surviving ACK/id lookup.
                 assert_eq!(world.projectile_shot(actor.key).unwrap().frame, 100);
                 assert_eq!(actor.entity, entities[usize::from(actor.key.index())]);
+                // Later graph retirement cannot convert this normal physical
+                // completion into immediate cancellation or another end.
+                assert!(!world.end_projectile_flight(actor.key).unwrap());
             }
             world.advance_projectiles(tick, |_, _| {
                 panic!("a completed physical flight cannot step twice")
