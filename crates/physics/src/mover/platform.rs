@@ -68,6 +68,46 @@ pub trait PlatformClock: Send + Sync {
     fn frame_before(&self, platform: &Platform, back: f32) -> Option<ContactFrame>;
 }
 
+/// Native no-scale parent frame, shared by character and actor attachments.
+/// Construct once per posed parent, then reuse for local/world/facing queries.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AttachmentFrame(pub(super) Matrix);
+
+impl AttachmentFrame {
+    /// `rows` use the shared EntityTransform convention: output rows, not
+    /// native world-axis columns. A zero node is component 1 itself.
+    pub fn new(rows: [Vec3; 3], origin: Vec3, node: u32) -> Self {
+        Self(Matrix::from_rows(rows, origin, node != 0))
+    }
+
+    pub fn place(&self, local: Vec3) -> Vec3 {
+        self.0.place(local)
+    }
+
+    pub fn local(&self, world: Vec3) -> Vec3 {
+        self.0.inverse().place(world)
+    }
+
+    pub fn turn(&self, direction: Vec3) -> Vec3 {
+        self.0.turn(direction)
+    }
+
+    /// Native slot 7's world-facing yaw/pitch for the authored local yaw.
+    /// The caller chooses the old parent on the first pose, before reparenting.
+    pub fn authored_facing(&self, angle: f32) -> (i32, i16) {
+        let (sin, cos) = angle.sin_cos();
+        direction_facing(self.turn([sin, 0.0, cos]))
+    }
+}
+
+pub(super) fn direction_facing([x, y, z]: Vec3) -> (i32, i16) {
+    let units = 65_536.0 / std::f32::consts::TAU;
+    (
+        (x.atan2(z) * units).round() as i32,
+        ((-y).atan2((x * x + z * z).sqrt()) * units).round() as i16,
+    )
+}
+
 /// A platform's frame as the mover takes it: three rows (the frame's
 /// axes in the world) and its origin.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -87,20 +127,30 @@ impl Matrix {
             [x * y2 - w * z2, 1.0 - (x * x2 + z * z2), y * z2 + w * x2],
             [x * z2 + w * y2, y * z2 - w * x2, 1.0 - (x * x2 + y * y2)],
         ];
-        let rows = if node == 0 {
-            rows
-        } else {
-            rows.map(|row| {
-                let squared = (row[1] * row[1] + row[0] * row[0]) + row[2] * row[2];
-                let r = estimate(squared);
-                let unit = (3.0 - squared * (r * r)) * (r * 0.5);
-                row.map(|value| value * unit)
-            })
-        };
+        let rows = Self::unit_axes(rows, node != 0);
         Self {
             rows,
             origin: frame.translation,
         }
+    }
+
+    /// Conventional affine output rows from the shared script model frame.
+    /// Transpose them into the native matrix's world-axis rows before use.
+    pub(crate) fn from_rows(rows: [Vec3; 3], origin: Vec3, normalize: bool) -> Self {
+        let axes = std::array::from_fn(|i| std::array::from_fn(|j| rows[j][i]));
+        Self { rows: Self::unit_axes(axes, normalize), origin }
+    }
+
+    fn unit_axes(rows: [Vec3; 3], normalize: bool) -> [Vec3; 3] {
+        if !normalize {
+            return rows;
+        }
+        rows.map(|row| {
+            let squared = (row[1] * row[1] + row[0] * row[0]) + row[2] * row[2];
+            let r = estimate(squared);
+            let unit = (3.0 - squared * (r * r)) * (r * 0.5);
+            row.map(|value| value * unit)
+        })
     }
 
     /// The rows turning `v`: `(v.y M1 + v.x M0) + v.z M2`.
