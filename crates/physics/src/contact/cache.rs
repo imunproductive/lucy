@@ -622,7 +622,7 @@ mod tests {
             }),
             mask: 1,
         };
-        let shape = StaticShape::new(geometry, None).unwrap();
+        let shape = StaticShape::new(geometry, None, 0).unwrap();
         let ProxyContact::Convex(mut contact) = ProxyContact::new(&shape, 1) else {
             panic!("convex contact");
         };
@@ -675,7 +675,7 @@ mod tests {
             ],
         };
         let geometry = StaticGeometry::Mesh(Arc::new(ContactMesh::new(mesh, [1.0; 3], 1).unwrap()));
-        let wall = StaticShape::new(geometry, None).unwrap();
+        let wall = StaticShape::new(geometry, None, 0).unwrap();
         for (z, target, manifolds, fraction) in
             [(3.0, 5.0, 0, 0x3f40_0000), (4.495, 4.695, 1, 0x3ccc_cd4e)]
         {
@@ -701,7 +701,7 @@ mod tests {
             }),
             mask: 1,
         };
-        let obstacle = StaticShape::new(geometry, None).unwrap();
+        let obstacle = StaticShape::new(geometry, None, 0).unwrap();
         let mut contact = ProxyContact::new(&obstacle, 1);
         let body = pose([0.0; 3]);
         let end = [0.0, 0.0, 2.0];
@@ -713,6 +713,31 @@ mod tests {
                 .unwrap()
                 .to_bits(),
             0x3f21_47ae
+        );
+
+        // The installed-peer path also casts round capsules. Native
+        // CDBA70 advances to sigma = rA + rB - 0.01: a Training-Bot-
+        // sized capsule 1.5 m ahead meets a 50 m/s, 16 ms move at
+        // (1.5 - 0.99) / 0.8, before the requested endpoint.
+        let geometry = StaticGeometry::Round {
+            shape: RoundShape::Capsule(Capsule {
+                a: [0.0, 0.5, 1.5],
+                b: [0.0, 1.5, 1.5],
+                radius: 0.5,
+            }),
+            mask: 0x18,
+        };
+        let obstacle = StaticShape::new(geometry, None, 0).unwrap();
+        let mut contact = ProxyContact::new(&obstacle, 0x08);
+        let end = [0.0, 0.0, 50.0 * 0.016];
+        let sigma = (body.radius + 0.5) - SKIN;
+        assert_eq!(
+            contact
+                .cast(body, body.swept_bounds(end), end)
+                .unwrap()
+                .unwrap()
+                .to_bits(),
+            ((1.5 - sigma) / end[2]).to_bits()
         );
     }
 }

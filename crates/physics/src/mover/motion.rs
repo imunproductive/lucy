@@ -291,7 +291,7 @@ mod tests {
             }),
             mask: 0x18,
         };
-        let mut mover = mover_in(vec![StaticShape::new(wall, None).unwrap()]);
+        let mut mover = mover_in(vec![StaticShape::new(wall, None, 0).unwrap()]);
         mover
             .step_pose_to(&rays, command(1, 0, 0), DT, None)
             .unwrap();

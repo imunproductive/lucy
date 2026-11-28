@@ -288,6 +288,16 @@ impl Posture {
         self.flags = (self.flags & !(JUMPED | FELL)) | FELL;
     }
 
+    /// AD0400, called by kind3's phases3/4 before their velocity step.
+    /// This is not the ground transition's landing notification.
+    pub(crate) fn wall_land(&mut self) {
+        self.jumped = false;
+        if self.flags & (JUMPED | FELL) != 0 {
+            self.air_ticks = 0;
+            self.flags &= !(JUMPED | FELL);
+        }
+    }
+
     /// A frame Meteor Strike's flight moves (mover behaviour kind 13): its
     /// slot 8 (`0x7FF789B58E70`) takes the place of the ground probe and the
     /// transitions, so nothing lands, jumps or counts air ticks, and clears

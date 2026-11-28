@@ -161,6 +161,9 @@ pub struct MoveTo {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MoveKey {
     pub instance: u16,
+    /// Native node identity: `(instance << 48) | (node_rid << 32) | activation`.
+    pub node_rid: u16,
+    /// VM callback slot, not part of the native packed identity.
     pub raw_state: u16,
     pub activation: u16,
 }
@@ -172,29 +175,56 @@ pub enum MoveEnd {
     Blocked,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum Phase {
+    #[default]
+    Inactive,
     Moving,
     Blocked,
     Landing,
     Arrived,
 }
 
-/// A running behaviour (the mover's `+0xDE0` record).
+/// The one kind-1 prediction buffer, shared by every queued behaviour.
+/// B52F30/B5F7C0 address mover +0xDE0, never the behaviour object.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Prediction {
+    phase: Phase,
+    checkpoint: [f64; 3],
+    still_frames: u32,
+}
+
+impl Prediction {
+    pub(super) fn record(&self) -> MoveToRecord {
+        MoveToRecord {
+            checkpoint: self.checkpoint,
+            still: self.still_frames as u16,
+            phase: match self.phase {
+                Phase::Inactive => 0,
+                Phase::Moving => 1,
+                Phase::Blocked => 2,
+                Phase::Landing => 3,
+                Phase::Arrived => 4,
+            },
+        }
+    }
+
+    /// B539B0 clears the phase, but leaves checkpoint and count intact.
+    pub(super) fn clear(&mut self) {
+        self.phase = Phase::Inactive;
+    }
+}
+
+/// One behaviour's configuration and callback latch, not its shared buffer.
 #[derive(Clone, Debug)]
 pub(super) struct Run {
-    pub(super) key: MoveKey,
     params: MoveTo,
     /// The state's begin handed the mover the behaviour: it didn't abort.
     submitted: bool,
     target: [f64; 3],
     direction: [f64; 3],
     speed: f64,
-    phase: Phase,
-    checkpoint: [f64; 3],
-    still_frames: u32,
-    /// The end not yet reported.
-    unreported: Option<MoveEnd>,
+    reported: bool,
 }
 
 /// The body the mover drives: where it stands and how big it is.
@@ -208,7 +238,6 @@ pub(super) struct Body<'a> {
 impl Run {
     /// The state's begin and the behaviour's first block.
     pub(super) fn start(
-        key: MoveKey,
         params: MoveTo,
         at: Body<'_>,
     ) -> Result<Self, HullContactError> {
@@ -232,26 +261,27 @@ impl Run {
         let behind = dot(to_target, sub(params.destination, at.feet)) < 0.0
             && squared(sub(params.destination, at.feet)) < BEGIN_ABORT_SQUARED;
         Ok(Self {
-            key,
             params,
             submitted: !behind,
             target,
             direction: unit(to_target),
             speed,
-            phase: if behind {
-                Phase::Blocked
-            } else {
-                Phase::Moving
-            },
-            checkpoint: at.feet,
-            still_frames: 0,
-            unreported: behind.then_some(MoveEnd::Blocked),
+            reported: false,
         })
     }
 
-    /// Whether the behaviour drives this frame.
-    pub(super) fn drives(&self) -> bool {
-        matches!(self.phase, Phase::Moving | Phase::Landing)
+    /// B53CC0, called only when the common MOVE_TO flag was absent.
+    pub(super) fn begin_prediction(&self, prediction: &mut Prediction, feet: [f64; 3]) {
+        if self.submitted {
+            prediction.phase = Phase::Moving;
+            prediction.checkpoint = feet;
+            prediction.still_frames = 0;
+        }
+    }
+
+    /// Whether this behaviour drives the common record this frame.
+    pub(super) fn drives(&self, prediction: &Prediction) -> bool {
+        self.submitted && matches!(prediction.phase, Phase::Moving | Phase::Landing)
     }
 
     pub(super) fn target(&self) -> [f64; 3] {
@@ -260,17 +290,8 @@ impl Run {
 
     /// What the movement state keeps of the behaviour while the mover runs
     /// it (flag [`MOVE_TO`]): none when the state's begin aborted.
-    pub(super) fn record(&self) -> Option<MoveToRecord> {
-        self.submitted.then_some(MoveToRecord {
-            checkpoint: self.checkpoint,
-            still: self.still_frames as u16,
-            phase: match self.phase {
-                Phase::Moving => 1,
-                Phase::Blocked => 2,
-                Phase::Landing => 3,
-                Phase::Arrived => 4,
-            },
-        })
+    pub(super) fn record(&self, prediction: &Prediction) -> Option<MoveToRecord> {
+        self.submitted.then(|| prediction.record())
     }
 
     /// The movement state's flag of the behaviour, as [`Run::record`].
@@ -278,9 +299,22 @@ impl Run {
         if self.submitted { MOVE_TO } else { 0 }
     }
 
-    /// The end the mover hasn't reported yet, once.
-    pub(super) fn take_end(&mut self) -> Option<MoveEnd> {
-        self.unreported.take()
+    /// C425F0 observes the common phase for each state's own callback.
+    pub(super) fn take_end(&mut self, prediction: &Prediction) -> Option<MoveEnd> {
+        if self.reported {
+            return None;
+        }
+        let end = if !self.submitted {
+            MoveEnd::Blocked
+        } else {
+            match prediction.phase {
+                Phase::Blocked => MoveEnd::Blocked,
+                Phase::Arrived => MoveEnd::Arrived,
+                _ => return None,
+            }
+        };
+        self.reported = true;
+        Some(end)
     }
 
     /// Slot 11 for one frame: the velocity the body moves with. `lateral`
@@ -288,54 +322,53 @@ impl Run {
     /// run.
     pub(super) fn step(
         &mut self,
+        prediction: &mut Prediction,
         feet: [f64; 3],
         velocity: [f64; 3],
         lateral: &mut u32,
         dt: f64,
     ) -> [f64; 3] {
+        if !self.drives(prediction) {
+            return velocity;
+        }
         let to_target = sub(self.target, feet);
         let direction = unit(to_target);
         let near = squared(to_target);
         let stuck = self.params.stuck_distance * self.params.stuck_distance;
-        if near < TINY || self.phase == Phase::Landing {
-            return self.arrive(velocity);
+        if near < TINY || prediction.phase == Phase::Landing {
+            return self.arrive(prediction, velocity);
         }
-        if squared(sub(self.checkpoint, feet)) >= stuck {
-            self.checkpoint = feet;
-            self.still_frames = 0;
+        if squared(sub(prediction.checkpoint, feet)) >= stuck {
+            prediction.checkpoint = feet;
+            prediction.still_frames = 0;
         } else {
-            self.still_frames += 1;
-            if f64::from(self.still_frames) * dt >= self.params.stuck_seconds {
+            prediction.still_frames += 1;
+            if f64::from(prediction.still_frames) * dt >= self.params.stuck_seconds {
                 if near < stuck {
-                    return self.arrive(velocity);
+                    return self.arrive(prediction, velocity);
                 }
-                self.end(Phase::Blocked, MoveEnd::Blocked);
+                prediction.phase = Phase::Blocked;
                 return velocity;
             }
         }
         let velocity = self.drop_lateral(velocity, direction, lateral, dt);
-        self.drive(feet, velocity, direction, dt)
+        self.drive(prediction, feet, velocity, direction, dt)
     }
 
     /// Slot 18 after the frame's move (`0x7FF789B573C0`): the grapple's
     /// move blocks once the feet are past its target.
-    pub(super) fn after_move(&mut self, feet: [f64; 3]) {
+    pub(super) fn after_move(&mut self, prediction: &mut Prediction, feet: [f64; 3]) {
         if self.params.abort_past
-            && self.drives()
+            && self.drives(prediction)
             && dot(self.direction, unit(sub(self.target, feet))) < 0.0
         {
-            self.end(Phase::Blocked, MoveEnd::Blocked);
+            prediction.phase = Phase::Blocked;
         }
     }
 
-    fn arrive(&mut self, velocity: [f64; 3]) -> [f64; 3] {
-        self.end(Phase::Arrived, MoveEnd::Arrived);
+    fn arrive(&self, prediction: &mut Prediction, velocity: [f64; 3]) -> [f64; 3] {
+        prediction.phase = Phase::Arrived;
         self.exit(velocity)
-    }
-
-    fn end(&mut self, phase: Phase, end: MoveEnd) {
-        self.phase = phase;
-        self.unreported = Some(end);
     }
 
     /// `0x7FF789B5ADE0`: the frame's share of the velocity across
@@ -364,6 +397,7 @@ impl Run {
     /// `0x7FF789B590F0`.
     fn drive(
         &mut self,
+        prediction: &mut Prediction,
         feet: [f64; 3],
         velocity: [f64; 3],
         direction: [f64; 3],
@@ -387,7 +421,7 @@ impl Run {
         );
         if dt * dot(direction, velocity) >= distance {
             let landing = scale(sub(self.target, feet), 1.0 / dt);
-            self.phase = Phase::Landing;
+            prediction.phase = Phase::Landing;
             return add(self.exit(sub(velocity, landing)), landing);
         }
         velocity
@@ -512,4 +546,119 @@ fn squared(a: [f64; 3]) -> f64 {
 
 fn length(a: [f64; 3]) -> f64 {
     squared(a).sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(target: [f64; 3]) -> Run {
+        Run {
+            params: MoveTo {
+                destination: target,
+                surface: [0.0; 3],
+                free_spot: false,
+                speed: Speed::MetresPerSecond(8.0),
+                acceleration: 10.0,
+                slow_radius: 0.0,
+                lateral_seconds: 0.0,
+                stuck_distance: 1.0,
+                stuck_seconds: 10.0,
+                exit_horizontal: 10_000.0,
+                exit_vertical: 10_000.0,
+                exit_total: 10_000.0,
+                exit_on_end: false,
+                abort_past: false,
+            },
+            submitted: true,
+            target,
+            direction: unit(target),
+            speed: 8.0,
+            reported: false,
+        }
+    }
+
+
+    #[test]
+    fn duplicate_rows_share_landing_but_keep_their_own_exit_limits_and_callbacks() {
+        let mut first = run([1.0, 0.0, 0.0]);
+        let mut second = run([100.0, 0.0, 0.0]);
+        second.params.exit_total = 2.0;
+        let mut prediction = Prediction::default();
+        first.begin_prediction(&mut prediction, [0.0; 3]);
+        let mut lateral = 0;
+        let velocity = first.step(&mut prediction, [0.0; 3], [0.0; 3], &mut lateral, 0.125);
+        assert_eq!(velocity, [8.0, 0.0, 0.0]);
+        assert_eq!(prediction.phase, Phase::Landing);
+        assert_eq!(prediction.still_frames, 1);
+        assert_eq!(lateral, 1);
+        assert_eq!(first.take_end(&prediction), None);
+        // B5F7C0 sees phase3 even though this row's own target is far away.
+        assert_eq!(
+            second.step(&mut prediction, [0.0; 3], velocity, &mut lateral, 0.125),
+            [2.0, 0.0, 0.0],
+        );
+        assert_eq!(prediction.phase, Phase::Arrived);
+        assert_eq!(prediction.still_frames, 1);
+        assert_eq!(lateral, 1);
+        assert!(!first.drives(&prediction));
+        assert!(!second.drives(&prediction));
+        assert_eq!(first.target(), [1.0, 0.0, 0.0]);
+        assert_eq!(second.target(), [100.0, 0.0, 0.0]);
+        assert_eq!(first.params.exit_total, 10_000.0);
+        assert_eq!(second.params.exit_total, 2.0);
+        for row in [&mut first, &mut second] {
+            assert_eq!(row.take_end(&prediction), Some(MoveEnd::Arrived));
+            assert_eq!(row.take_end(&prediction), None);
+        }
+        let record = prediction.record();
+        prediction.clear();
+        assert_eq!(prediction.phase, Phase::Inactive);
+        assert_eq!(prediction.checkpoint, record.checkpoint);
+        assert_eq!(prediction.still_frames, u32::from(record.still));
+    }
+
+    #[test]
+    fn duplicate_rows_share_checkpoint_full_count_and_after_move_abort() {
+        let mut first = run([100.0, 0.0, 0.0]);
+        let mut second = run([200.0, 0.0, 0.0]);
+        let mut prediction = Prediction::default();
+        first.begin_prediction(&mut prediction, [0.0; 3]);
+        let mut lateral = 0;
+        for row in [&mut first, &mut second] {
+            row.step(&mut prediction, [0.0; 3], [0.0; 3], &mut lateral, 0.125);
+        }
+        assert_eq!(prediction.still_frames, 2);
+        second.step(&mut prediction, [2.0, 0.0, 0.0], [0.0; 3], &mut lateral, 0.125);
+        assert_eq!(prediction.checkpoint, [2.0, 0.0, 0.0]);
+        assert_eq!(prediction.still_frames, 0);
+        first.params.stuck_seconds = 100_000.0;
+        prediction.still_frames = u32::from(u16::MAX);
+        first.step(&mut prediction, [2.0, 0.0, 0.0], [0.0; 3], &mut lateral, 0.125);
+        assert_eq!(prediction.still_frames, 65_536);
+        assert_eq!(prediction.record().still, 0);
+        first.params.abort_past = true;
+        first.after_move(&mut prediction, [101.0, 0.0, 0.0]);
+        assert_eq!(prediction.phase, Phase::Blocked);
+        assert!(!second.drives(&prediction));
+        let lateral_before = lateral;
+        assert_eq!(
+            second.step(&mut prediction, [0.0; 3], [3.0; 3], &mut lateral, 0.125),
+            [3.0; 3],
+        );
+        assert_eq!(lateral, lateral_before);
+        for row in [&mut first, &mut second] {
+            assert_eq!(row.take_end(&prediction), Some(MoveEnd::Blocked));
+            assert_eq!(row.take_end(&prediction), None);
+        }
+        let shared = prediction.record();
+        let mut aborted = run([0.0; 3]);
+        aborted.submitted = false;
+        aborted.begin_prediction(&mut prediction, [9.0; 3]);
+        assert_eq!(prediction.record(), shared);
+        assert_eq!(aborted.record(&prediction), None);
+        assert_eq!(aborted.flag(), 0);
+        assert_eq!(aborted.take_end(&prediction), Some(MoveEnd::Blocked));
+        assert_eq!(aborted.take_end(&prediction), None);
+    }
 }

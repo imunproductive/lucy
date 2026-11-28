@@ -240,7 +240,7 @@ fn patrol_uses_the_shared_capsule_and_team_mask() {
         ],
     };
     let mesh = ContactMesh::new(wall, [1.0; 3], u16::MAX).unwrap();
-    let wall = StaticShape::new(StaticGeometry::Mesh(Arc::new(mesh)), None).unwrap();
+    let wall = StaticShape::new(StaticGeometry::Mesh(Arc::new(mesh)), None, 0).unwrap();
     let world = Arc::new(ContactWorld::new(vec![wall]).unwrap());
     let settings = MoverSettings::default();
     let mut blocked = walker([0.0, 0.0, 4.0]);
@@ -391,7 +391,7 @@ fn flat_floor() -> (TriangleIndex, Arc<ContactWorld>) {
         ],
     };
     let mesh = ContactMesh::new(mesh, [1.0; 3], u16::MAX).unwrap();
-    let shape = StaticShape::new(StaticGeometry::Mesh(Arc::new(mesh)), None).unwrap();
+    let shape = StaticShape::new(StaticGeometry::Mesh(Arc::new(mesh)), None, 0).unwrap();
     (rays, Arc::new(ContactWorld::new(vec![shape]).unwrap()))
 }
 

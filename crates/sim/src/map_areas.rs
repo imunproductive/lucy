@@ -746,9 +746,13 @@ impl PlaceableBody {
                         scaled_solid(solid, scale).ok_or(ContactWorldError::InvalidGeometry)?
                     }
                 };
+                let surface_flags = match &shape.geometry {
+                    ModelGeometry::Mesh(..) => 0,
+                    ModelGeometry::Solid(solid) => solid.surface_flags().expect("solid shape"),
+                };
                 let ground = probe_triangles(&shape.cache_shape(), scale)
                     .map_err(|_| ContactWorldError::InvalidGeometry)?;
-                let placed = StaticShape::new(geometry, Some(frame))?.with_ground(ground)?;
+                let placed = StaticShape::new(geometry, Some(frame), surface_flags)?.with_ground(ground)?;
                 let placed = match self.platform {
                     Some(factor) => placed.on_platform(Platform {
                         entity: self.entity(),
@@ -966,6 +970,7 @@ struct RawServerPlaceable {
     placeable: RawPlaceable,
     #[serde(default)]
     definition: Option<String>,
+    model_look: Option<String>,
     #[serde(default)]
     position: [f64; 3],
     #[serde(default)]
@@ -1044,6 +1049,7 @@ enum RawShape {
     },
     Hull {
         mask: u16,
+        surface_flags: u16,
         centroid: [f32; 3],
         vertices: Vec<[f32; 3]>,
         planes: Vec<[f32; 4]>,
@@ -1052,12 +1058,14 @@ enum RawShape {
     },
     Capsule {
         mask: u16,
+        surface_flags: u16,
         a: [f32; 3],
         b: [f32; 3],
         radius: f32,
     },
     Sphere {
         mask: u16,
+        surface_flags: u16,
         center: [f32; 3],
         radius: f32,
     },
@@ -1100,6 +1108,7 @@ impl RawShape {
             }
             Self::Hull {
                 mask,
+                surface_flags,
                 centroid,
                 vertices,
                 planes,
@@ -1140,6 +1149,7 @@ impl RawShape {
                 }
                 ModelGeometry::Solid(Shape::Hull(Hull {
                     mask,
+                    surface_flags,
                     centroid,
                     vertices,
                     planes,
@@ -1147,15 +1157,17 @@ impl RawShape {
                     half_edges,
                 }))
             }
-            Self::Capsule { mask, a, b, radius } => {
-                ModelGeometry::Solid(Shape::Capsule { mask, a, b, radius })
+            Self::Capsule { mask, surface_flags, a, b, radius } => {
+                ModelGeometry::Solid(Shape::Capsule { mask, surface_flags, a, b, radius })
             }
             Self::Sphere {
                 mask,
+                surface_flags,
                 center,
                 radius,
             } => ModelGeometry::Solid(Shape::Sphere {
                 mask,
+                surface_flags,
                 center,
                 radius,
             }),
@@ -1233,7 +1245,13 @@ impl MapAreaData {
         }
         let mut models = HashMap::new();
         for (key, shapes) in file.models {
-            let definition = definition_of(&key, "model")?;
+            let (definition, look) = match key.split_once('/') {
+                Some((definition, look)) => (
+                    definition_of(definition, "model")?,
+                    Some(definition_of(look, "model look")?),
+                ),
+                None => (definition_of(&key, "model")?, None),
+            };
             let bones = rigs.get(&definition).map_or(0, |rig| rig.bones());
             let shapes = shapes
                 .into_iter()
@@ -1256,7 +1274,7 @@ impl MapAreaData {
                 })
                 .collect::<Result<Arc<[ModelShape]>, &str>>()
                 .map_err(|error| invalid(format!("{FILE}: model {key}: {error}")))?;
-            models.insert(definition, shapes);
+            models.insert((definition, look), shapes);
         }
         let mut maps = HashMap::new();
         for (key, raw) in file.maps {
@@ -1327,7 +1345,8 @@ impl MapAreaData {
                         )));
                     }
                 };
-                if let Some(model) = models.get(&definition) {
+                let look = guid("model look", raw.model_look)?;
+                if let Some(model) = models.get(&(definition, look)) {
                     let (Some(rotation), Some(scale)) = (raw.rotation, raw.scale) else {
                         return Err(invalid(format!(
                             "{FILE}: map {key}: placeable {}: shapes without rotation or scale",

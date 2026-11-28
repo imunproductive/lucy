@@ -3001,6 +3001,8 @@ fn state_payload(
             | StateKind::ServerFrames
             | StateKind::MoveTo
             | StateKind::NavPath
+            | StateKind::WallClimb
+            | StateKind::Ledge
             // The Charge's turn (`STU_C168636D`, reader nullsub).
             | StateKind::Turn
             | StateKind::Rise

@@ -3,6 +3,9 @@
 
 use lucy_assets::{DERIVATIONS, Difference, Install, diff};
 
+#[path = "support/collision_legacy.rs"]
+mod collision_legacy;
+
 fn check(name: &str) {
     let install = Install::open(&lucy_testkit::game_dir(), "enUS").unwrap();
     let pack = lucy_testkit::oracle_pack();
@@ -81,10 +84,13 @@ fn ai_spawners_matches_the_pack() {
 /// Known difference: the pack's cache came from a prop catalogue whose tool
 /// couldn't read models stored inside bundles, so it lacks the Practice
 /// Range's definitions 049A to 049F (models 1391 to 1396). Their models have
-/// no static shape that stops the mover, so the derived cache only lists six
-/// more empty models: the same geometry, the same placements (their model
-/// numbers shifted past the extra ones), a header with 39 models instead of
-/// 33, and so other bytes.
+/// no static shape that stops the mover. Two further empty entries now
+/// distinguish authored looks: model 0B2E has looks 0B9B/17AC, model 118E
+/// has 1469/17B3. Both are motion-0 hulls with m_B4D8D9BB = 0, so they
+/// belong to the catalogue but have no kept static geometry. Thus there
+/// are 41 versus 33 models and eight empty extras, not six. All prior
+/// geometry/header/placement assertions remain exact; only new solid
+/// flags, absent from the old format, are projected out on both sides.
 #[test]
 #[ignore = "requires an Overwatch 1.74 install and a runtime pack (just test-assets <install> <pack>)"]
 fn collision_matches_the_pack() {
@@ -105,15 +111,15 @@ fn collision_matches_the_pack() {
         Difference::Differs("bytes".into())
     );
 
-    let derived = read_cache(output.bytes.as_slice()).unwrap();
-    let oracle = read_cache(std::fs::read(pack.join(&output.path)).unwrap().as_slice()).unwrap();
+    let derived = collision_legacy::Geometry::from(read_cache(output.bytes.as_slice()).unwrap());
+    let oracle = collision_legacy::read(&std::fs::read(pack.join(&output.path)).unwrap());
     let mut header = derived.header.clone();
-    assert_eq!((header.models, oracle.header.models), (39, 33));
+    assert_eq!((header.models, oracle.header.models), (41, 33));
     header.models = oracle.header.models;
     assert_eq!(header, oracle.header);
     assert_eq!(derived.meshes, oracle.meshes);
     assert_eq!(derived.hulls, oracle.hulls);
-    // The oracle's models are the derived ones without six empty ones.
+    // The oracle's models are the derived ones without eight empty ones.
     let mut number = Vec::new();
     let mut extra = 0;
     let mut next = 0;
@@ -130,7 +136,7 @@ fn collision_matches_the_pack() {
             extra += 1;
         }
     }
-    assert_eq!((next, extra), (oracle.models.len(), 6));
+    assert_eq!((next, extra), (oracle.models.len(), 8));
     let mut placements = derived.placements.clone();
     for placement in &mut placements {
         placement.model = number[placement.model as usize].expect("placed models have shapes");

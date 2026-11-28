@@ -31,6 +31,7 @@ mod residency;
 mod scopes;
 mod shockwave;
 mod state_kinds;
+mod climb;
 mod stats;
 mod statuses;
 mod switches;
@@ -618,6 +619,12 @@ pub trait World {
 
     /// The implicit owner's movement sample, if the world knows all its bits.
     fn movement_sample(&self, _site: Site) -> Option<u16> {
+        None
+    }
+
+    /// The owner's native movement record, borrowed for movement-state
+    /// output callbacks (C388E0/C39A50), including nested wall/ledge modes.
+    fn owner_movement(&self, _site: Site) -> Option<&lucy_wire::entity::Movement> {
         None
     }
 
@@ -1406,8 +1413,19 @@ pub struct MessageEnd {
 pub struct MoveRequest {
     pub instance: u16,
     pub raw_state: u16,
+    pub node_rid: u16,
     pub activation: u16,
+    pub priority: f32,
+    /// C407D0 stamps the first participating native frame as script frame+1.
+    pub start_frame: u32,
     pub params: Behaviour,
+}
+
+#[derive(Clone,Copy)]
+struct NativeMovement {
+    params:Behaviour,
+    priority:f32,
+    start_frame:u32,
 }
 
 /// An AI movement state's (`STU_ECAEE401`) point to walk to, from its move
@@ -1612,6 +1630,10 @@ pub enum StateKind {
     /// kind 10, `vm/grapple.rs`): its walk is in
     /// [`Component::move_requests`] while it runs.
     NavPath,
+    /// Native kind2 ledge traversal (`92ED01D0`), not continuous climbing.
+    Ledge,
+    /// Native kind3 continuous wall traversal (`798B41F4`).
+    WallClimb,
     /// Reinhardt's Charge's turn (`STU_C168636D`, kind 7, `vm/turn.rs`): its
     /// block is in [`Component::move_requests`] while it runs, and each
     /// tick it writes the mover's rate to its output.
@@ -2886,20 +2908,18 @@ impl Component {
         self.machine
             .movements
             .iter()
-            .filter_map(|(key, &params)| {
-                let state = self
-                    .machine
-                    .snapshot
-                    .instances
-                    .get(&key.instance)?
-                    .states
-                    .get(&key.raw)
-                    .filter(|state| state.active)?;
+            .filter_map(|(key, registered)| {
+                let instance=self.machine.snapshot.instances.get(&key.instance)?;
+                let state=instance.states.get(&key.raw).filter(|state|state.active)?;
+                let node_rid=self.graphs.graph(instance.graph)?.state(usize::from(key.raw))?.rid;
                 Some(MoveRequest {
                     instance: key.instance,
                     raw_state: key.raw,
+                    node_rid,
                     activation: state.activation,
-                    params,
+                    priority: registered.priority,
+                    start_frame: registered.start_frame,
+                    params: registered.params,
                 })
             })
             .collect()
@@ -3325,7 +3345,7 @@ struct Machine {
     disabled: BTreeMap<i64, Vec<StateKey>>,
     /// The blocks the running `MoveTo` and path walk states handed the mover
     /// at their begin.
-    movements: BTreeMap<StateKey, Behaviour>,
+    movements: BTreeMap<StateKey, NativeMovement>,
     /// The running Grappling Hook casts (`STU_4BBC5D09`, `vm/grapple.rs`).
     grapples: BTreeMap<StateKey, grapple::Cast>,
     /// The running AI movement states' points to walk to ([`AiMoveRequest`]).
@@ -4597,14 +4617,12 @@ fn is_server_ended(node: &Node) -> bool {
 
 /// The owner's own movement sampler. Its edge plugs (Doomfist, Baptiste)
 /// and membership of a subgraph (`m_0B1AA8CA`, Bastion) don't change what it
-/// samples; another entity's (`m_entity`, Mei) and the extra output
-/// `m_A10CC74B` aren't supported.
+/// samples; another entity's (`m_entity`, Mei) isn't supported.
 fn is_owner_movement_sampler(node: &Node) -> bool {
     node.is_networked()
         && node.remote == -1
         && [
             "m_entity",
-            "m_A10CC74B",
             "m_4F8F2F3F",
             "m_8BF03679",
             "m_BF5B22B7",
@@ -4614,6 +4632,7 @@ fn is_owner_movement_sampler(node: &Node) -> bool {
         && MOVEMENT_BOOLEAN_OUTPUTS
             .iter()
             .all(|name| expr::lvalue(field(&node.fields, name)).is_ok())
+        && expr::lvalue(field(&node.fields, "m_A10CC74B")).is_ok()
 }
 
 fn is_networked_for_code_synced(node: &Node) -> bool {

@@ -536,6 +536,10 @@ impl World for PlayerWorld {
         self.movement_fresh && self.is_player_site(site) && movement_restarted(&self.movement)
     }
 
+    fn owner_movement(&self, site: Site) -> Option<&Movement> {
+        self.is_player_site(site).then_some(&self.movement)
+    }
+
     fn body_scale(&mut self, site: Site, target: u32, override_value: &Value) -> Option<f64> {
         if target != self.entity || !self.is_player_site(site) {
             return None;

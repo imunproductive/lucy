@@ -150,6 +150,10 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                         let node = self.graph(id).state(usize::from(raw)).expect("rise");
                         self.rise_block(key, node);
                     }
+                    Some(StateKind::WallClimb | StateKind::Ledge) => {
+                        let node = self.graph(id).state(usize::from(raw)).expect("climb");
+                        self.update_climb(key, node, node.class == "STU_92ED01D0")?;
+                    }
                     Some(StateKind::GrappleCast) => self.tick_grapple(key, 0)?,
                     Some(StateKind::ModifyHealth { last_ms }) => {
                         let node = self.graph(id).state(usize::from(raw)).expect("health");

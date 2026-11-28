@@ -98,7 +98,8 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 button,
                 pressed: false,
             })?,
-            StateKind::MoveTo | StateKind::NavPath | StateKind::Turn | StateKind::Rise => {
+            StateKind::MoveTo | StateKind::NavPath | StateKind::Turn | StateKind::Rise
+            | StateKind::WallClimb | StateKind::Ledge => {
                 self.machine.movements.remove(&key);
             }
             StateKind::GrappleCast => {

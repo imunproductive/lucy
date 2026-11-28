@@ -23,3 +23,21 @@ pub fn reciprocal_sqrt_estimate(squared: f32) -> f32 {
         (1.0 / f64::from(squared).sqrt()) as f32
     }
 }
+
+/// A raw reciprocal estimate, before Newton refinement.
+///
+/// On x86-64 this is the CPU's `rcpps` estimate. The fallback is a
+/// correctly rounded seed, not an emulation of an x86 estimate table.
+/// Keep this out of line for the LLVM-only compilation policy above.
+#[inline(never)]
+pub fn reciprocal_estimate(value: f32) -> f32 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        use safe_arch::{get_f32_from_m128_s, m128, reciprocal_m128};
+        get_f32_from_m128_s(reciprocal_m128(m128::from_array([value; 4])))
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        1.0 / value
+    }
+}

@@ -491,7 +491,7 @@ mod tests {
             };
             let mesh = Arc::new(ContactMesh::new(mesh, [1.0; 3], MOVER).unwrap());
             let world = ContactWorld::new(vec![
-                StaticShape::new(StaticGeometry::Mesh(mesh), None).unwrap(),
+                StaticShape::new(StaticGeometry::Mesh(mesh), None, 0).unwrap(),
             ])
             .unwrap();
             let pose = ProbePose {

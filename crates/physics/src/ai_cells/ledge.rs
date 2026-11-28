@@ -81,6 +81,36 @@ pub fn ledge_path(cells: &AiCells, feet: Vec3, point: Vec3) -> LedgePath {
     LedgePath { start, goal, path }
 }
 
+/// Kind 2's path (`B5E220`): unlike the grapple goal, the landing cursor
+/// must settle successfully, and walk-entry boundary bits move it inward
+/// before the second settle. The original cursor wins if that move fails.
+pub fn mantle_path(cells: &AiCells, feet: Vec3, landing: Vec3) -> Option<Vec<Vec3>> {
+    let mut goal = settle(cells, Voxel::of(landing), 3, 3)?;
+    if let Some(entry) = cells.walk_entry(goal) {
+        let original = goal;
+        for (mask, axis, delta) in [
+            (0x0400_0000, 2, -1), (0x0800_0000, 0, -1),
+            (0x1000_0000, 2, 1), (0x2000_0000, 0, 1),
+        ] {
+            if entry & mask != 0 {
+                if axis == 0 { goal.x += delta; } else { goal.z += delta; }
+            }
+        }
+        if entry & 0x3c00_0000 != 0 {
+            goal = settle(cells, goal, 3, 3)
+                .filter(|&at| cells.walk_entry(at).is_some())
+                .unwrap_or(original);
+        }
+    }
+    goal.y += 1;
+    let (start, _) = lift(cells, feet, START_SEARCH);
+    let steps = mode_one(cells, start, goal.floor()).ok()?;
+    let mut points = polyline(&steps);
+    points[0] = feet;
+    points.last_mut()?[1] -= super::VOXEL_HEIGHT;
+    Some(points)
+}
+
 /// The query in mode 1 (`0x7FF78A627A60`, then [`client_path`]).
 pub fn mode_one(cells: &AiCells, start: Vec3, goal: Vec3) -> Result<Vec<Step>, Refusal> {
     let (from, to) = (Voxel::of(start), Voxel::of(goal));

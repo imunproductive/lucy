@@ -66,6 +66,7 @@ struct RoundProp {
     b: Vec3,
     radius: f64,
     mask: u16,
+    surface_flags: u16,
 }
 
 impl RoundProp {
@@ -75,8 +76,9 @@ impl RoundProp {
                 center,
                 radius,
                 mask,
+                ..
             } => (center, center, radius, mask),
-            Shape::Capsule { a, b, radius, mask } => (a, b, radius, mask),
+            Shape::Capsule { a, b, radius, mask, .. } => (a, b, radius, mask),
             _ => return None,
         };
         Some(Self {
@@ -84,6 +86,7 @@ impl RoundProp {
             b: b.map(f64::from),
             radius: f64::from(radius),
             mask,
+            surface_flags: shape.surface_flags().expect("round shape"),
         })
     }
 
@@ -93,6 +96,7 @@ impl RoundProp {
             b: transform.place(self.b),
             radius: self.radius * transform.scale[0],
             mask: self.mask,
+            surface_flags: self.surface_flags,
         }
     }
 }
@@ -221,7 +225,7 @@ impl CollisionScene {
                     point: std::array::from_fn(|axis| origin[axis] + best * direction[axis]),
                     normal: surface.normal,
                     mask: prop.mask,
-                    surface: 0,
+                    surface: prop.surface_flags,
                 });
             }
         }
@@ -379,7 +383,7 @@ fn append_hull(out: &mut Vec<SceneTriangle>, hull: &Hull) -> Result<(), SceneErr
             }
             let edge = edge_at(next)?;
             let c = point_at(edge.origin)?;
-            push(out, [a, b, c], hull.mask, 0)?;
+            push(out, [a, b, c], hull.mask, hull.surface_flags)?;
             b = c;
             next = edge.next;
         }
@@ -457,7 +461,7 @@ fn sum(terms: Vec3) -> f64 {
 }
 
 fn append_prism(out: &mut Vec<SceneTriangle>, round: RoundProp) -> Result<(), SceneError> {
-    let RoundProp { a, b, radius, mask } = round;
+    let RoundProp { a, b, radius, mask, surface_flags } = round;
     let axis: Vec3 = std::array::from_fn(|axis| b[axis] - a[axis]);
     let length = sum(axis.map(|axis| axis * axis)).sqrt();
     let axis = if length > 1e-6 {
@@ -493,12 +497,12 @@ fn append_prism(out: &mut Vec<SceneTriangle>, round: RoundProp) -> Result<(), Sc
     }
     for k in 0..PRISM_SIDES {
         let j = (k + 1) % PRISM_SIDES;
-        push(out, [ring_a[k], ring_a[j], ring_b[j]], mask, 0)?;
-        push(out, [ring_a[k], ring_b[j], ring_b[k]], mask, 0)?;
+        push(out, [ring_a[k], ring_a[j], ring_b[j]], mask, surface_flags)?;
+        push(out, [ring_a[k], ring_b[j], ring_b[k]], mask, surface_flags)?;
     }
     for k in 1..PRISM_SIDES - 1 {
-        push(out, [ring_a[0], ring_a[k], ring_a[k + 1]], mask, 0)?;
-        push(out, [ring_b[0], ring_b[k + 1], ring_b[k]], mask, 0)?;
+        push(out, [ring_a[0], ring_a[k], ring_a[k + 1]], mask, surface_flags)?;
+        push(out, [ring_b[0], ring_b[k + 1], ring_b[k]], mask, surface_flags)?;
     }
     Ok(())
 }
@@ -573,6 +577,7 @@ mod tests {
                     center: [0.0; 3],
                     radius: 1.0,
                     mask: TEAM1,
+                    surface_flags: 0,
                 },
                 Shape::Mesh {
                     mask: TEAM1,
@@ -652,6 +657,7 @@ mod tests {
     fn hull_face_fan_preserves_order_and_rejects_a_nonclosing_cycle() {
         let mut hull = Hull {
             mask: TEAM1,
+            surface_flags: 0x4321,
             centroid: [1.0, 0.0, 1.0],
             vertices: vec![
                 [0.0, 0.0, 0.0],
@@ -683,7 +689,7 @@ mod tests {
             [hull.vertices[0], hull.vertices[2], hull.vertices[3]]
                 .map(|point| point.map(f64::from))
         );
-        assert_eq!((out[0].mask, out[0].surface), (TEAM1, 0));
+        assert_eq!((out[0].mask, out[0].surface), (TEAM1, 0x4321));
         hull.half_edges[3].next = 2;
         assert!(matches!(
             append_hull(&mut Vec::new(), &hull),
