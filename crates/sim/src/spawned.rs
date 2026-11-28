@@ -495,9 +495,10 @@ mod tests {
             target: ACTOR,
             graph: 0x00fc,
             variables: lucy_script::wire::Variables::new(),
-            parameters: lucy_script::wire::Variables::from([
-                (0x44, Value::Integer(700)), (0x494, Value::Float(8.0)),
-            ]),
+            parameters: vec![
+                (0x0a40_0000_0000_0044, Value::Integer(700)),
+                (0x0a40_0000_0000_0494, Value::Float(8.0)),
+            ],
             creator: SOURCE,
             caller: SOURCE,
             policy: 0,
