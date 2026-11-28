@@ -2042,6 +2042,9 @@ pub struct WorldDelivery {
     /// (a health pack's visual), as [`Self::mode_entities`].
     placed_made: HashSet<u32>,
     spawned_entities: HashSet<u32>,
+    /// Latest live actor poses, replaced each simulation update and sent
+    /// transiently only after that client's create ACK.
+    spawned_movement: Vec<(u32, Movement)>,
     /// The bodies the target searches can find, as the match last placed
     /// them; a new body starts with them.
     target_candidates: Vec<TargetCandidate>,
@@ -2303,6 +2306,7 @@ impl WorldDelivery {
             mode_entity_destroys: HashSet::new(),
             placed_made: HashSet::new(),
             spawned_entities: HashSet::new(),
+            spawned_movement: Vec::new(),
             target_candidates: Vec::new(),
             pickups: Vec::new(),
             map_variables: Arc::new([]),
@@ -3186,6 +3190,7 @@ impl WorldDelivery {
 
     pub fn update_spawned_entities(&mut self, spawned: &crate::spawned::SpawnedEntities) {
         if !self.world_started() {
+            self.spawned_movement.clear();
             return;
         }
         let made: Vec<_> = spawned.replicated_actors().map(|actor| MadeView {
@@ -3203,6 +3208,12 @@ impl WorldDelivery {
     /// create arrived and whenever they change (as a server placeable's,
     /// on the entity's own stream), a destroy for each that went.
     fn update_made(&mut self, by: MadeBy, made: &[MadeView<'_>]) {
+        if matches!(by, MadeBy::Spawned) {
+            self.spawned_movement.clear();
+            self.spawned_movement.extend(made.iter().filter_map(|made| {
+                Some((made.entity, made.create?.movement?))
+            }));
+        }
         let known = match by {
             MadeBy::Mode => &self.mode_entities,
             MadeBy::Placeables => &self.placed_made,
@@ -7043,11 +7054,23 @@ impl WorldDelivery {
         Ok(())
     }
 
+    fn actor_movements(&self) -> impl Iterator<Item = EntityUpdate> + '_ {
+        self.spawned_movement
+            .iter()
+            .filter(|(entity, _)| self.created.contains(entity))
+            .map(|&(entity, movement)| EntityUpdate {
+                entity,
+                movement: Some(movement),
+                ..EntityUpdate::default()
+            })
+    }
+
     /// The movement records of this send frame: every other player's body
     /// from the frame after its create (match.py `remote_movements`), then
     /// the training bots once their creates had time to arrive.
     pub fn movement(&self, scene: &PreparedScene, tick: u32) -> Vec<EntityUpdate> {
         let mut records = self.others.movements().to_vec();
+        records.extend(self.actor_movements());
         if self
             .started
             .is_some_and(|started| tick.saturating_sub(started) >= BOT_RECORD_DELAY)
