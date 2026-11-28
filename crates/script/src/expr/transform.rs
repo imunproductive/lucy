@@ -143,7 +143,8 @@ impl ModelFrames {
         match hardpoint {
             Some(id) => self.hardpoints.get(&id).copied(),
             None if bone == 0 || self.bones.contains_key(&bone) => Some(ModelAttachmentPoint {
-                bone, translation: [0.0;3],
+                bone,
+                translation: [0.0; 3],
             }),
             None => None,
         }

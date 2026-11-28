@@ -59,7 +59,6 @@ struct RawBody {
     root_bone: Option<u32>,
 }
 
-
 #[derive(Clone, Copy, Debug, Deserialize)]
 pub(crate) struct AttachmentPoint {
     pub bone: u32,
@@ -142,21 +141,48 @@ impl HitboxCatalog {
                 hardpoints.insert(guid, Arc::new(points));
             }
             if let Some(root) = raw.root_bone {
-                let hardpoints = raw.attachment_points.into_iter().map(|(id, point)| {
-                    parse_guid(&id).map(|id| (id, lucy_script::expr::ModelAttachmentPoint {
-                        bone: point.bone, translation: point.translation,
-                    }))
-                        .ok_or_else(|| invalid(format!("invalid attachment point {id:?}")))
-                }).collect::<io::Result<std::collections::BTreeMap<_, _>>>()?;
+                let hardpoints = raw
+                    .attachment_points
+                    .into_iter()
+                    .map(|(id, point)| {
+                        parse_guid(&id)
+                            .map(|id| {
+                                (
+                                    id,
+                                    lucy_script::expr::ModelAttachmentPoint {
+                                        bone: point.bone,
+                                        translation: point.translation,
+                                    },
+                                )
+                            })
+                            .ok_or_else(|| invalid(format!("invalid attachment point {id:?}")))
+                    })
+                    .collect::<io::Result<std::collections::BTreeMap<_, _>>>()?;
                 if !raw.bone_frames.contains_key(&root) {
                     return Err(invalid(format!("body {body} lacks its root bone {root}")));
                 }
-                let bones = raw.bone_frames.into_iter().map(|(id, frame)| {
-                    (id, lucy_script::expr::EntityTransform::from_srt(
-                        frame.rotation, frame.scale, frame.translation,
-                    ))
-                }).collect();
-                model_frames.insert(guid, Arc::new(lucy_script::expr::ModelFrames { root, bones, hardpoints }));
+                let bones = raw
+                    .bone_frames
+                    .into_iter()
+                    .map(|(id, frame)| {
+                        (
+                            id,
+                            lucy_script::expr::EntityTransform::from_srt(
+                                frame.rotation,
+                                frame.scale,
+                                frame.translation,
+                            ),
+                        )
+                    })
+                    .collect();
+                model_frames.insert(
+                    guid,
+                    Arc::new(lucy_script::expr::ModelFrames {
+                        root,
+                        bones,
+                        hardpoints,
+                    }),
+                );
             }
         }
         Ok(Self {
@@ -236,7 +262,8 @@ mod model_frame_tests {
 
     #[test]
     fn posed_bones_and_hardpoints_share_one_cached_definition_source() {
-        let catalog = HitboxCatalog::from_json(r#"{
+        let catalog = HitboxCatalog::from_json(
+            r#"{
             "0x0400000000000024":{
                 "shapes":[],"root_bone":7,
                 "bone_frames":{"7":{"rotation":[0,0,0,1],
@@ -244,14 +271,28 @@ mod model_frame_tests {
                 "attachment_points":{"0x0DC000000000002A":{
                     "bone":7,"translation":[0.5,1,1.5]}}
             }
-        }"#).unwrap();
+        }"#,
+        )
+        .unwrap();
         let first = catalog.model_frames(0x0400_0000_0000_0024).unwrap();
         let second = catalog.model_frames(0x0400_0000_0000_0024).unwrap();
-        assert!(Arc::ptr_eq(&first,&second));
-        let root = EntityTransform { translation:[10.0,20.0,30.0], ..EntityTransform::IDENTITY };
-        assert_eq!(first.frame(root,None,None),Some(root));
-        assert_eq!(first.frame(root,Some(0),None),Some(root));
-        assert_eq!(first.frame(root,Some(7),None).unwrap().translation,[11.0,22.0,33.0]);
-        assert_eq!(first.frame(root,None,Some(0x0dc0_0000_0000_002a)).unwrap().translation,[12.0,25.0,39.0]);
+        assert!(Arc::ptr_eq(&first, &second));
+        let root = EntityTransform {
+            translation: [10.0, 20.0, 30.0],
+            ..EntityTransform::IDENTITY
+        };
+        assert_eq!(first.frame(root, None, None), Some(root));
+        assert_eq!(first.frame(root, Some(0), None), Some(root));
+        assert_eq!(
+            first.frame(root, Some(7), None).unwrap().translation,
+            [11.0, 22.0, 33.0]
+        );
+        assert_eq!(
+            first
+                .frame(root, None, Some(0x0dc0_0000_0000_002a))
+                .unwrap()
+                .translation,
+            [12.0, 25.0, 39.0]
+        );
     }
 }

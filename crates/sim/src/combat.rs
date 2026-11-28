@@ -40,9 +40,7 @@ use crate::{
     bots::{BOT_ENTITY, BOT_RECORD_DELAY, Bot},
     hitscan::{HitscanShot, Impact, TargetHistory, TargetPose, ViewFrame},
     projectile_flight::ProjectileFlight,
-    projectiles::{
-        FieldDeliver, FieldIds, FiredProjectile, ProjectileEvent, SeenIds, ShotKey,
-    },
+    projectiles::{FieldDeliver, FieldIds, FiredProjectile, ProjectileEvent, SeenIds, ShotKey},
     replication::WorldDelivery,
     scene::{bot_controller_entity, bot_controller_link, bot_create, bot_filter},
     scene_assets::PreparedScene,
@@ -806,7 +804,7 @@ impl Combat {
                 transform: Some({
                     let (sin, cos) = pose.yaw.sin_cos();
                     lucy_script::expr::EntityTransform {
-                        rows: [[cos,0.0,sin],[0.0,1.0,0.0],[-sin,0.0,cos]],
+                        rows: [[cos, 0.0, sin], [0.0, 1.0, 0.0], [-sin, 0.0, cos]],
                         translation: pose.feet,
                     }
                 }),
@@ -1045,21 +1043,25 @@ impl Combat {
             .resolve(players.into_iter().chain(bots), |_, _, _| Ok(None))
             .map_err(io::Error::other)?;
         let actor = if ray.hit.amount.is_finite() && ray.hit.amount > 0.0 {
-            self.actor_query(scene, &crate::projectile_flight::ProjectileQuery {
-                origin: ray.origin,
-                direction: ray.direction,
-                reach: body.map_or(ray.reach, |hit| hit.distance),
-                radius: 0.0,
-                source: Some(shooter.source),
-                ray_profile,
-                frame: context.tick,
-            })?
+            self.actor_query(
+                scene,
+                &crate::projectile_flight::ProjectileQuery {
+                    origin: ray.origin,
+                    direction: ray.direction,
+                    reach: body.map_or(ray.reach, |hit| hit.distance),
+                    radius: 0.0,
+                    source: Some(shooter.source),
+                    ray_profile,
+                    frame: context.tick,
+                },
+            )?
         } else {
             None
         };
         let impact = actors::nearest_hitscan(ray, body, actor, |origin, direction, reach| {
             scene.hitscan_wall(origin, direction, reach, ray_profile)
-        }).map_err(io::Error::other)?;
+        })
+        .map_err(io::Error::other)?;
         if traced {
             tracing::debug!(
                 target: "lucy::hits",
@@ -1215,7 +1217,15 @@ impl Combat {
             tags: change.tags,
             heal: if change.heal { change.amount } else { 0.0 },
         };
-        if self.apply_actor_impact(scene, shooter, None, context, &impact, None, Some(change.heal)) {
+        if self.apply_actor_impact(
+            scene,
+            shooter,
+            None,
+            context,
+            &impact,
+            None,
+            Some(change.heal),
+        ) {
             self.auras.extend(aura);
             return None;
         }
@@ -1258,13 +1268,19 @@ impl Combat {
                 team: bot.spawn.team,
                 bot: true,
             })
-            .or_else(|| self.spawned.actors().find(|actor| actor.entity == entity)
-                .map(|actor| Shooter {
-                    source: entity,
-                    team: u8::try_from(lucy_script::expr::team_from_filter(actor.world.body_filter))
+            .or_else(|| {
+                self.spawned
+                    .actors()
+                    .find(|actor| actor.entity == entity)
+                    .map(|actor| Shooter {
+                        source: entity,
+                        team: u8::try_from(lucy_script::expr::team_from_filter(
+                            actor.world.body_filter,
+                        ))
                         .unwrap_or(u8::MAX),
-                    bot: false,
-                }))
+                        bot: false,
+                    })
+            })
     }
 
     /// Who the players' graphs named their bodies' environment kills
@@ -1337,7 +1353,9 @@ impl Combat {
             .flatten()
             .into_iter()
             .flat_map(|slot| &slot.target.dealt);
-        let actor = self.spawned.actors()
+        let actor = self
+            .spawned
+            .actors()
             .filter(move |actor| actor.entity == source)
             .flat_map(|actor| actor.world.effects.modifiers());
         bot.chain(player).chain(actor)
@@ -1802,8 +1820,12 @@ impl Combat {
                     .iter()
                     .find(|bot| bot.entity == entity)
                     .map(|bot| bot.position)
-                    .or_else(|| self.spawned.actors().find(|actor| actor.entity == entity)
-                        .map(|actor| actor.model_frame().translation))
+                    .or_else(|| {
+                        self.spawned
+                            .actors()
+                            .find(|actor| actor.entity == entity)
+                            .map(|actor| actor.model_frame().translation)
+                    })
             })
     }
 
@@ -2650,8 +2672,11 @@ pub fn deliver_projectiles(
     tick: u32,
 ) {
     let mut events = Vec::new();
-    let changes: Vec<_> = worlds.iter_mut().flatten()
-        .flat_map(|world| world.take_entity_changes()).collect();
+    let changes: Vec<_> = worlds
+        .iter_mut()
+        .flatten()
+        .flat_map(|world| world.take_entity_changes())
+        .collect();
     combat.spawned.change_entities(tick, changes);
     for world in worlds.iter_mut().flatten() {
         let (owner, caster) = (world.owner(), (world.skin(), world.team_bit()));

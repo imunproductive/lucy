@@ -24,28 +24,43 @@ struct ActorParty {
 
 impl ActorParty {
     fn hostile_to(self, source: Option<Self>, free_for_all: bool) -> bool {
-        let Some(source) = source else { return true; };
+        let Some(source) = source else {
+            return true;
+        };
         self.entity != source.entity
-            && (free_for_all || matches!(self.team, -1 | 4)
-                || matches!(source.team, -1 | 4) || self.team != source.team)
+            && (free_for_all
+                || matches!(self.team, -1 | 4)
+                || matches!(source.team, -1 | 4)
+                || self.team != source.team)
     }
 }
 
 fn body_party(players: &[PlayerSlot], bots: &[Bot], entity: u32) -> Option<ActorParty> {
     if let Some(slot) = players.iter().find(|slot| {
-        slot.target.body == entity || slot.target.body & !0xff == entity
+        slot.target.body == entity
+            || slot.target.body & !0xff == entity
             || slot.target.ai.is_some_and(|ai| ai.entity == entity)
     }) {
-        return Some(ActorParty { entity: slot.target.body, team: i64::from(slot.target.team) });
+        return Some(ActorParty {
+            entity: slot.target.body,
+            team: i64::from(slot.target.team),
+        });
     }
     bots.iter().enumerate().find_map(|(slot, bot)| {
-        (bot.entity == entity || bot_controller_entity(slot).ok() == Some(entity))
-            .then_some(ActorParty { entity: bot.entity, team: i64::from(bot.spawn.team) })
+        (bot.entity == entity || bot_controller_entity(slot).ok() == Some(entity)).then_some(
+            ActorParty {
+                entity: bot.entity,
+                team: i64::from(bot.spawn.team),
+            },
+        )
     })
 }
 
 fn actor_party(actor: &Actor, resolve: &impl Fn(u32) -> Option<ActorParty>) -> ActorParty {
-    let owner = actor.world.actor_owner.or(actor.creation.owner)
+    let owner = actor
+        .world
+        .actor_owner
+        .or(actor.creation.owner)
         .filter(|&entity| lucy_script::expr::valid_entity(entity))
         .unwrap_or(actor.entity);
     ActorParty {
@@ -80,13 +95,25 @@ fn query_actors(
         // and create.rotation together from the same solved native pose.
         let frame = actor.model_frame();
         let hit = geometry.cast(
-            actor.creation.definition, frame.translation, actor.create.rotation.map(f64::from),
-            request.origin, request.direction, reach, request.radius,
-            request.ray_profile, body_mask, model_shapes, hostile,
+            actor.creation.definition,
+            frame.translation,
+            actor.create.rotation.map(f64::from),
+            request.origin,
+            request.direction,
+            reach,
+            request.radius,
+            request.ray_profile,
+            body_mask,
+            model_shapes,
+            hostile,
         );
         if let Some(model) = hit
-            && nearest.is_none_or(|hit| model.distance < hit.model.distance) {
-            nearest = Some(ActorContact { entity: actor.entity, model });
+            && nearest.is_none_or(|hit| model.distance < hit.model.distance)
+        {
+            nearest = Some(ActorContact {
+                entity: actor.entity,
+                model,
+            });
         }
         Ok(())
     })?;
@@ -100,7 +127,11 @@ pub(super) fn nearest_hitscan(
     ray: &HitscanShot,
     body: Option<Impact>,
     actor: Option<ActorContact>,
-    wall: impl FnOnce(Vec3, Vec3, f64) -> Result<Option<f64>, lucy_physics::collision::index::IndexError>,
+    wall: impl FnOnce(
+        Vec3,
+        Vec3,
+        f64,
+    ) -> Result<Option<f64>, lucy_physics::collision::index::IndexError>,
 ) -> Result<Option<Impact>, lucy_physics::collision::index::IndexError> {
     let actor = actor.map(|hit| Impact {
         entity: hit.entity,
@@ -116,9 +147,12 @@ pub(super) fn nearest_hitscan(
         (Some(body), _) => Some(body),
         (None, actor) => actor,
     };
-    let Some(hit) = nearest else { return Ok(None); };
+    let Some(hit) = nearest else {
+        return Ok(None);
+    };
     if hit.distance > 0.0
-        && wall(ray.origin, ray.direction, hit.distance)?.is_some_and(|wall| wall < hit.distance) {
+        && wall(ray.origin, ray.direction, hit.distance)?.is_some_and(|wall| wall < hit.distance)
+    {
         return Ok(None);
     }
     Ok(Some(hit))
@@ -135,80 +169,148 @@ fn apply_actor_health(
     mut tags: DamageTags,
     direction: Option<Vec3>,
 ) {
-    let (invulnerable, scaled) = spawned.with_actor(impact.entity, |actor| {
-        let invulnerable = actor.world.effects.invulnerable();
-        let scaled = actor.combat_scale(if heal { HEALING_TAKEN } else { DAMAGE_TAKEN },
-            &mut tags, source.killer);
-        if heal {
-            actor.world.vitals.heal(scaled.apply(amount));
-        }
-        (invulnerable, scaled)
-    }).expect("actor health target was resolved before dealt modifiers");
+    let (invulnerable, scaled) = spawned
+        .with_actor(impact.entity, |actor| {
+            let invulnerable = actor.world.effects.invulnerable();
+            let scaled = actor.combat_scale(
+                if heal { HEALING_TAKEN } else { DAMAGE_TAKEN },
+                &mut tags,
+                source.killer,
+            );
+            if heal {
+                actor.world.vitals.heal(scaled.apply(amount));
+            }
+            (invulnerable, scaled)
+        })
+        .expect("actor health target was resolved before dealt modifiers");
     modified.extend(scaled.notices(amount, source.killer));
     if !heal && !invulnerable {
         let amount = scaled.apply(amount);
         // Graph-owned actors do not acquire a body's native death latch.
         // Their own graphs observe pool totals and choose break/regen/removal.
         // This policy is an explicit inference, not receiver classification.
-        spawned.damage_actor(impact.entity, source, tags, direction, impact.loadout,
-            |vitals| vitals.damage_pools(amount));
+        spawned.damage_actor(
+            impact.entity,
+            source,
+            tags,
+            direction,
+            impact.loadout,
+            |vitals| vitals.damage_pools(amount),
+        );
     }
 }
 
 impl Combat {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn apply_actor_impact(
-        &mut self, scene: &PreparedScene, shooter: Shooter, world_tick: Option<u32>,
-        context: ShotContext, impact: &Impact, launched: Option<&[CombatMod]>,
+        &mut self,
+        scene: &PreparedScene,
+        shooter: Shooter,
+        world_tick: Option<u32>,
+        context: ShotContext,
+        impact: &Impact,
+        launched: Option<&[CombatMod]>,
         graph_heal: Option<bool>,
     ) -> bool {
-        let Some(actor) = self.spawned.actors().find(|actor| actor.entity == impact.entity) else {
+        let Some(actor) = self
+            .spawned
+            .actors()
+            .find(|actor| actor.entity == impact.entity)
+        else {
             return false;
         };
-        let target = actor_party(actor, &|entity| body_party(&self.players, scene.bots(), entity));
+        let target = actor_party(actor, &|entity| {
+            body_party(&self.players, scene.bots(), entity)
+        });
         let position = actor.model_frame().translation;
         let source = self.actor_source_party(scene, shooter.source);
-        let heal = graph_heal.unwrap_or_else(|| !target.hostile_to(Some(source), scene.map().free_for_all));
+        let heal = graph_heal
+            .unwrap_or_else(|| !target.hostile_to(Some(source), scene.map().free_for_all));
         let amount = if heal { impact.heal } else { impact.damage };
-        let (amount, tags) = self.dealt(scene, shooter, impact.entity, heal, amount, impact.tags, launched);
-        let direction = self.feet(scene, shooter.source).and_then(|from| damage_direction(from, position));
-        apply_actor_health(&mut self.spawned, &mut self.modified, Death {
-            time: context.now.as_secs_f64(), frame: world_tick.unwrap_or(context.tick), killer: shooter.source,
-        }, impact, heal, amount, tags, direction);
+        let (amount, tags) = self.dealt(
+            scene,
+            shooter,
+            impact.entity,
+            heal,
+            amount,
+            impact.tags,
+            launched,
+        );
+        let direction = self
+            .feet(scene, shooter.source)
+            .and_then(|from| damage_direction(from, position));
+        apply_actor_health(
+            &mut self.spawned,
+            &mut self.modified,
+            Death {
+                time: context.now.as_secs_f64(),
+                frame: world_tick.unwrap_or(context.tick),
+                killer: shooter.source,
+            },
+            impact,
+            heal,
+            amount,
+            tags,
+            direction,
+        );
         true
     }
 
     fn actor_source_party(&self, scene: &PreparedScene, entity: u32) -> ActorParty {
-        if let Some(party) = body_party(&self.players, scene.bots(), entity) { return party; }
+        if let Some(party) = body_party(&self.players, scene.bots(), entity) {
+            return party;
+        }
         if let Some(actor) = self.spawned.actors().find(|actor| actor.entity == entity) {
-            return actor_party(actor, &|entity| body_party(&self.players, scene.bots(), entity));
+            return actor_party(actor, &|entity| {
+                body_party(&self.players, scene.bots(), entity)
+            });
         }
         ActorParty { entity, team: -1 }
     }
 
-    pub(super) fn actor_query(&mut self, scene: &PreparedScene, request: &ProjectileQuery) -> io::Result<Option<ActorContact>> {
-        let source = request.source.map(|entity| self.actor_source_party(scene, entity));
+    pub(super) fn actor_query(
+        &mut self,
+        scene: &PreparedScene,
+        request: &ProjectileQuery,
+    ) -> io::Result<Option<ActorContact>> {
+        let source = request
+            .source
+            .map(|entity| self.actor_source_party(scene, entity));
         let players = &self.players;
         query_actors(
-            &mut self.spawned, scene.spawn_geometry(), request, scene.ray_body_mask(request.ray_profile),
-            scene.ray_meets_bodies(request.ray_profile), scene.map().free_for_all, source,
+            &mut self.spawned,
+            scene.spawn_geometry(),
+            request,
+            scene.ray_body_mask(request.ray_profile),
+            scene.ray_meets_bodies(request.ray_profile),
+            scene.map().free_for_all,
+            source,
             |entity| body_party(players, scene.bots(), entity),
         )
     }
 
     pub(super) fn actor_projectile_query(
-        &mut self, scene: &PreparedScene, request: &ProjectileQuery,
+        &mut self,
+        scene: &PreparedScene,
+        request: &ProjectileQuery,
     ) -> io::Result<Option<ProjectileQueryHit>> {
-        Ok(self.actor_query(scene, request)?.map(|hit| ProjectileQueryHit::Body {
-            distance: hit.model.distance, entity: hit.entity, entered: Some(false),
-        }))
+        Ok(self
+            .actor_query(scene, request)?
+            .map(|hit| ProjectileQueryHit::Body {
+                distance: hit.model.distance,
+                entity: hit.entity,
+                entered: Some(false),
+            }))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lucy_script::{graph::GraphStore, vm::{EntityCreation, Site}};
+    use lucy_script::{
+        graph::GraphStore,
+        vm::{EntityCreation, Site},
+    };
     use serde_json::json;
 
     const OWNER: u32 = 0xa000_0101;
@@ -219,10 +321,12 @@ mod tests {
     const ALTERNATE: u64 = 0x0690_0000_0000_0002;
 
     fn fixture() -> (SpawnedEntities, Arc<SpawnGeometry>) {
-        let body = |graph| json!({
-            "hero":null,"name":"query fixture","manager":null,"weapons":[],
-            "graphs":[{"graph":graph,"m_1EB5A024":null,"m_75408640":0}]
-        });
+        let body = |graph| {
+            json!({
+                "hero":null,"name":"query fixture","manager":null,"weapons":[],
+                "graphs":[{"graph":graph,"m_1EB5A024":null,"m_75408640":0}]
+            })
+        };
         let graphs = Arc::new(GraphStore::from_json(&serde_json::to_vec(&json!({
             "version":1,"bodies":{},"missing":[],
             "entities":{
@@ -277,7 +381,9 @@ mod tests {
                 }]
             }]
         })).unwrap()).unwrap());
-        let geometry = Arc::new(SpawnGeometry::from_json(r#"{
+        let geometry = Arc::new(
+            SpawnGeometry::from_json(
+                r#"{
             "0x0400000000000001":{
                 "parts":[{"category":0,"kind":"sphere","mask":65535,
                     "center":[0,0,0],"radius":1}],
@@ -295,37 +401,90 @@ mod tests {
                     "center":[0,0,0],"radius":1}],
                 "receiver":{"result_a":1,"result_b":13,"overrides":[]}
             }
-        }"#).unwrap());
+        }"#,
+            )
+            .unwrap(),
+        );
         let spawned = SpawnedEntities::new(
-            graphs, Arc::default(), Arc::clone(&geometry), 0, 0, 0.0, None,
+            graphs,
+            Arc::default(),
+            Arc::clone(&geometry),
+            0,
+            0,
+            0.0,
+            None,
         );
         (spawned, geometry)
     }
 
     fn spawn(spawned: &mut SpawnedEntities, definition: u64, owner: u32, team: i64, z: f64) -> u32 {
-        spawned.spawn_contact(0, Site { entity: OWNER, instance: 1, graph: 42, node: None },
-            EntityCreation { definition, owner: Some(owner), position: Some([0.0,0.0,z]),
-                ..EntityCreation::default() }, 0, team, OWNER & !0xff).unwrap()
+        spawned
+            .spawn_contact(
+                0,
+                Site {
+                    entity: OWNER,
+                    instance: 1,
+                    graph: 42,
+                    node: None,
+                },
+                EntityCreation {
+                    definition,
+                    owner: Some(owner),
+                    position: Some([0.0, 0.0, z]),
+                    ..EntityCreation::default()
+                },
+                0,
+                team,
+                OWNER & !0xff,
+            )
+            .unwrap()
     }
 
     fn request() -> ProjectileQuery {
         ProjectileQuery {
-            origin:[0.0;3],direction:[0.0,0.0,1.0],reach:20.0,radius:0.0,
-            source:Some(OWNER),ray_profile:None,frame:0,
+            origin: [0.0; 3],
+            direction: [0.0, 0.0, 1.0],
+            reach: 20.0,
+            radius: 0.0,
+            source: Some(OWNER),
+            ray_profile: None,
+            frame: 0,
         }
     }
 
     fn resolve(entity: u32) -> Option<ActorParty> {
         match entity {
-            OWNER => Some(ActorParty { entity:OWNER,team:0 }),
-            OTHER => Some(ActorParty { entity:OTHER,team:1 }),
+            OWNER => Some(ActorParty {
+                entity: OWNER,
+                team: 0,
+            }),
+            OTHER => Some(ActorParty {
+                entity: OTHER,
+                team: 1,
+            }),
             _ => None,
         }
     }
 
-    fn cast(spawned: &mut SpawnedEntities, geometry: &SpawnGeometry, request: &ProjectileQuery,
-        mask: u16, shapes: bool, ffa: bool) -> Option<ActorContact> {
-        query_actors(spawned,geometry,request,mask,shapes,ffa,resolve(OWNER),resolve).unwrap()
+    fn cast(
+        spawned: &mut SpawnedEntities,
+        geometry: &SpawnGeometry,
+        request: &ProjectileQuery,
+        mask: u16,
+        shapes: bool,
+        ffa: bool,
+    ) -> Option<ActorContact> {
+        query_actors(
+            spawned,
+            geometry,
+            request,
+            mask,
+            shapes,
+            ffa,
+            resolve(OWNER),
+            resolve,
+        )
+        .unwrap()
     }
 
     #[test]
@@ -333,165 +492,465 @@ mod tests {
         let (mut spawned, geometry) = fixture();
         // The creator is OWNER, but component72 explicitly names OTHER.
         // Treating the creator or shooter as a fake actor candidate fails.
-        let actor = spawn(&mut spawned,MODEL,OTHER,1,8.0);
-        let _disabled = spawn(&mut spawned,DISABLED,OTHER,1,3.0);
+        let actor = spawn(&mut spawned, MODEL, OTHER, 1, 8.0);
+        let _disabled = spawn(&mut spawned, DISABLED, OTHER, 1, 3.0);
         let query = request();
-        let hit = cast(&mut spawned,&geometry,&query,0,true,false).unwrap();
-        assert_eq!(hit.entity,actor);
-        assert_eq!(hit.model.distance,7.0);
-        assert_eq!(hit.model.receiver,7);
-        assert!(cast(&mut spawned,&geometry,&query,0,false,false).is_none());
-        spawned.actors_mut().find(|item| item.entity == actor).unwrap().world.body_filter &= !0x1_0000;
-        assert!(cast(&mut spawned,&geometry,&query,0,true,false).is_none());
-        spawned.actors_mut().find(|item| item.entity == actor).unwrap().world.body_filter |= 0x1_0000;
-        assert!(cast(&mut spawned,&geometry,&ProjectileQuery {
-            ray_profile:Some(ALTERNATE),..query
-        },0,true,false).is_none());
+        let hit = cast(&mut spawned, &geometry, &query, 0, true, false).unwrap();
+        assert_eq!(hit.entity, actor);
+        assert_eq!(hit.model.distance, 7.0);
+        assert_eq!(hit.model.receiver, 7);
+        assert!(cast(&mut spawned, &geometry, &query, 0, false, false).is_none());
+        spawned
+            .actors_mut()
+            .find(|item| item.entity == actor)
+            .unwrap()
+            .world
+            .body_filter &= !0x1_0000;
+        assert!(cast(&mut spawned, &geometry, &query, 0, true, false).is_none());
+        spawned
+            .actors_mut()
+            .find(|item| item.entity == actor)
+            .unwrap()
+            .world
+            .body_filter |= 0x1_0000;
+        assert!(
+            cast(
+                &mut spawned,
+                &geometry,
+                &ProjectileQuery {
+                    ray_profile: Some(ALTERNATE),
+                    ..query
+                },
+                0,
+                true,
+                false
+            )
+            .is_none()
+        );
         // Own actors are not blanket-rejected: this profile admits a
         // nonhostile receiver result, preserving its exact native flags.
-        let own = spawn(&mut spawned,MODEL,OWNER,0,5.0);
-        let own_hit = cast(&mut spawned,&geometry,&ProjectileQuery {
-            ray_profile:Some(ALTERNATE),..query
-        },0,true,false).unwrap();
-        assert_eq!(own_hit.entity,own);
-        assert_eq!(own_hit.model.receiver,1);
-        assert_eq!(cast(&mut spawned,&geometry,&query,0,true,true).unwrap().entity,actor);
+        let own = spawn(&mut spawned, MODEL, OWNER, 0, 5.0);
+        let own_hit = cast(
+            &mut spawned,
+            &geometry,
+            &ProjectileQuery {
+                ray_profile: Some(ALTERNATE),
+                ..query
+            },
+            0,
+            true,
+            false,
+        )
+        .unwrap();
+        assert_eq!(own_hit.entity, own);
+        assert_eq!(own_hit.model.receiver, 1);
+        assert_eq!(
+            cast(&mut spawned, &geometry, &query, 0, true, true)
+                .unwrap()
+                .entity,
+            actor
+        );
         // An explicitly absent component72 owner is not the graph's
         // creator. In FFA it is a distinct hostile entity.
-        let unowned = spawn(&mut spawned,MODEL,0,0,4.0);
-        assert_eq!(cast(&mut spawned,&geometry,&query,0,true,true).unwrap().entity,unowned);
-        let physical = spawn(&mut spawned,PHYSICS,OTHER,1,2.0);
-        assert_eq!(cast(&mut spawned,&geometry,&query,0x100,false,false).unwrap().entity,physical);
-        assert_eq!(cast(&mut spawned,&geometry,&query,0x100,false,false).unwrap().model.receiver,13);
-        assert!(cast(&mut spawned,&geometry,&query,0x81,false,false).is_none());
+        let unowned = spawn(&mut spawned, MODEL, 0, 0, 4.0);
+        assert_eq!(
+            cast(&mut spawned, &geometry, &query, 0, true, true)
+                .unwrap()
+                .entity,
+            unowned
+        );
+        let physical = spawn(&mut spawned, PHYSICS, OTHER, 1, 2.0);
+        assert_eq!(
+            cast(&mut spawned, &geometry, &query, 0x100, false, false)
+                .unwrap()
+                .entity,
+            physical
+        );
+        assert_eq!(
+            cast(&mut spawned, &geometry, &query, 0x100, false, false)
+                .unwrap()
+                .model
+                .receiver,
+            13
+        );
+        assert!(cast(&mut spawned, &geometry, &query, 0x81, false, false).is_none());
     }
 
     #[test]
     fn free_for_all_uses_owner_identity_not_shared_team_or_creator() {
-        let own = ActorParty { entity:OWNER,team:4 };
-        let other = ActorParty { entity:OTHER,team:4 };
-        assert!(!own.hostile_to(Some(own),true));
-        assert!(other.hostile_to(Some(own),true));
-        assert!(other.hostile_to(None,true));
-        assert!(!ActorParty { team:0,..other }.hostile_to(Some(ActorParty { team:0,..own }),false));
-        assert!(ActorParty { team:-1,..other }.hostile_to(Some(own),false));
+        let own = ActorParty {
+            entity: OWNER,
+            team: 4,
+        };
+        let other = ActorParty {
+            entity: OTHER,
+            team: 4,
+        };
+        assert!(!own.hostile_to(Some(own), true));
+        assert!(other.hostile_to(Some(own), true));
+        assert!(other.hostile_to(None, true));
+        assert!(
+            !ActorParty { team: 0, ..other }.hostile_to(Some(ActorParty { team: 0, ..own }), false)
+        );
+        assert!(ActorParty { team: -1, ..other }.hostile_to(Some(own), false));
     }
 
     #[test]
     fn nearest_hitscan_compares_body_wall_and_actor_without_a_second_map_ray() {
-        let (mut spawned,geometry) = fixture();
-        let entity = spawn(&mut spawned,MODEL,OTHER,1,8.0);
-        let contact = cast(&mut spawned,&geometry,&request(),0,true,false);
-        let ray = HitscanShot::along([0.0;3],[0.0,0.0,1.0],20.0,HitDefinition {
-            amount:40.0,critical:3.0,loadout:Some(123),
-            falloff:Some(lucy_script::weapons::DamageFalloff { start:0.0,end:14.0,floor:0.5 }),
-            tags:[0x0d80_0000_0000_09a2].into_iter().collect(),allies:AllyHits::All,
-        });
-        let body = |distance| Impact { entity:9,distance,damage:120.0,critical:true,
-            loadout:None,tags:DamageTags::NONE,heal:0.0 };
-        let selected = nearest_hitscan(&ray,Some(body(9.0)),contact,|_,_,reach| {
-            assert_eq!(reach,7.0);
+        let (mut spawned, geometry) = fixture();
+        let entity = spawn(&mut spawned, MODEL, OTHER, 1, 8.0);
+        let contact = cast(&mut spawned, &geometry, &request(), 0, true, false);
+        let ray = HitscanShot::along(
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            20.0,
+            HitDefinition {
+                amount: 40.0,
+                critical: 3.0,
+                loadout: Some(123),
+                falloff: Some(lucy_script::weapons::DamageFalloff {
+                    start: 0.0,
+                    end: 14.0,
+                    floor: 0.5,
+                }),
+                tags: [0x0d80_0000_0000_09a2].into_iter().collect(),
+                allies: AllyHits::All,
+            },
+        );
+        let body = |distance| Impact {
+            entity: 9,
+            distance,
+            damage: 120.0,
+            critical: true,
+            loadout: None,
+            tags: DamageTags::NONE,
+            heal: 0.0,
+        };
+        let selected = nearest_hitscan(&ray, Some(body(9.0)), contact, |_, _, reach| {
+            assert_eq!(reach, 7.0);
             Ok(Some(8.0))
-        }).unwrap().unwrap();
-        assert_eq!(selected.entity,entity);
-        assert_eq!(selected.damage,30.0);
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(selected.entity, entity);
+        assert_eq!(selected.damage, 30.0);
         assert!(!selected.critical);
-        assert_eq!(selected.loadout,ray.hit.loadout);
-        assert_eq!(selected.tags,ray.hit.tags);
-        assert_eq!(selected.heal,40.0);
-        assert_eq!(nearest_hitscan(&ray,Some(body(6.0)),contact,|_,_,_|Ok(None)).unwrap(),Some(body(6.0)));
-        assert_eq!(nearest_hitscan(&ray,Some(body(7.0)),contact,|_,_,_|Ok(Some(7.0))).unwrap(),Some(body(7.0)));
-        assert!(nearest_hitscan(&ray,None,contact,|_,_,_|Ok(Some(6.0))).unwrap().is_none());
-        assert_eq!(nearest_hitscan(&ray,None,contact,|_,_,_|Ok(None)).unwrap().unwrap().entity,entity);
-        assert!(nearest_hitscan(&ray,None,None,|_,_,_|panic!("no dynamic candidate")).unwrap().is_none());
+        assert_eq!(selected.loadout, ray.hit.loadout);
+        assert_eq!(selected.tags, ray.hit.tags);
+        assert_eq!(selected.heal, 40.0);
+        assert_eq!(
+            nearest_hitscan(&ray, Some(body(6.0)), contact, |_, _, _| Ok(None)).unwrap(),
+            Some(body(6.0))
+        );
+        assert_eq!(
+            nearest_hitscan(&ray, Some(body(7.0)), contact, |_, _, _| Ok(Some(7.0))).unwrap(),
+            Some(body(7.0))
+        );
+        assert!(
+            nearest_hitscan(&ray, None, contact, |_, _, _| Ok(Some(6.0)))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            nearest_hitscan(&ray, None, contact, |_, _, _| Ok(None))
+                .unwrap()
+                .unwrap()
+                .entity,
+            entity
+        );
+        assert!(
+            nearest_hitscan(&ray, None, None, |_, _, _| panic!("no dynamic candidate"))
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
     fn actor_geometry_uses_the_solved_component1_translation_and_orientation() {
-        let (mut spawned,_) = fixture();
-        let geometry = SpawnGeometry::from_json(r#"{
+        let (mut spawned, _) = fixture();
+        let geometry = SpawnGeometry::from_json(
+            r#"{
             "0x0400000000000001":{
                 "parts":[{"category":0,"kind":"sphere","mask":65535,
                     "center":[0,0,2],"radius":1}],
                 "receiver":{"result_a":0,"result_b":7,"overrides":[]}
             }
-        }"#).unwrap();
-        let entity = spawned.spawn_contact(0,
-            Site { entity:OWNER,instance:1,graph:42,node:None },
-            EntityCreation { definition:MODEL,owner:Some(OTHER),position:Some([0.0,0.0,8.0]),
-                forward:Some([0.0,0.0,-1.0]),up:Some([0.0,1.0,0.0]),
-                ..EntityCreation::default() },0,1,OTHER).unwrap();
-        let hit = cast(&mut spawned,&geometry,&ProjectileQuery { radius:0.5,..request() },
-            0,true,false).unwrap();
-        assert_eq!(hit.entity,entity);
-        assert_eq!(hit.model.distance,4.5);
+        }"#,
+        )
+        .unwrap();
+        let entity = spawned
+            .spawn_contact(
+                0,
+                Site {
+                    entity: OWNER,
+                    instance: 1,
+                    graph: 42,
+                    node: None,
+                },
+                EntityCreation {
+                    definition: MODEL,
+                    owner: Some(OTHER),
+                    position: Some([0.0, 0.0, 8.0]),
+                    forward: Some([0.0, 0.0, -1.0]),
+                    up: Some([0.0, 1.0, 0.0]),
+                    ..EntityCreation::default()
+                },
+                0,
+                1,
+                OTHER,
+            )
+            .unwrap();
+        let hit = cast(
+            &mut spawned,
+            &geometry,
+            &ProjectileQuery {
+                radius: 0.5,
+                ..request()
+            },
+            0,
+            true,
+            false,
+        )
+        .unwrap();
+        assert_eq!(hit.entity, entity);
+        assert_eq!(hit.model.distance, 4.5);
     }
 
     #[test]
     fn actor_health_scales_then_reports_actual_pool_loss_without_a_body_death_latch() {
-        let (mut spawned,_) = fixture();
-        let entity = spawn(&mut spawned,MODEL,OTHER,1,8.0);
-        let site = Site { entity,instance:1,graph:42,node:None };
-        let modifier = |kind,value,owner| CombatMod {
-            kind,value,multiplies:true,required:Vec::new(),exempt:Vec::new(),added:Vec::new(),
-            owner,credit:owner,identifier:Value::Null,capped:false,party:None,
+        let (mut spawned, _) = fixture();
+        let entity = spawn(&mut spawned, MODEL, OTHER, 1, 8.0);
+        let site = Site {
+            entity,
+            instance: 1,
+            graph: 42,
+            node: None,
+        };
+        let modifier = |kind, value, owner| CombatMod {
+            kind,
+            value,
+            multiplies: true,
+            required: Vec::new(),
+            exempt: Vec::new(),
+            added: Vec::new(),
+            owner,
+            credit: owner,
+            identifier: Value::Null,
+            capped: false,
+            party: None,
         };
         {
-            let actor = spawned.actors_mut().find(|actor| actor.entity == entity).unwrap();
-            actor.world.vitals.add_pool(lucy_script::vitals::PoolKind::Health,100.0,100.0).unwrap();
-            actor.world.effects.combat_mod(site,Some(modifier(DAMAGE_TAKEN,0.5,OTHER)));
+            let actor = spawned
+                .actors_mut()
+                .find(|actor| actor.entity == entity)
+                .unwrap();
+            actor
+                .world
+                .vitals
+                .add_pool(lucy_script::vitals::PoolKind::Health, 100.0, 100.0)
+                .unwrap();
+            actor
+                .world
+                .effects
+                .combat_mod(site, Some(modifier(DAMAGE_TAKEN, 0.5, OTHER)));
         }
-        let impact = Impact { entity,distance:7.0,damage:500.0,critical:false,loadout:None,
-            tags:DamageTags::NONE,heal:10.0 };
-        let source = Death { time:0.0,frame:1,killer:OWNER };
+        let impact = Impact {
+            entity,
+            distance: 7.0,
+            damage: 500.0,
+            critical: false,
+            loadout: None,
+            tags: DamageTags::NONE,
+            heal: 10.0,
+        };
+        let source = Death {
+            time: 0.0,
+            frame: 1,
+            killer: OWNER,
+        };
         let mut notices = Vec::new();
         let mut tags = impact.tags;
-        let dealt = modifier(DAMAGE_DEALT,2.0,OWNER);
-        let amount = combat_scale([&dealt],DAMAGE_DEALT,&mut tags,&[]).apply(impact.damage);
-        apply_actor_health(&mut spawned,&mut notices,source,&impact,false,amount,tags,None);
-        let actor = spawned.actors().find(|actor| actor.entity == entity).unwrap();
-        assert_eq!(actor.world.vitals.total(),0.0);
-        assert_eq!(actor.world.vitals.death(),None);
-        let variables = spawned.entity_variables().into_iter().find(|(id,_)| *id == entity).unwrap().1;
-        assert_eq!(variables[&253],Value::Float(0.0));
-        assert_eq!(variables[&1732],Value::Float(0.0));
-        assert_eq!(variables[&1737],Value::Float(100.0));
-        assert_eq!(variables[&478],Value::Bool(false));
+        let dealt = modifier(DAMAGE_DEALT, 2.0, OWNER);
+        let amount = combat_scale([&dealt], DAMAGE_DEALT, &mut tags, &[]).apply(impact.damage);
+        apply_actor_health(
+            &mut spawned,
+            &mut notices,
+            source,
+            &impact,
+            false,
+            amount,
+            tags,
+            None,
+        );
+        let actor = spawned
+            .actors()
+            .find(|actor| actor.entity == entity)
+            .unwrap();
+        assert_eq!(actor.world.vitals.total(), 0.0);
+        assert_eq!(actor.world.vitals.death(), None);
+        let variables = spawned
+            .entity_variables()
+            .into_iter()
+            .find(|(id, _)| *id == entity)
+            .unwrap()
+            .1;
+        assert_eq!(variables[&253], Value::Float(0.0));
+        assert_eq!(variables[&1732], Value::Float(0.0));
+        assert_eq!(variables[&1737], Value::Float(100.0));
+        assert_eq!(variables[&478], Value::Bool(false));
         // Victim0011 carries health actually lost, not the nominal attack
         // or its pre-pool reduction event. Graph resource conversion sees100.
-        assert_eq!(variables[&900],Value::Float(100.0));
-        assert_eq!(notices[0].target,OTHER);
-        assert_eq!(notices[0].parameters[&0x74d],Value::Float(-500.0));
-        apply_actor_health(&mut spawned,&mut notices,source,&impact,true,10.0,tags,None);
-        assert_eq!(spawned.actors().find(|actor| actor.entity == entity).unwrap().world.vitals.total(),10.0);
-        spawned.actors_mut().find(|actor| actor.entity == entity).unwrap()
-            .world.effects.set_status(site,Some(0));
-        apply_actor_health(&mut spawned,&mut notices,source,&impact,false,20.0,tags,None);
-        assert_eq!(spawned.actors().find(|actor| actor.entity == entity).unwrap().world.vitals.total(),10.0);
-        let variables = spawned.entity_variables().into_iter().find(|(id,_)| *id == entity).unwrap().1;
-        assert_eq!(variables[&900],Value::Float(100.0));
+        assert_eq!(variables[&900], Value::Float(100.0));
+        assert_eq!(notices[0].target, OTHER);
+        assert_eq!(notices[0].parameters[&0x74d], Value::Float(-500.0));
+        apply_actor_health(
+            &mut spawned,
+            &mut notices,
+            source,
+            &impact,
+            true,
+            10.0,
+            tags,
+            None,
+        );
+        assert_eq!(
+            spawned
+                .actors()
+                .find(|actor| actor.entity == entity)
+                .unwrap()
+                .world
+                .vitals
+                .total(),
+            10.0
+        );
+        spawned
+            .actors_mut()
+            .find(|actor| actor.entity == entity)
+            .unwrap()
+            .world
+            .effects
+            .set_status(site, Some(0));
+        apply_actor_health(
+            &mut spawned,
+            &mut notices,
+            source,
+            &impact,
+            false,
+            20.0,
+            tags,
+            None,
+        );
+        assert_eq!(
+            spawned
+                .actors()
+                .find(|actor| actor.entity == entity)
+                .unwrap()
+                .world
+                .vitals
+                .total(),
+            10.0
+        );
+        let variables = spawned
+            .entity_variables()
+            .into_iter()
+            .find(|(id, _)| *id == entity)
+            .unwrap()
+            .1;
+        assert_eq!(variables[&900], Value::Float(100.0));
     }
 
     #[test]
     fn actor_taken_party_filters_use_the_real_shooter_from_the_lent_registry_candidates() {
-        let (mut spawned,_) = fixture();
-        let entity = spawn(&mut spawned,0x0400_0000_0000_0004,OTHER,1,8.0);
-        spawned.actors_mut().find(|actor| actor.entity == entity).unwrap()
-            .world.vitals.add_pool(lucy_script::vitals::PoolKind::Health,100.0,100.0).unwrap();
-        let body = |entity,team| TargetCandidate {
-            entity,team:Some(team),dead:false,controller:None,player:None,ai:false,ai_control:None,
-            feet:[0.0;3],height:1.8,radius:0.4,yaw:0.0,tags:None,health:Some([100.0,100.0]),
-            spawned:Vec::new(),movement_parent:None,hardpoints:None,transform:None,model_frames:None,
+        let (mut spawned, _) = fixture();
+        let entity = spawn(&mut spawned, 0x0400_0000_0000_0004, OTHER, 1, 8.0);
+        spawned
+            .actors_mut()
+            .find(|actor| actor.entity == entity)
+            .unwrap()
+            .world
+            .vitals
+            .add_pool(lucy_script::vitals::PoolKind::Health, 100.0, 100.0)
+            .unwrap();
+        let body = |entity, team| TargetCandidate {
+            entity,
+            team: Some(team),
+            dead: false,
+            controller: None,
+            player: None,
+            ai: false,
+            ai_control: None,
+            feet: [0.0; 3],
+            height: 1.8,
+            radius: 0.4,
+            yaw: 0.0,
+            tags: None,
+            health: Some([100.0, 100.0]),
+            spawned: Vec::new(),
+            movement_parent: None,
+            hardpoints: None,
+            transform: None,
+            model_frames: None,
         };
-        spawned.advance(0,vec![body(OWNER,0),body(OTHER,1)],[],&[],||panic!("no projectile"));
-        let impact = Impact { entity,distance:0.0,damage:20.0,critical:false,
-            loadout:None,tags:DamageTags::NONE,heal:0.0 };
-        let source = Death { time:0.0,frame:1,killer:OWNER };
+        spawned.advance(0, vec![body(OWNER, 0), body(OTHER, 1)], [], &[], || {
+            panic!("no projectile")
+        });
+        let impact = Impact {
+            entity,
+            distance: 0.0,
+            damage: 20.0,
+            critical: false,
+            loadout: None,
+            tags: DamageTags::NONE,
+            heal: 0.0,
+        };
+        let source = Death {
+            time: 0.0,
+            frame: 1,
+            killer: OWNER,
+        };
         let mut notices = Vec::new();
-        apply_actor_health(&mut spawned,&mut notices,source,&impact,false,20.0,impact.tags,None);
-        assert_eq!(spawned.actors().find(|actor| actor.entity == entity).unwrap().world.vitals.total(),90.0);
-        apply_actor_health(&mut spawned,&mut notices,Death { killer:OTHER,..source },
-            &impact,false,20.0,impact.tags,None);
-        assert_eq!(spawned.actors().find(|actor| actor.entity == entity).unwrap().world.vitals.total(),70.0);
+        apply_actor_health(
+            &mut spawned,
+            &mut notices,
+            source,
+            &impact,
+            false,
+            20.0,
+            impact.tags,
+            None,
+        );
+        assert_eq!(
+            spawned
+                .actors()
+                .find(|actor| actor.entity == entity)
+                .unwrap()
+                .world
+                .vitals
+                .total(),
+            90.0
+        );
+        apply_actor_health(
+            &mut spawned,
+            &mut notices,
+            Death {
+                killer: OTHER,
+                ..source
+            },
+            &impact,
+            false,
+            20.0,
+            impact.tags,
+            None,
+        );
+        assert_eq!(
+            spawned
+                .actors()
+                .find(|actor| actor.entity == entity)
+                .unwrap()
+                .world
+                .vitals
+                .total(),
+            70.0
+        );
     }
 }

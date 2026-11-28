@@ -23,12 +23,12 @@ mod landing;
 mod lifecycle;
 mod links;
 mod machine;
+mod model;
 mod nodes;
+mod pets;
 mod pickups;
 mod play;
 mod pools;
-mod pets;
-mod model;
 mod presenter;
 mod rays;
 mod residency;
@@ -58,9 +58,11 @@ use std::{
 
 pub use auras::{AURA_APPLIED, AuraChange, AuraSource};
 pub use health::HealthChange;
-pub use interception::{InterceptionBox, InterceptionResult, InterceptionToken, InterceptionVolume};
-pub use model::ModelAttachment;
 use indexmap::IndexMap;
+pub use interception::{
+    InterceptionBox, InterceptionResult, InterceptionToken, InterceptionVolume,
+};
+pub use model::ModelAttachment;
 pub use pickups::Pickup;
 pub use play::HEALTH_PACK;
 pub use presenter::Presenter;

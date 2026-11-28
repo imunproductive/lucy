@@ -135,7 +135,8 @@ impl RayProfiles {
 
     /// Native entity-query categories, shared with the map shot-query service.
     pub fn body_mask(&self, profile: Option<u64>) -> u16 {
-        self.profile(profile).map_or(DEFAULT_BODY_MASK, |profile| profile.body)
+        self.profile(profile)
+            .map_or(DEFAULT_BODY_MASK, |profile| profile.body)
     }
 
     /// Whether a ray of a volley's profile meets the living bodies:

@@ -649,13 +649,15 @@ pub(crate) fn derive(install: &Install, out: &Path) -> Result<Vec<Output>> {
     let bodies = bodies(out)?;
     let referenced = crate::heroes::referenced_bodies(out)?;
     let primary = bodies.iter().map(|record| -> Result<_> {
-        let key = record.get("body").and_then(serde_json::Value::as_str)
+        let key = record
+            .get("body")
+            .and_then(serde_json::Value::as_str)
             .ok_or_else(|| asset_error(format!("a hero without a body: {record}")))?;
         Ok((key, record.get("name").cloned().unwrap_or_default()))
     });
-    let actors = referenced.iter().map(|(key, body)| {
-        Ok((key.as_str(), json!(body.name)))
-    });
+    let actors = referenced
+        .iter()
+        .map(|(key, body)| Ok((key.as_str(), json!(body.name))));
     for record in primary.chain(actors) {
         let (key, name) = record?;
         if table.contains_key(key) {
@@ -698,21 +700,27 @@ pub(crate) fn derive(install: &Install, out: &Path) -> Result<Vec<Output>> {
                 };
                 root_bone = skeleton.ids.first().copied();
                 for (&id, bone) in skeleton.ids.iter().zip(&places) {
-                    bone_frames.insert(id.to_string(), json!({
-                        "rotation": bone.rotation.map(f64::from).map(float),
-                        "scale": point(bone.scale.map(f64::from)),
-                        "translation": point(bone.translation.map(f64::from)),
-                    }));
+                    bone_frames.insert(
+                        id.to_string(),
+                        json!({
+                            "rotation": bone.rotation.map(f64::from).map(float),
+                            "scale": point(bone.scale.map(f64::from)),
+                            "translation": point(bone.translation.map(f64::from)),
+                        }),
+                    );
                 }
                 let zones = zones(install, &asset)?;
                 listed = shapes(&parts, &skeleton, &places, &zones).map_err(failed)?;
                 // A hardpoint on a bone the skeleton lacks has no place.
                 for hardpoint in hardpoints {
                     if let Some(index) = skeleton.bone(hardpoint.bone) {
-                        attachment_points.insert(guid_hex(hardpoint.id), json!({
-                            "bone": hardpoint.bone,
-                            "translation": point(hardpoint.translation.map(f64::from)),
-                        }));
+                        attachment_points.insert(
+                            guid_hex(hardpoint.id),
+                            json!({
+                                "bone": hardpoint.bone,
+                                "translation": point(hardpoint.translation.map(f64::from)),
+                            }),
+                        );
                         placed.insert(
                             guid_hex(hardpoint.id),
                             point(place(&places[index], hardpoint.translation)),
@@ -741,7 +749,10 @@ pub(crate) fn derive(install: &Install, out: &Path) -> Result<Vec<Output>> {
         entry.insert("shapes".into(), json!(listed));
         entry.insert("hardpoints".into(), serde_json::Value::Object(placed));
         entry.insert("bone_frames".into(), serde_json::Value::Object(bone_frames));
-        entry.insert("attachment_points".into(), serde_json::Value::Object(attachment_points));
+        entry.insert(
+            "attachment_points".into(),
+            serde_json::Value::Object(attachment_points),
+        );
         entry.insert("root_bone".into(), json!(root_bone));
         table.insert(key.to_owned(), serde_json::Value::Object(entry));
     }

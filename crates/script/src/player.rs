@@ -12,7 +12,10 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, atomic::{AtomicU32, Ordering}},
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
 };
 
 use serde_json::Value as Json;
@@ -84,7 +87,10 @@ pub fn allocate_entity() -> Option<u32> {
             return None;
         }
         match NEXT_ENTITY.compare_exchange_weak(
-            next, next + 1, Ordering::Relaxed, Ordering::Relaxed,
+            next,
+            next + 1,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
         ) {
             Ok(entity) => return Some(entity),
             Err(current) => next = current,
@@ -496,7 +502,8 @@ impl World for PlayerWorld {
         }
         let entity = allocate_entity()?;
         creation.position.get_or_insert(self.position);
-        self.created_entities.insert(entity, creation.position.unwrap_or(self.position));
+        self.created_entities
+            .insert(entity, creation.position.unwrap_or(self.position));
         self.entity_changes.push(EntityChange::Create {
             entity,
             source: site,
@@ -823,13 +830,18 @@ impl World for PlayerWorld {
         let listed = self.listed(entity);
         let root = if entity == self.entity {
             self.model_transform
-                .or_else(|| listed.and_then(|body| body.transform).map(|mut frame| {
-                    frame.translation = self.position;
-                    frame
-                }))
-                .unwrap_or_else(|| EntityTransform::from_position_yaw(self.position, self.movement.yaw))
+                .or_else(|| {
+                    listed.and_then(|body| body.transform).map(|mut frame| {
+                        frame.translation = self.position;
+                        frame
+                    })
+                })
+                .unwrap_or_else(|| {
+                    EntityTransform::from_position_yaw(self.position, self.movement.yaw)
+                })
         } else if let Some(body) = listed {
-            body.transform.unwrap_or_else(|| EntityTransform::from_position_yaw(body.feet, body.yaw_units()))
+            body.transform
+                .unwrap_or_else(|| EntityTransform::from_position_yaw(body.feet, body.yaw_units()))
         } else if let Some(placed) = self.map_entity(entity) {
             EntityTransform::from_srt(placed.rotation, [1.0; 3], placed.position)
         } else {
@@ -983,7 +995,9 @@ impl World for PlayerWorld {
         let parent = if entity == self.entity {
             self.movement.parent.map_or(0, |parent| parent.entity)
         } else {
-            self.listed(entity).and_then(|body| body.movement_parent).unwrap_or(0)
+            self.listed(entity)
+                .and_then(|body| body.movement_parent)
+                .unwrap_or(0)
         };
         if !valid_entity(parent) {
             return Some([0.0; 3]);
@@ -1432,20 +1446,47 @@ mod tests {
             listed.transform = Some(root);
             listed.model_frames = Some(Arc::new(ModelFrames {
                 root: 7,
-                bones: BTreeMap::from([(7, EntityTransform {
-                    translation: [1.0, 2.0, 3.0], ..EntityTransform::IDENTITY
-                })]),
-                hardpoints: BTreeMap::from([(42, ModelAttachmentPoint {
-                    bone: 7, translation: [0.0, 1.0, 0.0],
-                })]),
+                bones: BTreeMap::from([(
+                    7,
+                    EntityTransform {
+                        translation: [1.0, 2.0, 3.0],
+                        ..EntityTransform::IDENTITY
+                    },
+                )]),
+                hardpoints: BTreeMap::from([(
+                    42,
+                    ModelAttachmentPoint {
+                        bone: 7,
+                        translation: [0.0, 1.0, 0.0],
+                    },
+                )]),
             }));
-            assert_eq!(world.entity_transform(site, 0xa000_0102, Some(0), None), Some(root));
-            assert_eq!(world.entity_transform(site, 0xa000_0102, Some(7), None).unwrap().translation,
-                       [7.0, 2.0, 3.0]);
-            assert_eq!(world.entity_transform(site, 0xa000_0102, None, Some(42)).unwrap().translation,
-                       [7.0, 3.0, 3.0]);
-            assert_eq!(world.entity_transform(site, 0xa000_0102, Some(99), None), None);
-            assert_eq!(world.entity_transform(site, 0xa000_0102, None, Some(99)), None);
+            assert_eq!(
+                world.entity_transform(site, 0xa000_0102, Some(0), None),
+                Some(root)
+            );
+            assert_eq!(
+                world
+                    .entity_transform(site, 0xa000_0102, Some(7), None)
+                    .unwrap()
+                    .translation,
+                [7.0, 2.0, 3.0]
+            );
+            assert_eq!(
+                world
+                    .entity_transform(site, 0xa000_0102, None, Some(42))
+                    .unwrap()
+                    .translation,
+                [7.0, 3.0, 3.0]
+            );
+            assert_eq!(
+                world.entity_transform(site, 0xa000_0102, Some(99), None),
+                None
+            );
+            assert_eq!(
+                world.entity_transform(site, 0xa000_0102, None, Some(99)),
+                None
+            );
             assert_eq!(world.entity_transform(site, 0xa000_ffff, None, None), None);
             let own = EntityTransform {
                 rows: [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
@@ -1459,24 +1500,40 @@ mod tests {
             listed.model_frames = None;
         }
         let definition = 0x0400_0000_0000_1f0e;
-        let anchor = world.create_entity(site, EntityCreation {
-            definition, ..EntityCreation::default()
-        }).unwrap();
+        let anchor = world
+            .create_entity(
+                site,
+                EntityCreation {
+                    definition,
+                    ..EntityCreation::default()
+                },
+            )
+            .unwrap();
         assert_eq!(world.entity_position(site, anchor), Some([1.0, 2.0, 3.0]));
         assert_eq!(world.entity_exists(site, anchor), Some(true));
-        assert_eq!(world.take_entity_changes(), [EntityChange::Create {
-            entity: anchor,
-            source: site,
-            creation: EntityCreation {
-                definition, position: Some([1.0, 2.0, 3.0]), ..EntityCreation::default()
-            },
-            hero: 0, team: 1, owner: CONTROLLER,
-        }]);
+        assert_eq!(
+            world.take_entity_changes(),
+            [EntityChange::Create {
+                entity: anchor,
+                source: site,
+                creation: EntityCreation {
+                    definition,
+                    position: Some([1.0, 2.0, 3.0]),
+                    ..EntityCreation::default()
+                },
+                hero: 0,
+                team: 1,
+                owner: CONTROLLER,
+            }]
+        );
         assert!(world.destroy_entity(site, anchor));
         assert!(!world.destroy_entity(site, anchor));
         assert_eq!(world.entity_position(site, anchor), None);
         assert_eq!(world.take_entity_changes(), [EntityChange::Destroy(anchor)]);
-        assert_eq!(world.parent_translation_velocity(site, BODY), Some([0.0; 3]));
+        assert_eq!(
+            world.parent_translation_velocity(site, BODY),
+            Some([0.0; 3])
+        );
         world.movement.parent = Some(lucy_wire::entity::MovementParent {
             entity: 0x8000_0011,
             node: 0,
@@ -1493,7 +1550,10 @@ mod tests {
             (0xa000_0103, [0.0; 3]),
             (CONTROLLER, [0.0; 3]),
         ] {
-            assert_eq!(world.parent_translation_velocity(site, entity), Some(velocity));
+            assert_eq!(
+                world.parent_translation_velocity(site, entity),
+                Some(velocity)
+            );
         }
         for (entity, parent) in [
             (BODY, 0x8000_0011),

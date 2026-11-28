@@ -1910,7 +1910,8 @@ fn body_tags(graphs: &GraphStore, bots: Option<&GraphStore>) -> BodyTags {
         for definitions in [store.bodies(), store.entity_bodies()] {
             for (&guid, body) in definitions {
                 if let Some(authored) = body.target_tags.as_ref()
-                    && let std::collections::hash_map::Entry::Vacant(entry) = tags.entry(guid) {
+                    && let std::collections::hash_map::Entry::Vacant(entry) = tags.entry(guid)
+                {
                     entry.insert(Arc::new(authored.clone()));
                 }
             }

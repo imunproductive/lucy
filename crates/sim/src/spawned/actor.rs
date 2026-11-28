@@ -2,21 +2,29 @@
 
 use std::{io, sync::Arc};
 
+use lucy_physics::mover::platform::AttachmentFrame;
 use lucy_script::expr::EntityTransform;
 use lucy_script::weapons::DamageTags;
-use lucy_physics::mover::platform::AttachmentFrame;
 use lucy_script::{
     graph::GraphStore,
     player::PlayerWorld,
     snapshot::{ProjectedSnapshot, SnapshotEncoder, View},
-    vm::{Component, EntityCreation, GameMessage, InitFault, MapRays, MAX_INIT_WORK, Site, TargetCandidate,
-         World, player_entity_variables, player_roots},
+    vm::{
+        Component, EntityCreation, GameMessage, InitFault, MAX_INIT_WORK, MapRays, Site,
+        TargetCandidate, World, player_entity_variables, player_roots,
+    },
     wire::Value,
 };
-use lucy_wire::entity::{Component as WireComponent, ComponentValue, Create, CreateFrame, Movement,
-                        MovementParent, FRAME_ZERO_BACK};
+use lucy_wire::entity::{
+    Component as WireComponent, ComponentValue, Create, CreateFrame, FRAME_ZERO_BACK, Movement,
+    MovementParent,
+};
 
-use crate::{map_areas::StatePlace, placed_script::PlacedFrame, scene::{filter_component, team_bit}};
+use crate::{
+    map_areas::StatePlace,
+    placed_script::PlacedFrame,
+    scene::{filter_component, team_bit},
+};
 
 #[path = "attachment.rs"]
 mod attachment;
@@ -45,22 +53,31 @@ impl Actor {
     /// Only new records are formatted. The shared sink deduplicates their
     /// graph/node/class across all instances and bodies in this process.
     fn log_content_gaps(&mut self) {
-        let Some(snapshot) = self.component.snapshot() else { return };
+        let Some(snapshot) = self.component.snapshot() else {
+            return;
+        };
         for item in &snapshot.assumptions[self.logged_assumptions..] {
             crate::body_script::log_assumption(
-                item.site.graph, item.site.node, &item.class, item.answer,
+                item.site.graph,
+                item.site.node,
+                &item.class,
+                item.answer,
             );
         }
         for item in &snapshot.diagnostics[self.logged_diagnostics..] {
             match &item.issue {
                 lucy_script::vm::Issue::UnsupportedField(field) => {
                     crate::body_script::log_assumption(
-                        item.site.graph, item.site.node, field,
+                        item.site.graph,
+                        item.site.node,
+                        field,
                         "unsupported field; see statescript diagnostic",
                     );
                 }
                 issue => crate::body_script::log_assumption(
-                    item.site.graph, item.site.node, &format!("{issue:?}"),
+                    item.site.graph,
+                    item.site.node,
+                    &format!("{issue:?}"),
                     "unsupported graph content",
                 ),
             }
@@ -88,12 +105,19 @@ impl Actor {
         projectile: bool,
         candidates: &mut Vec<TargetCandidate>,
     ) -> io::Result<Self> {
-        let definition = graphs.entity_body(creation.definition)
-            .ok_or_else(|| io::Error::other(format!("no spawned definition {:016X}", creation.definition)))?;
+        let definition = graphs.entity_body(creation.definition).ok_or_else(|| {
+            io::Error::other(format!(
+                "no spawned definition {:016X}",
+                creation.definition
+            ))
+        })?;
         let tags = definition.target_tags.clone();
         let roots = player_roots(definition, &graphs).map_err(io::Error::other)?;
         let variables = player_entity_variables(definition, 0.0, 0.0);
-        let team_bit = u8::try_from(team).ok().and_then(|team| team_bit(team).ok()).unwrap_or(0);
+        let team_bit = u8::try_from(team)
+            .ok()
+            .and_then(|team| team_bit(team).ok())
+            .unwrap_or(0);
         let mut world = PlayerWorld::new(Arc::clone(&graphs), owner, entity, team_bit, mode, hero);
         world.body_filter |= filter_bits;
         world.body = Some(creation.definition);
@@ -103,13 +127,25 @@ impl Actor {
         world.map_variables = Some(Arc::clone(foreign_variables));
         world.mode_random = Some(mode_random);
         world.position = creation.position.unwrap_or_default();
-        let forward = creation.forward.unwrap_or([0.0, 0.0, 1.0]).map(|axis| axis as f32);
-        let up = creation.up.unwrap_or([0.0, 1.0, 0.0]).map(|axis| axis as f32);
+        let forward = creation
+            .forward
+            .unwrap_or([0.0, 0.0, 1.0])
+            .map(|axis| axis as f32);
+        let up = creation
+            .up
+            .unwrap_or([0.0, 1.0, 0.0])
+            .map(|axis| axis as f32);
         let place = StatePlace::new(world.position, crate::path_follower::from_axes(forward, up));
-        let initial = Pose::of(Movement {
-            position: place.position, yaw: place.yaw,
-            euler_pitch: place.pitch, euler_roll: place.roll, ..Movement::default()
-        }, None);
+        let initial = Pose::of(
+            Movement {
+                position: place.position,
+                yaw: place.yaw,
+                euler_pitch: place.pitch,
+                euler_roll: place.roll,
+                ..Movement::default()
+            },
+            None,
+        );
         world.position = initial.frame.translation;
         world.model_transform = Some(initial.frame);
         world.movement = initial.movement;
@@ -117,25 +153,39 @@ impl Actor {
         world.pool_types_known = true;
         world.target_tags = tags;
         world.targets = Some(std::mem::take(candidates));
-        let started = Component::start(graphs, entity, variables, roots, tick,
-                                      &mut world, MAX_INIT_WORK)
-            .and_then(|mut component| {
-                component.advance_frame(tick, &mut world)?;
-                if world.vitals.maximum() > 0.0 {
-                    for (id, value) in [(253, world.vitals.total()),
-                                        (1732, world.vitals.total()),
-                                        (1737, world.vitals.maximum())] {
-                        component.set_entity_variable(id, Value::Float(value), &mut world)?;
-                    }
+        let started = Component::start(
+            graphs,
+            entity,
+            variables,
+            roots,
+            tick,
+            &mut world,
+            MAX_INIT_WORK,
+        )
+        .and_then(|mut component| {
+            component.advance_frame(tick, &mut world)?;
+            if world.vitals.maximum() > 0.0 {
+                for (id, value) in [
+                    (253, world.vitals.total()),
+                    (1732, world.vitals.total()),
+                    (1737, world.vitals.maximum()),
+                ] {
+                    component.set_entity_variable(id, Value::Float(value), &mut world)?;
                 }
-                Ok(component)
-            });
+            }
+            Ok(component)
+        });
         *candidates = world.targets.take().unwrap_or_default();
         let component = started.map_err(io::Error::other)?;
-        let mut components = vec![filter_component(team_bit), WireComponent {
-            index: 72,
-            fields: vec![Some(ComponentValue::Entity(creation.owner.unwrap_or(owner)))],
-        }];
+        let mut components = vec![
+            filter_component(team_bit),
+            WireComponent {
+                index: 72,
+                fields: vec![Some(ComponentValue::Entity(
+                    creation.owner.unwrap_or(owner),
+                ))],
+            },
+        ];
         if world.vitals.maximum() > 0.0 {
             components.push(world.vitals.component());
         }
@@ -147,9 +197,17 @@ impl Actor {
         create.frame = CreateFrame::Back(FRAME_ZERO_BACK);
         world.vitals.clear_changed();
         let mut actor = Self {
-            entity, source, creation, world, create, component, frame: None,
-            logged_assumptions: 0, logged_diagnostics: 0,
-            last_advanced_frame: tick, attachment: Attachment::default(),
+            entity,
+            source,
+            creation,
+            world,
+            create,
+            component,
+            frame: None,
+            logged_assumptions: 0,
+            logged_diagnostics: 0,
+            last_advanced_frame: tick,
+            attachment: Attachment::default(),
         };
         actor.log_content_gaps();
         actor.run(candidates, |_, _| Ok(()))?;
@@ -164,7 +222,8 @@ impl Actor {
         run: impl FnOnce(&mut Component, &mut PlayerWorld) -> Result<(), InitFault>,
     ) -> io::Result<()> {
         self.world.targets = Some(std::mem::take(candidates));
-        let result = run(&mut self.component, &mut self.world).map_err(io::Error::other)
+        let result = run(&mut self.component, &mut self.world)
+            .map_err(io::Error::other)
             .and_then(|()| self.update_attachment());
         *candidates = self.world.targets.take().unwrap_or_default();
         self.log_content_gaps();
@@ -179,7 +238,9 @@ impl Actor {
         if tick == self.last_advanced_frame {
             return Ok(());
         }
-        self.run(candidates, |component, world| component.advance_frame(tick, world))?;
+        self.run(candidates, |component, world| {
+            component.advance_frame(tick, world)
+        })?;
         self.last_advanced_frame = tick;
         Ok(())
     }
@@ -190,16 +251,23 @@ impl Actor {
         message: &GameMessage,
     ) -> io::Result<()> {
         self.run(candidates, |component, world| {
-            component.receive_message(message.sender, message.message,
-                                      message.parameters.clone(), world)?;
+            component.receive_message(
+                message.sender,
+                message.message,
+                message.parameters.clone(),
+                world,
+            )?;
             Ok(())
         })
     }
 
     pub(super) fn stop(&mut self, candidates: &mut Vec<TargetCandidate>) -> io::Result<()> {
         self.run(candidates, |component, world| {
-            let ids: Vec<_> = component.snapshot().into_iter()
-                .flat_map(|snapshot| snapshot.instances.keys().copied()).collect();
+            let ids: Vec<_> = component
+                .snapshot()
+                .into_iter()
+                .flat_map(|snapshot| snapshot.instances.keys().copied())
+                .collect();
             for id in ids {
                 component.destroy_instance(id, world)?;
             }
@@ -209,30 +277,49 @@ impl Actor {
 
     /// Query admission is read from this actor's live graph registrations.
     pub(crate) fn native_model_enabled(&mut self) -> io::Result<bool> {
-        self.component.model_query_enabled(&mut self.world).map_err(io::Error::other)
+        self.component
+            .model_query_enabled(&mut self.world)
+            .map_err(io::Error::other)
     }
 
     /// Combat and replication share this exact component1 pose.
     pub(crate) fn model_frame(&self) -> EntityTransform {
-        self.world.model_transform.expect("actor component1 is initialized before graphs start")
+        self.world
+            .model_transform
+            .expect("actor component1 is initialized before graphs start")
     }
 
     pub(crate) fn combat_scale(
-        &mut self, kind: u64, tags: &mut DamageTags, other: u32,
+        &mut self,
+        kind: u64,
+        tags: &mut DamageTags,
+        other: u32,
     ) -> lucy_script::vm::Scaled {
         let passed = self.component.passed_party_filters(
-            &mut self.world, |world| &world.effects, kind, other,
+            &mut self.world,
+            |world| &world.effects,
+            kind,
+            other,
         );
         self.world.effects.scale(kind, tags, &passed)
     }
 
     fn parent_frame(&self, parent: MovementParent) -> io::Result<AttachmentFrame> {
-        let site = Site { entity: self.entity, instance: 0, graph: 0, node: None };
-        let frame = self.world.entity_transform(site, parent.entity, Some(parent.node), None)
-            .ok_or_else(|| io::Error::other(format!(
-                "actor {:08X}: missing attachment parent {:08X} node {:08X}",
-                self.entity, parent.entity, parent.node,
-            )))?;
+        let site = Site {
+            entity: self.entity,
+            instance: 0,
+            graph: 0,
+            node: None,
+        };
+        let frame = self
+            .world
+            .entity_transform(site, parent.entity, Some(parent.node), None)
+            .ok_or_else(|| {
+                io::Error::other(format!(
+                    "actor {:08X}: missing attachment parent {:08X} node {:08X}",
+                    self.entity, parent.entity, parent.node,
+                ))
+            })?;
         Ok(native_frame(frame, parent.node))
     }
 
@@ -244,23 +331,37 @@ impl Actor {
         let selected = if let Some(action) = action {
             Attachment::validate(&action)?;
             let point = if action.hardpoint.is_some() {
-                self.world.targets.as_deref().unwrap_or_default().iter()
+                self.world
+                    .targets
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
                     .find(|target| target.entity == action.parent)
                     .and_then(|target| target.model_frames.as_ref())
                     .and_then(|frames| frames.attachment(action.bone, action.hardpoint))
-                    .ok_or_else(|| io::Error::other(format!(
-                        "actor {:08X}: missing native hardpoint {:?} on {:08X}",
-                        self.entity, action.hardpoint, action.parent,
-                    )))?
+                    .ok_or_else(|| {
+                        io::Error::other(format!(
+                            "actor {:08X}: missing native hardpoint {:?} on {:08X}",
+                            self.entity, action.hardpoint, action.parent,
+                        ))
+                    })?
             } else {
                 lucy_script::expr::ModelAttachmentPoint {
-                    bone: action.bone, translation: [0.0; 3],
+                    bone: action.bone,
+                    translation: [0.0; 3],
                 }
             };
-            let parent = MovementParent { entity: action.parent, node: point.bone };
+            let parent = MovementParent {
+                entity: action.parent,
+                node: point.bone,
+            };
             Some(Selected {
-                action, parent, frame: self.parent_frame(parent)?,
-                offset: std::array::from_fn(|i| (action.offset[i] as f32) + (point.translation[i] as f32)),
+                action,
+                parent,
+                frame: self.parent_frame(parent)?,
+                offset: std::array::from_fn(|i| {
+                    (action.offset[i] as f32) + (point.translation[i] as f32)
+                }),
             })
         } else {
             None
@@ -268,10 +369,17 @@ impl Actor {
         let previous = match selected.as_ref() {
             Some(selected) if selected.action.angle.is_none() => None,
             Some(selected) if movement.parent == Some(selected.parent) => Some(selected.frame),
-            _ => movement.parent.map(|parent| self.parent_frame(parent)).transpose()?,
+            _ => movement
+                .parent
+                .map(|parent| self.parent_frame(parent))
+                .transpose()?,
         };
         let pose = self.attachment.solve(
-            movement, self.world.position, selected, previous, self.component.now_ms(),
+            movement,
+            self.world.position,
+            selected,
+            previous,
+            self.component.now_ms(),
         );
         self.world.position = pose.frame.translation;
         self.world.model_transform = Some(pose.frame);
@@ -290,13 +398,17 @@ impl Actor {
             return Ok(None);
         }
         self.run(candidates, |component, world| {
-            for (id, value) in [(253, world.vitals.total()),
-                                (1732, world.vitals.total()),
-                                (1737, world.vitals.maximum())] {
+            for (id, value) in [
+                (253, world.vitals.total()),
+                (1732, world.vitals.total()),
+                (1737, world.vitals.maximum()),
+            ] {
                 component.set_entity_variable(id, Value::Float(value), world)?;
             }
             component.set_entity_variable(
-                478, Value::Bool(world.vitals.death().is_some()), world,
+                478,
+                Value::Bool(world.vitals.death().is_some()),
+                world,
             )?;
             component.run_now(world)
         })?;
@@ -310,10 +422,19 @@ impl Actor {
         let mut components = vec![health];
         let flags = lucy_script::vm::World::entity_filter_flags(
             &self.world,
-            Site { entity: self.entity, instance: 0, graph: 0, node: None },
+            Site {
+                entity: self.entity,
+                instance: 0,
+                graph: 0,
+                node: None,
+            },
             self.entity,
-        ).ok_or_else(|| io::Error::other("actor's own filter word is unavailable"))?;
-        let cached_filter = self.create.components.iter_mut()
+        )
+        .ok_or_else(|| io::Error::other("actor's own filter word is unavailable"))?;
+        let cached_filter = self
+            .create
+            .components
+            .iter_mut()
             .find(|component| component.index == 26)
             .expect("actor create always includes its filter");
         if cached_filter.fields.first() != Some(&Some(ComponentValue::Id(flags))) {
@@ -329,15 +450,29 @@ impl Actor {
     }
 
     pub(super) fn project(&mut self, encoder: &SnapshotEncoder<'_>) -> io::Result<()> {
-        let snapshot = self.component.snapshot()
+        let snapshot = self
+            .component
+            .snapshot()
             .ok_or_else(|| io::Error::other("spawned actor has no snapshot"))?;
-        let projected = encoder.project(snapshot, View::Observer).map_err(io::Error::other)?;
-        if self.frame.as_ref().is_some_and(|(known, _)| *known == projected) {
+        let projected = encoder
+            .project(snapshot, View::Observer)
+            .map_err(io::Error::other)?;
+        if self
+            .frame
+            .as_ref()
+            .is_some_and(|(known, _)| *known == projected)
+        {
             return Ok(());
         }
         let bits = encoder.full(&projected).map_err(io::Error::other)?;
         let serial = self.frame.as_ref().map_or(1, |(_, frame)| frame.serial + 1);
-        self.frame = Some((projected, PlacedFrame { serial, bits: Arc::new(bits) }));
+        self.frame = Some((
+            projected,
+            PlacedFrame {
+                serial,
+                bits: Arc::new(bits),
+            },
+        ));
         Ok(())
     }
 
@@ -358,25 +493,45 @@ mod tests {
     use super::*;
 
     fn actor_at(frame: u32) -> Actor {
-        let graphs = Arc::new(GraphStore::from_json(
-            &serde_json::to_vec(&serde_json::json!({
-                "version": 1, "graphs": [], "bodies": {}, "missing": [],
-                "entities": { "0x0400000000001234": {
-                    "hero": null, "name": "clock", "graphs": [],
-                    "manager": null, "weapons": [], "target_tags": []
-                }}
-            })).unwrap(),
-        ).unwrap());
+        let graphs = Arc::new(
+            GraphStore::from_json(
+                &serde_json::to_vec(&serde_json::json!({
+                    "version": 1, "graphs": [], "bodies": {}, "missing": [],
+                    "entities": { "0x0400000000001234": {
+                        "hero": null, "name": "clock", "graphs": [],
+                        "manager": null, "weapons": [], "target_tags": []
+                    }}
+                }))
+                .unwrap(),
+            )
+            .unwrap(),
+        );
         Actor::start(
-            graphs, 0x8f00_0042,
-            Site { entity: 0xa000_0101, instance: 1, graph: 1, node: None },
+            graphs,
+            0x8f00_0042,
+            Site {
+                entity: 0xa000_0101,
+                instance: 1,
+                graph: 1,
+                node: None,
+            },
             EntityCreation {
                 definition: 0x0400_0000_0000_1234,
                 ..EntityCreation::default()
             },
-            0, 0, 0xa000_0100, 0, 0, frame, 0.0, None, &Arc::from([]),
-            false, &mut Vec::new(),
-        ).unwrap()
+            0,
+            0,
+            0xa000_0100,
+            0,
+            0,
+            frame,
+            0.0,
+            None,
+            &Arc::from([]),
+            false,
+            &mut Vec::new(),
+        )
+        .unwrap()
     }
 
     #[test]
@@ -387,7 +542,10 @@ mod tests {
         // Birth frame42 already consumed42*16+15=687ms, not merely its
         // start. Rejecting frame41 proves the same component kept that clock.
         let error = actor.advance_frame(41, &mut Vec::new()).unwrap_err();
-        assert_eq!(error.to_string(), "statescript frame 41 starts before 687 ms");
+        assert_eq!(
+            error.to_string(),
+            "statescript frame 41 starts before 687 ms"
+        );
     }
 
     #[test]
@@ -397,6 +555,9 @@ mod tests {
         // The next frame consumed43*16+15=703ms. Only duplicate current
         // frames are skipped; stale frames retain the VM's exact error.
         let error = actor.advance_frame(42, &mut Vec::new()).unwrap_err();
-        assert_eq!(error.to_string(), "statescript frame 42 starts before 703 ms");
+        assert_eq!(
+            error.to_string(),
+            "statescript frame 42 starts before 703 ms"
+        );
     }
 }

@@ -78,14 +78,25 @@ impl SpawnGeometry {
         let raw: BTreeMap<String, RawModel> = serde_json::from_str(text).map_err(invalid)?;
         let mut models = BTreeMap::new();
         for (definition, model) in raw {
-            let definition = parse_guid(&definition).ok_or_else(|| invalid("bad model definition"))?;
-            let parts = model.parts.into_iter().map(|part| {
-                Ok(Part {
-                    category: part.category,
-                    shape: part.shape.read_shape().map_err(invalid)?,
+            let definition =
+                parse_guid(&definition).ok_or_else(|| invalid("bad model definition"))?;
+            let parts = model
+                .parts
+                .into_iter()
+                .map(|part| {
+                    Ok(Part {
+                        category: part.category,
+                        shape: part.shape.read_shape().map_err(invalid)?,
+                    })
                 })
-            }).collect::<io::Result<_>>()?;
-            models.insert(definition, Model { parts, receiver: model.receiver });
+                .collect::<io::Result<_>>()?;
+            models.insert(
+                definition,
+                Model {
+                    parts,
+                    receiver: model.receiver,
+                },
+            );
         }
         Ok(Self(models))
     }
@@ -97,14 +108,16 @@ impl SpawnGeometry {
     /// Native rays visit model hit shapes in component26 spatial group0x10000.
     /// Derive only that routing membership, not unrelated hero/body kinds.
     pub(crate) fn query_filter_bits(&self, definition: u64) -> u64 {
-        if self.0.get(&definition).is_some_and(|model|
-            model.parts.iter().any(|part| part.category == 0)) {
+        if self
+            .0
+            .get(&definition)
+            .is_some_and(|model| model.parts.iter().any(|part| part.category == 0))
+        {
             0x1_0000
         } else {
             0
         }
     }
-
 
     /// A model at `position`/`rotation`, swept by the shot's sphere. Physics
     /// parts test the profile body categories; model-query parts do not.
@@ -126,16 +139,21 @@ impl SpawnGeometry {
         let model = self.0.get(&definition)?;
         // AFE420 returns13 for hostile/source-less contacts when no valid
         // receiver resolves, and0 for nonhostile contacts.
-        let receiver = model.receiver.as_ref().map_or(if hostile { 13 } else { 0 }, |receiver| {
-            let row = receiver.overrides.iter().find(|row|
-                row.profiles.contains(&profile.unwrap_or(DEFAULT_PROFILE)));
-            match (row, hostile) {
-                (Some(row), true) => row.result_b,
-                (Some(row), false) => row.result_a,
-                (None, true) => receiver.result_b,
-                (None, false) => receiver.result_a,
-            }
-        });
+        let receiver = model
+            .receiver
+            .as_ref()
+            .map_or(if hostile { 13 } else { 0 }, |receiver| {
+                let row = receiver
+                    .overrides
+                    .iter()
+                    .find(|row| row.profiles.contains(&profile.unwrap_or(DEFAULT_PROFILE)));
+                match (row, hostile) {
+                    (Some(row), true) => row.result_b,
+                    (Some(row), false) => row.result_a,
+                    (None, true) => receiver.result_b,
+                    (None, false) => receiver.result_a,
+                }
+            });
         if receiver == 0 || reach <= 0.0 || radius < 0.0 {
             return None;
         }
@@ -145,7 +163,8 @@ impl SpawnGeometry {
         let mut hit: Option<SurfaceHit> = None;
         for part in &model.parts {
             if (part.category == 0 && !model_shapes)
-                || (part.category != 0 && part.category & body_mask == 0) {
+                || (part.category != 0 && part.category & body_mask == 0)
+            {
                 continue;
             }
             let reach = hit.map_or(reach, |hit| hit.distance);
@@ -161,18 +180,42 @@ impl SpawnGeometry {
     }
 }
 
-fn cast_shape(shape: &Shape, origin: Vec3, direction: Vec3, reach: f64, radius: f64) -> Option<SurfaceHit> {
+fn cast_shape(
+    shape: &Shape,
+    origin: Vec3,
+    direction: Vec3,
+    reach: f64,
+    radius: f64,
+) -> Option<SurfaceHit> {
     match shape {
-        Shape::Sphere { center, radius: own, .. } => static_ray::round_hit(
-            origin, direction, reach, center.map(f64::from), center.map(f64::from), f64::from(*own) + radius,
+        Shape::Sphere {
+            center,
+            radius: own,
+            ..
+        } => static_ray::round_hit(
+            origin,
+            direction,
+            reach,
+            center.map(f64::from),
+            center.map(f64::from),
+            f64::from(*own) + radius,
         ),
-        Shape::Capsule { a, b, radius: own, .. } => static_ray::round_hit(
-            origin, direction, reach, a.map(f64::from), b.map(f64::from), f64::from(*own) + radius,
+        Shape::Capsule {
+            a, b, radius: own, ..
+        } => static_ray::round_hit(
+            origin,
+            direction,
+            reach,
+            a.map(f64::from),
+            b.map(f64::from),
+            f64::from(*own) + radius,
         ),
         Shape::Mesh { mesh, .. } => {
             let mut hit = None;
             for triangle in &mesh.triangles {
-                let points = triangle.corners.map(|index| mesh.vertices[index as usize].map(f64::from));
+                let points = triangle
+                    .corners
+                    .map(|index| mesh.vertices[index as usize].map(f64::from));
                 let reach = hit.map_or(reach, |hit: SurfaceHit| hit.distance);
                 if let Some(found) = sweep_triangle(origin, direction, reach, radius, points) {
                     hit = Some(found);
@@ -184,7 +227,13 @@ fn cast_shape(shape: &Shape, origin: Vec3, direction: Vec3, reach: f64, radius: 
     }
 }
 
-fn cast_hull(hull: &Hull, origin: Vec3, direction: Vec3, reach: f64, radius: f64) -> Option<SurfaceHit> {
+fn cast_hull(
+    hull: &Hull,
+    origin: Vec3,
+    direction: Vec3,
+    reach: f64,
+    radius: f64,
+) -> Option<SurfaceHit> {
     let mut hit = None;
     for &first in &hull.faces {
         let first = usize::from(first);
@@ -192,11 +241,13 @@ fn cast_hull(hull: &Hull, origin: Vec3, direction: Vec3, reach: f64, radius: f64
         let mut edge = usize::from(hull.half_edges[first].next);
         for _ in 0..hull.half_edges.len() {
             let next = usize::from(hull.half_edges[edge].next);
-            if next == first { break; }
+            if next == first {
+                break;
+            }
             let b = hull.vertices[usize::from(hull.half_edges[edge].origin)].map(f64::from);
             let c = hull.vertices[usize::from(hull.half_edges[next].origin)].map(f64::from);
             let reach = hit.map_or(reach, |hit: SurfaceHit| hit.distance);
-            if let Some(found) = sweep_triangle(origin, direction, reach, radius, [a,b,c]) {
+            if let Some(found) = sweep_triangle(origin, direction, reach, radius, [a, b, c]) {
                 hit = Some(found);
             }
             edge = next;
@@ -207,59 +258,95 @@ fn cast_hull(hull: &Hull, origin: Vec3, direction: Vec3, reach: f64, radius: f64
 
 /// Exact swept-sphere contact with a triangle: offset faces and the three
 /// rounded edges (including their vertex caps), not an enlarged AABB.
-fn sweep_triangle(origin: Vec3, direction: Vec3, reach: f64, radius: f64, points: [Vec3;3]) -> Option<SurfaceHit> {
+fn sweep_triangle(
+    origin: Vec3,
+    direction: Vec3,
+    reach: f64,
+    radius: f64,
+    points: [Vec3; 3],
+) -> Option<SurfaceHit> {
     if radius == 0.0 {
         return static_ray::triangle_hit(origin, direction, reach, &points);
     }
-    let normal = cross(sub(points[1],points[0]), sub(points[2],points[0]));
-    let length = dot(normal,normal).sqrt();
-    if length == 0.0 { return None; }
+    let normal = cross(sub(points[1], points[0]), sub(points[2], points[0]));
+    let length = dot(normal, normal).sqrt();
+    if length == 0.0 {
+        return None;
+    }
     let normal = normal.map(|v| v / length);
     let mut hit = None;
-    for side in [-1.0,1.0] {
+    for side in [-1.0, 1.0] {
         let shifted = std::array::from_fn(|k| origin[k] - normal[k] * radius * side);
         let reach = hit.map_or(reach, |hit: SurfaceHit| hit.distance);
-        if let Some(found) = static_ray::triangle_hit(shifted,direction,reach,&points) {
+        if let Some(found) = static_ray::triangle_hit(shifted, direction, reach, &points) {
             hit = Some(found);
         }
     }
-    for [a,b] in [[points[0],points[1]],[points[1],points[2]],[points[2],points[0]]] {
+    for [a, b] in [
+        [points[0], points[1]],
+        [points[1], points[2]],
+        [points[2], points[0]],
+    ] {
         let reach = hit.map_or(reach, |hit: SurfaceHit| hit.distance);
-        if let Some(found) = static_ray::round_hit(origin,direction,reach,a,b,radius) {
+        if let Some(found) = static_ray::round_hit(origin, direction, reach, a, b, radius) {
             hit = Some(found);
         }
     }
     hit
 }
 
-fn sub(a:Vec3,b:Vec3)->Vec3 { std::array::from_fn(|k| a[k]-b[k]) }
-fn dot(a:Vec3,b:Vec3)->f64 { a[0]*b[0]+a[1]*b[1]+a[2]*b[2] }
-fn cross(a:Vec3,b:Vec3)->Vec3 { [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]] }
-fn invalid(error: impl ToString) -> io::Error { io::Error::new(io::ErrorKind::InvalidData,error.to_string()) }
+fn sub(a: Vec3, b: Vec3) -> Vec3 {
+    std::array::from_fn(|k| a[k] - b[k])
+}
+fn dot(a: Vec3, b: Vec3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross(a: Vec3, b: Vec3) -> Vec3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn invalid(error: impl ToString) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, error.to_string())
+}
 
 fn read_profiles<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Vec<u64>, D::Error> {
     let values = Vec::<String>::deserialize(decoder)?;
-    values.into_iter().map(|value| parse_guid(&value)
-        .ok_or_else(|| serde::de::Error::custom("bad receiver profile GUID"))).collect()
+    values
+        .into_iter()
+        .map(|value| {
+            parse_guid(&value).ok_or_else(|| serde::de::Error::custom("bad receiver profile GUID"))
+        })
+        .collect()
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn swept_triangle_meets_faces_edges_and_both_sides() {
-        let triangle = [[-1.0,-1.0,0.0],[1.0,-1.0,0.0],[0.0,1.0,0.0]];
-        for side in [-1.0,1.0] {
-            let hit = sweep_triangle([0.0,0.0,2.0*side],[0.0,0.0,-side],4.0,0.25,triangle).unwrap();
-            assert_eq!(hit.distance,1.75);
+        let triangle = [[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, 0.0]];
+        for side in [-1.0, 1.0] {
+            let hit = sweep_triangle(
+                [0.0, 0.0, 2.0 * side],
+                [0.0, 0.0, -side],
+                4.0,
+                0.25,
+                triangle,
+            )
+            .unwrap();
+            assert_eq!(hit.distance, 1.75);
         }
-        assert!(sweep_triangle([1.1,-1.0,2.0],[0.0,0.0,-1.0],4.0,0.0,triangle).is_none());
-        let edge = sweep_triangle([1.1,-1.0,2.0],[0.0,0.0,-1.0],4.0,0.25,triangle).unwrap();
-        assert!((edge.distance-(2.0-(0.25_f64*0.25-0.1*0.1).sqrt())).abs()<1e-12);
+        assert!(sweep_triangle([1.1, -1.0, 2.0], [0.0, 0.0, -1.0], 4.0, 0.0, triangle).is_none());
+        let edge = sweep_triangle([1.1, -1.0, 2.0], [0.0, 0.0, -1.0], 4.0, 0.25, triangle).unwrap();
+        assert!((edge.distance - (2.0 - (0.25_f64 * 0.25 - 0.1 * 0.1).sqrt())).abs() < 1e-12);
     }
 
     #[test]
     fn model_parts_use_profile_and_hostility_receiver_results_not_physics_categories() {
-        let geometry = SpawnGeometry::from_json(r#"{
+        let geometry = SpawnGeometry::from_json(
+            r#"{
             "0x04000000000013F4":{
                 "parts":[{"category":0,"kind":"sphere","mask":65535,
                     "center":[0,0,0],"radius":1.5}],
@@ -272,33 +359,66 @@ mod tests {
                     "center":[0,0,0],"radius":1.5}],
                 "receiver":null
             }
-        }"#).unwrap();
-        let cast = |profile, hostile| geometry.cast(
-            0x0400_0000_0000_13f4,
-            [10.0,0.0,0.0],[0.0,0.0,0.0,1.0],
-            [10.0,0.0,-4.0],[0.0,0.0,1.0],10.0,0.25,
-            profile,0,true,hostile,
+        }"#,
+        )
+        .unwrap();
+        let cast = |profile, hostile| {
+            geometry.cast(
+                0x0400_0000_0000_13f4,
+                [10.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+                [10.0, 0.0, -4.0],
+                [0.0, 0.0, 1.0],
+                10.0,
+                0.25,
+                profile,
+                0,
+                true,
+                hostile,
+            )
+        };
+        assert_eq!(cast(None, true).unwrap().distance, 2.25);
+        assert_eq!(cast(None, true).unwrap().receiver, 7);
+        assert!(cast(None, false).is_none());
+        assert!(cast(Some(0x0690_0000_0000_0002), true).is_none());
+        assert_eq!(
+            cast(Some(0x0690_0000_0000_0002), false).unwrap().receiver,
+            1
         );
-        assert_eq!(cast(None,true).unwrap().distance,2.25);
-        assert_eq!(cast(None,true).unwrap().receiver,7);
-        assert!(cast(None,false).is_none());
-        assert!(cast(Some(0x0690_0000_0000_0002),true).is_none());
-        assert_eq!(cast(Some(0x0690_0000_0000_0002),false).unwrap().receiver,1);
         assert_eq!(geometry.query_filter_bits(0x0400_0000_0000_13f4), 0x1_0000);
-        assert!(geometry.cast(
-            0x0400_0000_0000_13f4,
-            [10.0,0.0,0.0],[0.0,0.0,0.0,1.0],
-            [10.0,0.0,-4.0],[0.0,0.0,1.0],10.0,0.25,
-            None,0,false,true,
-        ).is_none());
-        let without_receiver = |hostile| geometry.cast(
-            0x0400_0000_0000_13f5,
-            [10.0,0.0,0.0],[0.0,0.0,0.0,1.0],
-            [10.0,0.0,-4.0],[0.0,0.0,1.0],10.0,0.25,
-            None,0,true,hostile,
+        assert!(
+            geometry
+                .cast(
+                    0x0400_0000_0000_13f4,
+                    [10.0, 0.0, 0.0],
+                    [0.0, 0.0, 0.0, 1.0],
+                    [10.0, 0.0, -4.0],
+                    [0.0, 0.0, 1.0],
+                    10.0,
+                    0.25,
+                    None,
+                    0,
+                    false,
+                    true,
+                )
+                .is_none()
         );
-        assert_eq!(without_receiver(true).unwrap().receiver,13);
+        let without_receiver = |hostile| {
+            geometry.cast(
+                0x0400_0000_0000_13f5,
+                [10.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+                [10.0, 0.0, -4.0],
+                [0.0, 0.0, 1.0],
+                10.0,
+                0.25,
+                None,
+                0,
+                true,
+                hostile,
+            )
+        };
+        assert_eq!(without_receiver(true).unwrap().receiver, 13);
         assert!(without_receiver(false).is_none());
     }
 }
-
