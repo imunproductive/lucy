@@ -6301,7 +6301,7 @@ impl World for Animations {
         _trees: &[u64],
         query: AnimationQuery,
     ) -> Option<Value> {
-        (query.alias == ANIMATED_ALIAS).then(|| match query.slot {
+        (query.alias == ANIMATED_ALIAS).then_some(match query.slot {
             1 => Value::Vector([if query.time >= 0.5 { 2.0 } else { 0.0 }, 0.0, 0.0]),
             2 => Value::Float(0.75),
             5 => Value::Bool(query.time >= 0.5),
@@ -6395,10 +6395,12 @@ fn an_anim_that_skips_its_timer_stays_on() {
         scope: Scope::Instance,
         id: 8,
     };
-    component.advance_frame(150, &mut Animations).unwrap();
+    // Explicit .025 s still drives playback: at .016 s phase=.64;
+    // native output velocity is scaled by model length / play length=50.
+    component.advance_frame(101, &mut Animations).unwrap();
     assert_eq!(
         component.resolved_variable(1, output),
-        Some(Value::Vector([2.0, 0.0, 0.0]))
+        Some(Value::Vector([100.0, 0.0, 0.0]))
     );
     component.advance_frame(200, &mut Animations).unwrap();
     assert_eq!(active(component.snapshot().unwrap(), 1), [0]);
@@ -6983,4 +6985,44 @@ fn mercys_damage_boost_is_the_beamed_bodys_and_credits_mercy() {
             .collect();
         assert_eq!(heard, [Some(vec![SEARCHER, MERCY])], "{aura:X}");
     }
+}
+
+#[test]
+fn an_untimed_anim_keeps_its_handle_when_its_output_model_is_unknown() {
+    let component = start_anim(
+        anim_alias("0x0C80000000000002"),
+        json!({
+            "m_37EE887D":{"$":"STUConfigVarBool","m_value":1},
+            "m_7CCEC4F0":var(7, false),
+            "m_EBEFB4A7":var(8, false),
+        }),
+        &mut Animations,
+    );
+    assert_eq!(
+        component.resolved_variable(
+            1,
+            Variable {
+                scope: Scope::Instance,
+                id: 7
+            }
+        ),
+        Some(Value::Handle {
+            kind: 3, // Native Anim kind; see timers::ANIMATION_HANDLE.
+            instance: 1,
+            state: 0,
+            extra: 0,
+        })
+    );
+    assert_eq!(
+        component.resolved_variable(
+            1,
+            Variable {
+                scope: Scope::Instance,
+                id: 8
+            }
+        ),
+        None
+    );
+    assert_eq!(anim_timers(&component), []);
+    assert_eq!(active(component.snapshot().unwrap(), 1), [0]);
 }

@@ -131,7 +131,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                     Some(StateKind::Switch { .. }) => self.post(id, Event::Reevaluate(raw))?,
                     Some(StateKind::Ability { .. }) => self.activate_ability(key, 0)?,
                     Some(StateKind::ChaseVar) => self.tick_chase(key)?,
-                    Some(StateKind::Anim) => self.tick_animation(key)?,
+                    Some(StateKind::Anim) => self.tick_animation(key, 0)?,
                     Some(StateKind::Watch) => self.check_watch(key)?,
                     Some(StateKind::WaitFrames { target }) if target <= self.machine.frame => {
                         self.post(id, Event::Finish(raw))?;
@@ -477,42 +477,52 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             }
             if outputs.iter().any(Option::is_some) {
                 let trees = self.blend_trees();
-                let Some(length) = self.world.animation_length(site, &trees, alias, category)
-                else {
-                    self.report(site, Issue::UnsupportedField("animation output timing"));
-                    return self.arm_animation_timer(key, run);
-                };
-                let length = length as f32;
-                let speed = field(&node.fields, "m_speedScalar");
-                let speed = if speed.is_null() {
-                    1.0
-                } else {
-                    self.evaluate(id, node, speed, None)
-                        .map_or(1.0, |value| expr::to_float(&value) as f32)
-                };
-                let seconds = match run {
-                    AnimationRun::Timed { seconds, .. } => seconds,
-                    _ => length * speed,
-                };
-                self.machine.animations.insert(
-                    key,
-                    AnimationPlayback {
-                        alias,
-                        category,
-                        trees,
-                        start_ms: self.machine.now_ms,
-                        seconds,
-                        speed: if seconds > MODEL_LENGTH_BELOW as f32 {
-                            length / seconds
-                        } else {
-                            1.0
+                if let Some(length) = self.world.animation_length(site, &trees, alias, category) {
+                    let length = length as f32;
+                    let speed = field(&node.fields, "m_speedScalar");
+                    let speed = if speed.is_null() {
+                        1.0
+                    } else {
+                        self.evaluate(id, node, speed, None)
+                            .map_or(1.0, |value| expr::to_float(&value) as f32)
+                    };
+                    let seconds = match run {
+                        AnimationRun::Timed { seconds, .. } => seconds,
+                        _ => {
+                            // m37 suppresses the finish timer, not an authored
+                            // play length (BD19A0 -> BD5810's independent clock).
+                            let authored = self
+                                .evaluate(id, node, field(&node.fields, "m_86701C3E"), None)
+                                .map_or(0.0, |value| expr::to_float(&value) as f32);
+                            if authored >= MODEL_LENGTH_BELOW as f32 {
+                                authored
+                            } else {
+                                length * speed
+                            }
+                        }
+                    };
+                    self.machine.animations.insert(
+                        key,
+                        AnimationPlayback {
+                            alias,
+                            category,
+                            trees,
+                            start_ms: self.machine.now_ms,
+                            seconds,
+                            speed: if seconds > MODEL_LENGTH_BELOW as f32 {
+                                length / seconds
+                            } else {
+                                1.0
+                            },
+                            looping: matches!(run, AnimationRun::Untimed),
+                            outputs,
                         },
-                        looping: matches!(run, AnimationRun::Untimed),
-                        outputs,
-                    },
-                );
-                self.tick_animation(key)?;
-                self.register_tick(key, self.machine.now_ms);
+                    );
+                    self.tick_animation(key, depth)?;
+                    self.register_tick(key, self.machine.now_ms);
+                } else {
+                    self.report(site, Issue::UnsupportedField("animation output timing"));
+                }
             }
         }
         let plays = match run {
@@ -539,7 +549,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         self.arm_animation_timer(key, run)
     }
 
-    pub(super) fn tick_animation(&mut self, key: StateKey) -> Result<(), InitFault> {
+    pub(super) fn tick_animation(&mut self, key: StateKey, depth: usize) -> Result<(), InitFault> {
         let Some(animation) = self.machine.animations.get(&key) else {
             return Ok(());
         };
@@ -618,7 +628,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                         },
                         stack: false,
                     },
-                    0,
+                    depth,
                 )?;
             }
         }
