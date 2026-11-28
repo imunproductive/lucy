@@ -248,7 +248,7 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
     let door = listed_bodies[1].door().unwrap();
     assert!(shapes.iter().all(|shape| shape.is_moving()));
     assert!(shapes.iter().all(|shape| shape.platform().is_none()));
-    assert!(listed_bodies[1].ray_scene().unwrap().is_none());
+    assert!(listed_bodies[1].ray_scene(0x81).unwrap().is_none());
     let parts = listed_bodies[1].moving_ray_parts().unwrap();
     assert_eq!(
         parts
@@ -282,8 +282,8 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
         },
     )
     .unwrap();
-    let cast = |origin, animated| {
-        rays.cast_ray(&empty, None, origin, [0.0, 0.0, 1.0], 10.0, 0x18, animated)
+    let cast = |origin, body_mask| {
+        rays.cast_ray(&empty, None, origin, [0.0, 0.0, 1.0], 10.0, 0x18, body_mask)
             .unwrap()
     };
     world.switch(0, true);
@@ -292,6 +292,7 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
         high: [5.05, y + 0.02, 5.05],
     };
     assert_eq!(world.query(upper(1.4)), [1]);
+    assert!(cast([5.0, 1.4, 3.0], 0x1081).is_some());
     for (clip, elapsed, height) in [
         (DoorClip::Open, 1.0, -5.0),
         (DoorClip::Open, 5.0, -11.0),
@@ -316,12 +317,17 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
             world.query(upper(1.4)),
             if height == 1.0 { vec![1] } else { vec![] }
         );
+        assert_eq!(
+            cast([5.0, 1.4, 3.0], 0x1081).is_some(),
+            height == 1.0,
+            "the shot must follow the door clip"
+        );
     }
-    // Fixed category 0x80 geometry stops shots; the animated category
-    // 0x1000 sphere stops only script rays, both at the map root.
-    assert!(cast([5.0, 0.5, 3.0], false).is_some());
-    assert!(cast([5.0, 1.4, 3.0], false).is_none());
-    assert!(cast([5.0, 1.4, 3.0], true).is_some());
+    // World-only category 0x81 misses the animated sphere. The full
+    // weapon-profile mask reaches it through the owner's entity query.
+    assert!(cast([5.0, 0.5, 3.0], 0x81).is_some());
+    assert!(cast([5.0, 1.4, 3.0], 0x81).is_none());
+    assert!(cast([5.0, 1.4, 3.0], 0x1081).is_some());
     // With no own mode graph, both fixed and animated parts use the
     // identity root. Existing holders see that change through the same Arc.
     let frames = door.frames(None, false);
@@ -336,10 +342,10 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
         }),
         [0, 1]
     );
-    assert!(cast([5.0, 0.5, 3.0], false).is_none());
-    assert!(cast([0.0, 0.5, -2.0], false).is_some());
-    assert!(cast([0.0, 1.4, -2.0], false).is_none());
-    assert!(cast([0.0, 1.4, -2.0], true).is_some());
+    assert!(cast([5.0, 0.5, 3.0], 0x81).is_none());
+    assert!(cast([0.0, 0.5, -2.0], 0x81).is_some());
+    assert!(cast([0.0, 1.4, -2.0], 0x81).is_none());
+    assert!(cast([0.0, 1.4, -2.0], 0x1081).is_some());
     let shapes = listed_bodies[2].shapes().unwrap();
     assert_eq!(shapes.len(), 1);
     assert_eq!(shapes[0].geometry().mask(), 0x88);
@@ -696,7 +702,7 @@ fn only_collision_doors_need_the_selected_modes_placement() {
     assert_eq!(placed[0].1.translation, [5.0, 0.0, 7.0]);
     // Neither root applies the map's scale of three.
     assert_eq!(bodies[0].scale, [1.0; 3]);
-    assert!(bodies[0].ray_scene().unwrap().is_none());
+    assert!(bodies[0].ray_scene(0x81).unwrap().is_none());
     assert_eq!(bodies[0].moving_ray_parts().unwrap()[0].1, 1);
     assert!(!bodies[1].shapes().unwrap()[0].is_moving());
     assert!(bodies[1].door().is_none());

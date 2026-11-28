@@ -60,6 +60,10 @@ pub const RAY_PROFILES_FILE: &str = "game_ray_profiles_174.json";
 /// report `Grapple.md` "DayGrapple3").
 pub const DEFAULT_MAP_MASK: u16 = 0x0040;
 
+/// Profile `0001`'s physics-shape categories, kept whole for the entity
+/// query (the world query alone narrows this to `body & 0x81`).
+pub const DEFAULT_BODY_MASK: u16 = 0x1081;
+
 /// Whether a shot or projectile whose volley names no ray profile meets
 /// the bodies: profile `0001` stores `m_0220680A` 9, so its rays test the
 /// bodies' hit shapes ([`RayProfiles::meets_bodies`]).
@@ -88,6 +92,7 @@ pub struct RayProfiles {
 #[derive(Clone, Copy, Debug, Deserialize)]
 struct RayProfile {
     map: u16,
+    body: u16,
     hit_shapes: bool,
 }
 
@@ -132,6 +137,14 @@ impl RayProfiles {
             .map_or(DEFAULT_MAP_MASK, |profile| profile.map)
     }
 
+    /// Physics-shape categories met through an entity's model. In
+    /// particular, 0x1000 parts are not world-ray geometry, but are met by
+    /// the entity query once their owner is in spatial group 0x10000.
+    pub fn body_mask(&self, profile: Option<u64>) -> u16 {
+        self.profile(profile)
+            .map_or(DEFAULT_BODY_MASK, |profile| profile.body)
+    }
+
     /// Whether a ray of a volley's profile meets the living bodies:
     /// [`DEFAULT_MEETS_BODIES`] when it names none, or one the install
     /// lacks.
@@ -146,24 +159,16 @@ impl RayProfiles {
 /// group in the movers' world and its entity: a model meets a ray while
 /// its group is on there (`crate::scene_assets` switches the groups as the
 /// placeables stand or go), unless the ray is its own entity's. The
-/// shots' rays meet a model's category 1 and 0x80 shapes (body mask &
-/// 0x81); a script's ray (the statescript line of sight `0x7FF789BB3570`
-/// asks for 0x1081) also meets its animated parts (category 0x1000). The
-/// shapes that move (on a path, or on an idle animation's bones) are
-/// moving shapes of the movers' world (`moving`: each one's group, entity,
-/// shape, category and its geometry in the shape's own frame).
+/// world ray meets category `body & 0x81`; the entity query keeps the
+/// profile's complete body mask, including animated category 0x1000.
+/// Moving shapes use their current frames in the movers' world.
 #[derive(Default)]
 pub struct PlaceableRays {
     contacts: Option<Arc<ContactWorld>>,
-    scenes: Vec<(usize, u32, CollisionScene)>,
+    scenes: Vec<(usize, u32, u16, CollisionScene)>,
     moving: Vec<(usize, u32, u32, u16, CollisionScene)>,
 }
 
-/// The categories the client's world ray meets for a shot (body mask &
-/// 0x81, refs `WeaponRays.md`) and the animated parts' a script's ray
-/// meets too.
-const SHOT_CATEGORIES: u16 = 0x81;
-const ANIMATED_CATEGORY: u16 = 0x1000;
 
 impl std::fmt::Debug for PlaceableRays {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -174,12 +179,12 @@ impl std::fmt::Debug for PlaceableRays {
 }
 
 impl PlaceableRays {
-    /// `scenes`: each model's switched group, entity and fixed shapes;
+    /// `scenes`: each model's switched group, entity, category and fixed shapes;
     /// `moving`: each moving shape's group, entity, shape in the movers'
     /// world, category and geometry in that shape's frame.
     pub fn new(
         contacts: Arc<ContactWorld>,
-        scenes: Vec<(usize, u32, CollisionScene)>,
+        scenes: Vec<(usize, u32, u16, CollisionScene)>,
         moving: Vec<(usize, u32, u32, u16, CollisionScene)>,
     ) -> Self {
         Self {
@@ -190,9 +195,9 @@ impl PlaceableRays {
     }
 
     /// The map's first hit along a unit direction (`scene`), or a standing
-    /// placeable model's nearer one, but not `caster`'s own model; with
-    /// `animated` (a script's ray) its animated parts too. Moving shapes
-    /// meet it where they stand now.
+    /// placeable model's nearer one, but not `caster`'s own model. The
+    /// profile's body mask selects physics-shape categories; moving shapes
+    /// meet it where they stand now, including their animated pose.
     #[allow(clippy::too_many_arguments)]
     pub fn cast_ray(
         &self,
@@ -202,14 +207,18 @@ impl PlaceableRays {
         direction: Vec3,
         length: f64,
         mask: u16,
-        animated: bool,
+        body_mask: u16,
     ) -> Result<Option<RayHit>, IndexError> {
-        let mut hit = scene.cast_ray(origin, direction, length, mask)?;
+        let mut hit = if body_mask & 0x81 != 0 {
+            scene.cast_ray(origin, direction, length, mask)?
+        } else {
+            None
+        };
         let Some(contacts) = &self.contacts else {
             return Ok(hit);
         };
-        for (group, entity, model) in &self.scenes {
-            if !contacts.is_on(*group) || caster == Some(*entity) {
+        for (group, entity, category, model) in &self.scenes {
+            if category & body_mask == 0 || !contacts.is_on(*group) || caster == Some(*entity) {
                 continue;
             }
             let reach = hit.map_or(length, |hit| hit.distance);
@@ -219,15 +228,10 @@ impl PlaceableRays {
                 }
             }
         }
-        let categories = if animated {
-            SHOT_CATEGORIES | ANIMATED_CATEGORY
-        } else {
-            SHOT_CATEGORIES
-        };
         let moving = self
             .moving
             .iter()
-            .filter(|(.., category, _)| category & categories != 0);
+            .filter(|(.., category, _)| category & body_mask != 0);
         for (group, entity, shape, _, part) in moving {
             if !contacts.is_on(*group) || caster == Some(*entity) {
                 continue;
@@ -298,7 +302,7 @@ impl MapRays for SceneRays {
                 direction,
                 reach,
                 self.profiles.map_mask(profile),
-                true,
+                self.profiles.body_mask(profile),
             )
             .ok()?;
         Some(hit.map(|hit| MapHit {
@@ -1123,8 +1127,8 @@ mod tests {
     /// A standing placeable's model meets a shot nearer than the map's wall
     /// behind it; while its group is off in the movers' world (the
     /// placeable gone) the shot passes it, and a model behind the wall
-    /// never wins. An animated part meets only a script's ray, where the
-    /// movers' world has moved it.
+    /// never wins. The profile's body mask also selects animated parts,
+    /// where the movers' world has moved them.
     #[test]
     fn placeable_models_meet_rays_while_their_group_is_on() {
         use lucy_physics::collision::cache::{Mesh, Placement, Shape, Triangle};
@@ -1178,10 +1182,10 @@ mod tests {
         );
         let rays = PlaceableRays::new(
             Arc::clone(&contacts),
-            vec![(0, 0x8000_0001, wall(5.0)), (1, 0x8000_0002, wall(15.0))],
+            vec![(0, 0x8000_0001, 1, wall(5.0)), (1, 0x8000_0002, 0x80, wall(15.0))],
             vec![(2, 0x8000_0003, 0, 0x1000, wall(0.0))],
         );
-        let cast = |caster: Option<u32>, mask, animated| {
+        let cast = |caster: Option<u32>, mask, body_mask| {
             rays.cast_ray(
                 &map,
                 caster,
@@ -1189,11 +1193,11 @@ mod tests {
                 [0.0, 0.0, 1.0],
                 50.0,
                 mask,
-                animated,
+                body_mask,
             )
             .unwrap()
         };
-        let distance = |caster: Option<u32>| cast(caster, 0x1FDF, false).unwrap().distance;
+        let distance = |caster: Option<u32>| cast(caster, 0x1FDF, DEFAULT_BODY_MASK).unwrap().distance;
         assert_eq!(distance(None), 10.0);
         contacts.switch(1, true);
         assert_eq!(distance(None), 10.0);
@@ -1202,9 +1206,13 @@ mod tests {
         // A placeable's own ray passes its model.
         assert_eq!(distance(Some(0x8000_0001)), 10.0);
         // A mask the model doesn't stop passes it.
-        assert!(cast(None, 0x2000, false).is_none());
-        // The animated part, moved 3 m along z, meets a script's ray where
-        // it stands now, and a shot's not at all.
+        assert!(cast(None, 0x2000, DEFAULT_BODY_MASK).is_none());
+        // A profile without static categories meets neither map nor fixed
+        // placeables, while a category-0x80-only profile passes category 1.
+        assert!(cast(None, 0x1FDF, 0x1000).is_none());
+        assert_eq!(cast(None, 0x1FDF, 0x80).unwrap().distance, 10.0);
+        // The animated part, moved 3 m along z, is met through the full
+        // entity-query body mask, not the world-only 0x81 subset.
         contacts.switch(0, false);
         contacts.switch(2, true);
         let frame = ContactFrame {
@@ -1212,8 +1220,10 @@ mod tests {
             ..ContactFrame::IDENTITY
         };
         contacts.place([(0, frame)]).unwrap();
-        let hit = cast(None, 0x1FDF, true).unwrap();
+        let hit = cast(None, 0x1FDF, DEFAULT_BODY_MASK).unwrap();
         assert_eq!((hit.distance, hit.point), (3.0, [0.0, 1.0, 3.0]));
-        assert_eq!(distance(None), 10.0);
+        assert_eq!(cast(None, 0x1FDF, 0x81).unwrap().distance, 10.0);
+        assert_eq!(cast(Some(0x8000_0003), 0x1FDF, DEFAULT_BODY_MASK).unwrap().distance, 10.0);
+        assert_eq!(cast(None, 0x1FDF, 0x1000).unwrap().distance, 3.0);
     }
 }

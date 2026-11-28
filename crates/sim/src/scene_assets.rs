@@ -550,8 +550,10 @@ impl SceneAssets {
         let mut ray_scenes = Vec::new();
         let mut ray_parts = Vec::new();
         for (group, body) in bodies.iter().enumerate() {
-            if let Some(scene) = body.ray_scene().map_err(invalid)? {
-                ray_scenes.push((group, body.entity(), scene));
+            for category in [1, 0x80] {
+                if let Some(scene) = body.ray_scene(category).map_err(invalid)? {
+                    ray_scenes.push((group, body.entity(), category, scene));
+                }
             }
             for (index, category, part) in body.moving_ray_parts().map_err(invalid)? {
                 ray_parts.push((group, body.entity(), index, category, part));
@@ -1527,7 +1529,7 @@ impl PreparedScene {
                 direction,
                 reach,
                 self.ray_profiles.map_mask(profile),
-                false,
+                self.ray_profiles.body_mask(profile),
             )
             .map(|hit| {
                 hit.map(|hit| WallHit {

@@ -583,9 +583,6 @@ enum ModelGeometry {
 /// The category of a model's animated parts: the client places them where
 /// the model's animation puts their bones (see the module notes).
 const ANIMATED: u16 = 0x1000;
-/// The categories the client's world ray meets: a shot's body mask & 0x81
-/// (refs `WeaponRays.md`).
-const RAY_CATEGORIES: u16 = 0x81;
 
 /// Where the client puts a shape of a placeable's model.
 enum ShapePlace {
@@ -987,19 +984,19 @@ impl PlaceableBody {
         })
     }
 
-    /// Its fixed shapes that the client's shots meet (categories 1 and
-    /// 0x80, [`RAY_CATEGORIES`]), placed as [`Self::shapes`] and as the ray
-    /// cache places a prop's; `None` when it has none, and for a team wall,
+    /// Its fixed shapes of the selected physics category, placed as
+    /// [`Self::shapes`] and as the ray cache places a prop's. `None` when
+    /// it has none, and for a team wall,
     /// which the client takes for one team's viewers only (see the module
     /// notes).
-    pub fn ray_scene(&self) -> Result<Option<CollisionScene>, SceneError> {
+    pub fn ray_scene(&self, category: u16) -> Result<Option<CollisionScene>, SceneError> {
         if self.team_wall {
             return Ok(None);
         }
         let mut place = None;
         let model: Vec<Shape> = self
             .placed()
-            .filter(|(shape, _)| shape.category & RAY_CATEGORIES != 0)
+            .filter(|(shape, _)| shape.category & category != 0)
             .filter_map(|(shape, at)| match at {
                 ShapePlace::Fixed(frame, scale) => {
                     place = Some((frame, scale));
