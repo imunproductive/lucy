@@ -383,18 +383,20 @@ impl PlayerBodyFactory {
 /// Every assumption once per server run, as the Python reference warned
 /// once: the answers the server gives without knowing they are right,
 /// including, in release builds, the graph content it tolerates.
-fn log_assumption(graph: u32, node: Option<u16>, class: &str, answer: &str) {
+pub(crate) fn log_assumption(graph: u32, node: Option<u16>, class: &str, answer: &str) {
     use std::{
-        collections::HashSet,
+        collections::{HashMap, HashSet},
         sync::{LazyLock, Mutex},
     };
     /// Graph, node and class of each assumption already logged.
-    type Logged = HashSet<(u32, Option<u16>, String)>;
+    type Logged = HashMap<(u32, Option<u16>), HashSet<String>>;
     static LOGGED: LazyLock<Mutex<Logged>> = LazyLock::new(Mutex::default);
     let mut logged = LOGGED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if logged.insert((graph, node, class.to_owned())) {
+    let classes = logged.entry((graph, node)).or_default();
+    if !classes.contains(class) {
+        classes.insert(class.to_owned());
         eprintln!("statescript graph {graph:04X} node {node:?}: {class} -> {answer}");
     }
 }
@@ -459,6 +461,12 @@ impl PlayerBodyRuntime {
             .flat_map(|snapshot| &snapshot.assumptions)
         {
             log_assumption(item.site.graph, item.site.node, &item.class, item.answer);
+        }
+        for item in self.component.snapshot().into_iter().flat_map(|snapshot| &snapshot.diagnostics) {
+            if let lucy_script::vm::Issue::UnsupportedField(field) = &item.issue {
+                log_assumption(item.site.graph, item.site.node, field,
+                               "unsupported field; see statescript diagnostic");
+            }
         }
     }
 

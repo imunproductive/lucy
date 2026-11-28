@@ -26,9 +26,38 @@ pub struct Actor {
     pub create: Create,
     pub(super) component: Component,
     pub(super) frame: Option<(ProjectedSnapshot, PlacedFrame)>,
+    logged_assumptions: usize,
+    logged_diagnostics: usize,
 }
 
 impl Actor {
+    /// Only new records are formatted. The shared sink deduplicates their
+    /// graph/node/class across all instances and bodies in this process.
+    fn log_content_gaps(&mut self) {
+        let Some(snapshot) = self.component.snapshot() else { return };
+        for item in &snapshot.assumptions[self.logged_assumptions..] {
+            crate::body_script::log_assumption(
+                item.site.graph, item.site.node, &item.class, item.answer,
+            );
+        }
+        for item in &snapshot.diagnostics[self.logged_diagnostics..] {
+            match &item.issue {
+                lucy_script::vm::Issue::UnsupportedField(field) => {
+                    crate::body_script::log_assumption(
+                        item.site.graph, item.site.node, field,
+                        "unsupported field; see statescript diagnostic",
+                    );
+                }
+                issue => crate::body_script::log_assumption(
+                    item.site.graph, item.site.node, &format!("{issue:?}"),
+                    "unsupported graph content",
+                ),
+            }
+        }
+        self.logged_assumptions = snapshot.assumptions.len();
+        self.logged_diagnostics = snapshot.diagnostics.len();
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn start(
         graphs: Arc<GraphStore>,
@@ -104,7 +133,12 @@ impl Actor {
         });
         create.frame = CreateFrame::Back(FRAME_ZERO_BACK);
         world.vitals.clear_changed();
-        Ok(Self { entity, source, creation, world, create, component, frame: None })
+        let mut actor = Self {
+            entity, source, creation, world, create, component, frame: None,
+            logged_assumptions: 0, logged_diagnostics: 0,
+        };
+        actor.log_content_gaps();
+        Ok(actor)
     }
 
     /// The candidate list is lent to one component at a time, rather than
@@ -117,6 +151,7 @@ impl Actor {
         self.world.targets = Some(std::mem::take(candidates));
         let result = run(&mut self.component, &mut self.world);
         *candidates = self.world.targets.take().unwrap_or_default();
+        self.log_content_gaps();
         result
     }
 
