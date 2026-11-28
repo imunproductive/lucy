@@ -510,7 +510,6 @@ fn plain(value: &Value) -> Value {
 mod workshop {
     use lucy_lobby::{
         custom_game::lobby::{self as room, Member, Place},
-        handoff::{HANDOFF, HANDOFF_MESSAGE},
         lineup::MATCH_LOBBY,
     };
 
@@ -606,15 +605,19 @@ mod workshop {
                 };
                 assert_eq!(game.players.len(), 1);
                 assert_eq!(game.players[0].team, team);
-                assert_eq!(fixture.messages(&alpha, HANDOFF, HANDOFF_MESSAGE).len(), 1);
+                let [found] = state.found.as_slice() else {
+                    panic!("expected one queued handoff");
+                };
+                assert_eq!(found.account_lo, alpha.account_lo);
+                assert_eq!(found.session, login.identity.session);
+                assert_eq!(found.team, team);
+                assert_eq!(found.match_id, room.id);
+                assert_eq!(found.handoff.conn, room.seats[0].handoff.conn);
+                assert_eq!(found.deadline, fixture.clock.now());
             } else {
                 assert!(state.rooms.is_empty());
                 assert!(games.is_empty());
-                assert!(
-                    fixture
-                        .messages(&alpha, HANDOFF, HANDOFF_MESSAGE)
-                        .is_empty()
-                );
+                assert!(state.found.is_empty());
             }
         }
     }
