@@ -82,13 +82,15 @@ fn eyes(install: &Install, out: &Path) -> Result<Json> {
     let bodies = crate::heroes::bodies(out)?;
     let referenced = crate::heroes::referenced_bodies(out)?;
     let primary = bodies.iter().map(|hero| -> Result<_> {
-        let key = hero.get("body").and_then(Json::as_str)
+        let key = hero
+            .get("body")
+            .and_then(Json::as_str)
             .ok_or_else(|| asset_error(format!("a hero without a body: {hero}")))?;
         Ok((key, hero.get("name").and_then(Json::as_str), false))
     });
-    let actors = referenced.iter().map(|(key, body)| {
-        Ok((key.as_str(), Some(body.name.as_str()), true))
-    });
+    let actors = referenced
+        .iter()
+        .map(|(key, body)| Ok((key.as_str(), Some(body.name.as_str()), true)));
     for body in primary.chain(actors) {
         let (key, name, actor) = body?;
         if actor && table.contains_key(key) {
