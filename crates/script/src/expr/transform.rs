@@ -120,3 +120,66 @@ mod tests {
         );
     }
 }
+
+/// One authored hardpoint's parent bone and translation in that bone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ModelAttachmentPoint {
+    pub bone: u32,
+    pub translation: [f64; 3],
+}
+
+/// A definition's posed skeleton. Runtime candidates share this immutable
+/// source; they do not copy a bone table on every frame or native query.
+#[derive(Debug, PartialEq)]
+pub struct ModelFrames {
+    pub root: u32,
+    pub bones: std::collections::BTreeMap<u32, EntityTransform>,
+    pub hardpoints: std::collections::BTreeMap<u64, ModelAttachmentPoint>,
+}
+
+impl ModelFrames {
+    /// Resolve a root frame, explicit model bone, or authored hardpoint.
+    /// None/None means component1 itself, before any skeleton bone.
+    /// Explicit bone0 means the model's first bone, as native action8 does.
+    pub fn frame(
+        &self,
+        root: EntityTransform,
+        bone: Option<u32>,
+        hardpoint: Option<u64>,
+    ) -> Option<EntityTransform> {
+        let (bone, offset) = if let Some(hardpoint) = hardpoint {
+            let point = self.hardpoints.get(&hardpoint)?;
+            (point.bone, point.translation)
+        } else if let Some(bone) = bone {
+            (if bone == 0 { self.root } else { bone }, [0.0;3])
+        } else {
+            return Some(root);
+        };
+        let mut frame = root.then(self.bones.get(&bone)?);
+        frame.translation = frame.place(offset);
+        Some(frame)
+    }
+}
+
+#[cfg(test)]
+mod model_frame_tests {
+    use super::*;
+
+    #[test]
+    fn root_bone_and_hardpoint_are_distinct_frames_from_one_source() {
+        let root = EntityTransform { translation:[10.0,20.0,30.0], ..EntityTransform::IDENTITY };
+        let bone = EntityTransform::from_srt([0.0,0.0,0.0,1.0],[2.0,3.0,4.0],[1.0,2.0,3.0]);
+        let frames = ModelFrames {
+            root:7,
+            bones:std::collections::BTreeMap::from([(7,bone)]),
+            hardpoints:std::collections::BTreeMap::from([(42,ModelAttachmentPoint {
+                bone:7,translation:[0.5,1.0,1.5],
+            })]),
+        };
+        assert_eq!(frames.frame(root,None,None),Some(root));
+        assert_eq!(frames.frame(root,Some(0),None),Some(root.then(&bone)));
+        assert_eq!(frames.frame(root,None,Some(42)).unwrap().translation,[12.0,25.0,39.0]);
+        assert_eq!(frames.frame(root,Some(99),None),None);
+        assert_eq!(frames.frame(root,None,Some(99)),None);
+    }
+}
