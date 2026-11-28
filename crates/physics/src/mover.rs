@@ -1379,7 +1379,7 @@ mod tests {
                         python_reference.fall = python_fall;
                         // Native distance-GJK RSQRTPS at 0x7FF789CD9967
                         // changes only this field of this record. Check its
-                        // native result above the wire grid on this CPU, then
+                        // native kernel and wire rounding on this CPU, then
                         // retain the Python field for the original full SHA.
                         if body == 0x0400_0000_0000_200b && pose.frame == 19604 {
                             assert_eq!(

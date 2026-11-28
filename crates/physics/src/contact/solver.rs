@@ -189,11 +189,7 @@ mod tests {
             offset: f32::from_bits(offset),
         });
         assert_eq!(
-            clip_velocity(
-                [0, 0xbe8f_5c29, 0].map(f32::from_bits),
-                &planes,
-            )
-            .map(f32::to_bits),
+            clip_velocity([0, 0xbe8f_5c29, 0].map(f32::from_bits), &planes,).map(f32::to_bits),
             [0x3679_0860, 0xb896_6540, 0x3800_bbb0],
         );
     }
