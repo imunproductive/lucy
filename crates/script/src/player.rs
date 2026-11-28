@@ -98,6 +98,9 @@ pub fn allocate_entity() -> Option<u32> {
     }
 }
 
+/// Immutable component-1 translation vectors published for an entity frame.
+pub type EntityTranslationVelocitySnapshot = Arc<[(u32, [f64; 3])]>;
+
 pub struct PlayerWorld {
     pub graphs: Arc<GraphStore>,
     /// The player's controller (his participant entity, `0C90`'s).
@@ -182,7 +185,7 @@ pub struct PlayerWorld {
     /// Native component1+0x1D0 vectors, at this command's frame, keyed by
     /// source entity. `STU_A851EEDD` reads the movement parent's vector;
     /// a known parent absent from this table stays unknown.
-    pub entity_translation_velocities: Option<Arc<[(u32, [f64; 3])]>>,
+    pub entity_translation_velocities: Option<EntityTranslationVelocitySnapshot>,
     /// How the body treats graph content the VM doesn't implement; by
     /// default as every script does ([`Unknowns::for_build`]).
     pub unknowns: Unknowns,
@@ -842,10 +845,9 @@ impl World for PlayerWorld {
         } else if let Some(body) = listed {
             body.transform
                 .unwrap_or_else(|| EntityTransform::from_position_yaw(body.feet, body.yaw_units()))
-        } else if let Some(placed) = self.map_entity(entity) {
-            EntityTransform::from_srt(placed.rotation, [1.0; 3], placed.position)
         } else {
-            return None;
+            let placed = self.map_entity(entity)?;
+            EntityTransform::from_srt(placed.rotation, [1.0; 3], placed.position)
         };
         if hardpoint.is_none() && bone.is_none_or(|bone| bone == 0) {
             return Some(root);
