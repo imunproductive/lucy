@@ -1727,3 +1727,44 @@ fn meteor_strikes_flight_keeps_to_the_ground_and_climbs_a_crate() {
     }
     assert!(path.last().unwrap()[2] > 5.0, "{path:?}");
 }
+
+/// Native kind16 claims posture, leaves slot10's spring default, and only
+/// the first unhandled velocity row runs (B58A00/B52B70).
+#[test]
+fn flight_rows_preserve_hook_propagation_and_settle_the_default_spring() {
+    use super::{Behaviour, BehaviourRequest, MoveKey, flight::Flight};
+    let mut body = Body::new([0.0, 10.0, 0.0], Some(vec![]), &[], 0);
+    body.mover.base.decel_air_base = 0.0;
+    body.mover.base.decel_air_per_speed = 0.0;
+    body.mover.base.terminal_velocity = 0.0;
+    body.mover.base.terminal_velocity_up = 0.0;
+    body.mover.posture.pin_spring(0.5);
+    let flight = Behaviour::Flight(Flight { control: 1.0 });
+    let requests = [0, 1].map(|node_rid| BehaviourRequest {
+        key: MoveKey { instance: 1, raw_state: node_rid, node_rid, activation: 1 },
+        priority: f32::from(node_rid),
+        start_frame: Some(1),
+        params: &flight,
+    });
+    body.mover.step_pose_requests(body.rays.index(), Command {
+        frame: 1, buttons: JUMP, ..Command::default()
+    }, TICK, requests.into_iter()).unwrap();
+    // B52B70 uses ground acceleration: 35 * 5.5 * .016 = 3.08,
+    // rounded once to the native 1/1024 grid. Two active Flight rows
+    // must not accelerate twice, nor fall back to ordinary gravity.
+    assert_eq!(body.velocity(), [0.0, 3.080_078_125, 0.0]);
+    assert_eq!(body.mover.pose().air_ticks, 0);
+    assert_eq!(body.flags() & (FELL | JUMPED), FELL);
+    // B4B1D0 slot10, including its 1/32768 range encoding: pin(.5)
+    // decodes to .5000152587890625; the native f32 spring recurrence gives
+    // .37434858083724976, encoded back to .374298095703125.
+    assert_eq!(body.mover.posture.spring_offset().to_bits(), 0x3ebf_a400);
+    assert_eq!(body.mover.posture.spring_speed(), -7.854_492_187_5);
+    assert!(body.mover.pose().move_to.is_none());
+    assert!(body.mover.pose().nav_path.is_none());
+    assert!(body.mover.move_ends().is_empty());
+    body.mover.step_pose_requests(body.rays.index(), stand(2), TICK,
+        std::iter::empty::<BehaviourRequest<'_>>()).unwrap();
+    // Ending the row restores ordinary gravity on the very next pose.
+    assert_eq!(body.velocity()[1], 2.799_804_687_5);
+}

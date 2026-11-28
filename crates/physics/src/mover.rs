@@ -61,6 +61,7 @@
 //! 5 mm out of a wall (the engine's contact skin).
 
 pub mod correction;
+pub mod flight;
 pub mod ground;
 pub mod ground_walk;
 pub mod hover;
@@ -131,6 +132,7 @@ pub enum Behaviour {
     PathWalk(PathWalk),
     Turn(Turn),
     Rise(Rise),
+    Flight(flight::Flight),
     Ledge(ledge::Ledge),
     WallClimb(wall_climb::WallClimb),
 }
@@ -146,6 +148,7 @@ impl Behaviour {
             Self::Turn(_) => 7,
             Self::PathWalk(_) => 10,
             Self::Rise(_) => 13,
+            Self::Flight(_) => 16,
         }
     }
 }

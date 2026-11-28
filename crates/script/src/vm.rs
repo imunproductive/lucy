@@ -1980,6 +1980,8 @@ pub enum StateKind {
     /// `rise_block`): its block, evaluated again each frame, is in
     /// [`Component::take_move_requests`] through its scheduled native end.
     Rise,
+    /// C1BA7545: native kind16, shared by Echo and Mercy.
+    Flight,
     /// An AI movement state (`STU_ECAEE401`): the point its move goal names
     /// for the server's walker, in [`Component::ai_move_requests`].
     AiMove,

@@ -2858,3 +2858,100 @@ fn genjis_swift_strike_passes_the_peer_its_graph_disables() {
     // weakened trajectory comparison or a hero-specific bypass.
     assert!(progress(genji.position()) > 2.5);
 }
+
+#[test]
+#[ignore = "requires the derived 104319 data and the Practice Range collision"]
+fn echo_flight_runs_the_authored_native_request_and_ends_with_its_graph() {
+    use lucy_physics::mover::{Behaviour, flight::Flight};
+    let mut echo = Player::spawn(ECHO);
+    echo.press(BLINK, 0);
+    let mut observed = false;
+    // 1BB6's authored duration is6 seconds; include its .2-second entry
+    // wait and the final frame boundary, without replacing its fuel logic.
+    for _ in 0..389 {
+        let requests = echo.world.body_script.as_ref().unwrap().runtime.move_requests();
+        for request in requests {
+            if request.node_rid == 29 && echo.graph_state(0x1bb6, 15) {
+                assert_eq!(request.params, Behaviour::Flight(Flight { control: 1.0 }));
+                observed = true;
+            }
+        }
+        echo.step(Command { forward: 127, buttons: JUMP, ..Command::default() });
+    }
+    assert!(observed, "1BB6 rid29/st15 must actually activate");
+    assert!(!echo.graph_state(0x1bb6, 15), "the authored six-second flight ended");
+    assert!(!echo.world.body_script.as_ref().unwrap().runtime.move_requests()
+        .iter().any(|request| matches!(request.params, Behaviour::Flight(_))));
+}
+
+#[test]
+#[ignore = "requires the derived 104319 data and the Practice Range collision"]
+fn mercy_valkyrie_and_guardian_angel_keep_both_authored_flight_rows() {
+    use lucy_physics::mover::{Behaviour, flight::Flight};
+    use lucy_script::vm::TargetCandidate;
+    const MERCY: u64 = 0x02e0_0000_0000_0004;
+    const ALLY: u32 = 0xa000_0201;
+    let mut assets = SceneAssets::load(lucy_testkit::runtime_dir()).unwrap();
+    assets.set_player_unknowns(Unknowns::Tolerate);
+    assets.set_ult_generation(lucy_script::wire::Variables::from([(
+        13024, ScriptValue::Bool(true),
+    )]));
+    let scene = assets.prepare(GameMap::practice_range()).unwrap();
+    let mut mercy = Player::spawn_on(MERCY, scene, WorldDelivery::new(OWNER).unbuffered());
+    let body = mercy.scene.heroes().get(MERCY).unwrap().body;
+    mercy.world.mover = Some(mercy.scene.player_mover_at(
+        body, 0, [54.565_429_687_5, 1.0, 20.171_875], 32768,
+    ).unwrap());
+    mercy.idle(1, 32768);
+    mercy.press(0x20, 32768);
+    for _ in 0..63 {
+        if mercy.graph_state(0x10da, 33) { break; }
+        mercy.idle(1, 32768);
+    }
+    assert!(mercy.graph_state(0x10da, 33), "Valkyrie must activate, not merely receive Q");
+    assert!(mercy.world.body_script.as_ref().unwrap().runtime.move_requests().iter()
+        .any(|request| request.node_rid == 51
+            && request.params == Behaviour::Flight(Flight { control: 1.0 })));
+    let [x, y, z] = mercy.position();
+    let candidate = |entity, feet| TargetCandidate {
+        entity, movement_parent: None, team: Some(0), dead: false,
+        controller: Some(entity & !1), player: Some(entity & !1),
+        ai: false, ai_control: None, feet, height: 2.0, radius: 0.5,
+        yaw: 0.0, tags: None, health: Some([200.0, 200.0]),
+        spawned: Vec::new(), hardpoints: None,
+    };
+    mercy.world.set_target_candidates(&[
+        candidate(OWNER | 1, [x, y, z]),
+        candidate(ALLY, [x, y, z - 10.0]),
+    ]);
+    mercy.idle(12, 32768);
+    mercy.press(BLINK, 32768);
+    let mut pulled = false;
+    let mut coexisted = false;
+    let mut jump_cancelled = false;
+    for _ in 0..125 {
+        let requests = mercy.world.body_script.as_ref().unwrap().runtime.move_requests();
+        let moving = requests.iter().any(|request| matches!(request.params, Behaviour::MoveTo(_)));
+        pulled |= moving;
+        if mercy.graph_state(0x006e, 49) {
+            let rows: Vec<_> = requests.iter().filter(|request|
+                matches!(request.params, Behaviour::Flight(_))).collect();
+            assert_eq!(rows.len(), 2, "006E's Valkyrie-only .5-second row must coexist with 10DA");
+            assert!(rows.iter().any(|request| request.node_rid == 91 && request.priority == -1.0));
+            assert!(rows.iter().any(|request| request.node_rid == 51 && request.priority == 0.0));
+            coexisted = true;
+        }
+        // rid63/st34's logical Jump sets#87 and aborts the pull through
+        // rid62; only that authored cancellation takes the slingshot branch.
+        if moving && !jump_cancelled && mercy.graph_state(0x006e, 34) {
+            mercy.step(Command { yaw: 32768, buttons: JUMP, ..Command::default() });
+            jump_cancelled = true;
+        }
+        mercy.idle(1, 32768);
+    }
+    assert!(pulled, "Guardian Angel must acquire the ally and submit its authored #431 MoveTo");
+    assert!(jump_cancelled, "Guardian Angel's authored jump-cancel listener ran");
+    assert!(coexisted, "006E rid91/st49 must actually activate under Valkyrie");
+    assert!(!mercy.graph_state(0x006e, 49), "the authored .5-second extra flight row ended");
+    assert!(mercy.graph_state(0x10da, 33), "Valkyrie remains active after Guardian Angel");
+}
