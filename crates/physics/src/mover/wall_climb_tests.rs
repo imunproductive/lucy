@@ -83,6 +83,7 @@ fn frame(number: u32) -> Frame {
             accel_ground: 100.0,
             ..MoverSettings::default()
         },
+        base_forward: 6.0,
         frame: number,
         dt: 0.016,
     }
@@ -146,6 +147,35 @@ fn native_startup_ramp_and_exhaustion_keep_their_phase_frames() {
     body.frame = 165;
     assert_eq!(run.velocity(&mut record, body), None);
     assert_eq!(record.phase, 1); // B60DB0: grounded exhausted state rearms.
+}
+
+#[test]
+fn grounded_wall_friction_preserves_normal_momentum_and_airborne_skips_it() {
+    let world = wall();
+    let mut body = frame(100);
+    let mut run = Run::start(params());
+    let mut record = WallClimbRecord { phase: 1, ..Default::default() };
+    assert!(run.acquire(&mut record, &world, body).unwrap());
+    // Isolate the native wall-plane operations from the fan's normal rounding.
+    run.hit.as_mut().unwrap().normal = [0.0, 0.0, -1.0];
+    record.normal = [0.0, 0.0, -1.0];
+    record.phase = 4;
+    record.phase_frame = 100;
+    run.gap = 0.0;
+    run.params.profile.acceleration = [0.0; 2];
+    body.frame = 101;
+    body.velocity = [0.0, 6.0, 2.0];
+    body.settings.decel_ground_base = 100.0;
+    body.settings.decel_ground_per_speed = 0.0;
+    // B49FA0: [0,6,2] - dot([0,6,2],[0,0,-1])*[0,0,-1]
+    // is [0,6,0]. B43090 damps that tangent, not the normal 2m/s.
+    let velocity = run.velocity(&mut record, body).unwrap();
+    assert_eq!([velocity[0], velocity[2]], [0.0, 2.0]);
+    assert!(velocity[1] < body.velocity[1]);
+    record.phase = 5;
+    body.airborne = true;
+    // B423E0 returns immediately for flags&0x80000C.
+    assert_eq!(run.velocity(&mut record, body), Some(body.velocity));
 }
 
 #[test]
@@ -290,7 +320,7 @@ fn wall_rows_handoff_the_same_phase_and_normal_without_private_prediction() {
 }
 
 #[test]
-fn phase_start_adjustment_uses_native_wrapping_frame_subtraction() {
+fn phase_start_adjustment_saturates_before_zero_like_native_b60204() {
     let world = wall();
     let mut body = frame(1);
     let mut record = WallClimbRecord {
@@ -309,6 +339,6 @@ fn phase_start_adjustment_uses_native_wrapping_frame_subtraction() {
     body.input = MotionInput::from(&Command::default());
     assert!(run.acquire(&mut record, &world, body).unwrap());
     run.velocity(&mut record, body).unwrap();
-    assert_eq!(record.phase_frame, 1u32.wrapping_sub(5));
+    assert_eq!(record.phase_frame, 0);
     assert_eq!(record.phase, 4);
 }

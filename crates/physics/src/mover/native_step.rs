@@ -68,6 +68,7 @@ impl Mover {
         } else {
             self.base.stand_pogo
         } as f32;
+        let base_forward = self.base.run_forward as f32;
         let frame = |mover: &Mover| wall_climb::Frame {
             feet: mover.pose.position.map(|v| v as f32),
             velocity: mover.pose.velocity.map(|v| v as f32),
@@ -77,6 +78,7 @@ impl Mover {
             radius,
             midpoint,
             settings,
+            base_forward,
             frame: command.frame,
             dt: dt as f32,
         };
