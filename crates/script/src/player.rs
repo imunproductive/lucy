@@ -1422,6 +1422,42 @@ mod tests {
             graph: 42,
             node: None,
         };
+        {
+            use crate::expr::{EntityTransform, ModelAttachmentPoint, ModelFrames};
+            let root = EntityTransform {
+                rows: [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]],
+                translation: [4.0, 0.0, 4.0],
+            };
+            let listed = &mut world.targets.as_mut().unwrap()[1];
+            listed.transform = Some(root);
+            listed.model_frames = Some(Arc::new(ModelFrames {
+                root: 7,
+                bones: BTreeMap::from([(7, EntityTransform {
+                    translation: [1.0, 2.0, 3.0], ..EntityTransform::IDENTITY
+                })]),
+                hardpoints: BTreeMap::from([(42, ModelAttachmentPoint {
+                    bone: 7, translation: [0.0, 1.0, 0.0],
+                })]),
+            }));
+            assert_eq!(world.entity_transform(site, 0xa000_0102, Some(0), None), Some(root));
+            assert_eq!(world.entity_transform(site, 0xa000_0102, Some(7), None).unwrap().translation,
+                       [7.0, 2.0, 3.0]);
+            assert_eq!(world.entity_transform(site, 0xa000_0102, None, Some(42)).unwrap().translation,
+                       [7.0, 3.0, 3.0]);
+            assert_eq!(world.entity_transform(site, 0xa000_0102, Some(99), None), None);
+            assert_eq!(world.entity_transform(site, 0xa000_0102, None, Some(99)), None);
+            assert_eq!(world.entity_transform(site, 0xa000_ffff, None, None), None);
+            let own = EntityTransform {
+                rows: [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+                translation: world.position,
+            };
+            world.model_transform = Some(own);
+            assert_eq!(world.entity_transform(site, BODY, None, None), Some(own));
+            world.model_transform = None;
+            let listed = &mut world.targets.as_mut().unwrap()[1];
+            listed.transform = None;
+            listed.model_frames = None;
+        }
         let definition = 0x0400_0000_0000_1f0e;
         let anchor = world.create_entity(site, EntityCreation {
             definition, ..EntityCreation::default()

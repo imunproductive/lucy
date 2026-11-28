@@ -94,12 +94,17 @@ impl SpawnGeometry {
         self.0.contains_key(&definition)
     }
 
-    /// Whether this definition has a native hostile-only damage barrier
-    /// receiver. This is data-driven; no hero/definition list is involved.
-    pub fn barrier(&self, definition: u64) -> bool {
-        self.0.get(&definition).and_then(|model| model.receiver.as_ref())
-            .is_some_and(|receiver| receiver.result_a == 0 && receiver.result_b == 7)
+    /// Native rays visit model hit shapes in component26 spatial group0x10000.
+    /// Derive only that routing membership, not unrelated hero/body kinds.
+    pub(crate) fn query_filter_bits(&self, definition: u64) -> u64 {
+        if self.0.get(&definition).is_some_and(|model|
+            model.parts.iter().any(|part| part.category == 0)) {
+            0x1_0000
+        } else {
+            0
+        }
     }
+
 
     /// A model at `position`/`rotation`, swept by the shot's sphere. Physics
     /// parts test the profile body categories; model-query parts do not.
@@ -118,6 +123,8 @@ impl SpawnGeometry {
         hostile: bool,
     ) -> Option<ModelHit> {
         let model = self.0.get(&definition)?;
+        // AFE420 returns13 for hostile/source-less contacts when no valid
+        // receiver resolves, and0 for nonhostile contacts.
         let receiver = model.receiver.as_ref().map_or(if hostile { 13 } else { 0 }, |receiver| {
             let row = receiver.overrides.iter().find(|row|
                 row.profiles.contains(&profile.unwrap_or(DEFAULT_PROFILE)));
@@ -228,6 +235,11 @@ fn dot(a:Vec3,b:Vec3)->f64 { a[0]*b[0]+a[1]*b[1]+a[2]*b[2] }
 fn cross(a:Vec3,b:Vec3)->Vec3 { [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]] }
 fn invalid(error: impl ToString) -> io::Error { io::Error::new(io::ErrorKind::InvalidData,error.to_string()) }
 
+fn read_profiles<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Vec<u64>, D::Error> {
+    let values = Vec::<String>::deserialize(decoder)?;
+    values.into_iter().map(|value| parse_guid(&value)
+        .ok_or_else(|| serde::de::Error::custom("bad receiver profile GUID"))).collect()
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -252,6 +264,11 @@ mod tests {
                 "receiver":{"result_a":0,"result_b":7,"overrides":[
                     {"profiles":["0x0690000000000002"],"result_a":1,"result_b":0}
                 ]}
+            },
+            "0x04000000000013F5":{
+                "parts":[{"category":0,"kind":"sphere","mask":65535,
+                    "center":[0,0,0],"radius":1.5}],
+                "receiver":null
             }
         }"#).unwrap();
         let cast = |profile, hostile| geometry.cast(
@@ -265,11 +282,14 @@ mod tests {
         assert!(cast(None,false).is_none());
         assert!(cast(Some(0x0690_0000_0000_0002),true).is_none());
         assert_eq!(cast(Some(0x0690_0000_0000_0002),false).unwrap().receiver,1);
+        let without_receiver = |hostile| geometry.cast(
+            0x0400_0000_0000_13f5,
+            [10.0,0.0,0.0],[0.0,0.0,0.0,1.0],
+            [10.0,0.0,-4.0],[0.0,0.0,1.0],10.0,0.25,
+            None,0,true,hostile,
+        );
+        assert_eq!(without_receiver(true).unwrap().receiver,13);
+        assert!(without_receiver(false).is_none());
     }
 }
 
-fn read_profiles<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Vec<u64>, D::Error> {
-    let values = Vec::<String>::deserialize(decoder)?;
-    values.into_iter().map(|value| parse_guid(&value)
-        .ok_or_else(|| serde::de::Error::custom("bad receiver profile GUID"))).collect()
-}
