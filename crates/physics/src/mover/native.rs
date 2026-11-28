@@ -227,9 +227,10 @@ impl Rows {
                     _ => {}
                 }
             }
-            // An absent request is event7/B4C090 destruction, not B45560's
-            // scheduled end: erase without slot5 (no exit clamp or flag
-            // clearing). Wall's destructor C44A80 is a no-op.
+            // B4C090 runs entry+8 -> ACE860 -> the behavior's deleting
+            // destructor (MoveTo B51F50, wall B520A0), not end slot5.
+            // Those free owned memory without clearing prediction flags
+            // or records, and without applying the ordinary exit clamp.
         }
         self.rows.retain(|row| {
             requests.clone().any(|request| {
