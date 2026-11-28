@@ -846,7 +846,7 @@ fn model_query_parts_share_door_poses_but_publish_actual_affine_node_frames() {
         true,
     );
     publish(entity, 0, &open);
-    world.place(open.physical.iter().copied()).unwrap();
+    world.place(open.physical()).unwrap();
     assert_eq!(open.queries().next().unwrap().1.translation, [5.0, -3.0, 7.0]);
     assert_eq!(rays.entity_frame(entity, None).unwrap().translation, [5.0, 0.0, 7.0]);
     assert_eq!(rays.entity_frame(entity, Some(17)).unwrap().translation, [7.0, -2.0, 7.0]);
