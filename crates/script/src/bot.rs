@@ -17,7 +17,7 @@ use crate::{
     snapshot::SnapshotEncoder,
     target_tags::{TargetTagLists, TargetTags},
     timeline::FRAME_MS,
-    vitals::{PoolKind, SharedVitals},
+    vitals::{HealthScope, PoolKind, SharedVitals},
     vm::{
         AiMoveRequest, AuraChange, BodyEffects, CombatMod, Component, HealthChange, InitFault,
         Knockback, MAX_INIT_WORK, MapRays, Motion, PlayRequest, RaisedCriteria, Scaled, SeenBodies,
@@ -238,12 +238,18 @@ impl World for BotWorld {
             .find_map(|&(item, button)| (item == slot).then_some(button))
     }
 
-    fn body_health(&self, _site: Site, kind: Option<PoolKind>, maximum: bool) -> Option<f64> {
+    fn body_health(
+        &self,
+        _site: Site,
+        scope: HealthScope,
+        kind: Option<PoolKind>,
+        maximum: bool,
+    ) -> Option<f64> {
         Some(
             self.vitals
                 .lock()
                 .expect("bot vitals poisoned")
-                .amount(kind, maximum),
+                .scoped_amount(scope, kind, maximum),
         )
     }
 

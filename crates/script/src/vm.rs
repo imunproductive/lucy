@@ -77,7 +77,7 @@ use crate::{
     graph::{Body, Graph, GraphStore, Node, asset_guid, member},
     timeline::{ButtonEdge, FRAME_MS, QueueFull, Timeline, button_edges, frame_start},
     track::Track,
-    vitals::PoolKind,
+    vitals::{HealthScope, HealthSnapshot, PoolKind},
     wheel,
     wire::{Value, Variables},
 };
@@ -325,11 +325,9 @@ pub struct TargetCandidate {
     /// tag its own graphs add or suppress (only the player's own body
     /// knows those).
     pub tags: Option<Arc<BTreeSet<u64>>>,
-    /// Its pools' health and their maximum, every kind together: what
-    /// `STU_32E6E4D8` and `STU_7D7D2470` read of it from another entity's
-    /// graph (the healing Biotic Orb `10FF` st0 finds only hurt allies).
-    /// None: unknown.
-    pub health: Option<[f64; 2]>,
+    /// Immutable normal/all current/max values for each authoritative pool
+    /// kind. None means the match has no health metadata for this body.
+    pub health: Option<HealthSnapshot>,
     /// The spawned entities the match runs whose owner is its controller
     /// (its Biotic Fields: [`crate::placed::MapEntityWorld::spawn`]), for
     /// the owner relation, and the projectiles among them that this body
@@ -679,29 +677,34 @@ pub trait World {
         None
     }
 
-    /// A missing kind reads the total across all pools.
-    fn body_health(&self, _site: Site, _kind: Option<PoolKind>, _maximum: bool) -> Option<f64> {
+    /// Read the owner's authoritative pools, preserving the native family.
+    fn body_health(
+        &self,
+        _site: Site,
+        _scope: HealthScope,
+        _kind: Option<PoolKind>,
+        _maximum: bool,
+    ) -> Option<f64> {
         None
     }
 
-    /// Another body's health or its maximum, every kind together: a listed
-    /// body's ([`TargetCandidate::health`]). None: unknown, or a pool kind.
+    /// A known foreign body's pools from the same immutable target snapshot.
+    /// Missing metadata/entities remain unsupported; an empty pool set is0.
     fn listed_health(
         &self,
         site: Site,
         entity: u32,
+        scope: HealthScope,
         kind: Option<PoolKind>,
         maximum: bool,
     ) -> Option<f64> {
-        if kind.is_some() {
-            return None;
-        }
-        let [current, most] = self
+        let health = self
             .target_candidates(site)?
             .iter()
             .find(|body| body.entity == entity)?
-            .health?;
-        Some(if maximum { most } else { current })
+            .health
+            .as_ref()?;
+        Some(health.amount(scope, kind, maximum))
     }
 
     fn add_health_pool(

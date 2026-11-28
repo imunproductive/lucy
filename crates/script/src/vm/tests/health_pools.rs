@@ -9,8 +9,14 @@ fn a_health_change_handle_drains_one_pool_without_a_combat_hit() {
         hits: usize,
     }
     impl World for PoolWorld {
-        fn body_health(&self, _: Site, kind: Option<PoolKind>, maximum: bool) -> Option<f64> {
-            Some(self.vitals.amount(kind, maximum))
+        fn body_health(
+            &self,
+            _: Site,
+            scope: HealthScope,
+            kind: Option<PoolKind>,
+            maximum: bool,
+        ) -> Option<f64> {
+            Some(self.vitals.scoped_amount(scope, kind, maximum))
         }
         fn drain_health_pool(&mut self, _: Site, pool: u32, amount: f64) -> Option<f64> {
             self.vitals.drain_pool(pool, amount)

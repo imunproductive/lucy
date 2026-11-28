@@ -154,12 +154,18 @@ impl<W: World + ?Sized> Context for InstanceContext<'_, W> {
         self.world.body_scale(self.site, entity, &scale_override)
     }
 
-    fn body_health(&mut self, entity: u32, kind: Option<PoolKind>, maximum: bool) -> Option<f64> {
+    fn body_health(
+        &mut self,
+        entity: u32,
+        scope: HealthScope,
+        kind: Option<PoolKind>,
+        maximum: bool,
+    ) -> Option<f64> {
         self.read_native = true;
         if entity != self.site.entity {
-            return self.world.listed_health(self.site, entity, kind, maximum);
+            return self.world.listed_health(self.site, entity, scope, kind, maximum);
         }
-        self.world.body_health(self.site, kind, maximum)
+        self.world.body_health(self.site, scope, kind, maximum)
     }
 
     fn native(&mut self, config: &Json) -> Option<Value> {

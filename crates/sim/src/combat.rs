@@ -55,7 +55,7 @@ use lucy_script::{
     ai_definitions::AiControl,
     bot::{DAMAGE_AMOUNT, DAMAGE_DIRECTION, DAMAGE_SOURCE, DAMAGE_TAGS, DAMAGED, DIED},
     ultimate::Dealt,
-    vitals::{Death, Vitals},
+    vitals::{Death, HealthScope, HealthSnapshot, Vitals},
     vm::{
         ASSIST_DEFENSIVE, ASSIST_OFFENSIVE, AssistLink, AuraChange, BodyEffects, CombatMod,
         DAMAGE_DEALT, DAMAGE_TAKEN, GameMessage, HEALING_DEALT, HEALING_TAKEN, HEALTH_PACK,
@@ -569,11 +569,9 @@ pub struct PlayerTarget {
     pub team: u8,
     pub pose: TargetPose,
     pub dead: bool,
-    /// Its pools' health and their maximum, every kind together; none:
-    /// unknown. A hit that strikes hurt allies strikes it while hurt
-    /// ([`Self::hurt`]); the graphs' searches read it
-    /// ([`TargetCandidate::health`]).
-    pub health: Option<[f64; 2]>,
+    /// Immutable values from the body's authoritative pools, retaining each
+    /// native scope and kind. None: unknown.
+    pub health: Option<HealthSnapshot>,
     /// Its body definition's target tags, if the data gives them
     /// ([`PreparedScene::body_tags`]).
     pub tags: Option<Arc<BTreeSet<u64>>>,
@@ -593,8 +591,10 @@ impl PlayerTarget {
     /// Its pools are below their maximum, as a statescript expression
     /// compares them ([`Vitals::hurt`]).
     pub fn hurt(&self) -> bool {
-        self.health
-            .is_some_and(|[now, most]| now < most - lucy_script::expr::EPSILON)
+        self.health.as_ref().is_some_and(|health| {
+            health.amount(HealthScope::All, None, false)
+                < health.amount(HealthScope::All, None, true) - lucy_script::expr::EPSILON
+        })
     }
 }
 
@@ -844,7 +844,7 @@ impl Combat {
                         true,
                         &pose,
                         scene.body_tags(bot.spawn.body),
-                        vitals.map(|vitals| [vitals.total(), vitals.maximum()]),
+                        vitals.map(|vitals| vitals.health_snapshot()),
                     )
                 }
             }))

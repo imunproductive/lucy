@@ -346,9 +346,11 @@ fn pool_health_reads_a_named_pool_as_its_kind() {
         fn body_health(
             &mut self,
             _entity: u32,
+            scope: HealthScope,
             kind: Option<PoolKind>,
             maximum: bool,
         ) -> Option<f64> {
+            assert_eq!(scope, HealthScope::All);
             assert_eq!((kind, maximum), (Some(PoolKind::Health), false));
             Some(50.0)
         }
@@ -373,6 +375,95 @@ fn pool_health_reads_a_named_pool_as_its_kind() {
         Err(EvalError::UnsupportedConfig("STU_68883EAC".into()))
     );
 }
+
+#[test]
+fn native_health_families_preserve_scope_kind_and_missing_entity_semantics() {
+    use crate::vitals::{PoolFlags, Vitals};
+
+    const BODY: u32 = 0xa000_0101;
+    struct Pools {
+        owner: u32,
+        vitals: Vitals,
+    }
+    impl Context for Pools {
+        fn owner(&mut self) -> Value {
+            Value::Entity(self.owner)
+        }
+        fn body_health(
+            &mut self,
+            entity: u32,
+            scope: HealthScope,
+            kind: Option<PoolKind>,
+            maximum: bool,
+        ) -> Option<f64> {
+            (entity == BODY).then(|| self.vitals.scoped_amount(scope, kind, maximum))
+        }
+    }
+    let mut world = Pools {
+        owner: BODY,
+        vitals: Vitals::empty(),
+    };
+    world.vitals.add_pool(PoolKind::Health, 200.0, 150.0).unwrap();
+    world.vitals.add_pool(PoolKind::Armour, 50.0, 40.0).unwrap();
+    world.vitals.add_pool(PoolKind::Shields, 25.0, 10.0).unwrap();
+    world.vitals.add_pool_with_flags(
+        PoolKind::Shields,
+        750.0,
+        600.0,
+        PoolFlags {
+            temporary: true,
+            normal: false,
+            exclude_from_normal: false,
+        },
+        None,
+    ).unwrap();
+    let query = |class: &str, kind: Option<usize>| {
+        let mut config = json!({"$":class, "m_entity":{"$":"STU_B5A0CAF0"}});
+        if let Some(kind) = kind {
+            config["m_7E8B666C"] = json!({"$":"STU_297E1A30", "m_7E8B666C":kind});
+        }
+        config
+    };
+    for (class, expected) in [
+        ("STU_32E6E4D8", 200.0),
+        ("STU_7D7D2470", 275.0),
+        ("STU_9B7648C3", 800.0),
+        ("STU_60146072", 1025.0),
+    ] {
+        assert_eq!(evaluate(&query(class, None), &mut world), Ok(Value::Float(expected)));
+    }
+    for (kind, normal, all) in [
+        (0, [150.0, 200.0], [150.0, 200.0]),
+        (1, [40.0, 50.0], [40.0, 50.0]),
+        (2, [10.0, 25.0], [610.0, 775.0]),
+    ] {
+        for (class, expected) in [
+            ("STU_783B4CF0", all[0]),
+            ("STU_68883EAC", all[1]),
+            ("STU_F1C45C59", normal[0]),
+            ("STU_005D99E6", normal[1]),
+        ] {
+            assert_eq!(evaluate(&query(class, Some(kind)), &mut world), Ok(Value::Float(expected)));
+        }
+    }
+    for class in ["STU_783B4CF0", "STU_68883EAC", "STU_F1C45C59", "STU_005D99E6"] {
+        // C2AC30/C2AF70: invalid/null is native zero; a genuinely missing
+        // valid entity fails lookup, rather than masquerading as a corpse.
+        world.owner = 0;
+        assert_eq!(evaluate(&query(class, Some(0)), &mut world), Ok(Value::Float(0.0)));
+        world.owner = 0xa000_0201;
+        assert_eq!(
+            evaluate(&query(class, Some(0)), &mut world),
+            Err(EvalError::UnsupportedConfig(class.into())),
+        );
+        world.owner = BODY;
+    }
+    world.vitals = Vitals::empty();
+    for class in ["STU_783B4CF0", "STU_68883EAC", "STU_F1C45C59", "STU_005D99E6"] {
+        assert_eq!(evaluate(&query(class, Some(0)), &mut world), Ok(Value::Float(0.0)));
+    }
+}
+
 
 /// `STU_7042F028` (`180A`): the identifier map lists its rows in the
 /// native buckets' order (`0x416C % 8` = 4 after `0x4170 % 8` = 0), a

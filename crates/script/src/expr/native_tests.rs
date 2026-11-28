@@ -49,7 +49,13 @@ impl Context for World {
         Value::Entity(BODY)
     }
 
-    fn body_health(&mut self, entity: u32, kind: Option<PoolKind>, maximum: bool) -> Option<f64> {
+    fn body_health(
+        &mut self,
+        entity: u32,
+        _scope: HealthScope,
+        kind: Option<PoolKind>,
+        maximum: bool,
+    ) -> Option<f64> {
         assert_eq!(kind, None);
         let (current, most) = *self.health.get(&entity)?;
         Some(if maximum { most } else { current })
