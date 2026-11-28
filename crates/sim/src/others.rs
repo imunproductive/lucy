@@ -746,13 +746,14 @@ impl Others {
         token: ProjectileToken,
         tick: u32,
         explode: bool,
+        drain: bool,
     ) {
         for observed in self
             .observed
             .iter_mut()
             .filter(|observed| observed.body == body && observed.token == token)
         {
-            observed.projectile.finish(tick, explode, false);
+            observed.projectile.finish(tick, explode, drain);
         }
     }
 
@@ -765,13 +766,14 @@ impl Others {
         token: ProjectileToken,
         tick: u32,
         exploded: Option<[f32; 3]>,
+        drain: bool,
     ) {
         for observed in self
             .observed
             .iter_mut()
             .filter(|observed| observed.body == body && observed.token == token)
         {
-            observed.projectile.finish_at(tick, exploded);
+            observed.projectile.finish_at(tick, exploded, drain);
         }
     }
 

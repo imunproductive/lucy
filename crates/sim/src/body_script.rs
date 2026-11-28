@@ -48,8 +48,8 @@ use lucy_script::{
         TargetCandidate, TrackedStat, Unknowns, VoiceRequest, World,
     },
     weapons::{
-        DamageTags, HitDefinition, ProjectileBallistics, launch_direction, launch_lift, pellet_fan,
-        pellet_rings, ray_profile,
+        ActorRadii, DamageTags, ExpiryVolley, HitDefinition, ProjectileBallistics,
+        contact_map_radius, launch_direction, launch_lift, pellet_fan, pellet_rings, ray_profile,
     },
     wire::{Value, Variables},
 };
@@ -951,6 +951,17 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                     let projectiles = pellets;
                     let ballistics =
                         ProjectileBallistics::from_authored(node, &mut evaluate).ok()??;
+                    // The native burst seed names the parent projectile,
+                    // not the shooter's body. Capture the evaluated child
+                    // config and canonical predicted identity together.
+                    let expiry_volley =
+                        match ExpiryVolley::from_authored(node, &mut evaluate).ok()? {
+                            Some(volley) => Some((
+                                self.leases.entity(ballistics.definition?, shot.frame, 0)?,
+                                volley,
+                            )),
+                            None => None,
+                        };
                     for class in &ballistics.unmodelled {
                         log_assumption(shot.graph, None, class, "flies as if it weren't there");
                     }
@@ -1030,6 +1041,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                         projectiles,
                         pellets,
                         lift,
+                        expiry_volley,
                     }))]);
                 }
                 let hit = HitDefinition::from_authored(node.field("m_6396149F")?, &mut evaluate)
@@ -1037,6 +1049,10 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                 if hit.amount <= 0.0 {
                     return None;
                 }
+                let actor_radii =
+                    ActorRadii::from_authored(node.field("m_6396149F")?, &mut evaluate).ok()?;
+                let map_radius =
+                    contact_map_radius(node.field("m_6396149F")?, &mut evaluate).ok()?;
                 let reach = node.field("m_FEC435C6").unwrap_or(&Json::Null);
                 let reach = if reach.is_null() {
                     0.0
@@ -1069,6 +1085,8 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                                 shot_frame: shot.frame,
                                 reach,
                                 hit,
+                                actor_radii,
+                                map_radius,
                                 ray_profile,
                             })
                         })

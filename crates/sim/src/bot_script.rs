@@ -45,7 +45,8 @@ use lucy_script::{
         MessageEnd, Motion, PlayRequest, Scaled, ShotEvent, Snapshot, TargetCandidate, Unknowns,
     },
     weapons::{
-        DamageTags, HitDefinition, ProjectileBallistics, authored_number, launch_lift, ray_profile,
+        ActorRadii, DamageTags, HitDefinition, ProjectileBallistics, authored_number,
+        contact_map_radius, launch_lift, ray_profile,
     },
 };
 use lucy_wire::entity::{Component, EntityUpdate};
@@ -118,6 +119,8 @@ pub enum BotShotKind {
         direction: [f64; 3],
         reach: f64,
         hit: HitDefinition,
+        actor_radii: ActorRadii,
+        map_radius: f64,
         /// The volley's ray profile (`lucy_script::weapons::ray_profile`).
         ray_profile: Option<u64>,
         shot_frame: u32,
@@ -1099,6 +1102,8 @@ fn shot_kind(body: &mut BotBody, shot: &ShotEvent, bot: &Bot) -> Option<(BotShot
                     pellets: vec![direction],
                     // None for the Training Bots' rockets (`0BA3`).
                     lift: launch_lift(node, &mut evaluate).unwrap_or(0.0),
+                    // Training Bot rockets have no native child volley.
+                    expiry_volley: None,
                 }),
                 observed,
             ));
@@ -1116,6 +1121,9 @@ fn shot_kind(body: &mut BotBody, shot: &ShotEvent, bot: &Bot) -> Option<(BotShot
                 direction,
                 reach: if reach == 0.0 { RANGE } else { reach },
                 hit,
+                actor_radii: ActorRadii::from_authored(node.field("m_6396149F")?, &mut evaluate)
+                    .ok()?,
+                map_radius: contact_map_radius(node.field("m_6396149F")?, &mut evaluate).ok()?,
                 ray_profile: ray_profile(node, &mut evaluate),
                 shot_frame: shot.frame,
             },

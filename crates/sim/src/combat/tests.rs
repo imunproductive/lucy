@@ -33,6 +33,8 @@ fn repeated_rifle_hits_retire_and_respawn_only_the_hit_bot() {
     };
     combat.record_poses(&scene, &[], context.tick);
     let mut shot = PosedHitscan {
+        actor_radii: lucy_script::weapons::ActorRadii::default(),
+        map_radius: 0.0,
         source: SHOOTER.source,
         // Level with the Training Bot's head: its idle pose centres the
         // head sphere 1.98 m up (from Soldier: 76's standing eye, combat.py
@@ -83,6 +85,8 @@ fn repeated_rifle_hits_retire_and_respawn_only_the_hit_bot() {
             .hitscan(
                 &mut scene,
                 PosedHitscan {
+                    actor_radii: lucy_script::weapons::ActorRadii::default(),
+                    map_radius: 0.0,
                     ray_profile: Some(0x0690_0000_0000_011d),
                     ..shot
                 },
@@ -592,7 +596,7 @@ fn shooters_hit_other_teams_and_everyone_in_a_free_for_all() {
             .player_candidates(SHOOTER, free_for_all, allies, |slot| {
                 Some(slot.target.pose.clone())
             })
-            .map(|(body, _)| body)
+            .map(|target| target.entity)
             .collect()
     };
     // Not himself, not an ally, not the dead.
@@ -741,6 +745,8 @@ fn a_players_shot_on_another_player_carries_its_tags_and_way() {
         .into_iter()
         .collect();
     let shot = PosedHitscan {
+        actor_radii: lucy_script::weapons::ActorRadii::default(),
+        map_radius: 0.0,
         source: SHOOTER.source,
         origin: [x - 8.0, y + 1.2, z],
         command: Command {
@@ -821,6 +827,11 @@ fn the_biotic_rifle_heals_hurt_allies_and_damages_enemies() {
     };
     combat.record_poses(&scene, &[], context.tick);
     let shot = PosedHitscan {
+        actor_radii: ActorRadii {
+            enemy: 0.0,
+            ally: f64::from(0.3_f32),
+        },
+        map_radius: 0.0,
         source: SHOOTER.source,
         origin: [x - 8.0, y + 1.2, z],
         command: Command {
@@ -933,16 +944,26 @@ fn the_biotic_rifle_heals_hurt_allies_and_damages_enemies() {
         definition: None,
         direct: Some(RIFLE),
         blast: None,
-        radius: 0.0,
+        actor_radii: ActorRadii {
+            enemy: 0.0,
+            ally: f64::from(0.3_f32),
+        },
+        body_continuations: 0,
+        map_radius: 0.0,
         gravity: 0.0,
-        fuse: None,
+        stick: None,
         bounce: None,
         landing: None,
         unmodelled: Vec::new(),
         ray_profile: None,
     };
-    let mut flight =
-        ProjectileFlight::new(dart, shot.origin, shot.direction, Some(context.tick)).unwrap();
+    let mut flight = ProjectileFlight::new(
+        dart.clone(),
+        shot.origin,
+        shot.direction,
+        Some(context.tick),
+    )
+    .unwrap();
     let mut hits = Vec::new();
     for tick in context.tick + 1..context.tick + 10 {
         let context = ShotContext { tick, ..context };
@@ -959,6 +980,26 @@ fn the_biotic_rifle_heals_hurt_allies_and_damages_enemies() {
         (hit.bot, hit.healed, hit.remaining, hit.notices),
         (friendly_bot, 50.0, full, [None, None])
     );
+
+    // C82DE0 excludes the now-full ally before requerying, for projectile
+    // contacts as for the scoped shot. The remaining enemy has 60 health.
+    let mut flight =
+        ProjectileFlight::new(dart, shot.origin, shot.direction, Some(context.tick)).unwrap();
+    let mut hits = Vec::new();
+    for tick in context.tick + 1..context.tick + 10 {
+        let context = ShotContext { tick, ..context };
+        if combat
+            .step_projectile(&mut scene, SHOOTER, &mut flight, context, &mut hits)
+            .unwrap()
+            .is_some()
+        {
+            break;
+        }
+    }
+    let [hit] = hits.try_into().ok().unwrap();
+    assert_eq!((hit.bot, hit.healed, hit.remaining), (enemy_bot, 0.0, 0.0));
+    assert!(hit.death.is_some());
+    assert_eq!(combat.targets[friendly].vitals.total(), full);
 }
 
 /// A projectile deals with its shooter's dealt modifiers as he held them
@@ -1036,9 +1077,14 @@ fn a_projectile_deals_with_the_modifiers_of_its_launch() {
         definition: None,
         direct: Some(DART),
         blast: None,
-        radius: 0.0,
+        actor_radii: lucy_script::weapons::ActorRadii {
+            enemy: 0.0,
+            ally: 0.0,
+        },
+        body_continuations: 0,
+        map_radius: 0.0,
         gravity: 0.0,
-        fuse: None,
+        stick: None,
         bounce: None,
         landing: None,
         unmodelled: Vec::new(),
@@ -1080,6 +1126,8 @@ fn a_projectile_deals_with_the_modifiers_of_its_launch() {
     let boosted = player(SHOOTER.source, vec![boost(MERCY, 0.3)]);
     combat.record_poses(&scene, &[boosted], context.tick);
     let shot = PosedHitscan {
+        actor_radii: lucy_script::weapons::ActorRadii::default(),
+        map_radius: 0.0,
         source: SHOOTER.source,
         origin,
         command: Command {

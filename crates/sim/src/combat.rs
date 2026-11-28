@@ -38,7 +38,9 @@ use std::{
 use crate::{
     bot_script::SeenRocket,
     bots::{BOT_ENTITY, BOT_RECORD_DELAY, Bot},
-    hitscan::{HitscanShot, Impact, TargetHistory, TargetPose, ViewFrame},
+    hitscan::{
+        ActorTarget, HitscanShot, Impact, TargetHistory, TargetPose, TargetRelation, ViewFrame,
+    },
     projectile_flight::{FlightEnd, ProjectileFlight},
     projectiles::{
         FIELD_ENTITY, FieldDeliver, FieldIds, FiredProjectile, ProjectileEvent, SeenIds, ShotKey,
@@ -61,7 +63,7 @@ use lucy_script::{
         DAMAGE_DEALT, DAMAGE_TAKEN, GameMessage, HEALING_DEALT, HEALING_TAKEN, HEALTH_PACK,
         Hardpoints, HealthChange, SeenBody, ShotEvent, TargetCandidate, TrackedStat, combat_scale,
     },
-    weapons::{AllyHits, DamageTags, HitDefinition, ProjectileBallistics},
+    weapons::{ActorRadii, AllyHits, DamageTags, HitDefinition, ProjectileBallistics},
     wire::{Value, Variables},
 };
 use lucy_wire::{
@@ -320,6 +322,8 @@ pub struct PosedHitscan {
     pub shot_frame: u32,
     pub reach: f64,
     pub hit: HitDefinition,
+    pub actor_radii: ActorRadii,
+    pub map_radius: f64,
     /// The volley's ray profile (`lucy_script::weapons::ray_profile`).
     pub ray_profile: Option<u64>,
 }
@@ -377,6 +381,9 @@ pub struct PosedProjectile {
     /// client lifts a record's direction itself (its remote launch
     /// `0x7FF789A50D40` builds it with the same `0x7FF789C6EBA0`).
     pub lift: f64,
+    /// The predicted parent's entity id and native expiry child volley.
+    /// Its seed uses the parent projectile id, not the body's shot seed.
+    pub expiry_volley: Option<(u32, Box<lucy_script::weapons::ExpiryVolley>)>,
 }
 
 #[derive(Clone, Copy)]
@@ -954,14 +961,24 @@ impl Combat {
         free_for_all: bool,
         allies: AllyHits,
         pose: impl Fn(&PlayerSlot) -> Option<TargetPose> + 'a,
-    ) -> impl Iterator<Item = (u32, TargetPose)> + 'a {
+    ) -> impl Iterator<Item = ActorTarget> + 'a {
         self.players.iter().filter_map(move |slot| {
             let target = &slot.target;
             let enemy = free_for_all || target.team != shooter.team;
             (target.body != shooter.source
                 && (enemy || strikes_ally(allies, target.hurt()))
                 && !target.dead)
-                .then(|| Some((target.body, pose(slot)?)))
+                .then(|| {
+                    Some(ActorTarget {
+                        entity: target.body,
+                        pose: pose(slot)?,
+                        relation: if enemy {
+                            TargetRelation::Enemy
+                        } else {
+                            TargetRelation::Ally
+                        },
+                    })
+                })
                 .flatten()
         })
     }
@@ -975,7 +992,14 @@ impl Combat {
         visible: impl Fn(u32) -> bool,
     ) -> io::Result<Option<BotHit>> {
         let view = ViewFrame::from_command(&shot.command, context.quanta);
-        let ray = HitscanShot::along(shot.origin, shot.direction, shot.reach, shot.hit);
+        let ray = HitscanShot::along(
+            shot.origin,
+            shot.direction,
+            shot.reach,
+            shot.hit,
+            shot.actor_radii,
+            shot.map_radius,
+        );
         self.fire_hitscan(
             scene,
             (&ray, shot.ray_profile),
@@ -999,10 +1023,12 @@ impl Combat {
         direction: Vec3,
         reach: f64,
         hit: HitDefinition,
+        actor_radii: ActorRadii,
+        map_radius: f64,
         ray_profile: Option<u64>,
         context: ShotContext,
     ) -> io::Result<Option<BotHit>> {
-        let ray = HitscanShot::along(origin, direction, reach, hit);
+        let ray = HitscanShot::along(origin, direction, reach, hit, actor_radii, map_radius);
         self.fire_hitscan(
             scene,
             (&ray, ray_profile),
@@ -1032,14 +1058,18 @@ impl Combat {
         let free_for_all = scene.map().free_for_all;
         let allies = ray.hit.allies;
         let bodies = scene.ray_meets_bodies(ray_profile);
-        let players: Vec<_> = if bodies {
-            self.player_candidates(shooter, free_for_all, allies, |slot| {
-                slot.history.at(view, slot.target.pose.clone())
-            })
-            .collect()
+        let mut candidates = if bodies {
+            Vec::with_capacity(self.players.len() + scene.bots().len())
         } else {
             Vec::new()
         };
+        if bodies {
+            candidates.extend(
+                self.player_candidates(shooter, free_for_all, allies, |slot| {
+                    slot.history.at(view, slot.target.pose.clone())
+                }),
+            );
+        }
         let bots = scene
             .bots()
             .iter()
@@ -1054,25 +1084,35 @@ impl Combat {
                 target
                     .history
                     .at(view, scene.bot_target(bot))
-                    .map(|pose| (bot.entity, pose))
+                    .map(|pose| ActorTarget {
+                        entity: bot.entity,
+                        pose,
+                        relation: if free_for_all || bot.spawn.team != shooter.team {
+                            TargetRelation::Enemy
+                        } else {
+                            TargetRelation::Ally
+                        },
+                    })
             });
+        candidates.extend(bots);
         let traced = tracing::enabled!(target: "lucy::hits", tracing::Level::DEBUG);
         if traced {
-            trace_shot(
-                shooter,
-                shot_frame,
-                view,
-                ray,
-                players.iter().cloned().chain(bots.clone()),
-            );
+            trace_shot(shooter, shot_frame, view, ray, &candidates);
         }
         let impact = ray
-            .resolve(
-                players.into_iter().chain(bots),
-                |origin, direction, reach| {
-                    scene.hitscan_wall(origin, direction, reach, ray_profile)
-                },
-            )
+            .resolve(&candidates, |origin, direction, reach, radius| {
+                scene.projectile_wall(
+                    origin,
+                    direction,
+                    reach,
+                    ray_profile,
+                    if radius > 0.0 {
+                        crate::projectile_flight::MapShape::Sphere(radius)
+                    } else {
+                        crate::projectile_flight::MapShape::Ray
+                    },
+                )
+            })
             .map_err(io::Error::other)?;
         if traced {
             tracing::debug!(
@@ -1461,11 +1501,12 @@ impl Combat {
     ) -> io::Result<Option<FlightEnd>> {
         let free_for_all = scene.map().free_for_all;
         let allies = flight.direct().map_or(AllyHits::None, |hit| hit.allies);
-        let mut candidates: Vec<_> = self
-            .player_candidates(shooter, free_for_all, allies, |slot| {
+        let mut candidates = Vec::with_capacity(self.players.len() + scene.bots().len());
+        candidates.extend(
+            self.player_candidates(shooter, free_for_all, allies, |slot| {
                 Some(slot.target.pose.clone())
-            })
-            .collect();
+            }),
+        );
         let first_bot = candidates.len();
         candidates.extend(
             scene
@@ -1473,7 +1514,15 @@ impl Combat {
                 .iter()
                 .zip(&self.targets)
                 .filter(|(bot, target)| eligible_bot(bot, target, shooter, free_for_all, allies))
-                .map(|(bot, _)| (bot.entity, scene.bot_target(bot))),
+                .map(|(bot, _)| ActorTarget {
+                    entity: bot.entity,
+                    pose: scene.bot_target(bot),
+                    relation: if free_for_all || bot.spawn.team != shooter.team {
+                        TargetRelation::Enemy
+                    } else {
+                        TargetRelation::Ally
+                    },
+                }),
         );
         // Its first step is its launch: it keeps its shooter's dealt
         // modifiers as they are now for all its hits.
@@ -1497,8 +1546,8 @@ impl Combat {
             .advance(
                 context.tick,
                 &candidates,
-                |origin, direction, reach, profile| {
-                    scene.projectile_wall(origin, direction, reach, profile)
+                |origin, direction, reach, profile, shape| {
+                    scene.projectile_wall(origin, direction, reach, profile, shape)
                 },
             )
             .map_err(io::Error::other)?;
@@ -1546,7 +1595,7 @@ impl Combat {
         // damage (`WorldDelivery::can_be_damaged`). Beyond Python, which
         // moved no one.
         if step.end.as_ref().is_some_and(|end| end.exploded) {
-            for (entity, pose) in &candidates[..first_bot] {
+            for ActorTarget { entity, pose, .. } in &candidates[..first_bot] {
                 let enemy = self.players.iter().any(|slot| {
                     slot.target.body == *entity
                         && (free_for_all || slot.target.team != shooter.team)
@@ -1555,8 +1604,8 @@ impl Combat {
                     continue;
                 }
                 let push = flight
-                    .blast_push(pose, |origin, direction, reach, profile| {
-                        scene.projectile_wall(origin, direction, reach, profile)
+                    .blast_push(pose, |origin, direction, reach, profile, shape| {
+                        scene.projectile_wall(origin, direction, reach, profile, shape)
                     })
                     .map_err(io::Error::other)?;
                 if let Some(push) = push {
@@ -1568,13 +1617,13 @@ impl Combat {
                     });
                 }
             }
-            for (entity, pose) in &candidates[first_bot..] {
+            for ActorTarget { entity, pose, .. } in &candidates[first_bot..] {
                 if !bot_hurtable(scene, *entity, shooter, free_for_all) {
                     continue;
                 }
                 let push = flight
-                    .blast_push(pose, |origin, direction, reach, profile| {
-                        scene.projectile_wall(origin, direction, reach, profile)
+                    .blast_push(pose, |origin, direction, reach, profile, shape| {
+                        scene.projectile_wall(origin, direction, reach, profile, shape)
                     })
                     .map_err(io::Error::other)?;
                 if let Some(push) = push {
@@ -1597,8 +1646,8 @@ impl Combat {
             let mut reached = Vec::new();
             for (body, pose) in living_players.chain(living_bots) {
                 let aura = flight
-                    .blast_aura(&pose, |origin, direction, reach, profile| {
-                        scene.projectile_wall(origin, direction, reach, profile)
+                    .blast_aura(&pose, |origin, direction, reach, profile, shape| {
+                        scene.projectile_wall(origin, direction, reach, profile, shape)
                     })
                     .map_err(io::Error::other)?;
                 if let Some(aura) = aura {
@@ -1621,9 +1670,12 @@ impl Combat {
                 .find(|slot| slot.target.body == shooter.source && !slot.target.dead)
         }) {
             Some(slot) => flight
-                .own_blast(&slot.target.pose, |origin, direction, reach, profile| {
-                    scene.projectile_wall(origin, direction, reach, profile)
-                })
+                .own_blast(
+                    &slot.target.pose,
+                    |origin, direction, reach, profile, shape| {
+                        scene.projectile_wall(origin, direction, reach, profile, shape)
+                    },
+                )
                 .map_err(io::Error::other)?,
             None => None,
         };
@@ -2668,14 +2720,22 @@ pub fn deliver_projectiles(
     let mut delivers = Vec::new();
     for (owner, caster, body, event) in events {
         match event {
-            ProjectileEvent::Ended { token, explode } => {
+            ProjectileEvent::Ended {
+                token,
+                explode,
+                drain,
+            } => {
                 for world in worlds.iter_mut().flatten() {
-                    world.finish_projectile(body, token, tick, explode);
+                    world.finish_projectile(body, token, tick, explode, drain);
                 }
             }
-            ProjectileEvent::ServerEnded { token, exploded } => {
+            ProjectileEvent::ServerEnded {
+                token,
+                exploded,
+                drain,
+            } => {
                 for world in worlds.iter_mut().flatten() {
-                    world.finish_server_projectile(body, token, tick, exploded);
+                    world.finish_server_projectile(body, token, tick, exploded, drain);
                 }
             }
             ProjectileEvent::FieldOpened { token, feet } => {
@@ -2708,7 +2768,7 @@ pub fn deliver_projectiles(
             world.end_server_flight(body, token);
         }
         for world in worlds.iter_mut().flatten() {
-            world.finish_server_projectile(body, token, tick, None);
+            world.finish_server_projectile(body, token, tick, None, false);
         }
     }
     for (shot, frame) in combat.spawned.flight_frames() {
@@ -2764,7 +2824,7 @@ fn trace_shot(
     shot_frame: u32,
     view: ViewFrame,
     ray: &HitscanShot,
-    candidates: impl Iterator<Item = (u32, TargetPose)>,
+    candidates: &[ActorTarget],
 ) {
     let [ox, oy, oz] = ray.origin;
     let [dx, dy, dz] = ray.direction;
@@ -2776,7 +2836,7 @@ fn trace_shot(
         (q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt()
     };
     let mut near = String::new();
-    for (entity, pose) in candidates {
+    for ActorTarget { entity, pose, .. } in candidates {
         let [x, y, z] = pose.feet;
         let middle = [x, y + pose.height * 0.5, z];
         if off(middle) > 2.0 + pose.height * 0.5 {
