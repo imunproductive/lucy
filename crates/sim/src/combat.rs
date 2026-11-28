@@ -39,7 +39,7 @@ use crate::{
     bot_script::SeenRocket,
     bots::{BOT_ENTITY, BOT_RECORD_DELAY, Bot},
     hitscan::{HitscanShot, Impact, TargetHistory, TargetPose, ViewFrame},
-    projectile_flight::ProjectileFlight,
+    projectile_flight::{FlightEnd, ProjectileFlight},
     projectiles::{FieldDeliver, FieldIds, FiredProjectile, ProjectileEvent, SeenIds, ShotKey},
     replication::WorldDelivery,
     scene::{bot_controller_entity, bot_controller_link, bot_create, bot_filter},
@@ -1045,14 +1045,13 @@ impl Combat {
         let actor = if ray.hit.amount.is_finite() && ray.hit.amount > 0.0 {
             self.actor_query(
                 scene,
-                &crate::projectile_flight::ProjectileQuery {
+                &actors::ModelQuery {
                     origin: ray.origin,
                     direction: ray.direction,
                     reach: body.map_or(ray.reach, |hit| hit.distance),
                     radius: 0.0,
                     source: Some(shooter.source),
                     ray_profile,
-                    frame: context.tick,
                 },
             )?
         } else {

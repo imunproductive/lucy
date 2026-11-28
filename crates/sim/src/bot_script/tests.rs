@@ -567,8 +567,7 @@ fn a_firing_bots_rocket_hits_the_player_in_front_of_it() {
             tick,
             now: Duration::from_millis(u64::from(tick) * 16),
         };
-        let step = combat.step_bot_projectiles(&mut scene, context, |_, _| Ok(None));
-        assert!(step.failure.is_none(), "{:?}", step.failure);
+        combat.step_bot_projectiles(&mut scene, context).unwrap();
         for shot in scene.bot_weapons(tick) {
             let BotShotKind::Projectile(projectile) = shot.kind else {
                 panic!("the Practice Range bots fire projectiles");

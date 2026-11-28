@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::{
-    projectile_flight::{ProjectileQuery, ProjectileQueryHit},
     spawn_geometry::{ModelHit, SpawnGeometry},
     spawned::Actor,
 };
@@ -12,6 +11,16 @@ use lucy_script::expr::team_from_filter;
 pub(super) struct ActorContact {
     entity: u32,
     model: ModelHit,
+}
+
+/// Current authoritative actor-model query, independent of projectile identity.
+pub(super) struct ModelQuery {
+    pub origin: Vec3,
+    pub direction: Vec3,
+    pub reach: f64,
+    pub radius: f64,
+    pub source: Option<u32>,
+    pub ray_profile: Option<u64>,
 }
 
 /// Ownership is a relation, not a fabricated living-body candidate. The
@@ -73,7 +82,7 @@ fn actor_party(actor: &Actor, resolve: &impl Fn(u32) -> Option<ActorParty>) -> A
 fn query_actors(
     spawned: &mut SpawnedEntities,
     geometry: &SpawnGeometry,
-    request: &ProjectileQuery,
+    request: &ModelQuery,
     body_mask: u16,
     hit_shapes: bool,
     free_for_all: bool,
@@ -271,7 +280,7 @@ impl Combat {
     pub(super) fn actor_query(
         &mut self,
         scene: &PreparedScene,
-        request: &ProjectileQuery,
+        request: &ModelQuery,
     ) -> io::Result<Option<ActorContact>> {
         let source = request
             .source
@@ -287,20 +296,6 @@ impl Combat {
             source,
             |entity| body_party(players, scene.bots(), entity),
         )
-    }
-
-    pub(super) fn actor_projectile_query(
-        &mut self,
-        scene: &PreparedScene,
-        request: &ProjectileQuery,
-    ) -> io::Result<Option<ProjectileQueryHit>> {
-        Ok(self
-            .actor_query(scene, request)?
-            .map(|hit| ProjectileQueryHit::Body {
-                distance: hit.model.distance,
-                entity: hit.entity,
-                entered: Some(false),
-            }))
     }
 }
 
@@ -440,15 +435,14 @@ mod tests {
             .unwrap()
     }
 
-    fn request() -> ProjectileQuery {
-        ProjectileQuery {
+    fn request() -> ModelQuery {
+        ModelQuery {
             origin: [0.0; 3],
             direction: [0.0, 0.0, 1.0],
             reach: 20.0,
             radius: 0.0,
             source: Some(OWNER),
             ray_profile: None,
-            frame: 0,
         }
     }
 
@@ -469,7 +463,7 @@ mod tests {
     fn cast(
         spawned: &mut SpawnedEntities,
         geometry: &SpawnGeometry,
-        request: &ProjectileQuery,
+        request: &ModelQuery,
         mask: u16,
         shapes: bool,
         ffa: bool,
@@ -517,7 +511,7 @@ mod tests {
             cast(
                 &mut spawned,
                 &geometry,
-                &ProjectileQuery {
+                &ModelQuery {
                     ray_profile: Some(ALTERNATE),
                     ..query
                 },
@@ -533,7 +527,7 @@ mod tests {
         let own_hit = cast(
             &mut spawned,
             &geometry,
-            &ProjectileQuery {
+            &ModelQuery {
                 ray_profile: Some(ALTERNATE),
                 ..query
             },
@@ -703,7 +697,7 @@ mod tests {
         let hit = cast(
             &mut spawned,
             &geometry,
-            &ProjectileQuery {
+            &ModelQuery {
                 radius: 0.5,
                 ..request()
             },

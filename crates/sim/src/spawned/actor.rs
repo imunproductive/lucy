@@ -234,7 +234,7 @@ impl Actor {
         &mut self,
         tick: u32,
         candidates: &mut Vec<TargetCandidate>,
-    ) -> Result<(), InitFault> {
+    ) -> io::Result<()> {
         if tick == self.last_advanced_frame {
             return Ok(());
         }
@@ -528,6 +528,7 @@ mod tests {
             0.0,
             None,
             &Arc::from([]),
+            0,
             false,
             &mut Vec::new(),
         )
