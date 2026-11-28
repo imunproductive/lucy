@@ -2245,6 +2245,18 @@ impl Snapshot {
     pub fn revision(&self) -> Revision {
         self.revision
     }
+
+    /// Entity variables as another script reads them: active linked values
+    /// override their stored bases, including links with no stored base.
+    pub fn entity_variables(&self) -> Variables {
+        let mut values = self.variables.clone();
+        for (&(instance, id), value) in &self.resolved_bindings {
+            if instance == 0 {
+                values.insert(id, value.clone());
+            }
+        }
+        values
+    }
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -2662,6 +2674,40 @@ impl Component {
             .foreign_watchers
             .range((entity, 0)..=(entity, u32::MAX))
             .map(|(&(_, id), _)| id)
+    }
+
+    /// A replacement snapshot has already been installed in `world`.
+    /// Re-evaluate only foreign variables an active state read, including
+    /// removal of an entity or of one of its variables (now null).
+    pub fn foreign_snapshot_changed(
+        &mut self,
+        previous: &[(u32, Variables)],
+        current: &[(u32, Variables)],
+        world: &mut impl World,
+    ) -> Result<(), InitFault> {
+        fn value(snapshot: &[(u32, Variables)], entity: u32, id: u32) -> &Value {
+            snapshot
+                .iter()
+                .find(|(other, _)| *other == entity)
+                .and_then(|(_, variables)| variables.get(&id))
+                .unwrap_or(&Value::Null)
+        }
+        let changed: Vec<_> = self
+            .machine
+            .foreign_watchers
+            .keys()
+            .filter(|&&(entity, id)| {
+                !value(previous, entity, id).identical(&value(current, entity, id))
+            })
+            .copied()
+            .collect();
+        if changed.is_empty() {
+            return Ok(());
+        }
+        for (entity, id) in changed {
+            self.foreign_variable_changed(entity, id, world)?;
+        }
+        self.run_now(world)
     }
 
     /// Another entity's variable `id` changed in the world (as

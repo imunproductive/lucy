@@ -1326,6 +1326,16 @@ impl Combat {
         self.spawned.take_auras()
     }
 
+    /// The room's spawned scripts participate in the same variable snapshot
+    /// as bodies and map placeables.
+    pub fn spawned_entity_variables(&self) -> Vec<(u32, Variables)> {
+        self.spawned.entity_variables()
+    }
+
+    pub fn set_foreign_variables(&mut self, variables: &Arc<[(u32, Variables)]>) {
+        self.spawned.set_foreign_variables(variables);
+    }
+
     /// The stats the room counted since the last call, for the players
     /// they name: what its Biotic Fields' graphs counted (`0258` rid14
     /// "Biotic Fields Deployed", for its owner's player), and what the

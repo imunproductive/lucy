@@ -1362,6 +1362,18 @@ impl PreparedScene {
         self.placed_scripts.set_target_candidates(candidates);
     }
 
+    /// Variables of every native Training Bot and map placeable script.
+    pub fn entity_variables(&self) -> Vec<(u32, Variables)> {
+        let mut variables = self.placed_scripts.entity_variables();
+        variables.extend(self.bot_scripts.entity_variables());
+        variables
+    }
+
+    pub fn set_foreign_variables(&mut self, variables: &Arc<[(u32, Variables)]>) {
+        self.bot_scripts.set_foreign_variables(variables);
+        self.placed_scripts.set_foreign_variables(variables);
+    }
+
     /// The mode entity's variables as the mode's graph keeps them, for the
     /// placed scripts that read them (`PlacedScripts::set_mode_variables`).
     pub fn set_placed_mode_variables(&mut self, variables: &Variables) {
