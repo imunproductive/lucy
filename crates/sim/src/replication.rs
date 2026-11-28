@@ -188,7 +188,6 @@ fn clock_flags(lead: i32) -> u8 {
     }
 }
 
-const PHARAH: u64 = 0x02e0_0000_0000_0008;
 /// correction.py `HEROES`: the heroes whose owner gets his body's state
 /// (owner corrections): the ones whose movement the server's mover follows.
 /// Python had Soldier: 76 alone. Ana is beyond it (2026-11-12): no ability
@@ -218,14 +217,12 @@ const PHARAH: u64 = 0x02e0_0000_0000_0008;
 /// rollback, a corner contact turning a few millimetres into a metre);
 /// Practice Range runs ended 0.7-1.5 m off uncorrected and at 0.000 m
 /// corrected. His Rocket Punch's dash is server-only (`0D06` st42), so his
-/// client follows it from these records. Pharah also has corrections now
-/// that Hover Jets' kind-6 acceleration/damping, Barrage's displacement
-/// scale and vector movement mods run beside Jump Jet and her self-push.
+/// client follows it from these records.
 /// The other heroes stay out until
 /// the server runs all of their movement (`docs/notes/behavior.md`, "Owner
 /// corrections"); they get their body's records only in windows
 /// ([`server_shows_owner_movement`]).
-const CORRECTED_HEROES: [u64; 5] = [SOLDIER, ANA, WIDOWMAKER, DOOMFIST, PHARAH];
+const CORRECTED_HEROES: [u64; 4] = [SOLDIER, ANA, WIDOWMAKER, DOOMFIST];
 
 /// How long an uncorrected hero's owner still gets his body's records after
 /// the movement that needed them (upstream `SERVER_MOTION_TAIL_US`,
