@@ -2661,7 +2661,7 @@ mod tests {
         );
         assert!(!copies.delivered(newer, SEEN_FIRST, true));
 
-        copies.finish(body, token, 1005, None);
+        copies.finish(body, token, 1005, None, false);
         copies.set_frame((body, token), &frame(4, 0b111));
         assert!(frames(copies.advance(1005, source)).is_empty());
     }
