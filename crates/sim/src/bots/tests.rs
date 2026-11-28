@@ -445,6 +445,19 @@ fn a_knocked_bot_flies_on_its_mover_and_walks_on_once_it_lands() {
             assert_eq!(bot.velocity[1], 6.0);
             assert_eq!(bot.position[1], 98.0 / 1024.0);
         }
+        // The native free-air recurrence is still above the floor at43
+        // and first crosses it at44. The probe runs before displacement.
+        match tick - knock {
+            43 => assert_eq!(
+                (bot.position[1], bot.velocity[1]),
+                (87.0 / 1024.0, -5837.0 / 1024.0)
+            ),
+            44 => assert_eq!(
+                (bot.position[1], bot.velocity[1]),
+                (-11.0 / 1024.0, -6113.0 / 1024.0)
+            ),
+            _ => {}
+        }
         top = top.max(bot.position[1]);
         if down.is_none() && sample & 1 == 0 {
             assert_eq!(sample & 2, 2);
@@ -465,9 +478,16 @@ fn a_knocked_bot_flies_on_its_mover_and_walks_on_once_it_lands() {
     // Each later ascent loses snap(10 * 1.75 * 0.016) = 287/1024 m/s;
     // its 22 positive, individually snapped displacements sum to 1102/1024.
     assert_eq!(top, 1102.0 / 1024.0);
+    // Airborne probing has no step-down reach: the first probe that sees
+    // the floor is45, after pose44's -11/1024 feet. The capsule itself
+    // remains clear (stand_pogo0.5), so those air displacements are free.
+    // Air friction is zero at4m/s: base0 and speed below5.5. Standing
+    // friction starts at45: snap(15 * 4.5 * .016) = 1106/1024 m/s.
+    // Its four remaining Z speeds are [2990,1884,778,0]/1024, so the
+    // flight retires on48 and the walker resumes in that same tick.
     assert_eq!(
         (down - knock, still - knock),
-        (43, 46),
+        (45, 48),
         "came down, stood still"
     );
     let landed = bot.position;
