@@ -258,8 +258,7 @@ impl Mover {
                         // B5FF70 takes off on exhaustion; B60DB0 also
                         // calls B5FDB0 -> AD0370 when a grounded phase6
                         // rearms. That release is not an ordinary landing.
-                        if phase != 6 && rows.wall.phase == 6
-                            || phase == 6 && rows.wall.phase == 1
+                        if phase != 6 && rows.wall.phase == 6 || phase == 6 && rows.wall.phase == 1
                         {
                             self.posture.take_off();
                         }
