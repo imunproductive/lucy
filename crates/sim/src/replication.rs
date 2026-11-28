@@ -350,7 +350,7 @@ fn touching(one: CapsulePose, other: CapsulePose) -> bool {
     flat.hypot(rise) <= f64::from(one.radius + other.radius + 2.0 * SKIN)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct BodyId {
     pub(crate) entity: u32,
     pub(crate) generation: u64,
