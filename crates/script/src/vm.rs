@@ -2979,9 +2979,8 @@ impl Component {
     /// are delivered once more after it so the mover can run native end even
     /// across a script-frame gap. Only that expired delivery consumes a row.
     pub fn take_move_requests(&mut self, frame: u32) -> Vec<MoveRequest> {
-        let mut requests = Vec::with_capacity(
-            self.machine.movements.len() + self.machine.retired_movements.len(),
-        );
+        let mut requests =
+            Vec::with_capacity(self.machine.movements.len() + self.machine.retired_movements.len());
         requests.extend(self.machine.movements.values().copied());
         self.machine.retired_movements.retain(|request| {
             requests.push(*request);

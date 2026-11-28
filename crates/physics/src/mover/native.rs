@@ -433,8 +433,7 @@ mod activation_tests {
     fn scheduled_state_end_is_inclusive_and_keeps_the_baked_row_across_frame_wrap() {
         for frame in [5970, u32::MAX - 1, u32::MAX] {
             let world = Arc::new(ContactWorld::new(vec![]).unwrap());
-            let mut mover =
-                Mover::new(MoverSettings::default(), world, [0.0; 3], 0, 0x18).unwrap();
+            let mut mover = Mover::new(MoverSettings::default(), world, [0.0; 3], 0, 0x18).unwrap();
             let params = Behaviour::WallClimb(wall_climb::WallClimb::default());
             let request = Request {
                 key: MoveKey {

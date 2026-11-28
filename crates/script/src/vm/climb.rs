@@ -444,7 +444,13 @@ mod tests {
         );
         component.advance_frame(1, &mut world).unwrap();
         let expired = component.take_move_requests(1);
-        assert_eq!(expired, [MoveRequest { end_frame: Some(0), ..wrapped }]);
+        assert_eq!(
+            expired,
+            [MoveRequest {
+                end_frame: Some(0),
+                ..wrapped
+            }]
+        );
         assert!(component.take_move_requests(1).is_empty());
         // Event7/instance destruction removes even already-retired rows now.
         component.begin_state(1, 0, &mut world).unwrap();
@@ -662,12 +668,11 @@ mod tests {
             assert_eq!(retired.end_frame, Some(2));
             component.begin_state(1, 8, &mut world).unwrap();
             let requests = component.take_move_requests(1);
-            let Behaviour::WallClimb(wall) =
-                requests
-                    .iter()
-                    .find(|r| r.node_rid == 13 && r.end_frame.is_none())
-                    .unwrap()
-                    .params
+            let Behaviour::WallClimb(wall) = requests
+                .iter()
+                .find(|r| r.node_rid == 13 && r.end_frame.is_none())
+                .unwrap()
+                .params
             else {
                 unreachable!()
             };
@@ -710,7 +715,12 @@ mod tests {
             component
                 .set_entity_variable(1204, Value::Bool(true), &mut world)
                 .unwrap();
-            assert!(component.take_move_requests(1).iter().any(|r| r.node_rid == 13));
+            assert!(
+                component
+                    .take_move_requests(1)
+                    .iter()
+                    .any(|r| r.node_rid == 13)
+            );
             if crouch {
                 component
                     .advance_command(
