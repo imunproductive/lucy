@@ -574,6 +574,8 @@ impl RoomState {
                         direction,
                         reach,
                         hit,
+                        actor_radii,
+                        map_radius,
                         ray_profile,
                         ..
                     } => {
@@ -589,6 +591,8 @@ impl RoomState {
                             direction,
                             reach,
                             hit,
+                            actor_radii,
+                            map_radius,
                             ray_profile,
                             context,
                         ) {

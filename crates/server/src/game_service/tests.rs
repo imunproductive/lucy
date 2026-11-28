@@ -4078,8 +4078,8 @@ fn a_pulse_bomb_sticks_to_a_bot_kills_it_after_its_fuse_and_another_client_sees_
         ],
         "{hits:?}"
     );
-    // STICK_FUSE: 1 s, 62.5 ticks of 16 ms: the bomb explodes at the
-    // first tick 1 s after it stuck, 63 ticks later.
+    // Pulse Bomb's authored m_F969FA7A caps its held lifetime at 1 s.
+    // This launch's age leaves 63 command frames after native quantization.
     let fuse = hits[1].0 - hits[0].0;
     assert_eq!(fuse, 63, "fuse of {fuse} ticks");
     let (_, notice) = messages_of(&tracer, 25005).remove(0);
