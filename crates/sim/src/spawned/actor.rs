@@ -43,6 +43,7 @@ impl Actor {
         tick: u32,
         mode_random: f32,
         map_rays: Option<Arc<dyn MapRays>>,
+        foreign_variables: &Arc<[(u32, lucy_script::wire::Variables)]>,
         projectile: bool,
         candidates: &mut Vec<TargetCandidate>,
     ) -> io::Result<Self> {
@@ -54,9 +55,10 @@ impl Actor {
         let team_bit = u8::try_from(team).ok().and_then(|team| team_bit(team).ok()).unwrap_or(0);
         let mut world = PlayerWorld::new(Arc::clone(&graphs), owner, entity, team_bit, mode, hero);
         world.body = Some(creation.definition);
-        world.actor_owner = Some(owner);
+        world.actor_owner = Some(creation.owner.unwrap_or(owner));
         world.projectile_shooter = projectile.then_some(source.entity);
         world.map_rays = map_rays;
+        world.map_variables = Some(Arc::clone(foreign_variables));
         world.mode_random = Some(mode_random);
         world.position = creation.position.unwrap_or_default();
         world.ruleset = ruleset;
@@ -80,7 +82,7 @@ impl Actor {
         let component = started.map_err(io::Error::other)?;
         let mut components = vec![filter_component(team_bit), WireComponent {
             index: 72,
-            fields: vec![Some(ComponentValue::Entity(owner))],
+            fields: vec![Some(ComponentValue::Entity(creation.owner.unwrap_or(owner)))],
         }];
         if world.vitals.maximum() > 0.0 {
             components.push(world.vitals.component());
@@ -101,6 +103,7 @@ impl Actor {
             ..Movement::default()
         });
         create.frame = CreateFrame::Back(FRAME_ZERO_BACK);
+        world.vitals.clear_changed();
         Ok(Self { entity, source, creation, world, create, component, frame: None })
     }
 
@@ -138,6 +141,52 @@ impl Actor {
             }
             Ok(())
         })
+    }
+
+    pub(super) fn refresh_health(
+        &mut self,
+        candidates: &mut Vec<TargetCandidate>,
+    ) -> io::Result<Option<lucy_wire::entity::EntityUpdate>> {
+        if !self.world.vitals.has_changed() {
+            return Ok(None);
+        }
+        self.run(candidates, |component, world| {
+            for (id, value) in [(253, world.vitals.total()),
+                                (1732, world.vitals.total()),
+                                (1737, world.vitals.maximum())] {
+                component.set_entity_variable(id, Value::Float(value), world)?;
+            }
+            component.set_entity_variable(
+                478, Value::Bool(world.vitals.total() <= 0.0), world,
+            )?;
+            component.run_now(world)
+        }).map_err(io::Error::other)?;
+        self.world.vitals.clear_changed();
+        let health = self.world.vitals.cumulative_component();
+        if let Some(component) = self.create.components.iter_mut().find(|c| c.index == 51) {
+            *component = health.clone();
+        } else {
+            self.create.components.push(health.clone());
+        }
+        let mut components = vec![health];
+        let previous_filter = self.world.body_filter;
+        if self.world.vitals.death().is_some() {
+            self.world.body_filter |= lucy_script::vm::DEAD_FILTER_BIT;
+        } else {
+            self.world.body_filter &= !lucy_script::vm::DEAD_FILTER_BIT;
+        }
+        if self.world.body_filter != previous_filter {
+            let filter = filter_component(self.world.body_filter);
+            if let Some(component) = self.create.components.iter_mut().find(|c| c.index == 26) {
+                *component = filter.clone();
+            }
+            components.push(filter);
+        }
+        Ok(Some(lucy_wire::entity::EntityUpdate {
+            entity: self.entity,
+            operation: Some(lucy_wire::entity::Operation::Update(components)),
+            ..lucy_wire::entity::EntityUpdate::default()
+        }))
     }
 
     pub(super) fn project(&mut self, encoder: &SnapshotEncoder<'_>) -> io::Result<()> {

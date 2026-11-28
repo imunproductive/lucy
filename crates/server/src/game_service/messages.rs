@@ -43,6 +43,14 @@ impl RoomState {
             for world in &mut worlds {
                 world.set_next_dummy(Some(next));
             }
+            // Creation returns its handle synchronously to the caller's
+            // graph. Its following messages/plays must find that actor in
+            // this tick, before projectile delivery later in the frame.
+            if let Some(combat) = &mut world.combat {
+                let changes = worlds.iter_mut()
+                    .flat_map(|world| world.take_entity_changes());
+                combat.spawned_mut().change_entities(tick, changes);
+            }
             let mut players = Players::new(&mut worlds, tick);
             let mut messages = players.take_messages();
             let player_ends = players.take_message_ends();
@@ -86,7 +94,9 @@ impl RoomState {
             drop(players);
             let mut opened = Vec::new();
             let mut writes = Vec::new();
-            let mut played = Vec::new();
+            let mut played = world.combat.as_mut().map_or_else(Vec::new, |combat| {
+                combat.spawned_mut().take_play_requests()
+            });
             for player in &mut worlds {
                 changes.extend(player.take_dummy_changes());
                 opened.extend(player.take_scope_changes());
@@ -124,6 +134,11 @@ impl RoomState {
         };
         let mut peers = room_peers(&mut self.peers, &self.seats, room.players.len());
         for request in requests {
+            if world.combat.as_mut().is_some_and(|combat| {
+                combat.spawned_mut().play_script(&request, tick)
+            }) {
+                continue;
+            }
             let player = peers
                 .iter_mut()
                 .flatten()

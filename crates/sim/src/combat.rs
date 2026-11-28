@@ -2702,10 +2702,14 @@ pub fn deliver_projectiles(
         .flatten()
         .flat_map(|world| world.live_fields())
         .collect();
+    let health_updates = combat.spawned.take_health_updates();
     for world in worlds.iter_mut().flatten() {
         world.end_fields(&live);
         world.advance_observed(tick);
         world.update_spawned_entities(&combat.spawned);
+        for update in &health_updates {
+            world.queue_health(update.clone());
+        }
     }
 }
 

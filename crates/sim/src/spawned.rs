@@ -12,7 +12,7 @@ use lucy_script::{
     player::EntityChange,
     snapshot::SnapshotEncoder,
     vm::{AuraChange, EntityCreation, GameMessage, HealthChange, MapRays, MessageEnd, OwnedEntity,
-         Site, TargetCandidate, TrackedStat, Unknowns},
+         PlayRequest, Site, TargetCandidate, TrackedStat, Unknowns},
 };
 
 use crate::{placed_script::PlacedFrame, projectiles::{FIELD_ENTITY, ShotKey}};
@@ -58,6 +58,9 @@ pub struct SpawnedEntities {
     message_ends: Vec<MessageEnd>,
     stats: Vec<TrackedStat>,
     health_changes: Vec<HealthChange>,
+    plays: Vec<PlayRequest>,
+    foreign_variables: Arc<[(u32, lucy_script::wire::Variables)]>,
+    health_updates: Vec<lucy_wire::entity::EntityUpdate>,
 }
 
 impl SpawnedEntities {
@@ -75,6 +78,8 @@ impl SpawnedEntities {
             ended: Vec::new(), ended_flights: Vec::new(), auras: Vec::new(),
             messages: Vec::new(), message_ends: Vec::new(), stats: Vec::new(),
             health_changes: Vec::new(),
+            plays: Vec::new(), foreign_variables: Arc::from([]),
+            health_updates: Vec::new(),
         }
     }
 
@@ -95,6 +100,7 @@ impl SpawnedEntities {
         &mut self,
         variables: &Arc<[(u32, lucy_script::wire::Variables)]>,
     ) {
+        self.foreign_variables = Arc::clone(variables);
         for item in &mut self.spawned {
             let actor = &mut item.actor;
             if actor.world.map_variables.as_ref()
@@ -102,9 +108,11 @@ impl SpawnedEntities {
                 continue;
             }
             let previous = actor.world.map_variables.replace(Arc::clone(variables));
-            if let Err(error) = actor.component.foreign_snapshot_changed(
-                previous.as_deref().unwrap_or(&[]), variables, &mut actor.world,
-            ) {
+            if let Err(error) = actor.run(&mut self.candidates, |component, world| {
+                component.foreign_snapshot_changed(
+                    previous.as_deref().unwrap_or(&[]), variables, world,
+                )
+            }) {
                 eprintln!("spawned actor {:08X} foreign snapshot failed: {error}", actor.entity);
             }
         }
@@ -112,6 +120,12 @@ impl SpawnedEntities {
 
     pub fn actors(&self) -> impl Iterator<Item = &Actor> {
         self.spawned.iter().map(|item| &item.actor)
+    }
+
+    /// Native services mutate the existing actor world; no second runtime
+    /// is constructed for damage, healing or physics.
+    pub fn actors_mut(&mut self) -> impl Iterator<Item = &mut Actor> {
+        self.spawned.iter_mut().map(|item| &mut item.actor)
     }
 
     /// Transfer a live native component to possession without ending or
@@ -182,6 +196,11 @@ impl SpawnedEntities {
     /// Consume requests in graph order: a create followed by its removal
     /// never escapes as an immortal orphan.
     pub fn change_entities(&mut self, tick: u32, changes: impl IntoIterator<Item = EntityChange>) {
+        self.apply_entity_changes(tick, changes);
+        self.settle(tick);
+    }
+
+    fn apply_entity_changes(&mut self, tick: u32, changes: impl IntoIterator<Item = EntityChange>) {
         for change in changes {
             match change {
                 EntityChange::Create { entity, source, creation, hero, team, owner } => {
@@ -204,7 +223,8 @@ impl SpawnedEntities {
              team: i64, owner: u32, tick: u32, shot: Option<ShotKey>, projectile: bool) -> bool {
         match Actor::start(Arc::clone(&self.graphs), entity, source, creation, hero, team,
                            owner, self.mode, self.ruleset, tick, self.mode_random,
-                           self.map_rays.clone(), projectile, &mut self.candidates) {
+                           self.map_rays.clone(), &self.foreign_variables,
+                           projectile, &mut self.candidates) {
             Ok(actor) => {
                 self.spawned.push(Spawned { shot, projectile, actor });
                 true
@@ -259,6 +279,15 @@ impl SpawnedEntities {
             self.start_shot(flight.shot, next_id(), flight.definition, flight.position,
                             flight.hero, tick, true);
         }
+        for item in &mut self.spawned {
+            match item.actor.refresh_health(&mut self.candidates) {
+                Ok(Some(update)) => self.health_updates.push(update),
+                Ok(None) => {}
+                Err(error) => eprintln!(
+                    "spawned actor {:08X} health update failed: {error}", item.actor.entity,
+                ),
+            }
+        }
         self.settle(tick);
         let encoder = SnapshotEncoder::new(&self.graphs, &self.codecs)
             .with_unknowns(Unknowns::for_build());
@@ -287,6 +316,7 @@ impl SpawnedEntities {
         self.message_ends.extend(actor.world.take_message_ends());
         self.stats.extend(actor.world.take_tracked_stats());
         self.health_changes.extend(actor.world.take_health_changes());
+        self.plays.extend(actor.world.take_play_requests());
     }
 
     fn remove(&mut self, index: usize) {
@@ -311,9 +341,10 @@ impl SpawnedEntities {
                 self.message_ends.extend(item.actor.world.take_message_ends());
                 self.stats.extend(item.actor.world.take_tracked_stats());
                 self.health_changes.extend(item.actor.world.take_health_changes());
+                self.plays.extend(item.actor.world.take_play_requests());
             }
             if changes.is_empty() { break; }
-            self.change_entities(tick, changes);
+            self.apply_entity_changes(tick, changes);
         }
     }
 
@@ -335,6 +366,30 @@ impl SpawnedEntities {
     }
     pub fn take_tracked_stats(&mut self) -> Vec<TrackedStat> { std::mem::take(&mut self.stats) }
     pub fn take_health_changes(&mut self) -> Vec<HealthChange> { std::mem::take(&mut self.health_changes) }
+    pub fn take_health_updates(&mut self) -> Vec<lucy_wire::entity::EntityUpdate> {
+        std::mem::take(&mut self.health_updates)
+    }
+    pub fn take_play_requests(&mut self) -> Vec<PlayRequest> {
+        for item in &mut self.spawned {
+            self.plays.extend(item.actor.world.take_play_requests());
+        }
+        std::mem::take(&mut self.plays)
+    }
+
+    /// Dispatch onto the existing target component, including actors
+    /// whose definition starts no graph until its creator plays one.
+    pub fn play_script(&mut self, request: &PlayRequest, tick: u32) -> bool {
+        let Some(item) = self.spawned.iter_mut()
+            .find(|item| item.actor.entity == request.target) else { return false };
+        if let Err(error) = item.actor.run(&mut self.candidates, |component, world| {
+            component.play_script(request, world)?;
+            Ok(())
+        }) {
+            eprintln!("spawned actor {:08X} play failed: {error}", request.target);
+        }
+        self.settle(tick);
+        true
+    }
     pub fn runs(&self, entity: u32) -> bool { self.spawned.iter().any(|item| item.actor.entity == entity) }
     pub fn entities(&self) -> Vec<u32> { self.actors().map(|actor| actor.entity).collect() }
 
@@ -403,6 +458,66 @@ mod tests {
             spawned: Vec::new(),
             movement_parent: None,
         }
+    }
+
+    /// Winston00FA creates01C3, then plays00FC with parameter0044=700
+    /// and0494=8. The pool belongs to that same created component, not
+    /// to a replacement body or a hero-specific Rust barrier object.
+    #[test]
+    #[ignore = "requires the derived 104319 data"]
+    fn a_native_actor_accepts_its_creators_pool_graph_on_the_existing_component() {
+        const SOURCE: u32 = 0xa000_0101;
+        const ACTOR: u32 = 0x8f00_0042;
+        let data = lucy_testkit::runtime_dir().join("data");
+        let graphs = Arc::new(GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap());
+        let mut spawned = SpawnedEntities::new(graphs, Arc::default(), 0, 0, 0.0, None);
+        let foreign: Arc<[(u32, lucy_script::wire::Variables)]> = Arc::from([
+            (SOURCE, lucy_script::wire::Variables::from([(253, Value::Float(100.0))])),
+        ]);
+        spawned.set_foreign_variables(&foreign);
+        let site = Site { entity: SOURCE, instance: 1, graph: 0x00fa, node: Some(22) };
+        spawned.change_entities(0, [EntityChange::Create {
+            entity: ACTOR,
+            source: site,
+            creation: EntityCreation {
+                definition: 0x0400_0000_0000_01c3,
+                position: Some([1.0, 2.1, 3.0]),
+                ..EntityCreation::default()
+            },
+            hero: 0x02e0_0000_0000_0009,
+            team: 0,
+            owner: SOURCE & !0xff,
+        }]);
+        assert_eq!(spawned.entities(), [ACTOR]);
+        assert!(Arc::ptr_eq(
+            spawned.actors().next().unwrap().world.map_variables.as_ref().unwrap(),
+            &foreign,
+        ));
+        assert!(spawned.play_script(&PlayRequest {
+            target: ACTOR,
+            graph: 0x00fc,
+            variables: lucy_script::wire::Variables::new(),
+            parameters: lucy_script::wire::Variables::from([
+                (0x44, Value::Integer(700)), (0x494, Value::Float(8.0)),
+            ]),
+            creator: SOURCE,
+            caller: SOURCE,
+            policy: 0,
+            site,
+        }, 0));
+        spawned.advance(0, vec![body(SOURCE, 0, [1.0, 2.0, 3.0])], [], &[], || {
+            panic!("a native-created bubble needs no projectile identity")
+        });
+        let actor = spawned.actors().next().unwrap();
+        assert_eq!(actor.entity, ACTOR);
+        assert_eq!(actor.world.vitals.total(), 700.0);
+        assert_eq!(actor.world.vitals.maximum(), 700.0);
+        assert!(actor.component.snapshot().unwrap().instances.values()
+            .any(|instance| instance.graph == 0x00fc));
+        assert!(actor.create.components.iter().any(|component| component.index == 51));
+        let health = spawned.take_health_updates();
+        assert_eq!(health.len(), 1);
+        assert_eq!(health[0].entity, ACTOR);
     }
 
     /// Soldier: 76's Biotic Field on its graph `0258`: at its opening it
