@@ -169,17 +169,17 @@ impl Actor {
             self.create.components.push(health.clone());
         }
         let mut components = vec![health];
-        let previous_filter = self.world.body_filter;
-        if self.world.vitals.death().is_some() {
-            self.world.body_filter |= lucy_script::vm::DEAD_FILTER_BIT;
-        } else {
-            self.world.body_filter &= !lucy_script::vm::DEAD_FILTER_BIT;
-        }
-        if self.world.body_filter != previous_filter {
-            let filter = filter_component(self.world.body_filter);
-            if let Some(component) = self.create.components.iter_mut().find(|c| c.index == 26) {
-                *component = filter.clone();
-            }
+        let flags = lucy_script::vm::World::entity_filter_flags(
+            &self.world,
+            Site { entity: self.entity, instance: 0, graph: 0, node: None },
+            self.entity,
+        ).ok_or_else(|| io::Error::other("actor's own filter word is unavailable"))?;
+        let cached_filter = self.create.components.iter_mut()
+            .find(|component| component.index == 26)
+            .expect("actor create always includes its filter");
+        if cached_filter.fields.first() != Some(&Some(ComponentValue::Id(flags))) {
+            let filter = filter_component(flags);
+            *cached_filter = filter.clone();
             components.push(filter);
         }
         Ok(Some(lucy_wire::entity::EntityUpdate {
