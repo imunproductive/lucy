@@ -842,7 +842,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         {
             return Ok(());
         }
-        let previous = self.world.map_variables.replace(Arc::clone(variables));
+        let previous = self.world.install_foreign_snapshot(variables);
         self.component
             .foreign_snapshot_changed(
                 previous.as_deref().unwrap_or(&[]),
