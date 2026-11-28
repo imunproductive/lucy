@@ -143,10 +143,6 @@ pub const DERIVATIONS: &[Derivation] = &[
         derive: ai_spawners::derive,
     },
     Derivation {
-        name: "game_movers",
-        derive: heroes::movers::derive,
-    },
-    Derivation {
         name: "hitboxes",
         derive: hitboxes::derive,
     },
@@ -174,6 +170,10 @@ pub const DERIVATIONS: &[Derivation] = &[
     Derivation {
         name: "graphs",
         derive: graphs::derive,
+    },
+    Derivation {
+        name: "game_movers",
+        derive: heroes::movers::derive,
     },
     Derivation {
         name: "game_body_data",

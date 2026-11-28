@@ -112,6 +112,26 @@ pub(crate) fn bodies(out: &Path) -> Result<Vec<serde_json::Value>> {
     Ok(bodies)
 }
 
+/// Referenced native actor definitions. Decode only their names: skip the
+/// graph/node payloads while streaming the bundle, rather than allocating
+/// another complete JSON graph tree for each physical catalog.
+#[derive(serde::Deserialize)]
+pub(crate) struct ReferencedBody {
+    pub name: String,
+}
+
+pub(crate) fn referenced_bodies(out: &Path) -> Result<BTreeMap<String, ReferencedBody>> {
+    #[derive(serde::Deserialize)]
+    struct Bundle {
+        entities: BTreeMap<String, ReferencedBody>,
+    }
+    let path = out.join("data/game_graphs_174.json.gz");
+    let input = std::io::BufReader::new(fs::File::open(&path)?);
+    let bundle: Bundle = serde_json::from_reader(flate2::read::GzDecoder::new(input))
+        .map_err(|error| asset_error(format!("{}: {error}", path.display())))?;
+    Ok(bundle.entities)
+}
+
 /// The install's assets of one type by DataTool's index, the name its XML
 /// export files carry.
 pub(crate) struct Assets(BTreeMap<u64, u64>);
