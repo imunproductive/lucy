@@ -62,17 +62,15 @@ fn h_opens_a_pick_switches_and_288b_closes() {
             .select_shown
             .map(|shown| (shown.open, shown.pick, shown.hero))
     };
-    let frames = |world: &WorldDelivery| {
-        world
-            .queued
-            .iter()
-            .filter(|record| record.update.entity == PLAYER && record.update.chunk.is_some())
-            .count()
-    };
+    // This fixture emits no ACK-only chunks: the latest data number counts
+    // produced frames, including an ACKed bootstrap removed from the queue.
+    let frames = |world: &WorldDelivery| world.controller.latest_data();
     assert_eq!(shown(&world), Some((true, None, None)));
     let skins = |world: &WorldDelivery| world.select_shown.is_some_and(|shown| shown.skins);
     assert!(!skins(&world), "no skin selector in the Range");
     assert_eq!(frames(&world), 1);
+    // Subsequent sparse frames use the acknowledged bootstrap as their base.
+    assert!(world.controller.arrived(1).advanced);
 
     let mut tick = FIRST_TICK + 1;
     let message = |world: &mut WorldDelivery, tick: u32, message: Message| {

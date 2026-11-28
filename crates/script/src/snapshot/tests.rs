@@ -850,7 +850,7 @@ fn ability_cooldown_and_push_binding_match_python_bytes() {
     );
     // The owner's full frame head: the pushed value and its Stack link,
     // not volatile (the client's push `0x7FF789BA6D40` links it so).
-    let head = crate::wire::read_full_head(
+    let mut head = crate::wire::read_full_head(
         encoder.owner_full(&owner, 1001, 16).unwrap().as_bytes(),
         |graph| {
             graphs
@@ -877,6 +877,55 @@ fn ability_cooldown_and_push_binding_match_python_bytes() {
         links(&owner),
         std::collections::BTreeMap::from([(7, vec![(1, 0, false)])])
     );
+
+    // The same head follows sparse owner changes without clearing omitted
+    // watched values or bindings, and an explicit unbind replaces the link.
+    let delta = |frame, variables: Variables| {
+        let mut body = BitWriter::new();
+        body.w_u16(0);
+        wire::bound_variable_list(
+            &mut body,
+            &variables,
+            wire::ValueEncoding::Compact,
+            0,
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        body.bit(false); // no instance events
+        let mut out = BitWriter::new();
+        out.bits(6, 3).unwrap();
+        out.w_var(frame);
+        out.w_var(body.bit_len() as u32);
+        out.append(&body);
+        out.bit(false); // no more owner sections
+        out.bits(0, 2).unwrap(); // no frame events
+        out
+    };
+    let states_bits = |graph| {
+        graphs
+            .graph(u32::from(graph))
+            .map(|graph| graph.header.states_bits)
+    };
+    head.apply_delta(
+        delta(1002, Variables::from([(9, Value::Integer(42))])).as_bytes(),
+        states_bits,
+    )
+    .unwrap();
+    assert_eq!(head.command_frame, Some(1002));
+    assert_eq!(head.variables.get(&7), Some(&Value::Bool(true)));
+    assert_eq!(head.links[&7], [(1, 0, false)]);
+    head.apply_delta(
+        delta(1003, Variables::from([(7, Value::Null)])).as_bytes(),
+        states_bits,
+    )
+    .unwrap();
+    assert!(head.links.is_empty());
+    let expected = Variables::from([(7, Value::Null), (9, Value::Integer(42))]);
+    assert_eq!(head.variables, expected);
+    head.apply_delta(wire::owner_ack(1004).unwrap().as_bytes(), states_bits)
+        .unwrap();
+    assert_eq!(head.command_frame, Some(1004));
+    assert_eq!(head.variables, expected);
 
     // A cooldown's link (slot 0) goes to the owner with the variable's own
     // value, the one the cooldown falls from: the owner's client works the
