@@ -250,11 +250,13 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
     assert!(listed_bodies[1].moving().is_none());
     let shapes = listed_bodies[1].shapes().unwrap();
     assert_eq!(shapes.len(), 2);
+    // The capsule (radius 0.25, 1 m tall) and the sphere (radius 0.5, 1 m
+    // up) at x 5, the margins aside.
     let bounds = shapes[0].fat_bounds().unwrap();
-    assert!((bounds.low[0] - -0.25).abs() < 0.2 && (bounds.high[0] - 0.25).abs() < 0.2);
+    assert!((bounds.low[0] - 4.75).abs() < 0.2 && (bounds.high[0] - 5.25).abs() < 0.2);
     assert!((bounds.low[1] - -0.25).abs() < 0.2 && (bounds.high[1] - 1.25).abs() < 0.2);
     let bounds = shapes[1].fat_bounds().unwrap();
-    assert!((bounds.low[0] - -0.5).abs() < 0.2 && (bounds.high[0] - 0.5).abs() < 0.2);
+    assert!((bounds.low[0] - 4.5).abs() < 0.2 && (bounds.high[0] - 5.5).abs() < 0.2);
     assert!((bounds.low[1] - 0.5).abs() < 0.2 && (bounds.high[1] - 1.5).abs() < 0.2);
     // The animated part's collision follows the door clip, not the bind
     // pose: shut, half sunk at 1 s, held open, then closed again. The
