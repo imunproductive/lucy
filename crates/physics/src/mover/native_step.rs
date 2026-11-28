@@ -323,8 +323,8 @@ impl Mover {
             if !moved {
                 // Scalar27 scales common displacement only (B4DFF6),
                 // including MoveTo, not ordinary velocity or Rise's slot16.
-                let move_dt = (dt as f32)
-                    * (active.intent(MOVE_TIME_SCALE, 1.0).clamp(0.0, 100.0) as f32);
+                let move_dt =
+                    (dt as f32) * (active.intent(MOVE_TIME_SCALE, 1.0).clamp(0.0, 100.0) as f32);
                 if driven {
                     let [x, y, z] = velocity.map(|axis| axis as f32);
                     let movement = self
@@ -337,7 +337,12 @@ impl Mover {
                     vertical = velocity[1];
                 } else {
                     vertical = self.move_body(
-                        rays, velocity, normal, grounded, f64::from(move_dt), carry,
+                        rays,
+                        velocity,
+                        normal,
+                        grounded,
+                        f64::from(move_dt),
+                        carry,
                     )?;
                 }
             }
