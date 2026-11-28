@@ -154,7 +154,12 @@ fn native_startup_ramp_and_exhaustion_keep_their_phase_frames() {
         assert!(!run.acquire(&mut record, &world, body).unwrap());
         assert_eq!(run.velocity(&mut record, body), None);
         assert_eq!(
-            (record.phase, record.phase_frame, record.start_frame, record.identifier),
+            (
+                record.phase,
+                record.phase_frame,
+                record.start_frame,
+                record.identifier
+            ),
             (6, 164, 100, 0)
         );
     }
@@ -255,7 +260,10 @@ fn held_wall_moves_use_native_grounded_phase_and_drop_the_record_on_end() {
     exhausted
         .step_pose_to(
             &floor,
-            Command { frame: 1, ..Command::default() },
+            Command {
+                frame: 1,
+                ..Command::default()
+            },
             0.016,
             Some((KEY, &behaviour)),
         )
@@ -267,7 +275,10 @@ fn held_wall_moves_use_native_grounded_phase_and_drop_the_record_on_end() {
         exhausted
             .step_pose_to(
                 &floor,
-                Command { frame: number, ..Command::default() },
+                Command {
+                    frame: number,
+                    ..Command::default()
+                },
                 0.016,
                 Some((KEY, &behaviour)),
             )
@@ -275,13 +286,20 @@ fn held_wall_moves_use_native_grounded_phase_and_drop_the_record_on_end() {
         let pose = exhausted.pose();
         assert_eq!(pose.flags & WALL_CLIMB, WALL_CLIMB);
         assert_eq!(
-            (pose.wall_climb.unwrap().phase, pose.wall_climb.unwrap().start_frame),
+            (
+                pose.wall_climb.unwrap().phase,
+                pose.wall_climb.unwrap().start_frame
+            ),
             (1, 1)
         );
         assert_eq!(pose.air_ticks, 0);
         assert_eq!(
             pose.flags & super::super::posture::IN_AIR,
-            if number == 2 { super::super::posture::FELL } else { 0 }
+            if number == 2 {
+                super::super::posture::FELL
+            } else {
+                0
+            }
         );
     }
 }

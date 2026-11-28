@@ -2631,7 +2631,10 @@ fn soldier_jumps_and_walks_off_a_range_platform_as_his_client_did() {
 #[ignore = "needs the Overwatch 1.74 install"]
 fn genjis_double_jump_runs_the_authored_single_pose_velocity_action() {
     let mut genji = Player::spawn(GENJI);
-    assert!(genji.pose_waits(), "Genji receives every owner movement record");
+    assert!(
+        genji.pose_waits(),
+        "Genji receives every owner movement record"
+    );
     genji.step(Command {
         buttons: JUMP,
         ..Command::default()
@@ -2674,26 +2677,43 @@ fn genjis_double_jump_runs_the_authored_single_pose_velocity_action() {
     // Owner records must not disappear when a short server-motion window
     // would expire. The history's 250ms tail is 16 poses at16ms; exercise
     // one pose beyond it, without inventing an ability-specific window.
-    for _ in 0..=RECORD_TAIL_MS.div_ceil(FRAME_MS) {
+    for _ in 0..=u64::from(RECORD_TAIL_MS).div_ceil(FRAME_MS) {
         genji.step(Command::default());
         assert!(genji.pose_waits(), "the owner gets the airborne pose");
     }
 
     genji.idle(120, 0);
-    assert_eq!(genji.world.mover.as_ref().unwrap().pose().flags & 0x80000c, 0);
-    assert_eq!(genji.graph_variable(0x0157, 1843), Some(&ScriptValue::Bool(false)));
+    assert_eq!(
+        genji.world.mover.as_ref().unwrap().pose().flags & 0x80000c,
+        0
+    );
+    assert_eq!(
+        genji.graph_variable(0x0157, 1843),
+        Some(&ScriptValue::Bool(false))
+    );
 
     // Begin a long ordinary fall above the same map. 0157 must not rearm
     // its extra jump on a timer: only landing (or its priority gate) does.
     let [x, _, z] = genji.position();
-    genji.world.mover.as_mut().unwrap().teleport([x, 150.0, z], None);
+    genji
+        .world
+        .mover
+        .as_mut()
+        .unwrap()
+        .teleport([x, 150.0, z], None);
     genji.idle(10, 0);
     genji.press(JUMP, 0);
     assert_eq!(genji.velocity()[1], 9.0);
     for _ in 0..200 {
         genji.step(Command::default());
-        assert_ne!(genji.world.mover.as_ref().unwrap().pose().flags & 0x80000c, 0);
-        assert_eq!(genji.graph_variable(0x0157, 1843), Some(&ScriptValue::Bool(true)));
+        assert_ne!(
+            genji.world.mover.as_ref().unwrap().pose().flags & 0x80000c,
+            0
+        );
+        assert_eq!(
+            genji.graph_variable(0x0157, 1843),
+            Some(&ScriptValue::Bool(true))
+        );
         assert!(genji.pose_waits());
     }
     // 200*16ms exceeds the reported several-second reset. The installed
@@ -2702,10 +2722,19 @@ fn genjis_double_jump_runs_the_authored_single_pose_velocity_action() {
     assert_eq!(genji.velocity()[1], -30.0);
     genji.press(JUMP, 0);
     assert_eq!(genji.velocity()[1], -30.0);
-    assert_eq!(genji.graph_variable(0x0157, 1843), Some(&ScriptValue::Bool(true)));
+    assert_eq!(
+        genji.graph_variable(0x0157, 1843),
+        Some(&ScriptValue::Bool(true))
+    );
     genji.idle(240, 0);
-    assert_eq!(genji.world.mover.as_ref().unwrap().pose().flags & 0x80000c, 0);
-    assert_eq!(genji.graph_variable(0x0157, 1843), Some(&ScriptValue::Bool(false)));
+    assert_eq!(
+        genji.world.mover.as_ref().unwrap().pose().flags & 0x80000c,
+        0
+    );
+    assert_eq!(
+        genji.graph_variable(0x0157, 1843),
+        Some(&ScriptValue::Bool(false))
+    );
     assert!(genji.pose_waits());
 }
 
