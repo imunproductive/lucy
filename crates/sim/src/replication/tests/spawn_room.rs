@@ -437,7 +437,7 @@ fn lift(
         .push((None, flight));
     let floor = world.mover.as_ref().unwrap().pose().position[1];
     world
-        .advance_projectiles(*tick, |_, _| {
+        .advance_projectiles(*tick, |_, _, _| {
             Ok(Some(FlightEnd {
                 point: [0.0; 3],
                 exploded: true,
@@ -553,7 +553,7 @@ fn blasted(
         now: Duration::ZERO,
     };
     let end = combat
-        .step_projectile(scene, enemy, &mut flight, context, &mut Vec::new())
+        .step_projectile(scene, enemy, None, &mut flight, context, &mut Vec::new())
         .unwrap();
     assert!(
         end.is_some_and(|end| end.exploded),

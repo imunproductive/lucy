@@ -889,7 +889,7 @@ fn the_biotic_rifle_heals_hurt_allies_and_damages_enemies() {
     for tick in context.tick + 1..context.tick + 10 {
         let context = ShotContext { tick, ..context };
         if combat
-            .step_projectile(&mut scene, SHOOTER, &mut flight, context, &mut hits)
+            .step_projectile(&mut scene, SHOOTER, None, &mut flight, context, &mut hits)
             .unwrap()
             .is_some()
         {
@@ -910,7 +910,7 @@ fn the_biotic_rifle_heals_hurt_allies_and_damages_enemies() {
     for tick in context.tick + 1..context.tick + 10 {
         let context = ShotContext { tick, ..context };
         if combat
-            .step_projectile(&mut scene, SHOOTER, &mut flight, context, &mut hits)
+            .step_projectile(&mut scene, SHOOTER, None, &mut flight, context, &mut hits)
             .unwrap()
             .is_some()
         {
@@ -1028,7 +1028,7 @@ fn a_projectile_deals_with_the_modifiers_of_its_launch() {
         for tick in context.tick + 1..context.tick + 20 {
             let context = ShotContext { tick, ..context };
             let end = combat
-                .step_projectile(&mut scene, SHOOTER, &mut flight, context, &mut hits)
+                .step_projectile(&mut scene, SHOOTER, None, &mut flight, context, &mut hits)
                 .unwrap();
             if end.is_some() {
                 break;

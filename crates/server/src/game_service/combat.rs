@@ -635,7 +635,7 @@ impl RoomState {
             };
             let world = room.world.as_mut().expect("room with a world");
             let mut hits = Vec::new();
-            let _ = peer.world.advance_projectiles(tick, |source, flight| {
+            let _ = peer.world.advance_projectiles(tick, |source, actor, flight| {
                 let combat = world
                     .combat
                     .get_or_insert_with(|| Combat::new(&world.scene));
@@ -644,7 +644,7 @@ impl RoomState {
                     team,
                     bot: false,
                 };
-                combat.step_projectile(&mut world.scene, shooter, flight, context, &mut hits)
+                combat.step_projectile(&mut world.scene, shooter, actor, flight, context, &mut hits)
             });
             struck.push((connection, hits));
         }

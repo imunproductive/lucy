@@ -1287,7 +1287,7 @@ fn expiry_children_outlive_parent_aliases_without_duplicating_the_shot() {
         1,
         "the same predicted shot is admitted once"
     );
-    let token = script.flights[0].0.unwrap();
+    let token = script.flights[0].token.unwrap();
     let projectiles = script.projectiles.as_mut().unwrap();
     projectiles.owner_sent(
         1,
@@ -1298,7 +1298,7 @@ fn expiry_children_outlive_parent_aliases_without_duplicating_the_shot() {
     projectiles.owner_arrival(1, true);
     for tick in 101..=111 {
         world
-            .advance_projectiles(tick, |body, flight| {
+            .advance_projectiles(tick, |body, _, flight| {
                 assert_eq!(body, id.entity);
                 flight
                     .advance(tick, &[], |_, _, _, _, _| Ok(None))
@@ -1338,8 +1338,9 @@ fn expiry_children_outlive_parent_aliases_without_duplicating_the_shot() {
         25,
         "the two aliases do not emit two bursts"
     );
-    assert!(script.flights.iter().all(|(token, flight)| {
-        token.is_none() && flight.definition() == Some(0x0400_0000_0000_029a)
+    assert!(script.flights.iter().all(|physical| {
+        physical.token.is_none()
+            && physical.flight.definition() == Some(0x0400_0000_0000_029a)
     }));
     // The canonical shell ends at109 (native birth-frame deadline), its
     // +1-frame alias at110. All25 children still fly after both.
@@ -1348,7 +1349,7 @@ fn expiry_children_outlive_parent_aliases_without_duplicating_the_shot() {
 }
 
 #[test]
-fn a_tracked_pellet_flight_keeps_its_explosion_without_duplicating_damage_or_auras() {
+fn tracked_pellets_each_keep_their_explosion_without_duplicating_damage_or_auras() {
     use crate::hitscan::TargetPose;
     use lucy_script::vm::ShotEvent;
     use lucy_script::weapons::{
@@ -1425,7 +1426,8 @@ fn a_tracked_pellet_flight_keeps_its_explosion_without_duplicating_damage_or_aur
         lift: 0.0,
         expiry_volley: None,
     });
-    assert_eq!(script.flights.len(), 3);
+    // Two real tracked flights replace two anonymous pellets and an aim proxy.
+    assert_eq!(script.flights.len(), 2);
     let target = TargetPose {
         feet: [0.0, 0.0, 1.0],
         height: 2.0,
@@ -1441,36 +1443,25 @@ fn a_tracked_pellet_flight_keeps_its_explosion_without_duplicating_damage_or_aur
     }];
     let no_wall = |_, _, _, _, _| Ok(None);
     let mut tracked = 0;
-    for (token, flight) in &mut script.flights {
+    let mut damage = 0.0;
+    for (index, physical) in script.flights.iter_mut().enumerate() {
+        assert!(physical.token.is_some());
+        assert_eq!(physical.index, index as u8);
+        tracked += 1;
+        let flight = &mut physical.flight;
         let step = flight.advance(1000, &targets, no_wall).unwrap();
         assert!(step.end.as_ref().unwrap().exploded);
-        if token.is_some() {
-            tracked += 1;
-            assert!(step.impacts.is_empty());
-            assert!(
-                flight
-                    .own_blast(&targets[0].pose, no_wall)
-                    .unwrap()
-                    .is_none()
-            );
-            assert_eq!(flight.blast_aura(&targets[0].pose, no_wall).unwrap(), None);
-            assert_eq!(flight.blast_push(&targets[0].pose, no_wall).unwrap(), None);
-        } else {
-            assert_eq!(step.impacts.len(), 1);
-            assert_eq!(step.impacts[0].damage, 40.0);
-            assert_eq!(
-                flight.blast_aura(&targets[0].pose, no_wall).unwrap(),
-                Some(0x0530_0000_0000_0001)
-            );
-            assert!(
-                flight
-                    .blast_push(&targets[0].pose, no_wall)
-                    .unwrap()
-                    .is_some()
-            );
-        }
+        assert_eq!(step.impacts.len(), 1);
+        assert_eq!(step.impacts[0].damage, 40.0);
+        damage += step.impacts[0].damage;
+        assert_eq!(
+            flight.blast_aura(&targets[0].pose, no_wall).unwrap(),
+            Some(0x0530_0000_0000_0001)
+        );
+        assert!(flight.blast_push(&targets[0].pose, no_wall).unwrap().is_some());
     }
-    assert_eq!(tracked, 1);
+    assert_eq!(tracked, 2);
+    assert_eq!(damage, 80.0);
 }
 
 /// A controller frame too big for a datagram (a Workshop match's, with
@@ -2275,7 +2266,8 @@ fn every_physical_index_keeps_its_damage_and_frozen_canonical_identity() {
                 amount: 40.0, loadout: None, critical: 1.0, falloff: None,
                 tags: Default::default(), allies: AllyHits::None,
             }),
-            blast: None, radius: 0.0, gravity: 0.0, fuse: None,
+            blast: None, actor_radii: Default::default(), body_continuations: 0,
+            map_radius: 0.0, gravity: 0.0, stick: None,
             bounce: None, landing: None, unmodelled: Vec::new(), ray_profile: None,
         },
         origin: [0.0, 1.0, 0.0], direction: [0.0, 0.0, 1.0],
@@ -2286,6 +2278,7 @@ fn every_physical_index_keeps_its_damage_and_frozen_canonical_identity() {
             [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0],
         ].to_vec(),
         lift: 0.0,
+        expiry_volley: None,
     });
     // Six real damaging flights, not six anonymous pellets plus an aim proxy.
     assert_eq!(script.flights.len(), 6);
@@ -2313,14 +2306,25 @@ fn every_physical_index_keeps_its_damage_and_frozen_canonical_identity() {
     }
     let targets: Vec<_> = [
         (2, [0.0, 0.0, 0.5]), (3, [0.5, 0.0, 0.0]), (4, [0.0, 0.0, -0.5]),
-    ].into_iter().map(|(entity, feet)| (entity, TargetPose {
-        feet, height: 2.0, radius: 0.1, shapes: Vec::new(),
-    })).collect();
+    ].into_iter().map(|(entity, feet)| crate::hitscan::ActorTarget {
+        entity,
+        pose: TargetPose {
+            feet, height: 2.0, radius: 0.1, eye: 1.55, yaw: 0.0, shapes: None,
+        },
+        relation: crate::hitscan::TargetRelation::Enemy,
+    }).collect();
     let mut impacts = Vec::new();
+    let mut contacts = Vec::new();
     for tick in 101..=104 {
         let before = impacts.len();
-        world.advance_projectiles(tick, |_, flight| {
-            let step = flight.advance(tick, &targets, |_, _, _| None)?;
+        world.advance_projectiles(tick, |source, actor, flight| {
+            assert_eq!(source, id.entity);
+            let (key, entity) = actor.expect("every real leased index retains its actor identity");
+            let step = flight.advance(tick, &targets, |_, _, _, _, _| Ok(None))
+                .map_err(io::Error::other)?;
+            contacts.extend(step.contacts.iter().copied().map(|contact| {
+                crate::projectile_flight::ProjectileActorContact { key, entity, contact }
+            }));
             impacts.extend(step.impacts);
             Ok(step.end)
         }).unwrap();
@@ -2339,15 +2343,26 @@ fn every_physical_index_keeps_its_damage_and_frozen_canonical_identity() {
                 // completion into immediate cancellation or another end.
                 assert!(!world.end_projectile_flight(actor.key).unwrap());
             }
-            world.advance_projectiles(tick, |_, _| {
+            world.advance_projectiles(tick, |_, _, _| {
                 panic!("a completed physical flight cannot step twice")
             }).unwrap();
             assert_eq!(world.projectile_flights(tick).count(), 6);
         }
     }
     assert_eq!(impacts.len(), 6);
+    assert_eq!(contacts.len(), 6);
+    for (index, contact) in contacts.iter().enumerate() {
+        assert_eq!(contact.key, actors[index].key);
+        assert_eq!(contact.entity, entities[index]);
+        assert_eq!(contact.contact.disposition, crate::projectile_flight::ContactDisposition::End);
+        assert!(matches!(
+            contact.contact.kind,
+            crate::projectile_flight::ContactKind::Body { entity, .. }
+                if entity == [2, 3, 4][index % 3]
+        ));
+    }
     for entity in [2, 3, 4] {
-        let damage: Vec<_> = impacts.iter().filter(|hit| hit.target == entity).map(|hit| hit.damage).collect();
+        let damage: Vec<_> = impacts.iter().filter(|hit| hit.entity == entity).map(|hit| hit.damage).collect();
         assert_eq!(damage, [40.0, 40.0]);
     }
     assert!(world.projectile_flights(105).next().is_none());

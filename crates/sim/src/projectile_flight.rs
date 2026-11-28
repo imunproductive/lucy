@@ -185,6 +185,15 @@ pub struct FlightContact {
     pub disposition: ContactDisposition,
 }
 
+/// An accepted physical contact bound to its existing canonical actor.
+/// Geometry itself remains identity-free; expiry does not create this record.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ProjectileActorContact {
+    pub key: crate::projectiles::ProjectileActorKey,
+    pub entity: u32,
+    pub contact: FlightContact,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ContactKind {
     Body { entity: u32, critical: bool },

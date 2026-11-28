@@ -41,7 +41,7 @@ use crate::{
     hitscan::{
         ActorTarget, HitscanShot, Impact, TargetHistory, TargetPose, TargetRelation, ViewFrame,
     },
-    projectile_flight::{FlightEnd, ProjectileFlight},
+    projectile_flight::{FlightEnd, ProjectileActorContact, ProjectileFlight},
     projectiles::{
         FieldDeliver, FieldIds, FiredProjectile, ProjectileActorKey, ProjectileEvent, SeenIds, ShotKey,
     },
@@ -689,6 +689,8 @@ pub struct Combat {
     /// the match last looked.
     next_rocket: u64,
     landed: Vec<u64>,
+    /// Physical facts wait until the canonical actor admission below.
+    projectile_contacts: Vec<ProjectileActorContact>,
     /// The auras the hits put on bodies since the match last looked.
     auras: Vec<AuraHit>,
     /// The stats the room counted natively since the match last looked
@@ -735,6 +737,7 @@ impl Combat {
             ),
             next_rocket: 0,
             landed: Vec::new(),
+            projectile_contacts: Vec::new(),
             auras: Vec::new(),
             counted: Vec::new(),
             modified: Vec::new(),
@@ -1450,6 +1453,7 @@ impl Combat {
         &mut self,
         scene: &mut PreparedScene,
         shooter: Shooter,
+        actor: Option<(ProjectileActorKey, u32)>,
         flight: &mut ProjectileFlight,
         context: ShotContext,
         hits: &mut Vec<BotHit>,
@@ -1506,6 +1510,13 @@ impl Combat {
                 },
             )
             .map_err(io::Error::other)?;
+        if let Some((key, entity)) = actor {
+            self.projectile_contacts.extend(
+                step.contacts.iter().copied().map(|contact| ProjectileActorContact {
+                    key, entity, contact,
+                }),
+            );
+        }
         for impact in &step.impacts {
             tracing::debug!(
                 target: "lucy::hits",
@@ -1709,6 +1720,9 @@ impl Combat {
             let keep = match self.step_projectile(
                 scene,
                 rocket.shooter,
+                // The separately contracted legacy AI path still has only
+                // its rocket id and per-viewer copies, not canonical actors.
+                None,
                 &mut rocket.flight,
                 context,
                 &mut hits,
@@ -2705,6 +2719,9 @@ pub fn deliver_projectiles(
         .flat_map(|world| world.projectile_flights(tick))
         .collect();
     combat.spawned.advance(tick, candidates, opened, &flights);
+    // A first-step terminal projectile still needs its actor admitted before
+    // its contact is delivered. Drain retains this transport queue's capacity.
+    combat.spawned.receive_projectile_contacts(tick, combat.projectile_contacts.drain(..));
     for shot in combat.spawned.take_ended() {
         for world in worlds.iter_mut().flatten() {
             world.end_field(shot);
