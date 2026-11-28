@@ -24,7 +24,7 @@ use lucy_script::{
     graph::Node,
     random_tables::{TABLE, float_table, uniform_table},
     vm::ShotEvent,
-    weapons::{PelletRings, RADIANS_PER_DEGREE, spread_cone},
+    weapons::{ExpiryVolley, PelletRings, RADIANS_PER_DEGREE, spread_cone},
     wire::Value,
 };
 use serde_json::Value as Json;
@@ -110,17 +110,19 @@ pub fn fan_directions(forward: Vec3, count: u8, width: f32, turn: f32) -> Vec<Ve
     let axis =
         rotate(right_of(forward), forward, f64::from(turn)).map(|part| f64::from(part as f32));
     let count = count.max(1);
-    (0..count)
-        .map(|pellet| {
-            let share = if count > 1 {
-                f32::from(pellet) / (f32::from(count) - 1.0)
-            } else {
-                0.5
-            };
-            let angle = (share + share - 1.0) * (width * 0.5);
-            rotate(forward, axis, f64::from(angle)).map(|part| f64::from(part as f32))
-        })
+    (0..u32::from(count))
+        .map(|pellet| fan_pellet(forward, axis, count, width, pellet))
         .collect()
+}
+
+fn fan_pellet(forward: Vec3, axis: Vec3, count: u8, width: f32, pellet: u32) -> Vec3 {
+    let share = if count > 1 {
+        pellet as f32 / (f32::from(count) - 1.0)
+    } else {
+        0.5
+    };
+    let angle = (share + share - 1.0) * (width * 0.5);
+    rotate(forward, axis, f64::from(angle)).map(|part| f64::from(part as f32))
 }
 
 /// A shot's directions, one per pellet (`pellets`, at least one): `aim`
@@ -196,6 +198,79 @@ fn uniform(index: usize, low: f32, high: f32) -> f32 {
     uniform_table()[index & INDEX_MASK] as f32 * (high - low) * 2f32.powi(-32) + low
 }
 
+/// The seed passed to the native expiry child's layout (`C89250`):
+/// the parent's current command frame XOR 131 times its entity's low word.
+/// This is not the body's reconstructed `shot_seed`.
+pub fn expiry_seed(frame: u32, entity: u32) -> u16 {
+    frame as u16 ^ (entity as u16).wrapping_mul(131)
+}
+
+/// The native expiry dispatch's child directions and inherited velocity.
+/// Its five uniform draws (`C89250 @C89842..C898BC`) choose forward,
+/// right, local up, world up and inherited speed. The parent's native
+/// +0x28 counter is zero for an ordinary launch; refires are not modelled.
+pub fn expiry_directions(
+    velocity: Vec3,
+    volley: &ExpiryVolley,
+    frame: u32,
+    entity: u32,
+) -> (Vec<Vec3>, Vec3) {
+    let forward = unit_or(velocity, [0.0, 0.0, 1.0]);
+    let right = unit_or(cross([0.0, 1.0, 0.0], forward), [1.0, 0.0, 0.0]);
+    let up = unit_or(cross(forward, right), [0.0, 1.0, 0.0]);
+    let axes = [forward, right, up, [0.0, 1.0, 0.0]];
+    let at = frame as u16 ^ (entity as u16).wrapping_mul(41);
+    let mut aim = [0.0f32; 3];
+    for (index, (&axis, range)) in axes.iter().zip(volley.aim).enumerate() {
+        let draw = uniform(usize::from(at) + index, range[0], range[1]);
+        for component in 0..3 {
+            aim[component] += axis[component] as f32 * draw;
+        }
+    }
+    let aim = unit_or(aim.map(f64::from), [0.0, 0.0, 1.0]);
+    let inherited = uniform(
+        usize::from(at) + 4,
+        volley.inherit_velocity[0],
+        volley.inherit_velocity[1],
+    );
+    let inherited = velocity.map(|part| f64::from(part as f32 * inherited));
+    let seed = expiry_seed(frame, entity);
+    let layout = volley
+        .rings
+        .as_ref()
+        .map(|rings| RingLayout::new(aim, rings, seed, 0));
+    let fan_axis = volley.fan.map(|(_, turn)| {
+        rotate(right_of(aim), aim, f64::from(turn)).map(|part| f64::from(part as f32))
+    });
+    let directions = (0..u32::from(volley.count))
+        .map(|pellet| {
+            let forward = if volley.cone > 0.0 {
+                direction(aim, volley.cone, seed, 0, pellet, false)
+            } else {
+                aim
+            };
+            let out = if let Some(layout) = &layout {
+                if volley.cone > 0.0 {
+                    RingLayout::new(forward, layout.rings, seed, 0).pellet(pellet)
+                } else {
+                    layout.pellet(pellet)
+                }
+            } else if let Some((width, turn)) = volley.fan {
+                let axis = if volley.cone > 0.0 {
+                    rotate(right_of(forward), forward, f64::from(turn))
+                } else {
+                    fan_axis.expect("fan axis")
+                };
+                fan_pellet(forward, axis, volley.count, width, pellet)
+            } else {
+                forward
+            };
+            lifted(out, volley.lift)
+        })
+        .collect();
+    (directions, inherited)
+}
+
 /// A ring launch's shot (`STU_613BDDB0`, `lucy_script::weapons::pellet_rings`)
 /// of `count` projectiles, as the client lays each out (`0x7FF789C90310`,
 /// the launch's slot `+0x30`, called by the shot direction
@@ -228,48 +303,75 @@ pub fn ring_directions(
     base: u16,
     shot: u32,
 ) -> Vec<Vec3> {
-    let forward = forward.map(|part| f64::from(part as f32));
-    let jitter = rings.jitter * RADIANS_PER_DEGREE;
-    let roll = rings.roll.unwrap_or_else(|| {
-        let index = base.wrapping_add((shot as u16).wrapping_mul(7));
-        uniform(usize::from(index), 0.0, std::f32::consts::TAU)
-    });
-    let shrunk = ((rings.spread - rings.jitter) * RADIANS_PER_DEGREE).max(0.0);
-    let right = right_of(forward);
-    let aspect = rings.aspect.max(1.192_092_9e-7);
+    let layout = RingLayout::new(forward, rings, base, shot);
     (0..u32::from(count.max(1)))
-        .map(|pellet| {
-            let (turn, tilt) = ring_place(&rings.rows, pellet, shrunk);
-            let seed = seed_index(base, shot, pellet);
-            let toward = uniform(seed, -jitter, jitter);
-            let across = uniform(seed + 1, -jitter, jitter);
-            let axis =
-                rotate(right, forward, f64::from(turn + roll)).map(|part| f64::from(part as f32));
-            let mut out = rotate(forward, axis, f64::from(toward + tilt));
-            if jitter > 1.192_092_9e-5 {
-                let side = unit_or(cross(forward, axis), [0.0, 0.0, 1.0]);
-                out = rotate(out, side, f64::from(across));
-            }
-            if aspect != 1.0 && aspect > 0.0 {
-                let flat = unit_or(cross([0.0, 1.0, 0.0], forward), [1.0, 0.0, 0.0]);
-                let up = cross(forward, flat);
-                let (up_scale, flat_scale) = if aspect > 1.0 {
-                    (1.0, 1.0 / aspect)
-                } else {
-                    (aspect, 1.0)
-                };
-                let (on_up, on_flat, on_forward) = (
-                    dot(out, up) * f64::from(up_scale),
-                    dot(out, flat) * f64::from(flat_scale),
-                    dot(out, forward),
-                );
-                out = std::array::from_fn(|axis| {
-                    on_up * up[axis] + on_flat * flat[axis] + on_forward * forward[axis]
-                });
-            }
-            out.map(|part| f64::from(part as f32))
-        })
+        .map(|pellet| layout.pellet(pellet))
         .collect()
+}
+
+/// A ring's common basis and draws, computed once for an unchanging aim.
+struct RingLayout<'a> {
+    forward: Vec3,
+    right: Vec3,
+    rings: &'a PelletRings,
+    base: u16,
+    shot: u32,
+    jitter: f32,
+    roll: f32,
+    shrunk: f32,
+    aspect: f32,
+}
+
+impl<'a> RingLayout<'a> {
+    fn new(forward: Vec3, rings: &'a PelletRings, base: u16, shot: u32) -> Self {
+        let forward = forward.map(|part| f64::from(part as f32));
+        Self {
+            forward,
+            right: right_of(forward),
+            rings,
+            base,
+            shot,
+            jitter: rings.jitter * RADIANS_PER_DEGREE,
+            roll: rings.roll.unwrap_or_else(|| {
+                let index = base.wrapping_add((shot as u16).wrapping_mul(7));
+                uniform(usize::from(index), 0.0, std::f32::consts::TAU)
+            }),
+            shrunk: ((rings.spread - rings.jitter) * RADIANS_PER_DEGREE).max(0.0),
+            aspect: rings.aspect.max(1.192_092_9e-7),
+        }
+    }
+
+    fn pellet(&self, pellet: u32) -> Vec3 {
+        let (turn, tilt) = ring_place(&self.rings.rows, pellet, self.shrunk);
+        let seed = seed_index(self.base, self.shot, pellet);
+        let toward = uniform(seed, -self.jitter, self.jitter);
+        let across = uniform(seed + 1, -self.jitter, self.jitter);
+        let axis = rotate(self.right, self.forward, f64::from(turn + self.roll))
+            .map(|part| f64::from(part as f32));
+        let mut out = rotate(self.forward, axis, f64::from(toward + tilt));
+        if self.jitter > 1.192_092_9e-5 {
+            let side = unit_or(cross(self.forward, axis), [0.0, 0.0, 1.0]);
+            out = rotate(out, side, f64::from(across));
+        }
+        if self.aspect != 1.0 && self.aspect > 0.0 {
+            let flat = unit_or(cross([0.0, 1.0, 0.0], self.forward), [1.0, 0.0, 0.0]);
+            let up = cross(self.forward, flat);
+            let (up_scale, flat_scale) = if self.aspect > 1.0 {
+                (1.0, 1.0 / self.aspect)
+            } else {
+                (self.aspect, 1.0)
+            };
+            let (on_up, on_flat, on_forward) = (
+                dot(out, up) * f64::from(up_scale),
+                dot(out, flat) * f64::from(flat_scale),
+                dot(out, self.forward),
+            );
+            out = std::array::from_fn(|axis| {
+                on_up * up[axis] + on_flat * flat[axis] + on_forward * self.forward[axis]
+            });
+        }
+        out.map(|part| f64::from(part as f32))
+    }
 }
 
 /// A pellet's turn around the aim (2π · i/n, before the roll) and tilt
