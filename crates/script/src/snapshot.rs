@@ -1653,9 +1653,11 @@ impl<'a> SnapshotEncoder<'a> {
             // Volatile as the client's own link of each is: a chase's
             // (begin `0x7FF78AAAF430` → `0x7FF78AA82F90`/`0x7FF78AA83570`,
             // 1), a cooldown's (restart `0x7FF789BBB110` → `0x7FF78AA849B0`,
-            // 1), a RayCast's (`0x7FF789B940E0`, 1) and a GrappleCast's
-            // outputs (`0x7FF789BA1AA0`, 1); an ability's stack push
-            // (`0x7FF789BA6D40`, 0). A Stack's is volatile when its value
+            // 1), a RayCast's (`0x7FF789B940E0`, 1), a GrappleCast's
+            // outputs (`0x7FF789BA1AA0`, 1), and Anim's built-in/named
+            // outputs (`0x7FF789BCD510` → `0x7FF78AA82F90`, volatile=1).
+            // An ability's stack push (`0x7FF789BA6D40`, 0) is not volatile.
+            // A Stack's is volatile when its value
             // read something volatile (`0x7FF78AA822B0`), which the VM
             // doesn't track: never here. A frame's binding replaces the
             // client's, and one that isn't volatile freezes the variable
@@ -1666,7 +1668,8 @@ impl<'a> SnapshotEncoder<'a> {
                     (StateKind::Stack { .. }, 0) | (StateKind::Ability { .. }, 1) => false,
                     (StateKind::ChaseVar | StateKind::Ability { .. }, 0)
                     | (StateKind::GrappleCast, 0 | 1)
-                    | (StateKind::Ray, 0..=3) => true,
+                    | (StateKind::Ray, 0..=3)
+                    | (StateKind::Anim, 0..=12) => true,
                     _ => return Err(invalid()),
                 },
                 _ => return Err(invalid()),
