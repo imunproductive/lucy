@@ -1582,6 +1582,12 @@ mod tests {
             .unwrap()
             .unwrap()
         };
+        // 0164 st14/st18 have no explosion config. An authored harmless
+        // explosion is still present; positive damage is not its kind.
+        let absent = read(json!({"m_D2D11CE9":null}), json!({}));
+        assert!(absent.blast.is_none());
+        let harmless = read(json!({}), json!({"m_modifyHealth":null}));
+        assert_eq!(harmless.blast.as_ref().unwrap().hit.amount, 0.0);
         let plain = read(json!({}), json!({}));
         let blast = plain.blast.as_ref().unwrap();
         assert_eq!(

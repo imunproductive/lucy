@@ -955,15 +955,17 @@ impl BodyScript {
         } else {
             Vec::new()
         };
-        let tracked = if rings {
-            ProjectileBallistics {
-                direct: None,
-                blast: None,
-                ..projectile.ballistics
+        let mut tracked = projectile.ballistics;
+        if rings {
+            tracked.direct = None;
+            // The independent pellets do the damage, but the tracked aim
+            // flight still needs the authored explosion kind and timing.
+            if let Some(blast) = &mut tracked.blast {
+                blast.hit.amount = 0.0;
+                blast.aura = None;
+                blast.knockback = None;
             }
-        } else {
-            projectile.ballistics
-        };
+        }
         let Some(flight) = ProjectileFlight::new(
             tracked,
             projectile.origin,

@@ -631,7 +631,7 @@ impl OwnerProjectiles {
     }
 
     /// The server's flight of the shot ended at server tick `tick`, with
-    /// its explosion at `exploded` (none: it ran out in the air)
+    /// its explosion at `exploded` (none: a quiet collision or air expiry)
     /// (projectiles.py `flown`): each confirmed id's release is due then,
     /// later by its lease frame's offset from the shot's frame: K − f for
     /// an alias of an owner frame that came at command frame K, as the
@@ -700,13 +700,14 @@ impl OwnerProjectiles {
                 return true;
             }
             confirm(leases, occupied, pending, tick, &mut out);
-            // `_end(explode=True)`, for each id on its own: its destroy goes
-            // with the release once it is due and its create arrived, and
-            // without one DELIVERY_GRACE later (the release needs
-            // `shot.spawn is None`). Python ended the shot only once every
-            // create arrived, so the shot's own id waited for an alias's
+            // Each id's destroy goes with an explosion release only when
+            // its flight exploded and its create arrived; a quiet end must
+            // not become a hidden-position explosion. Unflown legacy shots
+            // keep their bound-based release. Python ended the shot only
+            // once every create arrived, so its own id waited for an alias's
             // create (beyond Python).
             let token = pending.token;
+            let explode = pending.flown.is_none_or(|(_, point)| point.is_some());
             let mut retired = false;
             for index in 0..pending.creates.len() {
                 let (&entity, &create) = pending.creates.get_index(index).expect("in range");
@@ -722,9 +723,11 @@ impl OwnerProjectiles {
                 out.push(ProjectileDelivery::Destroy {
                     token,
                     entity,
-                    explosion: (create.arrived && !pending.spawning).then(|| Explosion {
-                        frame: tick.saturating_add(RELEASE_AHEAD),
-                        position: pending.explosion_at(&create),
+                    explosion: (create.arrived && !pending.spawning && explode).then(|| {
+                        Explosion {
+                            frame: tick.saturating_add(RELEASE_AHEAD),
+                            position: pending.explosion_at(&create),
+                        }
                     }),
                 });
                 retired = true;
@@ -738,10 +741,7 @@ impl OwnerProjectiles {
                     .is_some_and(|(end, _)| tick >= end.saturating_add(DELIVERY_GRACE));
             if (retired || unconfirmable) && !pending.ended {
                 pending.ended = true;
-                events.push(ProjectileEvent::Ended {
-                    token,
-                    explode: true,
-                });
+                events.push(ProjectileEvent::Ended { token, explode });
             }
             // The shot stays while an owner frame may still bring an alias.
             !(unconfirmable
@@ -2186,30 +2186,43 @@ mod tests {
     /// out of sight, as the client may not have flown it.
     #[test]
     fn an_aliased_release_waits_for_its_frames_offset() {
-        let frame = 1000;
-        let shot = shot(frame);
-        let leases = ProjectileLeases::new(0, frame, [(HELIX, 1)]).unwrap();
-        let original = leases.entity(HELIX, frame, 0).unwrap();
-        let alias = leases.entity(HELIX, frame + 3, 0).unwrap();
-        let mut tracker = OwnerProjectiles::new(BODY, leases);
-        let token = tracker.admit(shot, HELIX, 80).unwrap();
-        let identity = |_, _| Some((shot.activation, shot.activation_ms));
-        tracker.owner_sent(2, frame + 1, identity, |_, _| true);
-        tracker.owner_sent(3, frame + 3, identity, |_, _| true);
-        tracker.owner_arrival(2, false);
-        tracker.owner_arrival(3, true);
-        assert_eq!(tracker.advance(992).len(), 2);
-        tracker.create_arrived(token, original);
-        tracker.create_arrived(token, alias);
-        tracker.flight_ended(token, 1000, Some(LANDED));
-        let destroy = |entity, tick: u32, position| ProjectileDelivery::Destroy {
-            token,
-            entity,
-            explosion: explosion(tick, position),
-        };
-        assert_eq!(tracker.advance(1000), [destroy(original, 1000, LANDED)]);
-        assert!(tracker.advance(1002).is_empty());
-        assert_eq!(tracker.advance(1003), [destroy(alias, 1003, HIDDEN)]);
+        for point in [Some(LANDED), None] {
+            let frame = 1000;
+            let shot = shot(frame);
+            let leases = ProjectileLeases::new(0, frame, [(HELIX, 1)]).unwrap();
+            let original = leases.entity(HELIX, frame, 0).unwrap();
+            let alias = leases.entity(HELIX, frame + 3, 0).unwrap();
+            let mut tracker = OwnerProjectiles::new(BODY, leases);
+            let token = tracker.admit(shot, HELIX, 80).unwrap();
+            let identity = |_, _| Some((shot.activation, shot.activation_ms));
+            tracker.owner_sent(2, frame + 1, identity, |_, _| true);
+            tracker.owner_sent(3, frame + 3, identity, |_, _| true);
+            tracker.owner_arrival(2, false);
+            tracker.owner_arrival(3, true);
+            assert_eq!(tracker.advance(992).len(), 2);
+            tracker.create_arrived(token, original);
+            tracker.create_arrived(token, alias);
+            tracker.flight_ended(token, 1000, point);
+            let destroy = |entity, tick: u32, position: Option<Vec3>| ProjectileDelivery::Destroy {
+                token,
+                entity,
+                explosion: position.and_then(|position| explosion(tick, position)),
+            };
+            assert_eq!(tracker.advance(1000), [destroy(original, 1000, point)]);
+            assert_eq!(
+                tracker.take_events(),
+                [ProjectileEvent::Ended {
+                    token,
+                    explode: point.is_some()
+                }]
+            );
+            assert!(tracker.advance(1002).is_empty());
+            assert_eq!(
+                tracker.advance(1003),
+                [destroy(alias, 1003, point.map(|_| HIDDEN))]
+            );
+            assert!(tracker.take_events().is_empty());
+        }
     }
 
     #[test]
