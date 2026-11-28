@@ -124,7 +124,7 @@ use crate::{
     },
     guid_hex,
     hitboxes::Skeleton,
-    map_chunk::{COLLISION, Entity, StuV1, areas, chunk_kind, guid_of, name_index, short},
+    map_chunk::{COLLISION, StuV1, areas, chunk_kind, guid_of, name_index, short},
     props::{self, Shape},
 };
 
@@ -595,7 +595,16 @@ fn server_placeables(
             || found.is_some_and(|found| STATE_PLACED.iter().any(|class| found.contains(class)));
         // The idle animation poses the animated parts on their bones,
         // where the path (component 98) puts the model when it has one.
-        if placeable_shapes(install, models, entity, moving, posed, state_placed)? || state_placed {
+        if placeable_shapes(
+            install,
+            models,
+            entity.definition,
+            props::model_look_override(entity),
+            moving,
+            posed,
+            state_placed,
+        )? || state_placed
+        {
             entry.insert("rotation".into(), json!(entity.rotation.map(short)));
             entry.insert("scale".into(), json!(entity.scale.map(short)));
             if let Some(look) = props::model_look_override(entity) {
@@ -746,13 +755,12 @@ struct Models {
 fn placeable_shapes(
     install: &Install,
     models: &mut Models,
-    entity: &Entity<'_>,
+    definition: u64,
+    look: Option<u64>,
     moving: bool,
     posed: bool,
     state_placed: bool,
 ) -> Result<bool> {
-    let definition = entity.definition;
-    let look = props::model_look_override(entity);
     let key = match look {
         Some(look) => format!("{}/{}", guid_hex(definition), guid_hex(look)),
         None => guid_hex(definition),
@@ -1193,6 +1201,7 @@ mod tests {
                 &install,
                 &mut models,
                 0x0400_0000_0000_230A,
+                None,
                 false,
                 true,
                 true
