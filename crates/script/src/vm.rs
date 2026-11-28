@@ -2385,6 +2385,17 @@ pub struct Component {
     halted: bool,
 }
 
+const HEALTH_NATIVE_READS: &[&str] = &[
+    "STU_9B7648C3",
+    "STU_32E6E4D8",
+    "STU_7D7D2470",
+    "STU_60146072",
+    "STU_783B4CF0",
+    "STU_68883EAC",
+    "STU_F1C45C59",
+    "STU_005D99E6",
+];
+
 impl Component {
     pub fn start(
         graphs: Arc<GraphStore>,
@@ -2687,6 +2698,11 @@ impl Component {
         })
     }
 
+    /// Native current/maximum and per-kind pool reads changed in this world.
+    pub fn health_changed(&mut self, world: &mut impl World) -> Result<(), InitFault> {
+        self.natives_changed(HEALTH_NATIVE_READS, world)
+    }
+
     /// What the world answers for the native configs `classes` changed:
     /// each active state whose expressions read one of them takes it as
     /// the client takes a change of a value it depends on
@@ -2700,34 +2716,7 @@ impl Component {
         world: &mut impl World,
     ) -> Result<(), InitFault> {
         let world = erase(world);
-        self.run(world, |vm| {
-            let mut watchers: Vec<StateKey> = Vec::new();
-            for class in classes {
-                for &watcher in vm.machine.native_watchers.get(*class).into_iter().flatten() {
-                    if !watchers.contains(&watcher) {
-                        watchers.push(watcher);
-                    }
-                }
-            }
-            for watcher in watchers {
-                let Some(state) = vm
-                    .state_mut(watcher)
-                    .filter(|state| state.active && !state.ending)
-                else {
-                    continue;
-                };
-                if state.kind.updates_on_change() {
-                    if !state.pending_change {
-                        state.pending_change = true;
-                        vm.post(watcher.instance, Event::Changed(watcher.raw))?;
-                    }
-                } else if !state.pending_check {
-                    state.pending_check = true;
-                    vm.post(watcher.instance, Event::Check(watcher.raw))?;
-                }
-            }
-            Ok(())
-        })
+        self.run(world, |vm| vm.natives_changed(classes))
     }
 
     /// Authoritative modifiers require a fully supported runtime path.
@@ -3448,6 +3437,41 @@ struct Vm<'graph, 'world, 'machine, W: ?Sized> {
 }
 
 impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W> {
+    fn natives_changed(&mut self, classes: &[&str]) -> Result<(), InitFault> {
+        let mut watchers: Vec<StateKey> = Vec::new();
+        for class in classes {
+            for &watcher in self
+                .machine
+                .native_watchers
+                .get(*class)
+                .into_iter()
+                .flatten()
+            {
+                if !watchers.contains(&watcher) {
+                    watchers.push(watcher);
+                }
+            }
+        }
+        for watcher in watchers {
+            let Some(state) = self
+                .state_mut(watcher)
+                .filter(|state| state.active && !state.ending)
+            else {
+                continue;
+            };
+            if state.kind.updates_on_change() {
+                if !state.pending_change {
+                    state.pending_change = true;
+                    self.post(watcher.instance, Event::Changed(watcher.raw))?;
+                }
+            } else if !state.pending_check {
+                state.pending_check = true;
+                self.post(watcher.instance, Event::Check(watcher.raw))?;
+            }
+        }
+        Ok(())
+    }
+
     fn new(
         graphs: &'graph GraphStore,
         world: &'world mut W,

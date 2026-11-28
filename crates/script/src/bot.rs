@@ -924,18 +924,7 @@ impl BotBody {
             .total();
         self.component
             .set_entity_variable(OWNER_HEALTH, Value::Float(health), &mut self.world)?;
-        self.component.natives_changed(
-            &[
-                "STU_32E6E4D8",
-                "STU_7D7D2470",
-                "STU_60146072",
-                "STU_783B4CF0",
-                "STU_68883EAC",
-                "STU_F1C45C59",
-                "STU_005D99E6",
-            ],
-            &mut self.world,
-        )?;
+        self.component.health_changed(&mut self.world)?;
         Ok(())
     }
 

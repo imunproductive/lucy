@@ -1203,10 +1203,10 @@ mod tests {
         assert_eq!(sample_movement_flags(&pose), None);
     }
 
-    // The historical Python oracle used a scalar clamp, not B4F530's
-    // float32 normalization. Keep that oracle for the complete wire record;
-    // separately check the actual native fall at every pose, without a
-    // CPU-specific whole-record hash or a tolerance.
+    // Preserve the historical scalar projection independently of B4F530.
+    // The full-record corpus below also replays its own historical trajectory:
+    // neither the historical vertical input nor any record field is borrowed
+    // from the production/native trajectory.
     fn python_projected_fall(fall: f32, input: &posture::FallProjection) -> f32 {
         if fall.abs() <= f32::EPSILON {
             return fall;
@@ -1258,6 +1258,117 @@ mod tests {
         fall
     }
 
+    // Test-only ordinary-mover replay for this corpus. Contact resolution,
+    // posture and unchanged modifiers stay shared; velocity arithmetic and
+    // fall projection are independent oracles. No production legacy switch.
+    fn reference_pose(
+        mover: &mut Mover,
+        rays: &TriangleIndex,
+        command: Command,
+        dt: f64,
+        velocity_step: fn(&VelocityStep<'_>, [f64; 3]) -> [f64; 3],
+        project_fall: fn(f32, &posture::FallProjection) -> f32,
+    ) {
+        assert!(mover.move_to.is_none() && mover.walk.is_none() && mover.turn.is_none());
+        assert!(mover.rise.is_none() && mover.motion.is_none());
+        assert!(mover.push.is_none());
+        assert!(mover.once.is_empty() && mover.velocity_changes.is_empty());
+        let active = mover.modifiers.at(command.frame);
+        let settings = active.settings(&mover.base);
+        mover.speed_scale = active.speed_scale();
+        mover.knockback_scale = active.intent(KNOCKBACK_SCALE, 1.0).max(0.0);
+        let input = MotionInput::new(&command, &active);
+        let start = mover.ride_in_world(dt as f32);
+        let [sx, sy, sz] = start.shift.map(f64::from);
+        let [x, y, z] = mover.pose.position;
+        let probe = mover
+            .probe
+            .probe(
+                rays,
+                mover.body.world(),
+                &settings,
+                ProbePose {
+                    feet: [x + sx, y + sy, z + sz],
+                    velocity: mover.pose.velocity,
+                    spring: mover.posture.spring_offset(),
+                    crouched: mover.posture.crouched(),
+                    airborne: mover.posture.ground() != Ground::Standing,
+                },
+                dt,
+                mover.category,
+            )
+            .unwrap();
+        let carry = mover.reparent(probe.ground.and(probe.shape), start, dt as f32);
+        mover
+            .posture
+            .advance(
+                PostureStep {
+                    command: &command,
+                    base: &mover.base,
+                    values: &settings,
+                    mods: &active,
+                    probe,
+                    dt,
+                    aim_held: input.aim_held,
+                    driven: false,
+                },
+                &mut mover.pose.position,
+                &mut mover.pose.velocity,
+                |radius, top| mover.body.try_resize(radius, top),
+            )
+            .unwrap();
+        let normal = probe.ground.map_or([0.0, 1.0, 0.0], |hit| hit.normal);
+        let ground = mover.posture.ground();
+        let before = velocity_step(
+            &VelocityStep {
+                base: &mover.base,
+                settings: &settings,
+                input,
+                ground,
+                crouched: mover.posture.crouched(),
+                dt,
+            },
+            mover.pose.velocity,
+        );
+        let velocity = change_velocity(active.limit_velocity(before, settings.jump_speed), &[]);
+        if ground != Ground::Standing {
+            mover.posture.apply_fall(settings.gravity_scale, dt);
+        }
+        if narrow(velocity[1] - before[1]) > TAKE_OFF {
+            mover.posture.take_off();
+        }
+        let grounded = mover.posture.ground() == Ground::Standing;
+        let vertical = mover
+            .move_body(rays, velocity, normal, grounded, dt, carry)
+            .unwrap();
+        let accumulated = mover.posture.fall;
+        mover.posture.finish_fall(settings.gravity_scale, vertical);
+        let projection = mover.posture.fall_projection.as_ref().unwrap();
+        assert_eq!(projection.vertical, vertical);
+        assert_eq!(projection.accumulated.to_bits(), accumulated.to_bits());
+        mover.posture.fall = project_fall(accumulated, projection);
+
+        if input.throttles != [0; 2] {
+            mover.last_input = Some(command.frame);
+            mover.pose.input_throttles = input.throttles;
+        }
+        mover.pose.frame = Some(command.frame);
+        mover.pose.input_frame = match mover.last_input {
+            Some(frame) if frame == command.frame => None,
+            frame => Some(frame.unwrap_or(NO_INPUT)),
+        };
+        mover.pose.throttles = input.throttles;
+        mover.pose.yaw = input.yaw;
+        mover.pose.pitch = i32::from(input.pitch);
+        mover.pose.flags = mover.posture.flags;
+        mover.pose.air_ticks = mover.posture.air_ticks;
+        mover.pose.crouch_frame = mover.posture.crouch_end;
+        mover.pose.gravity = settings.gravity_scale;
+        mover.pose.spring = mover.posture.spring_steps().map(i32::from);
+        mover.pose.spring_speed = f64::from(mover.posture.spring_speed());
+        mover.pose.fall = mover.posture.fall;
+    }
+
     #[test]
     #[ignore = "requires a derived 104319 Practice Range movement cache"]
     fn practice_range_player_movement_records_match_python() {
@@ -1296,17 +1407,21 @@ mod tests {
                 [54.56507, 1.0, 42.14788]
             };
             let category = [0x08, 0x10, 0x18][i % 3];
-            let mut mover = Mover::new(
-                *settings.for_body(Some(body)),
-                Arc::clone(&world),
-                spawn,
-                -31010,
-                category,
-            )
-            .unwrap();
+            let new_mover = || {
+                Mover::new(
+                    *settings.for_body(Some(body)),
+                    Arc::clone(&world),
+                    spawn,
+                    -31010,
+                    category,
+                )
+                .unwrap()
+            };
+            let mut mover = new_mover();
+            let mut python_mover = new_mover();
+            let mut native_mover = new_mover();
             let first = 4000 + i as u32 * 500;
             let mut digest = Sha256::new();
-            let mut python_fall = 0.0_f32;
             let mut native_fall = 0.0_f32;
             let mut visited = 0;
             for n in 0..304 {
@@ -1336,7 +1451,6 @@ mod tests {
                                     * 0.016_f32)
                                     .to_bits()
                             );
-                            python_fall += added;
                             native_fall += added;
                         }
                         assert_eq!(
@@ -1352,11 +1466,33 @@ mod tests {
                             "native projection {body:016X} frame {}",
                             pose.frame
                         );
-                        python_fall = python_projected_fall(python_fall, input);
-                        let mut python_reference = mover.pose();
-                        python_reference.fall = python_fall;
+                        reference_pose(
+                            &mut native_mover,
+                            scene.triangles(),
+                            pose,
+                            0.016,
+                            kinematics::reference::native,
+                            native_projected_fall,
+                        );
+                        assert_eq!(
+                            mover.pose(),
+                            native_mover.pose(),
+                            "native full pose {body:016X} frame {}",
+                            pose.frame,
+                        );
+                        // A separate body, posture, velocity, contacts and
+                        // fall accumulator preserve the historical trajectory,
+                        // even when float32 integration crosses a grid cell.
+                        reference_pose(
+                            &mut python_mover,
+                            scene.triangles(),
+                            pose,
+                            0.016,
+                            kinematics::reference::python,
+                            python_projected_fall,
+                        );
                         let record =
-                            movement_record(&python_reference, Some(pose.frame + 2)).unwrap();
+                            movement_record(&python_mover.pose(), Some(pose.frame + 2)).unwrap();
                         digest.update((record.bit_len() as u32).to_le_bytes());
                         digest.update(record.as_bytes());
                         let active = if (12..35).contains(&((pose.frame - first) % 72)) {
@@ -1365,6 +1501,8 @@ mod tests {
                             &released
                         };
                         mover.track_modifiers(pose.frame, active);
+                        native_mover.track_modifiers(pose.frame, active);
+                        python_mover.track_modifiers(pose.frame, active);
                     })
                     .unwrap();
             }

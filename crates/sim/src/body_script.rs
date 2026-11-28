@@ -620,7 +620,9 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                 .map_err(unsupported)?;
         }
         self.component.set_owner_dead(dead);
-        Ok(())
+        self.component
+            .health_changed(&mut self.world)
+            .map_err(unsupported)
     }
 
     fn change_aura(&mut self, change: &AuraChange) -> io::Result<()> {
