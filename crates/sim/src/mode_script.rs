@@ -540,7 +540,9 @@ impl ModeRunner {
     /// The same authoritative current-entity snapshot used by every script
     /// world, including actor birth/removal with no scalar change.
     pub fn set_map_variables(&mut self, variables: &Arc<[(u32, Variables)]>) {
-        let Self::Graph { script, .. } = self else { return };
+        let Self::Graph { script, .. } = self else {
+            return;
+        };
         if let Err(error) = script.set_map_variables(variables) {
             self.stop(&error);
         }

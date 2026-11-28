@@ -919,10 +919,7 @@ fn the_parent_translation_vector_is_not_the_body_velocity_or_a_missing_source() 
         Ok(Value::Vector([1.25, -2.0, 4.5]))
     );
     world.variables.insert(20, Value::Null);
-    assert_eq!(
-        evaluate(&config, &mut world),
-        Ok(Value::Vector([0.0; 3]))
-    );
+    assert_eq!(evaluate(&config, &mut world), Ok(Value::Vector([0.0; 3])));
 }
 
 /// The native barrier scale's owner fallback is one hop, not a recursive
@@ -957,8 +954,18 @@ fn barrier_scale_prefers_own_row_then_owner_then_one() {
         }
     }
     for (own, parent, expected, queries) in [
-        (Some(Value::Float(1.5)), Some(Value::Float(2.0)), 1.5, vec![BODY]),
-        (Some(Value::Null), Some(Value::Float(2.0)), 2.0, vec![BODY, OTHER]),
+        (
+            Some(Value::Float(1.5)),
+            Some(Value::Float(2.0)),
+            1.5,
+            vec![BODY],
+        ),
+        (
+            Some(Value::Null),
+            Some(Value::Float(2.0)),
+            2.0,
+            vec![BODY, OTHER],
+        ),
         (None, None, 1.0, vec![BODY, OTHER]),
     ] {
         let mut world = ScaleWorld {
@@ -966,11 +973,7 @@ fn barrier_scale_prefers_own_row_then_owner_then_one() {
             parent,
             queries: Vec::new(),
         };
-        let value = evaluate(
-            &json!({"$":"STU_295F1CDE", "m_EE729DCB":0}),
-            &mut world,
-        )
-        .unwrap();
+        let value = evaluate(&json!({"$":"STU_295F1CDE", "m_EE729DCB":0}), &mut world).unwrap();
         assert_eq!(value, Value::Float(expected));
         assert_eq!(world.queries, queries);
     }

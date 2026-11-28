@@ -416,7 +416,11 @@ fn native_creation_keeps_unknown_options_visible_and_does_not_continue_on_refusa
         }
         assert_eq!(
             variable(&component, 12),
-            if refuse { Value::Null } else { Value::Bool(true) }
+            if refuse {
+                Value::Null
+            } else {
+                Value::Bool(true)
+            }
         );
         assert_eq!(
             snapshot.variables.get(&512),
@@ -482,25 +486,27 @@ fn a_pet_lives_for_its_graph_state_and_publishes_before_on_begin() {
             ),
         ],
         json!([1]),
-        json!([0,3]),
+        json!([0, 3]),
     )]);
     let mut world = PetWorld::default();
     let mut component = Component::start(
         Arc::new(graphs),
         42,
         Variables::new(),
-        vec![Root::new(1,42)],
+        vec![Root::new(1, 42)],
         0,
         &mut world,
         MAX_INIT_WORK,
     )
     .unwrap();
-    assert_eq!(world.created.len(),1);
-    assert_eq!(world.created[0].definition,0x0400_0000_0000_011a);
-    assert_eq!(variable(&component,100),Value::Entity(PET));
+    assert_eq!(world.created.len(), 1);
+    assert_eq!(world.created[0].definition, 0x0400_0000_0000_011a);
+    assert_eq!(variable(&component, 100), Value::Entity(PET));
     assert!(world.removed.is_empty());
-    component.queue_message(1,0x0240_0000_0000_0002,Variables::new()).unwrap();
+    component
+        .queue_message(1, 0x0240_0000_0000_0002, Variables::new())
+        .unwrap();
     component.run_now(&mut world).unwrap();
-    assert_eq!(world.removed,[PET]);
+    assert_eq!(world.removed, [PET]);
     assert!(!component.snapshot().unwrap().instances[&1].states[&0].active);
 }
