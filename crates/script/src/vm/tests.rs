@@ -6395,15 +6395,21 @@ fn an_anim_that_skips_its_timer_stays_on() {
         scope: Scope::Instance,
         id: 8,
     };
-    // Explicit .025 s still drives playback: at .016 s phase=.64;
+    // Frame100 ends at1615 ms: .015/.025 gives phase=.6;
     // native output velocity is scaled by model length / play length=50.
-    component.advance_frame(101, &mut Animations).unwrap();
+    component.advance_frame(100, &mut Animations).unwrap();
     assert_eq!(
         component.resolved_variable(1, output),
         Some(Value::Vector([100.0, 0.0, 0.0]))
     );
     component.advance_frame(200, &mut Animations).unwrap();
     assert_eq!(active(component.snapshot().unwrap(), 1), [0]);
+    // Frame200 ends at3215 ms, so phase=64.6 still samples the high lane.
+    assert_eq!(
+        component.resolved_variable(1, output),
+        Some(Value::Vector([100.0, 0.0, 0.0]))
+    );
+    component.advance_frame(201, &mut Animations).unwrap();
     // m37 loops the playback clock independently of the clip record flags.
     assert_eq!(
         component.resolved_variable(1, output),
@@ -6507,7 +6513,7 @@ fn an_anim_outputs_its_scalar_while_it_runs() {
         component.resolved_variable(1, named),
         Some(Value::Bool(false))
     );
-    component.advance_frame(101, &mut Animations).unwrap();
+    component.advance_frame(100, &mut Animations).unwrap();
     // Native BD0850 scales velocity by model_length / play_length: 1.25/.025 = 50.
     assert_eq!(
         component.resolved_variable(1, vector),
@@ -7021,8 +7027,9 @@ fn an_untimed_anim_keeps_its_handle_when_its_output_model_is_unknown() {
                 id: 8
             }
         ),
-        None
+        Some(Value::Null)
     );
+    assert!(!component.snapshot().unwrap().bindings.contains_key(&(1, 8)));
     assert_eq!(anim_timers(&component), []);
     assert_eq!(active(component.snapshot().unwrap(), 1), [0]);
 }
