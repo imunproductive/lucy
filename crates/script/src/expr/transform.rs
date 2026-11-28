@@ -139,8 +139,8 @@ pub struct ModelFrames {
 
 impl ModelFrames {
     /// Resolve a root frame, explicit model bone, or authored hardpoint.
-    /// None/None means component1 itself, before any skeleton bone.
-    /// Explicit bone0 means the model's first bone, as native action8 does.
+    /// None/None and native node0 select the component1 root before bones.
+    /// B71FD0 supplies this same frame to action8 through B4ADA0/B76A30.
     pub fn frame(
         &self,
         root: EntityTransform,
@@ -151,7 +151,7 @@ impl ModelFrames {
             let point = self.hardpoints.get(&hardpoint)?;
             (point.bone, point.translation)
         } else if let Some(bone) = bone {
-            (if bone == 0 { self.root } else { bone }, [0.0; 3])
+            (bone, [0.0; 3])
         } else {
             return Some(root);
         };
@@ -185,7 +185,9 @@ mod model_frame_tests {
             )]),
         };
         assert_eq!(frames.frame(root, None, None), Some(root));
-        assert_eq!(frames.frame(root, Some(0), None), Some(root.then(&bone)));
+        // B71FD0 resolves zero as component1, not the first skeleton bone.
+        assert_eq!(frames.frame(root, Some(0), None), Some(root));
+        assert_eq!(frames.frame(root, Some(7), None), Some(root.then(&bone)));
         assert_eq!(
             frames.frame(root, None, Some(42)).unwrap().translation,
             [12.0, 25.0, 39.0]
