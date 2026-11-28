@@ -1222,10 +1222,11 @@ fn expiry_children_outlive_parent_aliases_without_duplicating_the_shot() {
         definition: Some(DEFINITION),
         direct: None,
         blast: None,
-        radius: 0.0,
+        actor_radii: lucy_script::weapons::ActorRadii::default(),
+        body_continuations: 0,
         map_radius: 0.0,
         gravity: 0.0,
-        fuse: None,
+        stick: None,
         bounce: None,
         landing: None,
         unmodelled: Vec::new(),
@@ -1401,10 +1402,11 @@ fn a_tracked_pellet_flight_keeps_its_explosion_without_duplicating_damage_or_aur
                     upward_rings: vec![(3.0, 1.0)],
                 }),
             }),
-            radius: 0.0,
+            actor_radii: lucy_script::weapons::ActorRadii::default(),
+            body_continuations: 0,
             map_radius: 0.0,
             gravity: 0.0,
-            fuse: None,
+            stick: None,
             bounce: None,
             landing: None,
             unmodelled: Vec::new(),
@@ -1432,7 +1434,11 @@ fn a_tracked_pellet_flight_keeps_its_explosion_without_duplicating_damage_or_aur
         yaw: 0.0,
         shapes: None,
     };
-    let targets = [(OWNER | 2, target)];
+    let targets = [crate::hitscan::ActorTarget {
+        entity: OWNER | 2,
+        pose: target,
+        relation: crate::hitscan::TargetRelation::Enemy,
+    }];
     let no_wall = |_, _, _, _, _| Ok(None);
     let mut tracked = 0;
     for (token, flight) in &mut script.flights {
@@ -1441,17 +1447,27 @@ fn a_tracked_pellet_flight_keeps_its_explosion_without_duplicating_damage_or_aur
         if token.is_some() {
             tracked += 1;
             assert!(step.impacts.is_empty());
-            assert!(flight.own_blast(&targets[0].1, no_wall).unwrap().is_none());
-            assert_eq!(flight.blast_aura(&targets[0].1, no_wall).unwrap(), None);
-            assert_eq!(flight.blast_push(&targets[0].1, no_wall).unwrap(), None);
+            assert!(
+                flight
+                    .own_blast(&targets[0].pose, no_wall)
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(flight.blast_aura(&targets[0].pose, no_wall).unwrap(), None);
+            assert_eq!(flight.blast_push(&targets[0].pose, no_wall).unwrap(), None);
         } else {
             assert_eq!(step.impacts.len(), 1);
             assert_eq!(step.impacts[0].damage, 40.0);
             assert_eq!(
-                flight.blast_aura(&targets[0].1, no_wall).unwrap(),
+                flight.blast_aura(&targets[0].pose, no_wall).unwrap(),
                 Some(0x0530_0000_0000_0001)
             );
-            assert!(flight.blast_push(&targets[0].1, no_wall).unwrap().is_some());
+            assert!(
+                flight
+                    .blast_push(&targets[0].pose, no_wall)
+                    .unwrap()
+                    .is_some()
+            );
         }
     }
     assert_eq!(tracked, 1);

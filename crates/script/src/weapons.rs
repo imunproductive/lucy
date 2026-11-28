@@ -301,17 +301,124 @@ const RING_EPSILON: f64 = 1e-9;
 /// `1C36`, set the field, and they stick at their first hit, so it is 0
 /// for their whole flight).
 const GRAVITY_MOTION: &str = "STU_E1A5B579";
-/// Seconds a projectile that sticks waits before it explodes. No asset
-/// names it (assumption): the volleys that stick (Tracer's Pulse Bomb,
-/// graph `0034` state 0, and Echo's Sticky Bombs, `1C36` state 0) give no
-/// delay, and neither does the Pulse Bomb's entity (`0045.003`: a visual,
-/// model, target tag and statescript component). One second is the public
-/// rule for the Pulse Bomb and what ow1-preservation's server used (run 392,
-/// `HANDOFF.md:1770`). The explosion's `m_2FE97560` is 1.0 on the Pulse
-/// Bomb too, but also on explosives that go off where they hit (Soldier:
-/// 76's Helix Rockets, `0254`; Pharah's rocket has 1.875), so it isn't read
-/// as the fuse.
-pub const STICK_FUSE: f64 = 1.0;
+/// Authoritative contact widths (`C97AF0` contact +28/+30): enemy
+/// `m_57DAE1B5` and ally `m_61CD1F5B`. The alternate enemy width
+/// `m_71A4B759` (+2C) is selected for nonlocal shooters by `A33D50`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ActorRadii {
+    pub enemy: f64,
+    pub ally: f64,
+}
+
+impl ActorRadii {
+    pub fn from_authored(
+        contact: &Json,
+        mut evaluate: impl FnMut(&Json) -> Result<Value, EvalError>,
+    ) -> Result<Self, EvalError> {
+        let mut radius = |field| -> Result<f64, EvalError> {
+            let value = authored_number(contact.get(field), 0.0, &mut evaluate)?;
+            Ok(if value.is_finite() {
+                value.max(0.0)
+            } else {
+                0.0
+            })
+        };
+        Ok(Self {
+            enemy: radius("m_57DAE1B5")?,
+            ally: radius("m_61CD1F5B")?,
+        })
+    }
+}
+
+/// The independent map sphere width, copied to native contact +34.
+pub fn contact_map_radius(
+    contact: &Json,
+    mut evaluate: impl FnMut(&Json) -> Result<Value, EvalError>,
+) -> Result<f64, EvalError> {
+    let radius = authored_number(contact.get("m_1FFD8312"), 0.0, &mut evaluate)?;
+    Ok(if radius.is_finite() {
+        radius.max(0.0)
+    } else {
+        0.0
+    })
+}
+
+/// Native sticky contact policy (`m_55E8761C`, setup +98;
+/// C88B50/C8EEB0). Dead-target release is not an explosion fuse.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stick {
+    pub surfaces: [bool; 3],
+    pub body: bool,
+    pub max_attachments: u32,
+    pub release_threshold: u32,
+    pub pause_lifetime: bool,
+    pub lifetime_cap: f64,
+    pub hold: f64,
+    pub map_normal_offset: f64,
+    pub direction_offset: f64,
+    pub release_on_dead: bool,
+    pub align_normal: bool,
+    pub ceiling_normal: f64,
+    pub floor_normal: f64,
+}
+
+impl Stick {
+    fn from_authored(
+        fields: &Json,
+        mut evaluate: impl FnMut(&Json) -> Result<Value, EvalError>,
+        unmodelled: &mut Vec<String>,
+    ) -> Result<Option<Self>, EvalError> {
+        let Some(config) = fields.get("m_55E8761C").filter(|value| value.is_object()) else {
+            return Ok(None);
+        };
+        // These attachment modifiers require native bone/model witnesses or
+        // response flags the current body kernels do not expose. Keep them
+        // visible rather than inventing their semantics.
+        for name in [
+            "m_C176AA10",
+            "m_5A05F629",
+            "m_EBCED433",
+            "m_2829D9BF",
+            "m_12654E6E",
+        ] {
+            if authored_number(config.get(name), 0.0, &mut evaluate)? != 0.0 {
+                unmodelled.push(name.to_owned());
+            }
+        }
+        Ok(Some(Self {
+            surfaces: [
+                authored_number(config.get("m_FAEB0057"), 0.0, &mut evaluate)? != 0.0,
+                authored_number(config.get("m_BE271EB6"), 0.0, &mut evaluate)? != 0.0,
+                authored_number(config.get("m_1A15C84F"), 0.0, &mut evaluate)? != 0.0,
+            ],
+            body: authored_number(config.get("m_283B8D7D"), 0.0, &mut evaluate)? != 0.0,
+            max_attachments: authored_number(config.get("m_E02616D1"), 1.0, &mut evaluate)?.max(0.0)
+                as u32,
+            release_threshold: authored_number(config.get("m_89D71A4D"), 0.0, &mut evaluate)?
+                .max(0.0) as u32,
+            pause_lifetime: authored_number(config.get("m_24EAC676"), 1.0, &mut evaluate)? != 0.0,
+            lifetime_cap: authored_number(config.get("m_F969FA7A"), 0.0, &mut evaluate)?,
+            hold: authored_number(config.get("m_BCC78F70"), 0.0, &mut evaluate)?,
+            map_normal_offset: authored_number(config.get("m_C01C5D2E"), 0.0, &mut evaluate)?,
+            direction_offset: authored_number(config.get("m_BF8E828A"), 0.0, &mut evaluate)?,
+            release_on_dead: authored_number(config.get("m_47999E82"), 0.0, &mut evaluate)? != 0.0,
+            align_normal: authored_number(config.get("m_147777B3"), 0.0, &mut evaluate)? != 0.0,
+            ceiling_normal: authored_number(fields.get("m_7E3AEA51"), -SURFACE_COS, &mut evaluate)?,
+            floor_normal: authored_number(fields.get("m_B752FBAE"), SURFACE_COS, &mut evaluate)?,
+        }))
+    }
+
+    pub fn meets_surface(self, normal: [f64; 3]) -> bool {
+        let kind = if normal[1] <= self.ceiling_normal {
+            0
+        } else if normal[1] >= self.floor_normal {
+            2
+        } else {
+            1
+        };
+        self.surfaces[kind]
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProjectileBallistics {
@@ -331,19 +438,18 @@ pub struct ProjectileBallistics {
     pub definition: Option<u64>,
     pub direct: Option<HitDefinition>,
     pub blast: Option<Blast>,
-    /// The radius in metres of the sphere the projectile sweeps against
-    /// bodies: its direct hit's `m_57DAE1B5` (`STU_00D9C7E1`), 0 when not
-    /// set. The field is the one `STUStatescriptStateTrackRay` reads as its
-    /// ray's radius (leafall903/ORPHEUS (MIT) `script/nodes.py`), and its
-    /// 104319 values are projectile sizes: Helix Rockets (`0254`) and
-    /// Pharah's rockets (`0023`) 0.2, Junkrat's grenades (`022B`) 0.2,
-    /// Hanzo's arrows (`00B9`) and Genji's shuriken (`0304`) 0.1, Mercy's
-    /// blaster (`02B8`) 0.25, as the community lists them for Junkrat,
-    /// Hanzo, Genji and Mercy; Ana's darts (`0B94`) 0, where the community
-    /// says 0.2 (a later patch, assumption). Hitscan volleys don't set it.
-    pub radius: f64,
+    /// Relation-specific actor widths, evaluated at launch.
+    pub actor_radii: ActorRadii,
+    /// SERVER-POLICY INFERENCE: apply the authored body continuation budget
+    /// (`m_6396149F.m_B4454CD7`) only to straight volleys without authored
+    /// bounce, stick or impact-spawn stages. Retail confirms piercing for
+    /// Fire Strike, Dragonstrike and Mei/Moira sprays; complex stages need
+    /// actor-graph response before further travel. C89F00 ends when actual
+    /// count > budget, so zero ends on the first body. This is unrelated
+    /// to `m_66D29548`, which is physical impact severity, not piercing.
+    pub body_continuations: u32,
     /// The radius in metres swept against map surfaces, independently of
-    /// [`Self::radius`]: the contact block's `m_1FFD8312`
+    /// [`Self::actor_radii`]: the contact block's `m_1FFD8312`
     /// (`m_6396149F`, `STU_00D9C7E1`), 0 when unset. Native setup
     /// `0x7FF789C97AF0` copies it to contact runtime +0x34, which
     /// `0x7FF789C85500` uses for the map sphere query. Junkrat's grenades
@@ -354,9 +460,8 @@ pub struct ProjectileBallistics {
     /// gravity motions (`m_projectileMotions`) that pull in flight
     /// ([`GRAVITY_MOTION`]); 0 flies straight.
     pub gravity: f64,
-    /// A projectile that sticks to the first body or surface it hits and
-    /// explodes this many seconds later; None ends where it hits.
-    pub fuse: Option<f64>,
+    /// Authored body/surface attachment and remaining-lifetime policy.
+    pub stick: Option<Stick>,
     /// How it bounces off the map's surfaces (`m_E365DB20`); none ends it
     /// at the first surface it hits.
     pub bounce: Option<Bounce>,
@@ -602,7 +707,7 @@ impl Bounce {
 
 /// cos 45°, the client's default bounds of a floor's and a ceiling's
 /// normal (`0x3F3504F2`).
-const SURFACE_COS: f64 = std::f64::consts::FRAC_1_SQRT_2;
+const SURFACE_COS: f64 = f32::from_bits(0x3F35_04F2) as f64;
 /// The client's tolerance for a bounce scale that is 1 (`0.004`).
 const BOUNCE_EPSILON: f64 = 0.004;
 
@@ -831,18 +936,21 @@ impl ProjectileBallistics {
             field("m_6396149F").unwrap_or(&Json::Null),
             &mut evaluate,
         )?;
-        let radius = authored_number(field("m_6396149F.m_57DAE1B5"), 0.0, &mut evaluate)?;
-        let radius = if radius.is_finite() {
-            radius.max(0.0)
+        let actor_radii =
+            ActorRadii::from_authored(field("m_6396149F").unwrap_or(&Json::Null), &mut evaluate)?;
+        let simple_contact = ["m_E365DB20", "m_55E8761C", "m_49CBA3BC"]
+            .into_iter()
+            .all(|name| field(name).is_none_or(Json::is_null))
+            && field("m_projectileMotions").is_none_or(|motions| {
+                motions.is_null() || motions.as_array().is_some_and(Vec::is_empty)
+            });
+        let body_continuations = if simple_contact {
+            authored_number(field("m_6396149F.m_B4454CD7"), 0.0, &mut evaluate)?.max(0.0) as u32
         } else {
-            0.0
+            0
         };
-        let map_radius = authored_number(field("m_6396149F.m_1FFD8312"), 0.0, &mut evaluate)?;
-        let map_radius = if map_radius.is_finite() {
-            map_radius.max(0.0)
-        } else {
-            0.0
-        };
+        let map_radius =
+            contact_map_radius(field("m_6396149F").unwrap_or(&Json::Null), &mut evaluate)?;
         let config = field("m_D2D11CE9").unwrap_or(&Json::Null);
         let blast = if let Some(hit) = HitDefinition::from_authored(config, &mut evaluate)? {
             let rings = authored_rings(config.get("m_0D30E40C"), "m_B399CACB", 0.0, &mut evaluate)?;
@@ -904,16 +1012,8 @@ impl ProjectileBallistics {
         if !gravity.is_finite() {
             return Ok(None);
         }
-        // The collision config's `m_47999E82` is set on the volleys that
-        // stick to what they hit and on no other (assumption: its meaning
-        // is read from those two, the Pulse Bomb and Echo's Sticky Bombs).
-        let sticks = authored_number(field("m_55E8761C.m_47999E82"), 0.0, &mut evaluate)? != 0.0;
-        // A projectile that sticks doesn't bounce (no volley has both).
-        let bounce = if sticks {
-            None
-        } else {
-            Bounce::from_authored(fields, &mut evaluate, &mut unmodelled)?
-        };
+        let stick = Stick::from_authored(fields, &mut evaluate, &mut unmodelled)?;
+        let bounce = Bounce::from_authored(fields, &mut evaluate, &mut unmodelled)?;
         let landing = if let Some(config) = field("m_8236947A").filter(|config| config.is_object())
         {
             Some(Landing {
@@ -936,10 +1036,11 @@ impl ProjectileBallistics {
             definition,
             direct,
             blast,
-            radius,
+            actor_radii,
+            body_continuations,
             map_radius,
             gravity,
-            fuse: sticks.then_some(STICK_FUSE),
+            stick,
             bounce,
             landing,
             unmodelled,
@@ -950,9 +1051,13 @@ impl ProjectileBallistics {
         }))
     }
 
-    /// The seconds the projectile lives at most: its flight, then its fuse.
+    /// Lifetime bound, including a hold that pauses the original clock.
     pub fn bound(&self) -> f64 {
-        self.lifetime + self.fuse.unwrap_or(0.0)
+        self.lifetime
+            + self
+                .stick
+                .filter(|stick| stick.pause_lifetime)
+                .map_or(0.0, |stick| stick.hold.max(0.0))
     }
 }
 
@@ -1599,6 +1704,33 @@ mod tests {
     }
 
     #[test]
+    fn only_simple_straight_contacts_use_authored_continuation_budget() {
+        let read = |fields: &Json| {
+            ProjectileBallistics::from_fields(fields, |value| evaluate(value, &mut EmptyContext))
+                .unwrap()
+                .unwrap()
+        };
+        let simple = json!({"m_projectileSpeed":125.0,
+            "m_6396149F":{"m_modifyHealth":{"m_amount":100.0},
+                "m_B4454CD7":{"$":"STUConfigVarInt","m_value":999}}});
+        assert_eq!(read(&simple).body_continuations, 999);
+        for name in ["m_E365DB20", "m_55E8761C", "m_49CBA3BC"] {
+            let mut fields = simple.clone();
+            // Even an authored block our current parser cannot model must
+            // not turn a complex collision stage into a simple piercer.
+            fields[name] = json!({});
+            assert_eq!(read(&fields).body_continuations, 0, "{name}");
+            fields[name] = Json::Null;
+            assert_eq!(read(&fields).body_continuations, 999);
+        }
+        let mut motion = simple.clone();
+        motion["m_projectileMotions"] = json!([{"$":"STU_E1A5B579","m_599AB8D7":9.8}]);
+        assert_eq!(read(&motion).body_continuations, 0);
+        motion["m_projectileMotions"] = json!([]);
+        assert_eq!(read(&motion).body_continuations, 999);
+    }
+
+    #[test]
     fn projectile_actor_and_map_radii_are_independent() {
         let float = |value: f64| json!({"$":"STUConfigVarFloat","m_value":value});
         let read = |contact: Option<Json>| {
@@ -1610,30 +1742,60 @@ mod tests {
                 .unwrap()
                 .unwrap()
         };
+        // Dynamic ally widths are evaluated independently of the alternate enemy width.
+        for width in [0.3_f32, 0.4_f32] {
+            let contact = json!({
+                "m_57DAE1B5":float(0.0),
+                "m_71A4B759":float(9.0),
+                "m_61CD1F5B":{"$":"STUConfigVarDynamic", "m_identifier":10601}
+            });
+            let radii = ActorRadii::from_authored(&contact, |value| {
+                if value.get("m_identifier").and_then(Json::as_u64) == Some(10601) {
+                    Ok(Value::Float(f64::from(width)))
+                } else {
+                    evaluate(value, &mut EmptyContext)
+                }
+            })
+            .unwrap();
+            assert_eq!(
+                radii,
+                ActorRadii {
+                    enemy: 0.0,
+                    ally: f64::from(width)
+                }
+            );
+        }
+        let count = read(Some(json!({"m_B4454CD7":{
+            "$":"STUConfigVarInt", "m_value":999
+        }})));
+        assert_eq!(count.body_continuations, 999);
         let grenade = read(Some(json!({
             "m_57DAE1B5":float(0.2), "m_1FFD8312":float(0.1)
         })));
         assert_eq!(
-            (grenade.radius, grenade.map_radius),
+            (grenade.actor_radii.enemy, grenade.map_radius),
             (f64::from(0.2f32), f64::from(0.1f32))
         );
         // Roadhog's shell has no authored map radius; there is no global 0.1.
         let shell = read(Some(json!({"m_57DAE1B5":float(0.2)})));
-        assert_eq!((shell.radius, shell.map_radius), (f64::from(0.2f32), 0.0));
+        assert_eq!(
+            (shell.actor_radii.enemy, shell.map_radius),
+            (f64::from(0.2f32), 0.0)
+        );
         let map_only = read(Some(json!({"m_1FFD8312":float(0.1)})));
         assert_eq!(
-            (map_only.radius, map_only.map_radius),
+            (map_only.actor_radii.enemy, map_only.map_radius),
             (0.0, f64::from(0.1f32))
         );
         for contact in [None, Some(Json::Null), Some(json!({}))] {
             let plain = read(contact);
-            assert_eq!((plain.radius, plain.map_radius), (0.0, 0.0));
+            assert_eq!((plain.actor_radii.enemy, plain.map_radius), (0.0, 0.0));
         }
         let negative = read(Some(json!({
             "m_57DAE1B5":float(0.2), "m_1FFD8312":float(-0.1)
         })));
         assert_eq!(
-            (negative.radius, negative.map_radius),
+            (negative.actor_radii.enemy, negative.map_radius),
             (f64::from(0.2f32), 0.0)
         );
         for radius in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
@@ -1653,7 +1815,10 @@ mod tests {
             })
             .unwrap()
             .unwrap();
-            assert_eq!((parsed.radius, parsed.map_radius), (f64::from(0.2f32), 0.0));
+            assert_eq!(
+                (parsed.actor_radii.enemy, parsed.map_radius),
+                (f64::from(0.2f32), 0.0)
+            );
         }
     }
 
@@ -1712,7 +1877,7 @@ mod tests {
                         Ok(evaluate(value, &mut EmptyContext).unwrap_or(Value::Null))
                     })
                     .unwrap()?;
-                    Some((node.pos, ballistics.radius))
+                    Some((node.pos, ballistics.actor_radii.enemy))
                 })
                 .collect();
             found.sort_by_key(|&(pos, _)| pos);
@@ -1725,6 +1890,39 @@ mod tests {
         assert_eq!(radii(0x02b8), [(10, size(0.25))]);
         assert_eq!(radii(0x0304), [(6, size(0.1)), (29, size(0.1))]);
         assert_eq!(radii(0x0d0a), [(5, 0.0)]);
+        for (graph, position, budget) in [(0x00e2, 3, 999), (0x14fd, 18, 0), (0x16da, 36, 0)] {
+            let graph = graphs.graph(graph).unwrap();
+            let node = graph
+                .nodes
+                .iter()
+                .find(|node| node.pos == position)
+                .unwrap();
+            let ballistics = ProjectileBallistics::from_authored(node, |value| {
+                // Fire Strike and Molten Core initialize instance #6368
+                // before firing. EmptyContext alone leaves their speed null.
+                let value = if value.get("$").and_then(Json::as_str) == Some("STUConfigVarDynamic")
+                {
+                    graph
+                        .nodes
+                        .iter()
+                        .find(|node| {
+                            node.class == "STUStatescriptActionSetVar"
+                                && node.field("m_out_Var") == Some(value)
+                        })
+                        .and_then(|node| node.field("m_value"))
+                        .unwrap_or(value)
+                } else {
+                    value
+                };
+                Ok(evaluate(value, &mut EmptyContext).unwrap_or(Value::Null))
+            })
+            .unwrap()
+            .unwrap();
+            assert_eq!(
+                ballistics.body_continuations, budget,
+                "volley pos{position}"
+            );
+        }
     }
 
     /// Graph `0034` node 51's `STU_082FA44E` reads its tunable's value from
