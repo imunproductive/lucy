@@ -2908,6 +2908,89 @@ fn zenyattas_harmony_orb_goes_to_the_ally_in_his_sights() {
     );
 }
 
+/// Both authored orb graphs clear #1606 from the foreign kind0 health guard.
+/// Keep the target present (and its dead flag false) to isolate that guard
+/// from destruction, existence and alternate death-status predicates.
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog"]
+fn zenyattas_orbs_clear_a_present_target_when_its_health_reaches_zero() {
+    use lucy_script::vitals::{Death, Vitals};
+
+    const ZENYATTA: u64 = 0x02e0_0000_0000_0020;
+    const TARGET: u32 = 0xa000_0201;
+    for (graph, button, team) in [(0x02f3, 0x08, 0), (0x0176, 0x10, 1)] {
+        let (mut runtime, spawn) = charge_body(ZENYATTA, None);
+        let [x, y, z] = spawn.pose.position;
+        let mut vitals = Vitals::new(200.0, 0.0, 0.0);
+        let target = |health| {
+            let mut target = standing(TARGET, team, 0xa000_0200, [x + 0.3, y, z + 15.0]);
+            target.health = Some(health);
+            target.tags = Some(Arc::new(BTreeSet::new()));
+            target
+        };
+        let owner = standing(spawn.entity, 0, spawn.controller, spawn.pose.position);
+        runtime.set_target_candidates(&[owner.clone(), target(vitals.health_snapshot())]);
+        let mover = Mover::new(
+            MoverSettings::default(),
+            Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+            spawn.pose.position,
+            0,
+            0x18,
+        )
+        .unwrap();
+        for frame in spawn.frame + 1..=spawn.frame + 60 {
+            runtime
+                .advance(
+                    Command {
+                        frame,
+                        buttons: if frame == spawn.frame + 30 { button } else { 0 },
+                        ..Command::default()
+                    },
+                    &mover,
+                    BodyStep::Posed,
+                )
+                .unwrap();
+        }
+        let orb_target = |runtime: &PlayerBodyRuntime| {
+            runtime
+                .snapshot()
+                .unwrap()
+                .instances
+                .values()
+                .find(|instance| instance.graph == graph)
+                .unwrap()
+                .variables
+                .get(&1606)
+                .cloned()
+        };
+        assert_eq!(orb_target(&runtime), Some(Value::Entity(TARGET)), "{graph:04X}");
+        assert!(
+            vitals
+                .damage(
+                    200.0,
+                    Death {
+                        time: f64::from(spawn.frame + 61) * 0.016,
+                        frame: spawn.frame + 61,
+                        killer: spawn.entity,
+                    },
+                )
+                .killed
+        );
+        runtime.set_target_candidates(&[owner, target(vitals.health_snapshot())]);
+        runtime
+            .advance(
+                Command {
+                    frame: spawn.frame + 61,
+                    ..Command::default()
+                },
+                &mover,
+                BodyStep::Posed,
+            )
+            .unwrap();
+        assert_eq!(orb_target(&runtime), Some(Value::Integer(0)), "{graph:04X}");
+    }
+}
+
 /// Mercy's TOGGLE GUARDIAN ANGEL (`#7780e`, default on) picks her Guardian
 /// Angel ability as her graph `006E` starts: st23 (`#7780e ||` an AI
 /// possessor) takes its true branch, st22, the ability a press of
