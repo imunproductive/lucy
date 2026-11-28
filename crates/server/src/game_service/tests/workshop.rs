@@ -112,23 +112,35 @@ fn dpk_archive_c32s2_hosted_match_shows_a_hud_text_on_the_mode_entity() {
                 .is_some()
     });
     let owner = watcher.owner;
-    // The owner's newest controller frame: what it shows of hero select
-    // (open, the pick, the hero he plays; `controller_shows`). Besides the
-    // hero select tree, the controller carries the Workshop actions' player
+    // The owner's newest controller state, accumulated from its real
+    // bootstrap and sparse changes.
+    // Besides the hero select tree, the controller carries the Workshop's player
     // scopes (`STU_550D0C5C`) the rules opened on him.
     let select = |watcher: &Watcher| {
-        watcher
-            .datagrams
-            .iter()
-            .flat_map(|(_, records)| records)
-            .filter(|record| record.entity == watcher.owner)
-            .filter_map(|record| record.script.as_ref())
-            .filter_map(|chunk| controller_head(assets.graphs(), chunk))
-            .map(|(shown, instances)| {
+        let mut controller = ControllerFrames::default();
+        let mut shown = None;
+        for chunk in joined_chunks(
+            watcher
+                .datagrams
+                .iter()
+                .flat_map(|(_, records)| records)
+                .filter(|record| record.entity == watcher.owner)
+                .filter_map(|record| record.script.as_ref()),
+        ) {
+            if let Some((_, current)) = controller.apply(assets.graphs(), &chunk) {
+                let instances: Vec<_> = controller
+                    .head
+                    .as_ref()
+                    .unwrap()
+                    .instances
+                    .iter()
+                    .map(|&(_, graph, _, _)| graph)
+                    .collect();
                 assert_eq!(instances[..5], [0x0c90, 0x288a, 0x0215, 0x288b, 0x288d]);
-                shown
-            })
-            .reduce(|_, newer| newer)
+                shown = Some(current);
+            }
+        }
+        shown
     };
     // Rule "Match time": Set Match Time(1) at 0.25 s, again 1.1 s later,
     // then Set Match Time(3600) after another 1.1 s: Assemble ends at
