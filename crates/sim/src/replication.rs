@@ -938,6 +938,35 @@ impl BodyScript {
             projectile.direction,
             projectile.pellets
         );
+        let token = match (&mut self.projectiles, definition) {
+            (Some(projectiles), Some(definition)) if projectile.leased => {
+                match (projectile.field, projectile.spawn) {
+                    (true, _) => {
+                        projectiles.admit_field(projectile.shot, definition, bound, projectile.feet)
+                    }
+                    (false, Some(_)) => {
+                        projectiles.admit_spawning(projectile.shot, definition, bound)
+                    }
+                    (false, None) => projectiles.admit_volley(
+                        projectile.shot,
+                        definition,
+                        bound,
+                        projectile.projectiles,
+                    ),
+                }
+                .map(|token| (token, definition))
+            }
+            (_, Some(definition)) if projectile.server_shown => {
+                self.server_shots += 1;
+                Some((ProjectileToken::server(self.server_shots), definition))
+            }
+            _ => None,
+        };
+        // A rejected duplicate of a predicted shot must not start an
+        // unleased damage flight (and hence another expiry child volley).
+        if projectile.leased && token.is_none() {
+            return;
+        }
         let rings = projectile.pellets.len() > 1;
         let pellets: Vec<_> = if rings && damaging {
             projectile
@@ -964,7 +993,7 @@ impl BodyScript {
         } else {
             projectile.ballistics
         };
-        let Some(flight) = ProjectileFlight::new(
+        let Some(mut flight) = ProjectileFlight::new(
             tracked,
             projectile.origin,
             crate::weapon_spread::lifted(projectile.direction, projectile.lift),
@@ -972,30 +1001,9 @@ impl BodyScript {
         ) else {
             return;
         };
-        let token = match (&mut self.projectiles, definition) {
-            (Some(projectiles), Some(definition)) if projectile.leased => {
-                match (projectile.field, projectile.spawn) {
-                    (true, _) => {
-                        projectiles.admit_field(projectile.shot, definition, bound, projectile.feet)
-                    }
-                    (false, Some(_)) => {
-                        projectiles.admit_spawning(projectile.shot, definition, bound)
-                    }
-                    (false, None) => projectiles.admit_volley(
-                        projectile.shot,
-                        definition,
-                        bound,
-                        projectile.projectiles,
-                    ),
-                }
-                .map(|token| (token, definition))
-            }
-            (_, Some(definition)) if projectile.server_shown => {
-                self.server_shots += 1;
-                Some((ProjectileToken::server(self.server_shots), definition))
-            }
-            _ => None,
-        };
+        if let Some((entity, volley)) = projectile.expiry_volley {
+            flight.set_expiry_volley(volley, entity, projectile.shot.frame);
+        }
         self.flights
             .extend(pellets.into_iter().map(|pellet| (None, pellet)));
         if token.is_none() && (rings || !damaging) {
@@ -6053,8 +6061,13 @@ impl WorldDelivery {
         let mut deliveries = Vec::new();
         let projectiles = &mut script.projectiles;
         let events = &mut self.projectile_events;
+        let mut children = Vec::new();
         script.flights.retain_mut(|(token, flight)| {
             let result = step(id.entity, flight);
+            // Native expiry dispatch creates independent child flights.
+            // They keep flying after this parent lease is released. Owner
+            // confirmation aliases never create another physics flight.
+            children.extend(flight.take_expiry_children(tick));
             if let (
                 Ok(Some(FlightEnd {
                     knockback: Some(knockback),
@@ -6090,6 +6103,9 @@ impl WorldDelivery {
                 }
             }
         });
+        script
+            .flights
+            .extend(children.into_iter().map(|flight| (None, flight)));
         let Some(projectiles) = &mut script.projectiles else {
             return Ok(());
         };

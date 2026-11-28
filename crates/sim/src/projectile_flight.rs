@@ -29,12 +29,14 @@
 //! push it gives a projectile with a collision radius isn't modelled). A
 //! bounce off a body isn't modelled: a body ends it, as before.
 
+use std::sync::Arc;
+
 use crate::hitscan::{Impact, TargetPose};
 use lucy_core::tick::TICK_PERIOD;
 use lucy_physics::{collision::index::IndexError, static_ray::Vec3};
 use lucy_script::{
     vm::CombatMod,
-    weapons::{DamageTags, HitDefinition, ProjectileBallistics},
+    weapons::{DamageTags, ExpiryVolley, HitDefinition, ProjectileBallistics},
 };
 
 /// Where a sweep meets the map: how far along it, and the surface's
@@ -94,7 +96,7 @@ pub struct ProjectileFlight {
     struck: Option<bool>,
     /// Its shooter's dealt modifiers at its launch, which its hits deal
     /// with ([`ProjectileFlight::launch`]); none before its first step.
-    launched: Option<Vec<CombatMod>>,
+    launched: Option<LaunchModifiers>,
     /// Its sweep passes the bodies ([`ProjectileFlight::pass_bodies`]).
     passes_bodies: bool,
     /// The surfaces it bounced off so far.
@@ -103,6 +105,40 @@ pub struct ProjectileFlight {
     /// The scale of its speed its entity's graphs set
     /// ([`ProjectileFlight::set_speed_scale`]); 1 otherwise.
     speed_scale: f64,
+    expiry_volley: Option<ExpiryBurst>,
+    release_expiry: bool,
+}
+
+struct ExpiryBurst {
+    volley: Box<ExpiryVolley>,
+    entity: u32,
+    frame: u32,
+    advanced: bool,
+}
+
+/// Ordinary projectiles own their captured modifiers. A native burst's
+/// children share that capture instead of copying a boosted parent's list
+/// once per pellet. Empty captures allocate nothing.
+enum LaunchModifiers {
+    Own(Vec<CombatMod>),
+    Shared(Arc<Vec<CombatMod>>),
+}
+
+impl LaunchModifiers {
+    fn as_slice(&self) -> &[CombatMod] {
+        match self {
+            Self::Own(values) => values,
+            Self::Shared(values) => values,
+        }
+    }
+
+    fn into_shared(self) -> Option<Arc<Vec<CombatMod>>> {
+        match self {
+            Self::Own(values) if values.is_empty() => None,
+            Self::Own(values) => Some(Arc::new(values)),
+            Self::Shared(values) => Some(values),
+        }
+    }
 }
 
 /// A projectile that stuck: to a body (`entity`) at `offset` from its feet,
@@ -192,6 +228,8 @@ impl ProjectileFlight {
             bounces: 0,
             landing_armed: false,
             speed_scale: 1.0,
+            expiry_volley: None,
+            release_expiry: false,
         })
     }
 
@@ -203,15 +241,87 @@ impl ProjectileFlight {
     /// change them.
     pub fn launch(&mut self, modifiers: impl FnOnce() -> Vec<CombatMod>) {
         if self.launched.is_none() {
-            self.launched = Some(modifiers());
+            self.launched = Some(LaunchModifiers::Own(modifiers()));
         }
     }
 
     /// The modifiers [`Self::launch`] kept.
     pub fn launch_modifiers(&self) -> Option<&[CombatMod]> {
-        self.launched.as_deref()
+        self.launched.as_ref().map(LaunchModifiers::as_slice)
     }
 
+    /// Capture the evaluated native child volley and the predicted
+    /// parent's identity at launch. The parent lease and child flights
+    /// have independent lifetimes.
+    pub fn set_expiry_volley(&mut self, volley: Box<ExpiryVolley>, entity: u32, frame: u32) {
+        self.expiry_volley = Some(ExpiryBurst {
+            volley,
+            entity,
+            frame,
+            advanced: self.last_tick.is_some(),
+        });
+    }
+
+    /// Drain an expiry dispatch once. `C89250` creates every child at the
+    /// parent's current frame with fractional-frame progress +0xDC = 1:
+    /// its first full step is the following command frame, not another
+    /// full step in the parent's expiry update.
+    pub fn take_expiry_children(&mut self, tick: u32) -> impl Iterator<Item = Self> + use<> {
+        let release = self
+            .release_expiry
+            .then(|| self.expiry_volley.take())
+            .flatten();
+        let release = release.map(|burst| {
+            let position = self.position;
+            let mut velocity = self
+                .direction
+                .map(|part| part * self.speed * self.speed_scale);
+            velocity[1] -= self.fall;
+            let frame = burst.frame;
+            let (directions, inherited) = crate::weapon_spread::expiry_directions(
+                velocity,
+                &burst.volley,
+                frame,
+                burst.entity,
+            );
+            tracing::debug!(
+                target: "lucy::hits",
+                "native expiry volley of {:08X} at frame {}: from {:.3?}, pellets {:.6?}",
+                burst.entity, frame, position, directions,
+            );
+            let modifiers = self.launched.take().and_then(LaunchModifiers::into_shared);
+            (burst, position, directions, inherited, modifiers)
+        });
+        release
+            .into_iter()
+            .flat_map(move |(burst, position, directions, inherited, modifiers)| {
+                directions.into_iter().filter_map(move |direction| {
+                    let mut child = Self::new(
+                        burst.volley.ballistics.clone(),
+                        position,
+                        direction,
+                        Some(tick),
+                    )?;
+                    if inherited != [0.0; 3] {
+                        let velocity: Vec3 = std::array::from_fn(|axis| {
+                            f64::from(
+                                (direction[axis] * child.speed) as f32 + inherited[axis] as f32,
+                            )
+                        });
+                        let speed = dot(velocity, velocity).sqrt();
+                        if speed > 0.0 {
+                            child.speed = speed;
+                            child.direction = velocity.map(|part| part / speed);
+                        }
+                    }
+                    child.launched = Some(match &modifiers {
+                        Some(modifiers) => LaunchModifiers::Shared(Arc::clone(modifiers)),
+                        None => LaunchModifiers::Own(Vec::new()),
+                    });
+                    Some(child)
+                })
+            })
+    }
     /// Whether it does damage where it hits or explodes.
     pub fn damaging(&self) -> bool {
         self.ballistics.damaging()
@@ -282,6 +392,16 @@ impl ProjectileFlight {
         let elapsed = self.last_tick.map_or(1, |last| tick.saturating_sub(last));
         if elapsed == 0 {
             return Ok(step);
+        }
+        if let Some(burst) = &mut self.expiry_volley {
+            // The native seed reads the command-frame field, not clipped
+            // physical flight age. Catch-up updates may span several
+            // command frames before the lifetime cut emits the children.
+            burst.frame =
+                burst
+                    .frame
+                    .wrapping_add(if burst.advanced { elapsed } else { elapsed - 1 });
+            burst.advanced = true;
         }
         self.last_tick = Some(tick);
         let mut time = f64::from(elapsed) * TICK_PERIOD.as_secs_f64();
@@ -512,6 +632,7 @@ impl ProjectileFlight {
         wall: &mut impl MapRay,
         step: &mut FlightStep,
     ) -> Result<(), IndexError> {
+        self.release_expiry = true;
         if self
             .ballistics
             .blast
@@ -878,6 +999,201 @@ mod tests {
 
     const LOADOUT: u64 = 0x0b90_0000_0000_008e;
     const TICK: f64 = 0.016;
+
+    #[test]
+    fn an_expiry_burst_keeps_command_frame_separate_from_clipped_age() {
+        let mut shell = scrap_shell(1000);
+        shell.advance(1000, &[], no_wall).unwrap();
+        let end = shell.advance(1020, &[], no_wall).unwrap().end.unwrap();
+        assert!((end.travelled - 0.15).abs() < 1e-12);
+        let children: Vec<_> = shell.take_expiry_children(1020).collect();
+        let config = scrap_shell(1000).expiry_volley.unwrap().volley;
+        let expected = crate::weapon_spread::ring_directions(
+            [0.0, 0.0, 1.0],
+            config.count,
+            config.rings.as_ref().unwrap(),
+            // C89250 reads the current command frame, 1020, even though
+            // the lifetime cut still stops the shell at .15 s / 9 m.
+            crate::weapon_spread::expiry_seed(1020, 0xa012_3456),
+            0,
+        );
+        assert_eq!(
+            children
+                .iter()
+                .map(|child| child.direction)
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+
+    /// `01C6` st12's 60 m/s shell and its evaluated native expiry child:
+    /// st66 sets #230 = 8°, st70 sets #476 = 6.6. No explosion ring.
+    fn scrap_shell(frame: u32) -> ProjectileFlight {
+        let child = ProjectileBallistics {
+            speed: 80.0,
+            lifetime: 5.0,
+            range: Some(100.0),
+            definition: Some(0x0400_0000_0000_029a),
+            direct: Some(HitDefinition {
+                falloff: Some(DamageFalloff {
+                    start: 15.0,
+                    end: 30.0,
+                    floor: 0.3,
+                }),
+                ..hit(6.6)
+            }),
+            blast: None,
+            ..helix()
+        };
+        let shell = ProjectileBallistics {
+            speed: 60.0,
+            lifetime: 0.15,
+            range: Some(100.0),
+            definition: Some(0x0400_0000_0000_0295),
+            direct: Some(hit(50.0)),
+            blast: None,
+            ..helix()
+        };
+        let mut flight =
+            ProjectileFlight::new(shell, [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], None).unwrap();
+        flight.set_expiry_volley(
+            Box::new(ExpiryVolley {
+                ballistics: child,
+                count: 25,
+                rings: Some(lucy_script::weapons::PelletRings {
+                    spread: 8.0,
+                    jitter: 0.6,
+                    roll: Some(0.0),
+                    rows: vec![(0.0, 1), (0.3, 5), (0.6, 10), (1.0, 9)],
+                    aspect: 1.0,
+                }),
+                fan: None,
+                lift: 0.0,
+                cone: 0.0,
+                aim: [[180.0; 2], [0.0; 2], [0.0; 2], [0.0; 2]],
+                inherit_velocity: [0.0; 2],
+            }),
+            0xa012_3456,
+            frame,
+        );
+        flight
+    }
+
+    #[test]
+    fn an_expiry_volley_releases_independent_child_flights_once() {
+        let frame = 1000;
+        let mut shell = scrap_shell(frame);
+        let boost = CombatMod {
+            kind: lucy_script::vm::DAMAGE_DEALT,
+            value: 0.5,
+            multiplies: false,
+            required: Vec::new(),
+            exempt: Vec::new(),
+            added: Vec::new(),
+            owner: 0xa000_0101,
+            credit: 0xa000_0201,
+            identifier: lucy_script::wire::Value::Null,
+            capped: false,
+            party: None,
+        };
+        shell.launch(|| vec![boost.clone()]);
+        for tick in frame..frame + 9 {
+            assert!(shell.advance(tick, &[], no_wall).unwrap().end.is_none());
+            assert_eq!(shell.take_expiry_children(tick).count(), 0);
+        }
+        let tick = frame + 9;
+        let end = shell.advance(tick, &[], no_wall).unwrap().end.unwrap();
+        // Nine complete 16 ms steps, then a 6 ms cut: 60 * .15 = 9 m.
+        assert!((end.travelled - 0.15).abs() < 1e-12);
+        assert!((end.point[2] - 9.0).abs() < 1e-12);
+        assert!(!end.exploded);
+        let mut children: Vec<_> = shell.take_expiry_children(tick).collect();
+        assert_eq!(children.len(), 25);
+        assert_eq!(shell.take_expiry_children(tick).count(), 0);
+        assert_eq!(
+            shell.advance(tick + 1, &[], no_wall).unwrap(),
+            FlightStep::default()
+        );
+        assert_eq!(shell.take_expiry_children(tick + 1).count(), 0);
+        assert!(children.iter().all(|child| {
+            child.position() == end.point
+                && child.definition() == Some(0x0400_0000_0000_029a)
+                && child.direct().unwrap().amount == 6.6
+                && child.flown == 0.0
+        }));
+        // A child's falloff starts at its own origin, not nine metres
+        // into the parent's path.
+        let direct = children[0].direct().unwrap();
+        assert_eq!(direct.damage_at(15.0, false), 6.6);
+        assert_eq!(direct.damage_at(30.0, false), 6.6 * 0.3);
+        let captured = children[0].launch_modifiers().unwrap();
+        assert_eq!(captured.len(), 1);
+        assert_eq!(
+            (captured[0].value, captured[0].credit),
+            (boost.value, boost.credit)
+        );
+        assert!(std::ptr::eq(
+            captured.as_ptr(),
+            children[1].launch_modifiers().unwrap().as_ptr(),
+        ));
+        let expected = crate::weapon_spread::ring_directions(
+            [0.0, 0.0, 1.0],
+            25,
+            scrap_shell(frame)
+                .expiry_volley
+                .as_ref()
+                .unwrap()
+                .volley
+                .rings
+                .as_ref()
+                .unwrap(),
+            crate::weapon_spread::expiry_seed(frame + 9, 0xa012_3456),
+            0,
+        );
+        assert_eq!(
+            children
+                .iter()
+                .map(|child| child.direction)
+                .collect::<Vec<_>>(),
+            expected
+        );
+        let target = [(7, target(0.0, 10.5))];
+        let mut damage = 0.0;
+        for child in &mut children {
+            // The parent's release does not release these children. Nor
+            // does a later boost replace the parent's captured modifiers.
+            child.launch(|| panic!("a child must inherit the launch capture"));
+            assert_eq!(
+                child.advance(tick, &target, no_wall).unwrap(),
+                FlightStep::default()
+            );
+            let step = child.advance(tick + 1, &target, no_wall).unwrap();
+            assert_eq!(step.impacts.len(), 1);
+            damage += step.impacts[0].damage;
+        }
+        assert!((damage - 25.0 * 6.6).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_shell_hit_releases_no_expiry_children() {
+        let mut shell = scrap_shell(1000);
+        let targets = [(7, target(0.0, 5.0))];
+        let hit = (1000..1010)
+            .find_map(|tick| {
+                let step = shell.advance(tick, &targets, no_wall).unwrap();
+                step.end.map(|end| (tick, step.impacts, end))
+            })
+            .unwrap();
+        assert_eq!(hit.1.len(), 1);
+        assert_eq!(hit.1[0].damage, 50.0);
+        assert!(hit.2.travelled < 0.15);
+        assert_eq!(shell.take_expiry_children(hit.0).count(), 0);
+        assert_eq!(
+            shell.advance(hit.0 + 100, &[], no_wall).unwrap(),
+            FlightStep::default()
+        );
+        assert_eq!(shell.take_expiry_children(hit.0 + 100).count(), 0);
+    }
 
     fn hit(amount: f64) -> HitDefinition {
         HitDefinition {
