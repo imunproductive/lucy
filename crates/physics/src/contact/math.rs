@@ -54,20 +54,11 @@ pub fn rsqrt(value: f32) -> f32 {
 }
 
 pub fn normalize(vector: Vec3) -> Vec3 {
-    #[cfg(test)]
-    if TRACE_NORMAL.get() {
-        eprintln!("REFERENCE_NORMAL_INPUT {:?}", vector.map(f32::to_bits));
-    }
     scale(vector, rsqrt(dot(vector, vector)))
 }
 
-#[cfg(test)]
-std::thread_local! {
-    pub(crate) static TRACE_NORMAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// The native GJK direction normalization (`CD8CE0`, and the shape-cast
-/// search): hardware RSQRTPS followed by this float32 Newton step. A rounded
+/// Native distance-GJK witness normalization (`0x7FF789CD9967`):
+/// hardware RSQRTPS followed by this float32 Newton step. A rounded
 /// reciprocal square root is not an interchangeable seed.
 pub(crate) fn native_rsqrt(value: f32) -> f32 {
     let estimate = lucy_simd::reciprocal_sqrt_estimate(value);
@@ -76,12 +67,7 @@ pub(crate) fn native_rsqrt(value: f32) -> f32 {
 }
 
 pub(crate) fn native_normalize(vector: Vec3) -> Vec3 {
-    let normal = scale(vector, native_rsqrt(dot(vector, vector)));
-    #[cfg(test)]
-    if TRACE_NORMAL.get() {
-        eprintln!("WITNESS_INPUT {:?} OUTPUT {:?}", vector.map(f32::to_bits), normal.map(f32::to_bits));
-    }
-    normal
+    scale(vector, native_rsqrt(dot(vector, vector)))
 }
 
 pub fn rotate([x, y, z, w]: [f32; 4], vector: Vec3) -> Vec3 {

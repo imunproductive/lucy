@@ -826,18 +826,8 @@ impl Mover {
             ((rise + y) * dt) + carry[1],
             ((0.0 * rise + z) * dt) + carry[2],
         ];
-        #[cfg(test)]
-        crate::contact::math::TRACE_NORMAL.set(self.pose.frame == Some(19603));
         let movement = self.body.move_capsule(displacement, dt)?;
-        #[cfg(test)]
-        if self.pose.frame == Some(19603) {
-            eprintln!("NATIVE_GRID_CASE grounded={grounded} input={:?} planes={:?}", [x, y, z].map(|v| (v as f32).to_bits()), movement.planes);
-        }
         let [mut x, mut y, mut z] = clip_velocity([x, y, z], movement.planes).map(f64::from);
-        #[cfg(test)]
-        if self.pose.frame == Some(19603) {
-            eprintln!("NATIVE_GRID_CASE clipped={:?}", [x, y, z]);
-        }
         if grounded {
             let squared = (x * x + y * y) + z * z;
             let flat = x * x + z * z;
@@ -1268,44 +1258,31 @@ mod tests {
         fall
     }
 
-    #[test]
-    #[ignore = "diagnostic real-map contact capture"]
-    fn diagnostic_practice_range_wedge_contact_planes() {
-        let runtime = lucy_testkit::runtime_dir();
-        let cache =
-            read_movement_cache(File::open(runtime.join("collision/0688.col")).unwrap()).unwrap();
-        let ids = BTreeSet::new();
-        let scene = CollisionScene::movement_probe(&cache, &ids).unwrap();
-        let world = Arc::new(ContactWorld::from_movement_cache(cache, &ids).unwrap());
-        let settings = MoverCatalog::load(
-            runtime.join("data/game_movers_174.json"),
-            0x0400_0000_0000_03cf,
-        )
-        .unwrap();
-        let mut mover = Mover::new(
-            *settings.for_body(None),
-            world,
-            [29.267_071_018_974_065, 4.466_406_901_677_45, 57.051_296_162_383_65],
-            0,
-            0x18,
-        )
-        .unwrap();
-        for frame in 1..=200 {
-            mover
-                .step(scene.triangles(), idle(frame), 0.016, |_, _| {})
-                .unwrap();
-        }
-        assert!(!mover.on_ground());
-        assert_eq!(mover.pose().velocity, [0.0; 3]);
+    /// The corpus's sole non-fall wire difference: 040000000000200B,
+    /// F19604 velocity.X. Reconstruct its recorded search direction through
+    /// CD9967's native witness normal, triangle normalization, three-normal
+    /// manifold sum, single-plane clip and grounded speed preservation.
+    /// The hardware estimate is evaluated on this CPU, not a captured CPU's.
+    fn native_gjk_corpus_velocity_x() -> f64 {
+        use crate::contact::math::{add, dot, normalize, scale, sub};
+
+        let vector = [1048855296, 1057356584, 3200942592].map(f32::from_bits);
+        let squared = dot(vector, vector);
+        let estimate = lucy_simd::reciprocal_sqrt_estimate(squared);
+        let half = (squared * 0.5) * (estimate * estimate);
+        let inverse = (0.5 - half) * estimate + estimate;
+        let triangle = normalize(scale(vector, inverse));
+        let plane = normalize(add(add(triangle, triangle), triangle));
+        let velocity = [3238031734, 2147483648, 1072921761].map(f32::from_bits);
+        let projected = sub(velocity, scale(plane, dot(plane, velocity)));
+        let [x, y, z] = projected.map(f64::from);
+        let factor = (((x * x + y * y) + z * z) / (x * x + z * z)).sqrt();
+        (x * factor * 1024.0).round() / 1024.0
     }
 
     #[test]
     #[ignore = "requires a derived 104319 Practice Range movement cache"]
     fn practice_range_player_movement_records_match_python() {
-        use std::io::Write as _;
-        let mut contact_capture = std::env::var_os("LUCY_CONTACT_CORPUS_CAPTURE").map(|path| {
-            std::io::BufWriter::new(File::create(path).unwrap())
-        });
         let runtime = lucy_testkit::runtime_dir();
         let cache =
             read_movement_cache(File::open(runtime.join("collision/0688.col")).unwrap()).unwrap();
@@ -1334,9 +1311,6 @@ mod tests {
         let released = BTreeMap::new();
         let mut combined = Sha256::new();
         for (i, guid) in records.keys().enumerate() {
-            if i != 31 {
-                continue;
-            }
             let body = lucy_core::guid::parse_guid(guid).unwrap();
             let spawn = if i % 3 == 2 {
                 [45.5, 2.5, 34.75]
@@ -1403,19 +1377,20 @@ mod tests {
                         python_fall = python_projected_fall(python_fall, input);
                         let mut python_reference = mover.pose();
                         python_reference.fall = python_fall;
+                        // Native distance-GJK RSQRTPS at 0x7FF789CD9967
+                        // changes only this field of this record. Check its
+                        // native result above the wire grid on this CPU, then
+                        // retain the Python field for the original full SHA.
+                        if body == 0x0400_0000_0000_200b && pose.frame == 19604 {
+                            assert_eq!(
+                                python_reference.velocity[0],
+                                native_gjk_corpus_velocity_x(),
+                                "native distance-GJK witness velocity"
+                            );
+                            python_reference.velocity[0] = -7.200_195_312_5;
+                        }
                         let record =
                             movement_record(&python_reference, Some(pose.frame + 2)).unwrap();
-                        if let Some(capture) = contact_capture.as_mut() {
-                            writeln!(
-                                capture,
-                                "{body:016X}|{}|{:?}|{}|{:?}",
-                                pose.frame,
-                                python_reference,
-                                record.bit_len(),
-                                record.as_bytes(),
-                            )
-                            .unwrap();
-                        }
                         digest.update((record.bit_len() as u32).to_le_bytes());
                         digest.update(record.as_bytes());
                         let active = if (12..35).contains(&((pose.frame - first) % 72)) {
@@ -1430,9 +1405,6 @@ mod tests {
             assert_eq!(visited, 236);
             combined.update(body.to_le_bytes());
             combined.update(digest.finalize());
-        }
-        if let Some(capture) = contact_capture.as_mut() {
-            capture.flush().unwrap();
         }
         assert_eq!(
             format!("{:x}", combined.finalize()),

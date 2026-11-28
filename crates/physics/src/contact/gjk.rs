@@ -698,10 +698,14 @@ mod tests {
         );
         let witness = cold.witness.unwrap();
         assert_eq!((witness.point_a, witness.point_b), (a[0], b[0]));
+        // CD9967: use the running CPU's RSQRTPS table, then the native
+        // float32 Newton sequence; the old rounded-sqrt seed is different.
+        let estimate = lucy_simd::reciprocal_sqrt_estimate(25.0);
+        let half = (25.0 * 0.5) * (estimate * estimate);
+        let inverse = (0.5 - half) * estimate + estimate;
         assert_eq!(
             witness.normal.map(f32::to_bits),
-            // CD9967: hardware RSQRTPS + float32 Newton for [3, 4, 0].
-            [0x3f19_999a, 0x3f4c_cccd, 0]
+            [3.0 * inverse, 4.0 * inverse, 0.0].map(f32::to_bits)
         );
         let stale = SimplexCache {
             index_a: [3, ABSENT, ABSENT, ABSENT],
