@@ -27,6 +27,9 @@ use crate::{
 use lucy_core::guid::parse_guid;
 
 mod compiled;
+mod transform;
+
+pub use transform::EntityTransform;
 
 pub(crate) use compiled::ConfigTable;
 use compiled::{Config, Program};
