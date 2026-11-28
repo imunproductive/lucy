@@ -953,6 +953,32 @@ impl FieldSchedule {
 /// A shot as the room names it: its owner's body and token.
 pub(crate) type ShotKey = (BodyId, ProjectileToken);
 
+/// One physical projectile within its original volley and body generation.
+///
+/// This identity is not a viewer's network alias or the mutable damage source:
+/// reflecting a projectile must keep its original key and pellet index.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct ProjectileActorKey {
+    pub(crate) shot: ShotKey,
+    pub(crate) index: u8,
+}
+
+impl ProjectileActorKey {
+    /// The original firing body, not a later reflected damage source.
+    pub fn source(self) -> u32 {
+        self.shot.0.entity
+    }
+
+    pub fn token(self) -> ProjectileToken {
+        self.shot.1
+    }
+
+    /// Native zero-based position in the volley's projectile-entity list.
+    pub fn index(self) -> u8 {
+        self.index
+    }
+}
+
 /// What a [`FieldCopies`] record is, for its acknowledgement.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum FieldDelivery {
@@ -1783,6 +1809,53 @@ mod tests {
     /// Where the server's flight of a test shot ended.
     const LANDED: Vec3 = [4.0, 0.5, -2.25];
     const HIDDEN: Vec3 = [0.0, -1000.0, 0.0];
+
+    #[test]
+    fn physical_projectile_keys_distinguish_pellets_and_body_generations() {
+        let body = BodyId {
+            entity: BODY,
+            generation: 1,
+        };
+        let token = ProjectileToken::server(7);
+        for index in 0..=u8::MAX {
+            let key = ProjectileActorKey {
+                shot: (body, token),
+                index,
+            };
+            assert_eq!(key.source(), BODY);
+            assert_eq!(key.token(), token);
+            assert_eq!(key.index(), index);
+            assert_ne!(
+                key,
+                ProjectileActorKey {
+                    shot: (
+                        BodyId {
+                            generation: 2,
+                            ..body
+                        },
+                        token
+                    ),
+                    index,
+                }
+            );
+            assert_ne!(
+                key,
+                ProjectileActorKey {
+                    shot: (body, ProjectileToken::server(8)),
+                    index,
+                }
+            );
+            if index != 0 {
+                assert_ne!(
+                    key,
+                    ProjectileActorKey {
+                        shot: (body, token),
+                        index: 0
+                    }
+                );
+            }
+        }
+    }
 
     /// The release at `tick`, playing an explosion the client hasn't had yet
     /// at `position`.
