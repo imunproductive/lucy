@@ -27,6 +27,7 @@ mod nodes;
 mod pickups;
 mod play;
 mod pools;
+mod pets;
 mod presenter;
 mod rays;
 mod residency;

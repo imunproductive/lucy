@@ -1293,7 +1293,9 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             // st11 for the pickup it touches.
             "STU_913C09E4" => StateKind::Pickup,
             "STU_87621906" => StateKind::PickupSearch { found: None },
-            "STUStatescriptStateCreateEntity" => StateKind::CreateEntity { entity: None },
+            "STUStatescriptStateCreateEntity" | "STUStatescriptStatePet" => {
+                StateKind::CreateEntity { entity: None }
+            }
             // A wait the server ends (`begin_server_wait`, `end_wind_up`).
             "STU_54FEB21C" => StateKind::Plain,
             class if ASSUMED_PLAIN_STATES.contains(&class) => StateKind::Plain,
@@ -1445,6 +1447,9 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             StateKind::ScaleTime { .. } => self.begin_scale_time(key, node),
             StateKind::Scope => self.begin_scope(key, node, depth)?,
             StateKind::TrackMove { .. } => self.begin_track_move(key, node)?,
+            StateKind::CreateEntity { .. } if node.class == "STUStatescriptStatePet" => {
+                self.begin_pet(key, node)?;
+            }
             StateKind::CreateEntity { .. } => self.begin_create_entity(key, node)?,
             StateKind::Pickup => self.begin_pickup(key, node),
             StateKind::PickupSearch { .. } => {

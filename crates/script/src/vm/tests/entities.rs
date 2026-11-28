@@ -291,3 +291,83 @@ fn set_environment_credit_player_names_the_credit_and_goes_on() {
         [EnvironmentCredit { body, by: None }]
     );
 }
+
+/// The pet's creation result is available to its on-begin graph, and the
+/// same state removes that exact entity when its owning scope ends.
+#[test]
+fn a_pet_lives_for_its_graph_state_and_publishes_before_on_begin() {
+    const PET: u32 = 0xe000_0042;
+    #[derive(Default)]
+    struct PetWorld {
+        created: Vec<EntityCreation>,
+        removed: Vec<u32>,
+    }
+    impl World for PetWorld {
+        fn create_entity(&mut self, _: Site, creation: EntityCreation) -> Option<u32> {
+            self.created.push(creation);
+            Some(PET)
+        }
+        fn destroy_entity(&mut self, _: Site, entity: u32) -> bool {
+            self.removed.push(entity);
+            true
+        }
+    }
+    let graphs = store(vec![graph(
+        42,
+        vec![
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({"m_outPlug":plug(&[(1,"m_beginPlug")],&[])}),
+            ),
+            node(
+                1,
+                "STUStatescriptStatePet",
+                Some(0),
+                json!({
+                    "m_entityDefinition":{"$":"STU_8556841E",
+                        "m_entityDef":"0x040000000000011A"},
+                    "m_B3019338":var(38,false),
+                    "m_onBeginPlug":plug(&[(2,"m_inPlug")],&[]),
+                }),
+            ),
+            node(
+                2,
+                "STUStatescriptActionSetVar",
+                None,
+                json!({"m_out_Var":var(100,false), "m_value":var(38,false)}),
+            ),
+            node(
+                3,
+                "STUStatescriptEntryGameMessage",
+                None,
+                json!({
+                    "m_gameMessage":{"m_gameMessage":"0x0240000000000002"},
+                    "m_outPlug":plug(&[(1,ABORT_PLUG)],&[]),
+                }),
+            ),
+        ],
+        json!([1]),
+        json!([0,3]),
+    )]);
+    let mut world = PetWorld::default();
+    let mut component = Component::start(
+        Arc::new(graphs),
+        42,
+        Variables::new(),
+        vec![Root::new(1,42)],
+        0,
+        &mut world,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    assert_eq!(world.created.len(),1);
+    assert_eq!(world.created[0].definition,0x0400_0000_0000_011a);
+    assert_eq!(variable(&component,100),Value::Entity(PET));
+    assert!(world.removed.is_empty());
+    component.queue_message(1,0x0240_0000_0000_0002,Variables::new()).unwrap();
+    component.run_now(&mut world).unwrap();
+    assert_eq!(world.removed,[PET]);
+    assert!(!component.snapshot().unwrap().instances[&1].states[&0].active);
+}
