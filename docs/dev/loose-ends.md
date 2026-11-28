@@ -2,6 +2,10 @@
 
 Small things left undone by finished work. Each entry says what is missing, where, and where the evidence is. Bigger plans live elsewhere (the netcode rework: steps 2 and 3, rewinding and corrections for every hero). Remove an entry when it is done. Questions only the client's code can answer are on the IDA list instead (see [AGENTS.md](../../AGENTS.md#leftovers)).
 
+## Next up (user, 2026-11-28)
+
+1. **Training Bots are recreated on respawn, not revived.** Players and AI heroes now revive the same body (SameBody, `day/samebody`), but a Training Bot that dies is still replaced: `Combat::respawn_due` (`crates/sim/src/combat.rs`) retires the entity and creates a new one (`BotReplacement { retired, created, link }`), with a fresh `Bot::respawned` (`crates/sim/src/bots.rs`), new vitals and a new target history (`Target::new`). First find what retail does with a Training Bot's death and respawn (the bots' graphs `0BE2`/`0C16`/`0C17` and their death/revive paths, the Range's bot spawners; whether the client sees a destroy and a create): if retail revives the same body, revive it the way players are revived (same entity, permanent pools restored in place, the graphs' own death/revive reactions run, no new create/destroy for clients). Check on the Practice Range: kill a Training Bot, watch it respawn (entity id, health bar, death and respawn animations, voice lines), and that kills/assists and the bot's patrol still work.
+
 ## Next up (user, 2026-11-24)
 
 The user's game checks of main `feeffaa1` and `dc6dec22` left these items to do next. Each has its full entry below or in the report named.
