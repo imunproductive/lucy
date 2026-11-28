@@ -32,7 +32,8 @@ impl Hover {
         let reciprocal = 1.0 / squared.sqrt();
         let factor = (3.0 - (reciprocal * reciprocal) * squared) * (0.5 * reciprocal);
         let length = factor * squared;
-        if length < f32::EPSILON || self.damping_speed < f32::EPSILON {
+        let accelerates = length >= f32::EPSILON && self.damping_speed >= f32::EPSILON;
+        if !accelerates {
             return previous;
         }
         let direction = self.acceleration.map(|axis| axis * factor);
@@ -122,7 +123,7 @@ mod tests {
     #[test]
     fn zero_or_sub_epsilon_speed_disables_acceleration_too() {
         let previous = [1.0, -4.0, 2.0];
-        for damping_speed in [0.0, -1.0, f32::EPSILON * 0.5] {
+        for damping_speed in [0.0, -1.0, f32::EPSILON * 0.5, f32::NAN] {
             assert_eq!(
                 Hover {
                     damping_speed,

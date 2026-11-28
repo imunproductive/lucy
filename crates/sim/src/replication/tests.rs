@@ -1453,11 +1453,17 @@ fn read_ack(payload: &[u8]) -> u32 {
 
 #[test]
 fn owner_correction_respects_create_budget_and_failed_transport() {
+    for hero in [SOLDIER, PHARAH] {
+        owner_correction_for_hero(hero);
+    }
+}
+
+fn owner_correction_for_hero(hero: u64) {
     let mut world = WorldDelivery::new(OWNER);
     let id = avatar(1, 1);
     world.started = Some(100);
     let failed = Arc::new(AtomicBool::new(false));
-    activate_script(&mut world, id, SOLDIER, Arc::clone(&failed));
+    activate_script(&mut world, id, hero, Arc::clone(&failed));
     world.input.processed = Some(125);
     let history = world
         .body_script

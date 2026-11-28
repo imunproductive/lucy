@@ -597,7 +597,7 @@ impl Mover {
         let outcome = if self.step_motion(rays, normal, dt)? {
             None
         } else if driven {
-            self.drive(rays, &active, &active_vectors, &settings, &changes, dt)?
+            self.drive(rays, (&active, &active_vectors), &settings, &changes, dt)?
         } else {
             if let Some(hover) = self.hover {
                 let previous = self.pose.velocity.map(|axis| axis as f32);
@@ -774,12 +774,12 @@ impl Mover {
     fn drive(
         &mut self,
         rays: &TriangleIndex,
-        active: &ActiveModifiers,
-        active_vectors: &ActiveVectorModifiers,
+        modifiers: (&ActiveModifiers, &ActiveVectorModifiers),
         settings: &MoverSettings,
         changes: &[(f64, VelocityChange)],
         dt: f64,
     ) -> Result<Option<MoveEnd>, HullContactError> {
+        let (active, active_vectors) = modifiers;
         let run = self.move_to.as_mut().expect("a driving move");
         let mut velocity = run.step(
             self.pose.position,
