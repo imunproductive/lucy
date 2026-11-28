@@ -1031,10 +1031,10 @@ mod tests {
         assert_eq!(sample_movement_flags(&pose), None);
     }
 
-    // The historical Python oracle used a scalar clamp, not B4F530's
-    // float32 normalization. Keep that oracle for the complete wire record;
-    // separately check the actual native fall at every pose, without a
-    // CPU-specific whole-record hash or a tolerance.
+    // Preserve the historical scalar projection independently of B4F530.
+    // The full-record corpus below also replays its own historical trajectory:
+    // neither the historical vertical input nor any record field is borrowed
+    // from the production/native trajectory.
     fn python_projected_fall(fall: f32, input: &posture::FallProjection) -> f32 {
         if fall.abs() <= f32::EPSILON {
             return fall;
@@ -1084,6 +1084,28 @@ mod tests {
             }
         }
         fall
+    }
+
+    // Replay the common production mover, including its lifecycle and records.
+    // Only velocity and fall-projection arithmetic differ between the models.
+    fn reference_pose(
+        mover: &mut Mover,
+        rays: &TriangleIndex,
+        command: Command,
+        dt: f64,
+        velocity_step: fn(&VelocityStep<'_>, [f64; 3]) -> [f64; 3],
+        project_fall: fn(f32, &posture::FallProjection) -> f32,
+    ) {
+        mover
+            .step_pose_requests_with(
+                rays,
+                command,
+                dt,
+                std::iter::empty(),
+                velocity_step,
+                project_fall,
+            )
+            .unwrap();
     }
 
     #[test]
@@ -1150,17 +1172,21 @@ mod tests {
                 [54.56507, 1.0, 42.14788]
             };
             let category = [0x08, 0x10, 0x18][i % 3];
-            let mut mover = Mover::new(
-                *settings.for_body(Some(body)),
-                Arc::clone(&world),
-                spawn,
-                -31010,
-                category,
-            )
-            .unwrap();
+            let new_mover = || {
+                Mover::new(
+                    *settings.for_body(Some(body)),
+                    Arc::clone(&world),
+                    spawn,
+                    -31010,
+                    category,
+                )
+                .unwrap()
+            };
+            let mut mover = new_mover();
+            let mut python_mover = new_mover();
+            let mut native_mover = new_mover();
             let first = 4000 + i as u32 * 500;
             let mut digest = Sha256::new();
-            let mut python_fall = 0.0_f32;
             let mut native_fall = 0.0_f32;
             let mut visited = 0;
             for n in 0..304 {
@@ -1190,7 +1216,6 @@ mod tests {
                                     * 0.016_f32)
                                     .to_bits()
                             );
-                            python_fall += added;
                             native_fall += added;
                         }
                         assert_eq!(
@@ -1206,11 +1231,33 @@ mod tests {
                             "native projection {body:016X} frame {}",
                             pose.frame
                         );
-                        python_fall = python_projected_fall(python_fall, input);
-                        let mut python_reference = mover.pose();
-                        python_reference.fall = python_fall;
+                        reference_pose(
+                            &mut native_mover,
+                            scene.triangles(),
+                            pose,
+                            0.016,
+                            kinematics::reference::native,
+                            native_projected_fall,
+                        );
+                        assert_eq!(
+                            mover.pose(),
+                            native_mover.pose(),
+                            "native full pose {body:016X} frame {}",
+                            pose.frame,
+                        );
+                        // A separate body, posture, velocity, contacts and
+                        // fall accumulator preserve the historical trajectory,
+                        // even when float32 integration crosses a grid cell.
+                        reference_pose(
+                            &mut python_mover,
+                            scene.triangles(),
+                            pose,
+                            0.016,
+                            kinematics::reference::python,
+                            python_projected_fall,
+                        );
                         let record =
-                            movement_record(&python_reference, Some(pose.frame + 2)).unwrap();
+                            movement_record(&python_mover.pose(), Some(pose.frame + 2)).unwrap();
                         digest.update((record.bit_len() as u32).to_le_bytes());
                         digest.update(record.as_bytes());
                         let active = if (12..35).contains(&((pose.frame - first) % 72)) {
@@ -1219,6 +1266,8 @@ mod tests {
                             &released
                         };
                         mover.track_modifiers(pose.frame, active);
+                        native_mover.track_modifiers(pose.frame, active);
+                        python_mover.track_modifiers(pose.frame, active);
                     })
                     .unwrap();
             }

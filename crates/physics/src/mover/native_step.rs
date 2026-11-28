@@ -2,6 +2,10 @@
 use super::native::{Request, Rows, Run};
 use super::*;
 
+fn native_velocity(step: &VelocityStep<'_>, previous: [f64; 3]) -> [f64; 3] {
+    step.advance(previous)
+}
+
 impl Mover {
     /// All native requests remain installed. A hook's handled bit is ORed
     /// across rows; individual handlers decide whether to honor it.
@@ -12,10 +16,33 @@ impl Mover {
         dt: f64,
         requests: impl Iterator<Item = Request<'a>> + Clone,
     ) -> Result<(), HullContactError> {
+        self.step_pose_requests_with(
+            rays,
+            command,
+            dt,
+            requests,
+            native_velocity,
+            posture::project_fall,
+        )
+    }
+
+    pub(super) fn step_pose_requests_with<'a>(
+        &mut self,
+        rays: &TriangleIndex,
+        command: Command,
+        dt: f64,
+        requests: impl Iterator<Item = Request<'a>> + Clone,
+        velocity_step: impl FnOnce(&VelocityStep<'_>, [f64; 3]) -> [f64; 3],
+        project_fall: impl FnOnce(f32, &posture::FallProjection) -> f32,
+    ) -> Result<(), HullContactError> {
         let mut rows = std::mem::take(&mut self.native);
         let result = rows
             .sync(self, requests, command.frame)
-            .and_then(|()| self.step_native_rows(rays, command, dt, &mut rows));
+            .and_then(|()| {
+                self.step_native_rows(
+                    rays, command, dt, &mut rows, velocity_step, project_fall,
+                )
+            });
         self.native = rows;
         result
     }
@@ -30,6 +57,8 @@ impl Mover {
         command: Command,
         dt: f64,
         rows: &mut Rows,
+        velocity_step: impl FnOnce(&VelocityStep<'_>, [f64; 3]) -> [f64; 3],
+        project_fall: impl FnOnce(f32, &posture::FallProjection) -> f32,
     ) -> Result<(), HullContactError> {
         let rewinding = self.rewinding();
         let once = std::mem::take(&mut self.once);
@@ -276,15 +305,17 @@ impl Mover {
             }
             let ground = self.posture.ground();
             if !handled {
-                velocity = VelocityStep {
-                    base: &self.base,
-                    settings: &settings,
-                    input,
-                    ground,
-                    crouched: self.posture.crouched(),
-                    dt,
-                }
-                .advance(velocity);
+                velocity = velocity_step(
+                    &VelocityStep {
+                        base: &self.base,
+                        settings: &settings,
+                        input,
+                        ground,
+                        crouched: self.posture.crouched(),
+                        dt,
+                    },
+                    velocity,
+                );
             }
             let before = velocity;
             // Kind1's slot13 suppresses the common velocity modifiers while
@@ -346,7 +377,8 @@ impl Mover {
                     )?;
                 }
             }
-            self.posture.finish_fall(settings.gravity_scale, vertical);
+            self.posture
+                .finish_fall(settings.gravity_scale, vertical, project_fall);
             // Slot18 completion is independent of the slot11 winner.
             for row in &mut rows.rows {
                 let end = match &mut row.run {

@@ -293,12 +293,25 @@ impl VelocityStep<'_> {
     /// Advance the unconstrained velocity, in m/s. The caller resolves
     /// world contacts and quantizes the final motion after this step.
     pub fn advance(&self, previous: [f64; 3]) -> [f64; 3] {
+        self.advance_with(previous, native_vertical)
+    }
+
+    fn advance_with(
+        &self,
+        previous: [f64; 3],
+        vertical: impl FnOnce(&VelocityStep<'_>, [f64; 3]) -> f64,
+    ) -> [f64; 3] {
         let angle = f64::from(self.input.yaw) * TURN;
         let axes = [angle.sin(), angle.cos()];
         let speeds = Speeds::new(self.settings, self.crouched);
-        let velocity = self.friction(previous);
+        let mut velocity = self.horizontal_friction(previous);
+        if self.ground != Ground::Standing {
+            // Steering and the horizontal cap preserve Y. Only this scalar
+            // arithmetic varies when a test replays the historical model.
+            velocity[1] = vertical(self, velocity);
+        }
         let wish = speeds.wish(self.input, axes);
-        let [mut x, mut y, mut z] = self.steer(velocity, wish);
+        let [mut x, y, mut z] = self.steer(velocity, wish);
         let squared = x * x + z * z;
         let speed = if squared > EPSILON {
             squared.sqrt()
@@ -311,16 +324,12 @@ impl VelocityStep<'_> {
             x = x / speed * allowed;
             z = z / speed * allowed;
         }
-        if self.ground != Ground::Standing {
-            y -= WORLD_GRAVITY * self.settings.gravity_scale * self.dt;
-        }
         [x, y, z]
     }
 
-    fn friction(&self, [mut x, mut y, mut z]: [f64; 3]) -> [f64; 3] {
+    fn horizontal_friction(&self, [mut x, y, mut z]: [f64; 3]) -> [f64; 3] {
         let data = self.settings;
-        let grounded = self.ground == Ground::Standing;
-        let (base, base_speed, per_speed) = if grounded {
+        let (base, base_speed, per_speed) = if self.ground == Ground::Standing {
             (
                 data.decel_ground_base,
                 data.decel_ground_base_speed,
@@ -340,20 +349,6 @@ impl VelocityStep<'_> {
         if speed * speed > EPSILON && slow > 0.0 {
             x -= x / speed * slow;
             z -= z / speed * slow;
-        }
-        if !grounded {
-            let terminal = if y > 0.0 {
-                data.terminal_velocity_up
-            } else {
-                data.terminal_velocity
-            };
-            if terminal > CAP_TINY {
-                let drag = -WORLD_GRAVITY * data.gravity_scale * y.abs() / (terminal * terminal)
-                    * y
-                    * self.dt;
-                let length = (x * x + y * y + z * z).sqrt();
-                y += drag.abs().min(length).copysign(drag);
-            }
         }
         [x, y, z]
     }
@@ -392,8 +387,143 @@ impl VelocityStep<'_> {
     }
 }
 
+fn native_drag(step: &VelocityStep<'_>, [x, y, z]: [f64; 3]) -> f64 {
+    let data = step.settings;
+    let signed_y = y as f32;
+    let terminal = if signed_y <= 0.0 {
+        data.terminal_velocity as f32
+    } else {
+        data.terminal_velocity_up as f32
+    };
+    let mut result = y;
+    if terminal > 1.1920929e-5_f32 {
+        // B416A0 retains each rounding point, including the full-velocity
+        // length and the separate clamp multiply.
+        let gravity = 10.0_f32 * data.gravity_scale as f32;
+        let terminal_squared = terminal * terminal;
+        let ratio = gravity / terminal_squared;
+        let coefficient = -(ratio * signed_y).abs();
+        let projection_drag = coefficient * signed_y;
+        let mut drag = projection_drag * step.dt as f32;
+        let drag_squared = drag * drag;
+        let drag_length = if drag_squared > 1.1754944e-36_f32 {
+            air_length(drag_squared)
+        } else {
+            0.0
+        };
+        let (vx, vz) = (x as f32, z as f32);
+        let velocity_squared = (signed_y * signed_y + vx * vx) + vz * vz;
+        // 4F3520's <= predicate differs from the drag's > for NaN.
+        let velocity_length = if velocity_squared <= 1.1754944e-36_f32 {
+            0.0
+        } else {
+            air_length(velocity_squared)
+        };
+        if drag_length > velocity_length {
+            drag *= velocity_length / drag_length;
+        }
+        result = f64::from(signed_y + drag);
+    }
+    result
+}
+
+fn native_vertical(step: &VelocityStep<'_>, velocity: [f64; 3]) -> f64 {
+    let y = native_drag(step, velocity) as f32;
+    // B42100's separate gravity product/addition. Horizontal steering and
+    // capping do not read or change Y, so both stay shared with test models.
+    let gravity = -10.0_f32 * step.settings.gravity_scale as f32;
+    let increment = gravity * step.dt as f32;
+    f64::from(y + increment)
+}
+
+// B416A0 / 4F3520 scalar sqrt, reciprocal and Newton correction, not the
+// rsqrt estimate used by the separate fall-projection path.
+fn air_length(squared: f32) -> f32 {
+    let reciprocal = 1.0_f32 / squared.sqrt();
+    let reciprocal_squared = reciprocal * reciprocal;
+    let correction = 3.0_f32 - squared * reciprocal_squared;
+    let half_reciprocal = reciprocal * 0.5_f32;
+    squared * (correction * half_reciprocal)
+}
+
 fn length(x: f64, z: f64) -> f64 {
     (x * x + z * z).sqrt()
+}
+
+/// Independent vertical arithmetic oracles. Horizontal friction, steering
+/// and capping use the production step; neither model calls its vertical helper.
+#[cfg(test)]
+pub(super) mod reference {
+    use super::*;
+
+    pub(in crate::mover) fn python(step: &VelocityStep<'_>, previous: [f64; 3]) -> [f64; 3] {
+        step.advance_with(previous, |step, [x, mut y, z]| {
+            let data = step.settings;
+            let terminal = if y > 0.0 {
+                data.terminal_velocity_up
+            } else {
+                data.terminal_velocity
+            };
+            if terminal > CAP_TINY {
+                let drag = -WORLD_GRAVITY * data.gravity_scale * y.abs() / (terminal * terminal)
+                    * y
+                    * step.dt;
+                let length = (x * x + y * y + z * z).sqrt();
+                y += drag.abs().min(length).copysign(drag);
+            }
+            y - WORLD_GRAVITY * data.gravity_scale * step.dt
+        })
+    }
+
+    // Use explicit f64 -> f32 -> f64 rounding as an independently written
+    // arithmetic oracle, rather than calling the production scalar helper.
+    pub(in crate::mover) fn native_drag(step: &VelocityStep<'_>, velocity: [f64; 3]) -> f64 {
+        let r = |v: f64| f64::from(v as f32);
+        let [x, y, z] = velocity.map(r);
+        let terminal = r(if y <= 0.0 {
+            step.settings.terminal_velocity
+        } else {
+            step.settings.terminal_velocity_up
+        });
+        if terminal <= f64::from(1.1920929e-5_f32) || terminal.is_nan() {
+            return y;
+        }
+        let coefficient =
+            -r(r(r(10.0 * r(step.settings.gravity_scale)) / r(terminal * terminal)) * y).abs();
+        let mut drag = r(r(coefficient * y) * r(step.dt));
+        let norm = |squared: f64| {
+            let root = r(squared.sqrt());
+            let reciprocal = r(1.0 / root);
+            let correction = r(3.0 - r(squared * r(reciprocal * reciprocal)));
+            r(squared * r(correction * r(reciprocal * 0.5)))
+        };
+        let drag_squared = r(drag * drag);
+        let drag_length = if drag_squared > f64::from(1.1754944e-36_f32) {
+            norm(drag_squared)
+        } else {
+            0.0
+        };
+        let squared = r(r(r(y * y) + r(x * x)) + r(z * z));
+        let velocity_length = if squared <= f64::from(1.1754944e-36_f32) {
+            0.0
+        } else {
+            norm(squared)
+        };
+        if drag_length > velocity_length {
+            drag = r(drag * r(velocity_length / drag_length));
+        }
+        r(y + drag)
+    }
+
+    pub(in crate::mover) fn native(step: &VelocityStep<'_>, previous: [f64; 3]) -> [f64; 3] {
+        step.advance_with(previous, |step, velocity| {
+            let drag_y = native_drag(step, velocity);
+            let r = |v: f64| f64::from(v as f32);
+            let gravity = r(-10.0 * r(step.settings.gravity_scale));
+            let increment = r(gravity * r(step.dt));
+            r(drag_y + increment)
+        })
+    }
 }
 
 #[cfg(test)]
@@ -602,7 +732,88 @@ mod tests {
         }
         .advance([0.0; 3]);
         assert_eq!((air[2], touching[2]), (0.308, 0.044));
-        assert_eq!(air[1], -0.28);
+        assert_eq!(
+            (air[1], touching[1]),
+            (-0.2800000011920929, -0.2800000011920929)
+        );
+
+        let input = MotionInput::from(&Command::default());
+        for ground in [Ground::Airborne, Ground::AirborneTouching] {
+            let step = VelocityStep {
+                input,
+                ground,
+                ..step
+            };
+            let previous = [0.0, -2.607421875, 0.0];
+            // F5125: B416A0's return and the exact captured B4F530 input.
+            assert_eq!(native_drag(&step, step.horizontal_friction(previous)), -2.605306625366211);
+            assert_eq!(step.advance(previous)[1], -2.8853065967559814);
+            assert_eq!(step.advance(previous), reference::native(&step, previous));
+
+            // Zero upward terminal disables drag, not gravity.
+            let ascent = [0.0, 6.0, 0.0];
+            assert_eq!(native_drag(&step, step.horizontal_friction(ascent)), 6.0);
+            assert_eq!(step.advance(ascent), reference::native(&step, ascent));
+            for terminal in [
+                0.0_f32,
+                f32::from_bits(1.1920929e-5_f32.to_bits() - 1),
+                1.1920929e-5_f32,
+                f32::from_bits(1.1920929e-5_f32.to_bits() + 1),
+                1.0,
+                30.0,
+            ] {
+                for gravity in [-1.75, 0.0, 1.75] {
+                    let settings = MoverSettings {
+                        terminal_velocity: f64::from(terminal),
+                        terminal_velocity_up: f64::from(terminal),
+                        gravity_scale: gravity,
+                        ..settings
+                    };
+                    let step = VelocityStep {
+                        settings: &settings,
+                        ..step
+                    };
+                    for previous in [
+                        [0.0, -2.607421875, 0.0],
+                        [3.0, -2.607421875, 4.0],
+                        [3.0, 6.0, 4.0],
+                        [0.0, 0.0, 0.0],
+                    ] {
+                        assert_eq!(
+                            native_drag(&step, step.horizontal_friction(previous)),
+                            reference::native_drag(&step, previous)
+                        );
+                        assert_eq!(step.advance(previous), reference::native(&step, previous));
+                        if terminal <= 1.1920929e-5_f32 {
+                            assert_eq!(native_drag(&step, step.horizontal_friction(previous)), previous[1]);
+                        } else if gravity != 0.0 && previous[1] < 0.0 {
+                            assert!(native_drag(&step, step.horizontal_friction(previous)) > previous[1]);
+                        }
+                    }
+                }
+            }
+            // An active clamp must use the full velocity, not |Y|, and
+            // preserve the ratio-then-multiply rounding.
+            let settings = MoverSettings {
+                terminal_velocity: 1.0,
+                ..settings
+            };
+            let step = VelocityStep {
+                settings: &settings,
+                dt: 1.0,
+                ..step
+            };
+            let previous = [3.0, -2.607421875, 4.0];
+            let clamped = native_drag(&step, step.horizontal_friction(previous));
+            assert_eq!(clamped, reference::native_drag(&step, previous));
+            // Native length 5.639029026031494, clamp scale
+            // 0.047396220266819, then drag 5.639029502868652.
+            assert_eq!(clamped, 3.0316076278686523);
+            assert!(clamped > 0.0);
+        }
+        let standing = VelocityStep { input, ..step };
+        assert_eq!(standing.horizontal_friction([0.0, -2.607421875, 0.0])[1], -2.607421875);
+        assert_eq!(standing.advance([0.0, -2.607421875, 0.0])[1], -2.607421875);
     }
 
     #[test]
@@ -746,7 +957,17 @@ mod tests {
                     crouched: seed % 2 == 0,
                     dt,
                 };
-                for axis in step.advance(previous) {
+                let actual = step.advance(previous);
+                let native = reference::native(&step, previous);
+                let python = reference::python(&step, previous);
+                assert_eq!(actual, native, "native {guid:016X} case {n}");
+                assert_eq!([actual[0], actual[2]], [python[0], python[2]]);
+                if ground == Ground::Standing {
+                    assert_eq!(actual, python);
+                }
+                // Only Y changed. Preserve the original independent Python
+                // value in the historical digest, including negative gravity.
+                for axis in python {
                     // Compare before the much coarser game grid but allow
                     // low-bit differences in the host's sin/cos.
                     digest.update(((axis * 16777216.0 + 0.5).floor() as i64).to_le_bytes());
