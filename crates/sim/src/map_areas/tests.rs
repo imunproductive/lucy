@@ -397,3 +397,37 @@ fn a_state_placed_placeable_stands_where_its_create_puts_it() {
     assert!((bounds.low[0] - 4.75).abs() < 0.2 && (bounds.high[0] - 5.25).abs() < 0.2);
     assert!((bounds.low[2] - 3.75).abs() < 0.2 && (bounds.high[2] - 5.25).abs() < 0.2);
 }
+
+/// The real map positions of Volskaya's two collision-less component-39
+/// visuals reach the same frame-0 movement create as component-28 lifts.
+#[test]
+fn collisionless_component_39_visuals_carry_their_create_place() {
+    let data = MapAreaData::read(
+        br#"{"maps": {"0x08000000000001DB": {"server_placeables": [
+            {"placeable": 1474, "definition": "0x04000000000009BF",
+             "position": [-94.298996, -2.3613443, 49.23698],
+             "rotation": [0, 0.96295714, 0, 0.2696546], "scale": [1, 1, 1],
+             "posed": true, "state_placed": true},
+            {"placeable": 437, "definition": "0x0400000000000A9A",
+             "position": [-147.37305, -4.9962263, 16.999985],
+             "rotation": [0, 0.5, 0, 0.8660254], "scale": [1, 1, 1],
+             "posed": true, "state_placed": true}
+        ]}}}"#,
+    )
+    .unwrap();
+    let mut map = GameMap::practice_range();
+    map.map_guid = 0x0800_0000_0000_01DB;
+    let none = BTreeSet::new();
+    assert!(data.placeable_bodies(&map, &none).is_empty());
+    let placed = data.placed_scripts(&map, &none);
+    assert_eq!(placed.len(), 2);
+    for (placed, position) in placed.iter().zip([
+        [-94.298_828_125, -2.361_328_125, 49.237_304_687_5],
+        [-147.373_046_875, -4.996_093_75, 17.0],
+    ]) {
+        let movement = crate::scene::placeable_movement(placed).unwrap();
+        assert_eq!(movement.position, position);
+        assert_eq!(movement.input_frame, Some(lucy_wire::entity::NO_INPUT));
+        assert_eq!((movement.euler_pitch, movement.euler_roll), (0, 0));
+    }
+}
