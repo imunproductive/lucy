@@ -306,7 +306,13 @@ impl ProjectileFlight {
                 .expect("expiry has a simulated command frame");
             let owner_frame = self.owner_impact_frame();
             (
-                burst, position, directions, inherited, modifiers, created_at,
+                burst,
+                position,
+                directions,
+                inherited,
+                modifiers,
+                created_at,
+                owner_frame,
             )
         });
         release.into_iter().flat_map(
