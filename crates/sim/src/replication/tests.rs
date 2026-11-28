@@ -1124,6 +1124,149 @@ fn projectile_retirement_retries_destroys_and_ignores_stale_confirmations() {
     assert!(world.projectile_destroys.is_empty());
 }
 
+#[test]
+fn expiry_children_outlive_parent_aliases_without_duplicating_the_shot() {
+    use lucy_script::vm::ShotEvent;
+    use lucy_script::weapons::ExpiryVolley;
+
+    const DEFINITION: u64 = 0x0400_0000_0000_0295;
+    let id = avatar(1, 1);
+    let mut world = WorldDelivery::new(OWNER);
+    world.started = Some(100);
+    activate_script(&mut world, id, SOLDIER, Arc::default());
+    let leases = ProjectileLeases::new(0, 100, [(DEFINITION, 1)]).unwrap();
+    let canonical = leases.entity(DEFINITION, 101, 0).unwrap();
+    let alias = leases.entity(DEFINITION, 102, 0).unwrap();
+    let shell = ProjectileBallistics {
+        speed: 60.0,
+        lifetime: 0.15,
+        range: Some(100.0),
+        definition: Some(DEFINITION),
+        direct: None,
+        blast: None,
+        radius: 0.0,
+        gravity: 0.0,
+        fuse: None,
+        bounce: None,
+        landing: None,
+        unmodelled: Vec::new(),
+        ray_profile: None,
+    };
+    let child = ProjectileBallistics {
+        speed: 80.0,
+        lifetime: 5.0,
+        definition: Some(0x0400_0000_0000_029a),
+        ..shell.clone()
+    };
+    let shot = ShotEvent {
+        entity: id.entity,
+        instance: 1,
+        graph: 42,
+        raw_state: 0,
+        frame: 101,
+        time_ms: 101 * FRAME_MS,
+        activation: 1,
+        activation_ms: 101 * FRAME_MS,
+        ordinal: 0,
+        spread: None,
+    };
+    let projectile = || PosedProjectile {
+        shot,
+        ballistics: shell.clone(),
+        origin: [0.0, 1.0, 0.0],
+        direction: [0.0, 0.0, 1.0],
+        leased: true,
+        server_shown: false,
+        spawn: None,
+        field: false,
+        feet: [0.0; 3],
+        volleys: 1,
+        projectiles: 1,
+        pellets: vec![[0.0, 0.0, 1.0]],
+        lift: 0.0,
+        expiry_volley: Some((
+            canonical,
+            Box::new(ExpiryVolley {
+                ballistics: child.clone(),
+                count: 25,
+                rings: None,
+                fan: None,
+                lift: 0.0,
+                cone: 0.0,
+                aim: [[180.0; 2], [0.0; 2], [0.0; 2], [0.0; 2]],
+                inherit_velocity: [0.0; 2],
+            }),
+        )),
+    };
+    let script = world.body_script.as_mut().unwrap();
+    script.projectiles = Some(OwnerProjectiles::new(id.entity, leases));
+    script.launch_projectile(projectile());
+    script.launch_projectile(projectile());
+    assert_eq!(
+        script.flights.len(),
+        1,
+        "the same predicted shot is admitted once"
+    );
+    let token = script.flights[0].0.unwrap();
+    let projectiles = script.projectiles.as_mut().unwrap();
+    projectiles.owner_sent(
+        1,
+        102,
+        |_, _| Some((shot.activation, shot.activation_ms)),
+        |_, _| true,
+    );
+    projectiles.owner_arrival(1, true);
+    for tick in 101..=111 {
+        world
+            .advance_projectiles(tick, |body, flight| {
+                assert_eq!(body, id.entity);
+                flight
+                    .advance(tick, &[], |_, _, _, _| Ok(None))
+                    .map(|step| step.end)
+                    .map_err(io::Error::other)
+            })
+            .unwrap();
+        if tick == 101 {
+            // A release can destroy an alias only after its confirmation
+            // arrived. Acknowledge both creates, not merely the owner frame.
+            let projectiles = world
+                .body_script
+                .as_mut()
+                .unwrap()
+                .projectiles
+                .as_mut()
+                .unwrap();
+            projectiles.create_arrived(token, canonical);
+            projectiles.create_arrived(token, alias);
+        }
+        // Native creation consumes a deadline frame: expiry109, then the
+        // one-frame-later alias110. Neither alias owns the child flights.
+        if tick < 109 {
+            assert!(!world.projectile_destroys.contains_key(&canonical));
+        } else {
+            assert!(world.projectile_destroys.contains_key(&canonical));
+        }
+        if tick < 110 {
+            assert!(!world.projectile_destroys.contains_key(&alias));
+        } else {
+            assert!(world.projectile_destroys.contains_key(&alias));
+        }
+    }
+    let script = world.body_script.as_ref().unwrap();
+    assert_eq!(
+        script.flights.len(),
+        25,
+        "the two aliases do not emit two bursts"
+    );
+    assert!(script.flights.iter().all(|(token, flight)| {
+        token.is_none() && flight.definition() == Some(0x0400_0000_0000_029a)
+    }));
+    // The canonical shell ends at109 (native birth-frame deadline), its
+    // +1-frame alias at110. All25 children still fly after both.
+    assert!(world.projectile_destroys.contains_key(&canonical));
+    assert!(world.projectile_destroys.contains_key(&alias));
+}
+
 /// A controller frame too big for a datagram (a Workshop match's, with
 /// its rules' player variables) goes in parts, each small enough for one;
 /// a lost part alone goes again, the frame counts as arrived once every

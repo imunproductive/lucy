@@ -377,6 +377,9 @@ pub struct PosedProjectile {
     /// client lifts a record's direction itself (its remote launch
     /// `0x7FF789A50D40` builds it with the same `0x7FF789C6EBA0`).
     pub lift: f64,
+    /// The predicted parent's entity id and native expiry child volley.
+    /// Its seed uses the parent projectile id, not the body's shot seed.
+    pub expiry_volley: Option<(u32, Box<lucy_script::weapons::ExpiryVolley>)>,
 }
 
 #[derive(Clone, Copy)]
