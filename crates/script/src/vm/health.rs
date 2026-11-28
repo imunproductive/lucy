@@ -20,13 +20,13 @@
 //!   `026A` st9), 1 on the damage (quick melee `0043` st4, Death Blossom
 //!   `0044` st35, Moira's orb `1007` st20, the enemy spawn room `0C8E`
 //!   st45).
-//! - `m_7B2B3F5C`: 1 changes health over time, `m_amount` every
-//!   `m_95F1FB0B` seconds (1 when unset), for as long as the state runs;
-//!   0 changes it once for each body as it comes in. Strong guess: every
-//!   use with `m_95F1FB0B` has `m_7B2B3F5C` 1 and the reverse; Death
-//!   Blossom (170 a second), the spawn room (400 a second) and the payload
-//!   heal (10 a second) are rates, quick melee is a blow. The Biotic Field's
-//!   `017B` st6 spreads its heal over `#567`, the field's seconds.
+//! - `m_7B2B3F5C`: 1 repeats `m_amount` every `m_95F1FB0B`
+//!   seconds (1 when unset) while the state runs. With 0, an authored
+//!   positive duration spreads one total amount over that interval; no
+//!   duration gives one instant change. Roadhog `0240` st7 (300 over 1 s),
+//!   Mei `05FE` st13 and Ana `0B95` st0/st4 use finite durations with 0.
+//!   The health arithmetic is server-only; these meanings are inferred
+//!   from the authored graphs and the retail abilities (Healing.md).
 //! - Not read: `m_DD792FF0` (1, 2 or 3), the bools `m_79758CE9`,
 //!   `m_FF9E82FA`, `m_48BED081` (false in every use), `m_B12BFE8B` (quick
 //!   melee's TrackTargets output `#23530`), `m_724CBA57` (the owner where
@@ -118,6 +118,13 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 "no push without knockback rings (the client's push takes ring scales of 1)",
             );
         }
+        let period = self.health_period(key.instance, node);
+        if over_time(node) && !(period.is_finite() && period > 0.0) {
+            if field(&node.fields, "m_7B2B3F5C").as_i64().unwrap_or(0) == 0 && period <= 0.0 {
+                self.strike_new_targets(key, node)?;
+            }
+            return Ok(());
+        }
         if over_time(node) {
             // The first share comes at the next tick.
             self.state_mut(key).expect("active ModifyHealth").kind = StateKind::ModifyHealth {
@@ -138,26 +145,42 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         node: &Node,
         last_ms: u64,
     ) -> Result<(), InitFault> {
+        let id = key.instance;
+        let period = self.health_period(id, node);
         if !over_time(node) {
             return self.strike_new_targets(key, node);
+        }
+        if !(period.is_finite() && period > 0.0) {
+            return Ok(());
         }
         let now = self.machine.now_ms;
         self.state_mut(key).expect("active ModifyHealth").kind =
             StateKind::ModifyHealth { last_ms: now };
-        let id = key.instance;
-        let period = match field(&node.fields, "m_95F1FB0B") {
+        let start = self.state(key).expect("active ModifyHealth").start_ms;
+        let elapsed = |time: u64| time.saturating_sub(start) as f64 / 1000.0 / period;
+        let continuing = field(&node.fields, "m_7B2B3F5C").as_i64().unwrap_or(0) != 0;
+        let share = if continuing {
+            now.saturating_sub(last_ms) as f64 / 1000.0 / period
+        } else {
+            elapsed(now).min(1.0) - elapsed(last_ms).min(1.0)
+        };
+        let targets = self.listed_entities(key, node, "m_FA3ECC43");
+        if share > 0.0 {
+            self.apply_health(key, node, &targets, share);
+        }
+        if !continuing && elapsed(now) >= 1.0 {
+            self.post(id, Event::Finish(key.raw))?;
+        }
+        Ok(())
+    }
+
+    fn health_period(&mut self, id: u16, node: &Node) -> f64 {
+        match field(&node.fields, "m_95F1FB0B") {
             Json::Null => 1.0,
             config => self
                 .evaluate(id, node, config, None)
                 .map_or(0.0, |value| expr::to_float(&value)),
-        };
-        if !(period.is_finite() && period > 0.0) {
-            return Ok(());
         }
-        let share = now.saturating_sub(last_ms) as f64 / 1000.0 / period;
-        let targets = self.listed_entities(key, node, "m_FA3ECC43");
-        self.apply_health(key, node, &targets, share);
-        Ok(())
     }
 
     /// A blow on each target not struck yet in this activation. A blow
@@ -379,7 +402,8 @@ impl RingPush {
     }
 }
 
-/// A rate, not a blow (`m_7B2B3F5C`).
+/// A continuing rate, or a finite-duration change (not an instant blow).
 fn over_time(node: &Node) -> bool {
     field(&node.fields, "m_7B2B3F5C").as_i64().unwrap_or(0) != 0
+        || !field(&node.fields, "m_95F1FB0B").is_null()
 }
