@@ -442,6 +442,8 @@ fn a_knocked_bot_flies_on_its_mover_and_walks_on_once_it_lands() {
         if tick == knock + 1 {
             // In the air (bit 0), rising (bit 2), moving (bit 4).
             assert_eq!(sample & 0b10101, 0b10101, "{sample:#b}");
+            assert_eq!(bot.velocity[1], 6.0);
+            assert_eq!(bot.position[1], 98.0 / 1024.0);
         }
         top = top.max(bot.position[1]);
         if down.is_none() && sample & 1 == 0 {
@@ -458,9 +460,11 @@ fn a_knocked_bot_flies_on_its_mover_and_walks_on_once_it_lands() {
         }
     }
     let (down, still) = (down.unwrap(), still.unwrap());
-    // At most 6² / 2g up, less up to a frame's rise for whole frames.
-    let apex = 36.0 / (2.0 * 9.81 * 1.75);
-    assert!(top <= apex && top > apex - 6.0 * 0.016, "{top} m up");
+    // The late impulse's first step is snap(6 * 0.016) = 98/1024,
+    // without ordinary gravity. Upward terminal0 disables ascent drag.
+    // Each later ascent loses snap(10 * 1.75 * 0.016) = 287/1024 m/s;
+    // its 22 positive, individually snapped displacements sum to 1102/1024.
+    assert_eq!(top, 1102.0 / 1024.0);
     assert_eq!(
         (down - knock, still - knock),
         (43, 46),
