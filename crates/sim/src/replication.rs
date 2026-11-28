@@ -644,9 +644,10 @@ pub trait OwnerBodyRuntime: Send {
     /// the body's search (`0033` st11, `lucy_script` `vm/pickups.rs`).
     fn set_pickups(&mut self, _pickups: &[Pickup]) {}
 
-    /// The map placeables' entity variables now, which the body's graphs
-    /// read of other entities.
-    fn set_map_variables(&mut self, _variables: &Arc<[(u32, Variables)]>) {}
+    /// The effective entity variables of other scripts in the match.
+    fn set_map_variables(&mut self, _variables: &Arc<[(u32, Variables)]>) -> io::Result<()> {
+        Ok(())
+    }
 
     /// What the player has equipped on the communication wheel for the
     /// body's hero, which the wheel's graphs read (`STU_250DEABD`,
@@ -4525,15 +4526,29 @@ impl WorldDelivery {
         }
     }
 
-    /// The map placeables' entity variables now
-    /// (`PlacedScripts::entity_variables`), which the body's graphs read
-    /// (the capture area aura's `0F00` st8 asks its point's owner
-    /// `#9901.id(99)`).
+    /// Other scripts' effective entity variables, shared for this tick.
     pub fn set_map_variables(&mut self, variables: &Arc<[(u32, Variables)]>) {
         self.map_variables = Arc::clone(variables);
-        if let Some(script) = &mut self.body_script {
-            script.runtime.set_map_variables(variables);
+        if let Some(script) = &mut self.body_script
+            && let Err(error) = script.runtime.set_map_variables(variables)
+        {
+            self.drop_failed_script(&error.to_string());
         }
+    }
+
+    /// The controller and body variables other entities' graphs can read.
+    pub fn entity_variables(&self) -> Vec<(u32, Variables)> {
+        self.controller_script
+            .as_ref()
+            .and_then(|script| script.snapshot())
+            .into_iter()
+            .chain(
+                self.body_script
+                    .as_ref()
+                    .and_then(|script| script.runtime.snapshot()),
+            )
+            .map(|snapshot| (snapshot.entity, snapshot.entity_variables()))
+            .collect()
     }
 
     /// Tests: the player's controller's instances of scope `scope`
@@ -6756,7 +6771,7 @@ impl WorldDelivery {
                     runtime.set_cosmetics(scene.graphs().wheel_cosmetics(wheel));
                 }
                 runtime.set_pickups(&self.pickups);
-                runtime.set_map_variables(&self.map_variables);
+                runtime.set_map_variables(&self.map_variables).ok()?;
                 // The body starts with the defaults; what the client sent
                 // replaces them.
                 let settings = hero_setting_variables(&self.hero_settings, hero.guid);

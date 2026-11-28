@@ -84,6 +84,32 @@ impl SpawnedEntities {
             .collect()
     }
 
+    pub fn entity_variables(&self) -> Vec<(u32, lucy_script::wire::Variables)> {
+        self.spawned.iter().filter_map(|item| {
+            item.actor.component.snapshot()
+                .map(|snapshot| (item.actor.entity, snapshot.entity_variables()))
+        }).collect()
+    }
+
+    pub fn set_foreign_variables(
+        &mut self,
+        variables: &Arc<[(u32, lucy_script::wire::Variables)]>,
+    ) {
+        for item in &mut self.spawned {
+            let actor = &mut item.actor;
+            if actor.world.map_variables.as_ref()
+                .is_some_and(|old| Arc::ptr_eq(old, variables)) {
+                continue;
+            }
+            let previous = actor.world.map_variables.replace(Arc::clone(variables));
+            if let Err(error) = actor.component.foreign_snapshot_changed(
+                previous.as_deref().unwrap_or(&[]), variables, &mut actor.world,
+            ) {
+                eprintln!("spawned actor {:08X} foreign snapshot failed: {error}", actor.entity);
+            }
+        }
+    }
+
     pub fn actors(&self) -> impl Iterator<Item = &Actor> {
         self.spawned.iter().map(|item| &item.actor)
     }
