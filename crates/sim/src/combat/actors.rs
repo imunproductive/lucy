@@ -694,6 +694,16 @@ mod tests {
                 OTHER,
             )
             .unwrap();
+        let rotation = spawned
+            .actors()
+            .find(|actor| actor.entity == entity)
+            .unwrap()
+            .create
+            .rotation;
+        assert_eq!(rotation[0], 0.0);
+        assert_eq!(rotation[1].abs().to_bits(), 1.0_f32.to_bits());
+        assert_eq!(rotation[2], 0.0);
+        assert_eq!(rotation[3].abs().to_bits(), 0x333B_BD2E);
         let hit = cast(
             &mut spawned,
             &geometry,
@@ -707,7 +717,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(hit.entity, entity);
-        assert_eq!(hit.model.distance, 4.5);
+        // Wire half-turn retains w=4.3711388e-8. Inverse rotation yields
+        // offset [16w,0,6], direction [-2w,0,-1]; radius=1.5. The exact
+        // f64 sphere entry is 0x4012000000000023, not the ideal 4.5.
+        assert_eq!(hit.model.distance.to_bits(), 0x4012_0000_0000_0023);
     }
 
     #[test]
