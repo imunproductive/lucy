@@ -134,16 +134,28 @@ impl ContactWorld {
                     shape: RoundShape::Capsule(obstacle),
                     ..
                 } => !capsule_capsule(
-                    Capsule { a: capsule[0], b: capsule[1], radius },
+                    Capsule {
+                        a: capsule[0],
+                        b: capsule[1],
+                        radius,
+                    },
                     *obstacle,
-                ).points().is_empty(),
+                )
+                .points()
+                .is_empty(),
                 StaticGeometry::Round {
                     shape: RoundShape::Sphere(sphere),
                     ..
                 } => !capsule_sphere(
-                    Capsule { a: capsule[0], b: capsule[1], radius },
+                    Capsule {
+                        a: capsule[0],
+                        b: capsule[1],
+                        radius,
+                    },
                     *sphere,
-                ).points().is_empty(),
+                )
+                .points()
+                .is_empty(),
             };
             if found {
                 return Ok(Some(id));

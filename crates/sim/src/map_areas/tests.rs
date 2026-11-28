@@ -284,6 +284,15 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
             .into_iter()
             .map(|(index, category, scene)| (0, listed_bodies[1].entity(), index, category, scene))
             .collect(),
+        listed_bodies[1]
+            .shape_categories()
+            .enumerate()
+            .map(|(index, category)| (index as u32, listed_bodies[1].entity(), category))
+            .collect(),
+        vec![(
+            listed_bodies[1].entity(),
+            listed_bodies[1].raycast_receiver(),
+        )],
     );
     let empty = CollisionScene::placed_model(
         &[],

@@ -847,9 +847,13 @@ fn placeable_shapes(
         .collect::<Vec<_>>();
     models.shapes.insert(key, Json::from(shapes));
     if let Some((_, animation)) = idle {
-        models.idle_animations.insert(guid_hex(definition), animation);
+        models
+            .idle_animations
+            .insert(guid_hex(definition), animation);
     } else if let Some((_, animation)) = door {
-        models.door_animations.insert(guid_hex(definition), animation);
+        models
+            .door_animations
+            .insert(guid_hex(definition), animation);
     }
     Ok(true)
 }
@@ -1220,17 +1224,13 @@ mod tests {
         assert_eq!(slab(open, 0), 0.0);
         assert!((slab(close, 0) + 12.642525).abs() < 1e-5);
         let mut models = Models::default();
-        assert!(
-            placeable_shapes(
-                &install,
-                &mut models,
-                0x0400_0000_0000_230A,
-                false,
-                true,
-                true
-            )
-            .unwrap()
-        );
+        let range_entities = install.raw(0x0DD0_000B_0000_0688).unwrap();
+        let range_entities = crate::map_chunk::entities(&range_entities).unwrap();
+        let door = range_entities
+            .iter()
+            .find(|entity| entity.definition == 0x0400_0000_0000_230A)
+            .expect("the Range has its spawn door");
+        assert!(placeable_shapes(&install, &mut models, door, false, true, true).unwrap());
         let bones: Vec<i64> = models.shapes["0x040000000000230A"]
             .as_array()
             .unwrap()
