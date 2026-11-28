@@ -25,16 +25,39 @@ const UNSET_EXIT_LIMIT: f64 = 10_000.0;
 impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W> {
     /// C407D0: native priority defaults to zero, and its participating
     /// start frame is the owner frame counter+1, not the timer's now_ms.
-    pub(super) fn register_movement(&mut self,key:StateKey,node:&Node,params:Behaviour) -> bool {
-        let metadata=self.machine.movements.get(&key).map(|movement|(movement.priority,movement.start_frame));
-        let (priority,start_frame)=match metadata {
-            Some(metadata)=>metadata,
-            None=>{
-                let Some(priority)=self.movement_number(key.instance,node,field(&node.fields,"m_priority"),0.0) else {return false;};
-                (priority as f32,self.machine.frame.wrapping_add(1))
-            },
+    pub(super) fn register_movement(
+        &mut self,
+        key: StateKey,
+        node: &Node,
+        params: Behaviour,
+    ) -> bool {
+        let metadata = self
+            .machine
+            .movements
+            .get(&key)
+            .map(|movement| (movement.priority, movement.start_frame));
+        let (priority, start_frame) = match metadata {
+            Some(metadata) => metadata,
+            None => {
+                let Some(priority) = self.movement_number(
+                    key.instance,
+                    node,
+                    field(&node.fields, "m_priority"),
+                    0.0,
+                ) else {
+                    return false;
+                };
+                (priority as f32, self.machine.frame.wrapping_add(1))
+            }
         };
-        self.machine.movements.insert(key,NativeMovement {params,priority,start_frame});
+        self.machine.movements.insert(
+            key,
+            NativeMovement {
+                params,
+                priority,
+                start_frame,
+            },
+        );
         true
     }
 
@@ -78,11 +101,21 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         // C4D420 refreshes the identifier whenever either sample has bit12,
         // including a row change that leaves all boolean sample bits equal.
         if (previous | sample) & (1 << 12) != 0 {
-            let identifier = self.world.owner_movement(site)
+            let identifier = self
+                .world
+                .owner_movement(site)
                 .and_then(|pose| pose.wall_climb)
                 .map_or(0, |record| record.identifier);
-            self.put(key.instance, node, "m_A10CC74B",
-                Value::Asset(if identifier == 0 { 0 } else { 0x0d80_0000_0000_0000 | u64::from(identifier) }))?;
+            self.put(
+                key.instance,
+                node,
+                "m_A10CC74B",
+                Value::Asset(if identifier == 0 {
+                    0
+                } else {
+                    0x0d80_0000_0000_0000 | u64::from(identifier)
+                }),
+            )?;
         }
         let restarted = edges && previous & sample & 1 != 0 && self.world.movement_restarted(site);
         if changed == 0 && !restarted {
@@ -752,7 +785,8 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             return;
         }
         self.register_movement(
-            key,node,
+            key,
+            node,
             Behaviour::MoveTo(MoveTo {
                 destination,
                 surface,
@@ -810,7 +844,8 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             .move_number(id, node, "m_2A7E6E17", unset)
             .unwrap_or(unset);
         self.register_movement(
-            key,node,
+            key,
+            node,
             Behaviour::Rise(Rise {
                 low,
                 height: height as f32,

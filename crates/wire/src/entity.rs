@@ -560,8 +560,15 @@ impl Default for WallClimbRecord {
     fn default() -> Self {
         // B76360: the inactive native record, before B53E40 supplies
         // phase=1 and the current phase/start frames.
-        Self { normal:[0.0,1.0,0.0],phase:0,side:0,
-            phase_frame:u32::MAX,start_frame:u32::MAX,facing_frame:u32::MAX,identifier:0 }
+        Self {
+            normal: [0.0, 1.0, 0.0],
+            phase: 0,
+            side: 0,
+            phase_frame: u32::MAX,
+            start_frame: u32::MAX,
+            facing_frame: u32::MAX,
+            identifier: 0,
+        }
     }
 }
 
@@ -683,7 +690,11 @@ fn write_wall_climb(
     out.bit(record.normal != [0.0; 3]);
     if record.normal != [0.0; 3] {
         for axis in record.normal {
-            delta(out, (f64::from(axis) * 1024.0).round_ties_even() as i64, &[8, 10, 24])?;
+            delta(
+                out,
+                (f64::from(axis) * 1024.0).round_ties_even() as i64,
+                &[8, 10, 24],
+            )?;
         }
     }
     Ok(())

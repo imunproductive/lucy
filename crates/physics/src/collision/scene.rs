@@ -78,7 +78,9 @@ impl RoundProp {
                 mask,
                 ..
             } => (center, center, radius, mask),
-            Shape::Capsule { a, b, radius, mask, .. } => (a, b, radius, mask),
+            Shape::Capsule {
+                a, b, radius, mask, ..
+            } => (a, b, radius, mask),
             _ => return None,
         };
         Some(Self {
@@ -461,7 +463,13 @@ fn sum(terms: Vec3) -> f64 {
 }
 
 fn append_prism(out: &mut Vec<SceneTriangle>, round: RoundProp) -> Result<(), SceneError> {
-    let RoundProp { a, b, radius, mask, surface_flags } = round;
+    let RoundProp {
+        a,
+        b,
+        radius,
+        mask,
+        surface_flags,
+    } = round;
     let axis: Vec3 = std::array::from_fn(|axis| b[axis] - a[axis]);
     let length = sum(axis.map(|axis| axis * axis)).sqrt();
     let axis = if length > 1e-6 {
@@ -501,8 +509,18 @@ fn append_prism(out: &mut Vec<SceneTriangle>, round: RoundProp) -> Result<(), Sc
         push(out, [ring_a[k], ring_b[j], ring_b[k]], mask, surface_flags)?;
     }
     for k in 1..PRISM_SIDES - 1 {
-        push(out, [ring_a[0], ring_a[k], ring_a[k + 1]], mask, surface_flags)?;
-        push(out, [ring_b[0], ring_b[k + 1], ring_b[k]], mask, surface_flags)?;
+        push(
+            out,
+            [ring_a[0], ring_a[k], ring_a[k + 1]],
+            mask,
+            surface_flags,
+        )?;
+        push(
+            out,
+            [ring_b[0], ring_b[k + 1], ring_b[k]],
+            mask,
+            surface_flags,
+        )?;
     }
     Ok(())
 }

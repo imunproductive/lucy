@@ -60,7 +60,9 @@ impl RoundObstacle {
     pub fn from_placement(shape: &Shape, placement: Placement) -> Option<Self> {
         let scale = placement.scale;
         let (shape, mask) = match *shape {
-            Shape::Capsule { a, b, radius, mask, .. } => (
+            Shape::Capsule {
+                a, b, radius, mask, ..
+            } => (
                 RoundShape::Capsule(Capsule {
                     a: mul(a, scale),
                     b: mul(b, scale),

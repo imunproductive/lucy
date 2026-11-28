@@ -752,7 +752,8 @@ impl PlaceableBody {
                 };
                 let ground = probe_triangles(&shape.cache_shape(), scale)
                     .map_err(|_| ContactWorldError::InvalidGeometry)?;
-                let placed = StaticShape::new(geometry, Some(frame), surface_flags)?.with_ground(ground)?;
+                let placed =
+                    StaticShape::new(geometry, Some(frame), surface_flags)?.with_ground(ground)?;
                 let placed = match self.platform {
                     Some(factor) => placed.on_platform(Platform {
                         entity: self.entity(),
@@ -1157,9 +1158,19 @@ impl RawShape {
                     half_edges,
                 }))
             }
-            Self::Capsule { mask, surface_flags, a, b, radius } => {
-                ModelGeometry::Solid(Shape::Capsule { mask, surface_flags, a, b, radius })
-            }
+            Self::Capsule {
+                mask,
+                surface_flags,
+                a,
+                b,
+                radius,
+            } => ModelGeometry::Solid(Shape::Capsule {
+                mask,
+                surface_flags,
+                a,
+                b,
+                radius,
+            }),
             Self::Sphere {
                 mask,
                 surface_flags,

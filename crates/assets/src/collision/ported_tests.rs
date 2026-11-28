@@ -123,7 +123,11 @@ fn chunk() -> Vec<u8> {
         put(&mut out, polytope_at + 44 + 4 * k, &count.to_le_bytes());
     }
     put(&mut out, polytope_at + 76, &0x1FDFu16.to_le_bytes());
-    put(&mut out, polytope_at + 80, &cube.surface_flags.to_le_bytes());
+    put(
+        &mut out,
+        polytope_at + 80,
+        &cube.surface_flags.to_le_bytes(),
+    );
     let mesh_at = out.len();
     out.resize(out.len() + 2 * 56, 0);
     let points_at = out.len();
@@ -275,7 +279,11 @@ fn only_what_stops_the_mover_is_kept_and_survives_the_cache() {
     let cache = read_movement_cache(blob.as_slice()).unwrap();
     let world = ContactWorld::from_movement_cache(cache, &identifiers).unwrap();
     assert_eq!(
-        world.shapes().iter().map(|shape| shape.surface_flags()).collect::<Vec<_>>(),
+        world
+            .shapes()
+            .iter()
+            .map(|shape| shape.surface_flags())
+            .collect::<Vec<_>>(),
         [0xA501, 0xB602, 0x24],
     );
 }

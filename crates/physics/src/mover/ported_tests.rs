@@ -1509,15 +1509,23 @@ fn a_velocity_action_acts_on_the_next_pose_and_takes_the_body_off() {
     // Genji's 0157 rid2 is not another native jump: it sets scalar35
     // (Y/jump_speed) to 1.5 after gravity on the following pose alone.
     let mut doubled = Body::soldier([0.0, 1.0, 0.0], None);
-    doubled.walk(8, Command { buttons: JUMP, ..stand(0) });
+    doubled.walk(
+        8,
+        Command {
+            buttons: JUMP,
+            ..stand(0)
+        },
+    );
     let before = doubled.mover.pose();
     assert_eq!(before.air_ticks, 7);
-    doubled.mover.act_on_velocity(VelocityElement::Modifier(Modifier {
-        index: 35,
-        operation: Operation::Set,
-        value: 1.5,
-        priority: 0.0,
-    }));
+    doubled
+        .mover
+        .act_on_velocity(VelocityElement::Modifier(Modifier {
+            index: 35,
+            operation: Operation::Set,
+            value: 1.5,
+            priority: 0.0,
+        }));
     assert_eq!(doubled.mover.pose(), before);
     doubled.walk(1, stand(8));
     assert_eq!(doubled.velocity(), [0.0, 9.0, 0.0]);
@@ -1526,7 +1534,10 @@ fn a_velocity_action_acts_on_the_next_pose_and_takes_the_body_off() {
     // the old flags lacked 0xC. It must not fake a landing/restart here.
     assert_eq!(doubled.mover.pose().air_ticks, 8);
     assert!(!super::movement_restarted(&doubled.mover.pose()));
-    assert_eq!(super::sample_movement_flags(&doubled.mover.pose()).unwrap() & 3, 1);
+    assert_eq!(
+        super::sample_movement_flags(&doubled.mover.pose()).unwrap() & 3,
+        1
+    );
     doubled.walk(1, stand(9));
     // No second application: 9 - 10 * 1.75 * 0.016, quantized to 1/1024.
     assert_eq!(doubled.velocity(), [0.0, 8.7197265625, 0.0]);

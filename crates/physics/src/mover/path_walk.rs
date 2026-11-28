@@ -6,7 +6,7 @@
 //! frame with its block (slot 56 `0x7FF789C39370`): `+32` the body's
 //! position, `+48` the point `m_03AD31B9`, `+64` the seconds `m_710CF237`.
 //! Its begin (slot 4 `0x7FF789B53DE0`) sets the movement state's flag
-//! [`NAV_PATH`], takes a body on the ground off it (`0x7FF789AD0370`, unless
+//! [`lucy_wire::entity::NAV_PATH`], takes a body on the ground off it (`0x7FF789AD0370`, unless
 //! flags & 0x80000C) and sets the air ticks to 0; its end (slot 5
 //! `0x7FF789B53A40`) clears the flag and the record. The state finishes on
 //! the update that sees the walk done (slot 14 `0x7FF789C390C0`: the
@@ -45,7 +45,7 @@
 //! components are on the AI entity that possesses it); no platform under
 //! the body (the velocity is set in world space).
 
-use lucy_wire::entity::{NAV_PATH, NAV_PATH_POINTS, NavPathRecord};
+use lucy_wire::entity::{NAV_PATH_POINTS, NavPathRecord};
 
 use crate::{
     ai_cells::{AiCells, ledge_path},
@@ -159,11 +159,8 @@ impl Walk {
     }
 
     /// Kind 2 shares B53130/B578B0 with kind10 after its own path search.
-    pub(super) fn from_points(
-        points: Vec<Vec3>,
-        speed: f32,
-        prediction: &mut Prediction,
-    ) -> Self {
+    #[cfg(test)]
+    pub(super) fn from_points(points: Vec<Vec3>, speed: f32, prediction: &mut Prediction) -> Self {
         let seconds = length(&points) / speed;
         let walk = Self {
             from: points[0],
@@ -173,15 +170,6 @@ impl Walk {
         };
         prediction.set_path(points, seconds);
         walk
-    }
-
-    /// The movement state's record of the walk (flag [`NAV_PATH`]).
-    pub(super) fn record(&self, prediction: &Prediction) -> NavPathRecord {
-        prediction.record()
-    }
-
-    pub(super) fn flag(&self) -> u32 {
-        NAV_PATH
     }
 
     /// The end once the record's state is 2, reported once.
@@ -327,16 +315,17 @@ fn length(points: &[Vec3]) -> f32 {
 mod tests {
     use super::*;
 
-
     #[test]
     fn duplicate_rows_walk_one_buffer_with_row_local_parameters_and_callbacks() {
         let mut prediction = Prediction::default();
-        let mut first = Walk::from_points(
-            vec![[0.0; 3], [8.0, 0.0, 0.0]], 8.0, &mut prediction,
-        );
+        let mut first = Walk::from_points(vec![[0.0; 3], [8.0, 0.0, 0.0]], 8.0, &mut prediction);
         let seconds = prediction.seconds;
         let mut second = Walk::start(
-            PathWalk { point: [-100.0; 3], seconds: 100.0 }, [30.0; 3],
+            PathWalk {
+                point: [-100.0; 3],
+                seconds: 100.0,
+            },
+            [30.0; 3],
         );
         prediction.ledge = [1.0, 2.0, 3.0];
         prediction.yaw = -123;
@@ -385,7 +374,10 @@ mod tests {
     #[test]
     fn duplicate_rows_share_failed_build_and_keep_the_entire_native_path() {
         let mut prediction = Prediction::default();
-        let params = PathWalk { point: [1.0; 3], seconds: 1.0 };
+        let params = PathWalk {
+            point: [1.0; 3],
+            seconds: 1.0,
+        };
         let mut first = Walk::start(params, [0.0; 3]);
         let mut second = Walk::start(params, [0.0; 3]);
         assert!(matches!(
@@ -414,6 +406,9 @@ mod tests {
         ));
         assert_eq!(prediction.state, 2);
         assert_eq!(prediction.elapsed, seconds);
-        assert_eq!(prediction.points.last(), Some(&[(NAV_PATH_POINTS + 1) as f32, 0.0, 0.0]));
+        assert_eq!(
+            prediction.points.last(),
+            Some(&[(NAV_PATH_POINTS + 1) as f32, 0.0, 0.0])
+        );
     }
 }

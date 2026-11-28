@@ -290,7 +290,8 @@ fn root_model(install: &Install, definition: u64) -> Option<(u64, u64)> {
             let Some(Stu::Guid(model)) = component.get("m_model") else {
                 return None;
             };
-            let client_only = component.get("m_breakableConfig")
+            let client_only = component
+                .get("m_breakableConfig")
                 .and_then(|config| asset.resolve(config))
                 .and_then(|config| config.get("m_clientOnly"))
                 .is_some_and(|value| matches!(value, Stu::Int(1) | Stu::UInt(1)));
@@ -337,8 +338,13 @@ pub(crate) fn definition_shapes(
     let Some((model, look)) = root_model(install, definition) else {
         return Ok(None);
     };
-    let read = read_model(install, &install.raw(model)?, category, look_override.unwrap_or(look))
-        .map_err(|reason| asset_error(format!("{}: {reason}", guid_name(model))))?;
+    let read = read_model(
+        install,
+        &install.raw(model)?,
+        category,
+        look_override.unwrap_or(look),
+    )
+    .map_err(|reason| asset_error(format!("{}: {reason}", guid_name(model))))?;
     let parts = read
         .categories
         .into_iter()
@@ -814,8 +820,7 @@ fn model_material_slot(model: &[u8], index: usize) -> Result<u64, String> {
     if index >= count {
         return Err("material slot index out of range".into());
     }
-    let offset = usize::try_from(i64_at(mdlc, 96)?)
-        .map_err(|_| "negative MDLC material table")?;
+    let offset = usize::try_from(i64_at(mdlc, 96)?).map_err(|_| "negative MDLC material table")?;
     Ok(u64::from_le_bytes(read(mdlc, offset + 8 * index)?))
 }
 
@@ -831,7 +836,9 @@ fn look_material(look: &Asset, identifier: u64) -> Result<Option<u64>, String> {
         _ => return Err("model look materials are not an array".into()),
     };
     for value in bindings {
-        let binding = look.resolve(value).ok_or("undecoded model material binding")?;
+        let binding = look
+            .resolve(value)
+            .ok_or("undecoded model material binding")?;
         let Some(Stu::UInt(slot)) = binding.get("m_DC05EA3B") else {
             return Err("model material binding has no slot identifier".into());
         };
@@ -876,7 +883,11 @@ impl QueryMaterials<'_> {
         }
         let identifier = model_material_slot(self.model, usize::from(slot))?;
         if self.look.is_none() {
-            self.look = Some(self.install.stu(self.look_guid).map_err(|error| error.to_string())?);
+            self.look = Some(
+                self.install
+                    .stu(self.look_guid)
+                    .map_err(|error| error.to_string())?,
+            );
         }
         let look = self.look.as_ref().expect("loaded effective look");
         let Some(material) = look_material(look, identifier)? else {
@@ -887,7 +898,10 @@ impl QueryMaterials<'_> {
         let flags = match self.flags.get(&material) {
             Some(flags) => *flags,
             None => {
-                let raw = self.install.raw(material).map_err(|error| error.to_string())?;
+                let raw = self
+                    .install
+                    .raw(material)
+                    .map_err(|error| error.to_string())?;
                 let flags = material_surface_flags(&raw)?;
                 self.flags.insert(material, flags);
                 flags
@@ -962,7 +976,8 @@ fn read_model(install: &Install, data: &[u8], category: u16, look: u64) -> Resul
         let frame = node.and_then(|node| node_frame(&table, Some(node)));
         let mask = stu.mask(holder)?;
         let fields = &stu.fields[shape];
-        let material = stu.instance_raw(wrapper, 0x1DE8_3A05)
+        let material = stu
+            .instance_raw(wrapper, 0x1DE8_3A05)
             .map(|raw| read(raw, 0).map(u16::from_le_bytes))
             .transpose()?
             .unwrap_or(0);
@@ -1122,27 +1137,47 @@ mod tests {
         mdlc[112..120].copy_from_slice(&0x1111u64.to_le_bytes());
         mdlc[120..128].copy_from_slice(&0x2222u64.to_le_bytes());
         let look = |material| Asset {
-            instances: vec![Some(Object::new(0x5207_484B, vec![(
-                0xBAFD_AFBA,
-                Stu::Array(vec![
-                    Stu::Object(Object::new(0x494B_66C1, vec![
-                        (0xDC05_EA3B, Stu::UInt(0x2222)),
-                        (0x33E5_1FDC, Stu::Guid(0x22)),
-                    ])),
-                    Stu::Object(Object::new(0x494B_66C1, vec![
-                        (0xDC05_EA3B, Stu::UInt(0x1111)),
-                        (0x33E5_1FDC, Stu::Guid(material)),
-                    ])),
-                ]),
-            )]))],
+            instances: vec![Some(Object::new(
+                0x5207_484B,
+                vec![(
+                    0xBAFD_AFBA,
+                    Stu::Array(vec![
+                        Stu::Object(Object::new(
+                            0x494B_66C1,
+                            vec![
+                                (0xDC05_EA3B, Stu::UInt(0x2222)),
+                                (0x33E5_1FDC, Stu::Guid(0x22)),
+                            ],
+                        )),
+                        Stu::Object(Object::new(
+                            0x494B_66C1,
+                            vec![
+                                (0xDC05_EA3B, Stu::UInt(0x1111)),
+                                (0x33E5_1FDC, Stu::Guid(material)),
+                            ],
+                        )),
+                    ]),
+                )],
+            ))],
         };
         let identifier = model_material_slot(&model, 0).unwrap();
         assert_eq!(identifier, 0x1111);
         assert_eq!(look_material(&look(0x11), identifier).unwrap(), Some(0x11));
         assert_eq!(look_material(&look(0x33), identifier).unwrap(), Some(0x33));
-        assert_eq!(look_material(&look(0x11), model_material_slot(&model, 1).unwrap()).unwrap(), Some(0x22));
+        assert_eq!(
+            look_material(&look(0x11), model_material_slot(&model, 1).unwrap()).unwrap(),
+            Some(0x22)
+        );
         assert_eq!(look_material(&look(0x11), 0x3333).unwrap(), None);
         assert!(model_material_slot(&model, 2).is_err());
-        assert!(look_material(&Asset { instances: vec![None] }, identifier).is_err());
+        assert!(
+            look_material(
+                &Asset {
+                    instances: vec![None]
+                },
+                identifier
+            )
+            .is_err()
+        );
     }
 }

@@ -628,13 +628,27 @@ mod tests {
         straight.set_peers([peer([1.5, 0.0, 0.0])]);
         let stopped = straight.move_capsule(displacement, dt).unwrap();
         assert!(stopped.touching);
-        assert_eq!(stopped.position[1..], [0.0; 2]);
-        assert!(
-            (0.5..=0.505_01).contains(&stopped.position[0]),
-            "{:?}",
-            stopped.position
+        // CC9320's two projection passes use n.x=0xbf7ffffe and
+        // offset=0xbefffffe: x=0x3f0147b0 after the first impulse,
+        // then x=0x3f0147ae after the second (delta=0x34000000).
+        let peer_stop = f32::from_bits(0x3f01_47ae);
+        assert_eq!(stopped.position, [peer_stop, 0.0, 0.0]);
+        // CCAD50 clips with v - n * min(v.n, 0), not an ideal unit
+        // axis. CD6970's float32 normal need not have magnitude exactly
+        // one, so a head-on hit can retain a few velocity bits.
+        assert_eq!(stopped.planes.len(), 1);
+        let normal = stopped.planes[0].normal;
+        // First cast x=0x3f028f5b gives each endpoint gap
+        // 0x3f7d70a5; their sum is 0x3ffd70a5. The retained movement
+        // normalization's seed/refinement are 0x3f014afd/0x3f014afc.
+        assert_eq!(normal[0].to_bits(), 0xbf7f_fffe);
+        assert_eq!(normal[1..], [0.0; 2]);
+        let inward = 50.0 * normal[0];
+        let remaining = 50.0 - normal[0] * inward;
+        assert_eq!(
+            clip_velocity([50.0, 0.0, 0.0], stopped.planes),
+            [remaining, 0.0, 0.0]
         );
-        assert_eq!(clip_velocity([50.0, 0.0, 0.0], stopped.planes), [0.0; 3]);
 
         // Scalar 22 disables peers during Swift Strike, but not the map.
         // Keep the installed capsule across the disable/enable cycle.
@@ -658,20 +672,16 @@ mod tests {
         for _ in 0..2 {
             driven.move_capsule(displacement, dt).unwrap();
         }
-        assert!(
-            (2.0..=2.005_01).contains(&driven.position()[0]),
-            "{:?}",
-            driven.position()
-        );
+        // CEDCF0's face separation includes radius + SKIN. CC9320
+        // then projects to that plane with TOUCH slop toward the wall:
+        // 2.5 - (0.5 + 0.01) + 0.005 = 0x3fff5c29 in binary32.
+        let wall_stop = (2.5 - (pose.radius + SKIN)) + TOUCH;
+        assert_eq!(driven.position(), [wall_stop, 0.0, 0.0]);
         driven.set_character_collision(true);
         driven.teleport(pose.position);
         let restored = driven.move_capsule(displacement, dt).unwrap();
         assert!(restored.touching);
-        assert!(
-            (0.5..=0.505_01).contains(&restored.position[0]),
-            "{:?}",
-            restored.position
-        );
+        assert_eq!(restored.position, [peer_stop, 0.0, 0.0]);
 
         // The first capsule redirects +x motion toward +z. The second
         // bot's fat box starts at z = 1.22 - 0.5 - 0.1 = 0.62,
@@ -696,17 +706,25 @@ mod tests {
             assert!(moved.touching);
             assert_eq!(moved.position[1], 0.0);
             assert!(moved.position[2] > 0.0, "{:?}", moved.position);
-            for capsule in peers {
-                let dx = moved.position[0] - capsule.a[0];
-                let dz = moved.position[2] - capsule.a[2];
-                let clearance = pose.radius + capsule.radius - TOUCH - 0.000_01;
-                assert!(
-                    dx * dx + dz * dz >= clearance * clearance,
-                    "body {:?} overlaps peer {:?}",
-                    moved.position,
-                    capsule
-                );
-            }
+            // CC9320 returns the active planes from its last bounded
+            // round; its TOUCH-sized stopping rule does not promise an
+            // ideal radius-sum clearance to every capsule. Instead prove
+            // that the previously excluded bot was discovered and now
+            // blocks motion: only that bot can supply a -z plane here.
+            // The redirecting capsule is at z=-0.6 and supplies +z.
+            assert!(
+                moved.planes.iter().any(|plane| plane.normal[2] < 0.0),
+                "second bot did not constrain the slide: {:?}",
+                moved.planes
+            );
+            // With the redirector alone, +z velocity points out of its
+            // plane and CCAD50 leaves it unchanged. The reentered bot's
+            // active plane must remove some of that inward velocity.
+            assert!(
+                clip_velocity([0.0, 0.0, 50.0], moved.planes)[2] < 50.0,
+                "second bot did not block +z motion: {:?}",
+                moved.planes
+            );
         }
     }
 

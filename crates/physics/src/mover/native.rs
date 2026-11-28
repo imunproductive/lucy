@@ -29,153 +29,233 @@ pub(super) struct Row {
     pub posture_claimed: bool,
 }
 
-fn same_native_identity(left:MoveKey,right:MoveKey) -> bool {
-    left.instance==right.instance && left.node_rid==right.node_rid && left.activation==right.activation
+fn same_native_identity(left: MoveKey, right: MoveKey) -> bool {
+    left.instance == right.instance
+        && left.node_rid == right.node_rid
+        && left.activation == right.activation
 }
 
 impl Row {
     fn kind(&self) -> u8 {
-        match self.run { Run::MoveTo(_)=>1,Run::Ledge(_)=>2,Run::Wall(_)=>3,
-            Run::Turn(_)=>7,Run::Path(_)=>10,Run::Rise(_)=>13 }
-    }
-    fn packed_key(&self) -> u64 {
-        (u64::from(self.key.instance)<<48)|(u64::from(self.key.node_rid)<<32)|u64::from(self.key.activation)
-    }
-    fn before(&self, other:&Self) -> bool {
-        if (self.priority-other.priority).abs()>wall_climb::LIMIT {
-            self.priority<other.priority
-        } else {
-            (self.start_frame,self.packed_key())<(other.start_frame,other.packed_key())
+        match self.run {
+            Run::MoveTo(_) => 1,
+            Run::Ledge(_) => 2,
+            Run::Wall(_) => 3,
+            Run::Turn(_) => 7,
+            Run::Path(_) => 10,
+            Run::Rise(_) => 13,
         }
     }
-    fn start(request:Request<'_>,mover:&mut Mover,frame:u32) -> Result<Self,HullContactError> {
-        let key=request.key;
-        let run=match *request.params {
-            Behaviour::MoveTo(params)=>Run::MoveTo(move_to::Run::start(params,move_to::Body {
-                feet:mover.pose.position,body:&mover.body,base:&mover.base,crouched:mover.posture.crouched(),
-            })?),
-            Behaviour::PathWalk(params)=>Run::Path(path_walk::Walk::start(params,mover.pose.position)),
-            Behaviour::Turn(params)=>Run::Turn(turn::Run::start(params)),
-            Behaviour::Rise(params)=>Run::Rise(params),
-            Behaviour::WallClimb(params)=>Run::Wall(wall_climb::Run::start(params)),
-            Behaviour::Ledge(params)=>Run::Ledge(ledge::Run::start(params)),
+    fn packed_key(&self) -> u64 {
+        (u64::from(self.key.instance) << 48)
+            | (u64::from(self.key.node_rid) << 32)
+            | u64::from(self.key.activation)
+    }
+    fn before(&self, other: &Self) -> bool {
+        if (self.priority - other.priority).abs() > wall_climb::LIMIT {
+            self.priority < other.priority
+        } else {
+            (self.start_frame, self.packed_key()) < (other.start_frame, other.packed_key())
+        }
+    }
+    fn start(
+        request: Request<'_>,
+        mover: &mut Mover,
+        frame: u32,
+    ) -> Result<Self, HullContactError> {
+        let key = request.key;
+        let run = match *request.params {
+            Behaviour::MoveTo(params) => Run::MoveTo(move_to::Run::start(
+                params,
+                move_to::Body {
+                    feet: mover.pose.position,
+                    body: &mover.body,
+                    base: &mover.base,
+                    crouched: mover.posture.crouched(),
+                },
+            )?),
+            Behaviour::PathWalk(params) => {
+                Run::Path(path_walk::Walk::start(params, mover.pose.position))
+            }
+            Behaviour::Turn(params) => Run::Turn(turn::Run::start(params)),
+            Behaviour::Rise(params) => Run::Rise(params),
+            Behaviour::WallClimb(params) => Run::Wall(wall_climb::Run::start(params)),
+            Behaviour::Ledge(params) => Run::Ledge(ledge::Run::start(params)),
         };
-        Ok(Self {key,priority:request.priority,start_frame:request.start_frame.unwrap_or(frame),run,posture_claimed:false})
+        Ok(Self {
+            key,
+            priority: request.priority,
+            start_frame: request.start_frame.unwrap_or(frame),
+            run,
+            posture_claimed: false,
+        })
     }
 }
 
 #[derive(Default)]
 pub(super) struct Rows {
-    pub rows:Vec<Row>,
-    pub ends:Vec<(MoveKey,MoveEnd)>,
-    pub move_to:move_to::Prediction,
-    pub nav_path:path_walk::Prediction,
-    pub wall:lucy_wire::entity::WallClimbRecord,
-    pub move_to_present:bool,
-    pub nav_present:bool,
-    pub wall_present:bool,
-    pub turn_present:bool,
-    pub turn_rate:f32,
+    pub rows: Vec<Row>,
+    pub ends: Vec<(MoveKey, MoveEnd)>,
+    pub move_to: move_to::Prediction,
+    pub nav_path: path_walk::Prediction,
+    pub wall: lucy_wire::entity::WallClimbRecord,
+    pub move_to_present: bool,
+    pub nav_present: bool,
+    pub wall_present: bool,
+    pub turn_present: bool,
+    pub turn_rate: f32,
 }
 
 impl Rows {
-    pub fn sync<'a>(&mut self,mover:&mut Mover,requests:impl Iterator<Item=Request<'a>>+Clone,frame:u32) -> Result<(),HullContactError> {
+    pub fn sync<'a>(
+        &mut self,
+        mover: &mut Mover,
+        requests: impl Iterator<Item = Request<'a>> + Clone,
+        frame: u32,
+    ) -> Result<(), HullContactError> {
         self.ends.clear();
         for request in requests.clone() {
-            if let Some(index)=self.rows.iter().position(|row|same_native_identity(row.key,request.key)) {
-                let previous=&self.rows[index];
-                let start_frame=request.start_frame.unwrap_or(previous.start_frame);
-                if previous.kind()!=request.params.kind() || previous.start_frame!=start_frame {
+            if let Some(index) = self
+                .rows
+                .iter()
+                .position(|row| same_native_identity(row.key, request.key))
+            {
+                let previous = &self.rows[index];
+                let start_frame = request.start_frame.unwrap_or(previous.start_frame);
+                if previous.kind() != request.params.kind() || previous.start_frame != start_frame {
                     // B3E9F0 only replaces an identical native identity:
                     // instance, compiled node RID, AND activation.
-                    let row=Row::start(request,mover,frame)?;
-                    if previous.start_frame==start_frame {self.rows[index]=row;}
-                    else {self.rows.remove(index);self.insert(row);}
+                    let row = Row::start(request, mover, frame)?;
+                    if previous.start_frame == start_frame {
+                        self.rows[index] = row;
+                    } else {
+                        self.rows.remove(index);
+                        self.insert(row);
+                    }
                 } else {
-                    let row=&mut self.rows[index];
-                    if let (Run::Rise(rise),Behaviour::Rise(params))=(&mut row.run,request.params) { *rise=*params; }
-                    row.priority=request.priority;
-                    row.key=request.key;
+                    let row = &mut self.rows[index];
+                    if let (Run::Rise(rise), Behaviour::Rise(params)) =
+                        (&mut row.run, request.params)
+                    {
+                        *rise = *params;
+                    }
+                    row.priority = request.priority;
+                    row.key = request.key;
                 }
             } else {
-                self.insert(Row::start(request,mover,frame)?);
+                self.insert(Row::start(request, mover, frame)?);
             }
         }
         // B4C9D0 invokes begin/end in the same forward row order before
         // making its active-row view. Ends must not be batched first:
         // a later ended row can clear a buffer an earlier active row uses.
         for row in &mut self.rows {
-            let held=requests.clone().any(|request|same_native_identity(request.key,row.key) && request.params.kind()==row.kind());
+            let held = requests.clone().any(|request| {
+                same_native_identity(request.key, row.key) && request.params.kind() == row.kind()
+            });
             if held {
                 match &mut row.run {
-                    Run::MoveTo(run) if !self.move_to_present && run.flag()!=0=>{
-                        run.begin_prediction(&mut self.move_to,mover.pose.position);
-                        self.move_to_present=true;
+                    Run::MoveTo(run) if !self.move_to_present && run.flag() != 0 => {
+                        run.begin_prediction(&mut self.move_to, mover.pose.position);
+                        self.move_to_present = true;
                         if run.drives(&self.move_to) {
-                            if mover.posture.flags&IN_AIR==0 {mover.posture.take_off();}
-                            mover.posture.air_ticks=0;
+                            if mover.posture.flags & IN_AIR == 0 {
+                                mover.posture.take_off();
+                            }
+                            mover.posture.air_ticks = 0;
                         }
-                    },
-                    Run::Path(_) if !self.nav_present=>{
-                        self.nav_present=true;
-                        if mover.posture.flags&IN_AIR==0 {mover.posture.take_off();}
-                        mover.posture.air_ticks=0;
-                    },
-                    Run::Ledge(_)=>self.nav_present=true,
-                    Run::Wall(_) if !self.wall_present=>{
-                        self.wall_present=true;
-                        self.wall=lucy_wire::entity::WallClimbRecord {
-                            phase:1,phase_frame:frame,start_frame:frame,..Default::default()
+                    }
+                    Run::Path(_) if !self.nav_present => {
+                        self.nav_present = true;
+                        if mover.posture.flags & IN_AIR == 0 {
+                            mover.posture.take_off();
+                        }
+                        mover.posture.air_ticks = 0;
+                    }
+                    Run::Ledge(_) => self.nav_present = true,
+                    Run::Wall(_) if !self.wall_present => {
+                        self.wall_present = true;
+                        self.wall = lucy_wire::entity::WallClimbRecord {
+                            phase: 1,
+                            phase_frame: frame,
+                            start_frame: frame,
+                            ..Default::default()
                         };
-                    },
-                    Run::Turn(_) if !self.turn_present=>{self.turn_present=true;self.turn_rate=0.0;},
-                    _=>{}
+                    }
+                    Run::Turn(_) if !self.turn_present => {
+                        self.turn_present = true;
+                        self.turn_rate = 0.0;
+                    }
+                    _ => {}
                 }
             } else {
                 match &row.run {
-                    Run::MoveTo(run) if self.move_to_present && run.flag()!=0=>{
-                        mover.pose.velocity=run.let_go(mover.pose.velocity).map(snap);
-                        self.move_to_present=false;self.move_to.clear();
-                    },
-                    Run::Path(_) | Run::Ledge(_) if self.nav_present=>{self.nav_present=false;self.nav_path.clear();},
-                    Run::Wall(_) if self.wall_present=>{
-                        if (2..=5).contains(&self.wall.phase) {mover.posture.take_off();}
-                        self.wall_present=false;self.wall=Default::default();
-                    },
-                    Run::Turn(_)=>self.turn_present=false,
-                    _=>{}
+                    Run::MoveTo(run) if self.move_to_present && run.flag() != 0 => {
+                        mover.pose.velocity = run.let_go(mover.pose.velocity).map(snap);
+                        self.move_to_present = false;
+                        self.move_to.clear();
+                    }
+                    Run::Path(_) | Run::Ledge(_) if self.nav_present => {
+                        self.nav_present = false;
+                        self.nav_path.clear();
+                    }
+                    Run::Wall(_) if self.wall_present => {
+                        if (2..=5).contains(&self.wall.phase) {
+                            mover.posture.take_off();
+                        }
+                        self.wall_present = false;
+                        self.wall = Default::default();
+                    }
+                    Run::Turn(_) => self.turn_present = false,
+                    _ => {}
                 }
             }
         }
-        self.rows.retain(|row|requests.clone().any(|request|same_native_identity(request.key,row.key) && request.params.kind()==row.kind()));
+        self.rows.retain(|row| {
+            requests.clone().any(|request| {
+                same_native_identity(request.key, row.key) && request.params.kind() == row.kind()
+            })
+        });
         self.ends.reserve(self.rows.len());
         Ok(())
     }
-    fn insert(&mut self,row:Row) {
+    fn insert(&mut self, row: Row) {
         // Do not use a total-order sort: native epsilon equality is not
         // transitive. Insertion is the operation performed by B3F640.
-        let count=self.rows.len();
-        let mut low=0;
-        let mut high=count.saturating_sub(1);
-        while low<high {
-            let middle=(low+high)/2;
-            if self.rows[middle].before(&row) {low=middle+1;} else {high=middle;}
+        let count = self.rows.len();
+        let mut low = 0;
+        let mut high = count.saturating_sub(1);
+        while low < high {
+            let middle = (low + high) / 2;
+            if self.rows[middle].before(&row) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
         }
-        let index=if count>0 && low==count-1 && self.rows[low].before(&row) {count}else{low};
-        self.rows.insert(index,row);
+        let index = if count > 0 && low == count - 1 && self.rows[low].before(&row) {
+            count
+        } else {
+            low
+        };
+        self.rows.insert(index, row);
     }
     pub fn driving(&self) -> bool {
         self.move_to_present && self.rows.iter().any(|row|matches!(&row.run,Run::MoveTo(run) if run.flag()!=0 && run.drives(&self.move_to)))
     }
-    pub fn wall_active(&self) -> bool {self.wall_present && (2..=5).contains(&self.wall.phase)}
-    pub fn publish(&self,pose:&mut Movement) {
-        pose.move_to=self.move_to_present.then(||self.move_to.record());
-        pose.nav_path=self.nav_present.then(||self.nav_path.record());
-        pose.wall_climb=self.wall_present.then_some(self.wall);
-        pose.turn_rate=self.turn_present.then_some(self.turn_rate);
-        pose.flags&=!(0x10|0x20|0x40|0x80);
-        pose.flags|=u32::from(self.move_to_present)*0x10
-            |u32::from(self.nav_present)*0x20|u32::from(self.turn_present)*TURNING|u32::from(self.wall_present)*0x80;
+    pub fn wall_active(&self) -> bool {
+        self.wall_present && (2..=5).contains(&self.wall.phase)
+    }
+    pub fn publish(&self, pose: &mut Movement) {
+        pose.move_to = self.move_to_present.then(|| self.move_to.record());
+        pose.nav_path = self.nav_present.then(|| self.nav_path.record());
+        pose.wall_climb = self.wall_present.then_some(self.wall);
+        pose.turn_rate = self.turn_present.then_some(self.turn_rate);
+        pose.flags &= !(0x10 | 0x20 | 0x40 | 0x80);
+        pose.flags |= (u32::from(self.move_to_present) * 0x10)
+            | (u32::from(self.nav_present) * 0x20)
+            | (u32::from(self.turn_present) * TURNING)
+            | (u32::from(self.wall_present) * 0x80);
     }
 }
 
@@ -184,27 +264,44 @@ mod tests {
     use super::*;
     #[test]
     fn ordered_rows_use_float32_epsilon_start_frame_and_packed_state_identity() {
-        let world=Arc::new(ContactWorld::new(vec![]).unwrap());
-        let mut mover=Mover::new(MoverSettings::default(),world,[0.0;3],0,0x18).unwrap();
-        let params=Behaviour::WallClimb(wall_climb::WallClimb::default());
-        let request=|instance,raw_state,node_rid,priority,start_frame|Request {
-            key:MoveKey {instance,raw_state,node_rid,activation:1},priority,start_frame:Some(start_frame),params:&params,
+        let world = Arc::new(ContactWorld::new(vec![]).unwrap());
+        let mut mover = Mover::new(MoverSettings::default(), world, [0.0; 3], 0, 0x18).unwrap();
+        let params = Behaviour::WallClimb(wall_climb::WallClimb::default());
+        let request = |instance, raw_state, node_rid, priority, start_frame| Request {
+            key: MoveKey {
+                instance,
+                raw_state,
+                node_rid,
+                activation: 1,
+            },
+            priority,
+            start_frame: Some(start_frame),
+            params: &params,
         };
-        let requests=[
-            request(1,5,5,1.0,9),request(2,3,3,1.002,8),
-            request(1,2,2,1.001,8),request(1,1,100,2.0,1),request(1,0,0,0.0,100),
-            request(1,9,1,1.001,8),
+        let requests = [
+            request(1, 5, 5, 1.0, 9),
+            request(2, 3, 3, 1.002, 8),
+            request(1, 2, 2, 1.001, 8),
+            request(1, 1, 100, 2.0, 1),
+            request(1, 0, 0, 0.0, 100),
+            request(1, 9, 1, 1.001, 8),
         ];
-        let mut rows=Rows::default();
-        rows.sync(&mut mover,requests.into_iter(),100).unwrap();
-        assert_eq!(rows.rows.iter().map(|row|(row.key.instance,row.key.raw_state)).collect::<Vec<_>>(),
-            [(1,0),(1,9),(1,2),(2,3),(1,5),(1,1)]);
-        let allocation=rows.rows.as_ptr();
-        let capacity=rows.rows.capacity();
-        rows.sync(&mut mover,requests.into_iter().rev(),101).unwrap();
-        assert_eq!(rows.rows.as_ptr(),allocation);
-        assert_eq!(rows.rows.capacity(),capacity);
-        assert_eq!(rows.rows[0].start_frame,100);
+        let mut rows = Rows::default();
+        rows.sync(&mut mover, requests.into_iter(), 100).unwrap();
+        assert_eq!(
+            rows.rows
+                .iter()
+                .map(|row| (row.key.instance, row.key.raw_state))
+                .collect::<Vec<_>>(),
+            [(1, 0), (1, 9), (1, 2), (2, 3), (1, 5), (1, 1)]
+        );
+        let allocation = rows.rows.as_ptr();
+        let capacity = rows.rows.capacity();
+        rows.sync(&mut mover, requests.into_iter().rev(), 101)
+            .unwrap();
+        assert_eq!(rows.rows.as_ptr(), allocation);
+        assert_eq!(rows.rows.capacity(), capacity);
+        assert_eq!(rows.rows[0].start_frame, 100);
     }
 }
 
@@ -213,31 +310,60 @@ mod activation_tests {
     use super::*;
     #[test]
     fn a_new_activation_is_a_distinct_native_row_and_runs_the_prior_end() {
-        let world=Arc::new(ContactWorld::new(vec![]).unwrap());
-        let mut mover=Mover::new(MoverSettings::default(),world,[0.0;3],0,0x18).unwrap();
-        let params=Behaviour::WallClimb(wall_climb::WallClimb::default());
-        let first=Request {key:MoveKey {instance:1,raw_state:3,node_rid:9,activation:u16::MAX},
-            priority:2.0,start_frame:Some(1),params:&params};
-        let mut rows=Rows::default();
-        rows.sync(&mut mover,[first].into_iter(),1).unwrap();
-        rows.wall.phase=4;
-        rows.wall.identifier=0x4ea;
-        let next=Request {key:MoveKey {activation:first.key.activation.wrapping_add(1),..first.key},start_frame:Some(2),..first};
-        rows.sync(&mut mover,[next].into_iter(),2).unwrap();
-        assert_eq!(rows.rows.len(),1);
-        assert_eq!(rows.rows[0].key.activation,0);
-        assert_eq!((rows.wall.phase,rows.wall.identifier,rows.wall.start_frame),(1,0,2));
+        let world = Arc::new(ContactWorld::new(vec![]).unwrap());
+        let mut mover = Mover::new(MoverSettings::default(), world, [0.0; 3], 0, 0x18).unwrap();
+        let params = Behaviour::WallClimb(wall_climb::WallClimb::default());
+        let first = Request {
+            key: MoveKey {
+                instance: 1,
+                raw_state: 3,
+                node_rid: 9,
+                activation: u16::MAX,
+            },
+            priority: 2.0,
+            start_frame: Some(1),
+            params: &params,
+        };
+        let mut rows = Rows::default();
+        rows.sync(&mut mover, [first].into_iter(), 1).unwrap();
+        rows.wall.phase = 4;
+        rows.wall.identifier = 0x4ea;
+        let next = Request {
+            key: MoveKey {
+                activation: first.key.activation.wrapping_add(1),
+                ..first.key
+            },
+            start_frame: Some(2),
+            ..first
+        };
+        rows.sync(&mut mover, [next].into_iter(), 2).unwrap();
+        assert_eq!(rows.rows.len(), 1);
+        assert_eq!(rows.rows[0].key.activation, 0);
+        assert_eq!(
+            (rows.wall.phase, rows.wall.identifier, rows.wall.start_frame),
+            (1, 0, 2)
+        );
     }
 
     #[test]
     fn explicit_zero_start_frame_is_not_an_unspecified_frame() {
-        let world=Arc::new(ContactWorld::new(vec![]).unwrap());
-        let mut mover=Mover::new(MoverSettings::default(),world,[0.0;3],0,0x18).unwrap();
-        let params=Behaviour::WallClimb(wall_climb::WallClimb::default());
-        let request=Request {key:MoveKey {instance:1,raw_state:3,node_rid:9,activation:0},
-            priority:2.0,start_frame:Some(0),params:&params};
-        let mut rows=Rows::default();
-        rows.sync(&mut mover,[request].into_iter(),u32::MAX).unwrap();
-        assert_eq!(rows.rows[0].start_frame,0);
+        let world = Arc::new(ContactWorld::new(vec![]).unwrap());
+        let mut mover = Mover::new(MoverSettings::default(), world, [0.0; 3], 0, 0x18).unwrap();
+        let params = Behaviour::WallClimb(wall_climb::WallClimb::default());
+        let request = Request {
+            key: MoveKey {
+                instance: 1,
+                raw_state: 3,
+                node_rid: 9,
+                activation: 0,
+            },
+            priority: 2.0,
+            start_frame: Some(0),
+            params: &params,
+        };
+        let mut rows = Rows::default();
+        rows.sync(&mut mover, [request].into_iter(), u32::MAX)
+            .unwrap();
+        assert_eq!(rows.rows[0].start_frame, 0);
     }
 }

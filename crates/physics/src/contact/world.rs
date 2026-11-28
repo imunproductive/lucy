@@ -1044,7 +1044,10 @@ mod tests {
             hit_initial_overlap: false,
         };
         for radius in [0.0, 0.004, 0.005] {
-            let hit = world.scene_cast(SceneCast { radius, ..ray }).unwrap().unwrap();
+            let hit = world
+                .scene_cast(SceneCast { radius, ..ray })
+                .unwrap()
+                .unwrap();
             assert_eq!(hit.point, [0.0, 0.0, 2.0]);
             let seed = lucy_simd::reciprocal_sqrt_estimate(16.0);
             let gain = (0.5 - (seed * seed) * 8.0) * seed + seed;
@@ -1053,18 +1056,58 @@ mod tests {
             assert_eq!(hit.surface_flags, 1);
             assert_eq!((hit.shape, hit.triangle), (0, Some(0)));
         }
-        let sphere = world.scene_cast(SceneCast { radius: 0.25, ..ray }).unwrap().unwrap();
-        assert_eq!(sphere.fraction, 0.4375);
-        // CDBA70's native witness includes the triangle proxy's 1 cm
-        // radius for a sphere cast; the analytic rays above do not.
-        assert_eq!(sphere.point, [0.0, 0.0, 1.99]);
-        assert_eq!(sphere.surface_flags, 1);
-        assert!(world.scene_cast(SceneCast { category: 0x2, ..ray }).unwrap().is_none());
-        assert!(world.scene_cast(SceneCast { start: ray.end, end: ray.start, ..ray }).unwrap().is_none());
+        let sphere_hit = world
+            .scene_cast(SceneCast {
+                radius: 0.25,
+                ..ray
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(sphere_hit.fraction, 0.4375);
+        // The ray meets the edge between (-1,1,2) and (1,-1,2).
+        // CD9A70's edge weights are 4 * refine_rcp(8), whose sum
+        // need not be exactly one. CDBA70 then returns that weighted
+        // witness plus normal * SKIN, rather than the ideal 2 - 0.01.
+        let seed = lucy_simd::reciprocal_estimate(8.0);
+        let inverse = (2.0 - seed * 8.0) * seed;
+        let weight = 4.0 * inverse;
+        let witness = (2.0 * weight) + (2.0 * weight);
+        // The edge search is (0,0,-4), normalized by RSQRTPS/Newton.
+        let seed = lucy_simd::reciprocal_sqrt_estimate(16.0);
+        let gain = (0.5 - (seed * seed) * 8.0) * seed + seed;
+        let normal = -4.0 * gain;
+        assert_eq!(sphere_hit.point, [0.0, 0.0, witness + normal * SKIN]);
+        assert_eq!(sphere_hit.surface_flags, 1);
+        assert!(
+            world
+                .scene_cast(SceneCast {
+                    category: 0x2,
+                    ..ray
+                })
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            world
+                .scene_cast(SceneCast {
+                    start: ray.end,
+                    end: ray.start,
+                    ..ray
+                })
+                .unwrap()
+                .is_none()
+        );
         let solid = ContactWorld::new(vec![
             StaticShape::new(sphere([0.0, 0.0, 2.0], 0.5, 0x2), None, 0x8123).unwrap(),
-        ]).unwrap();
-        let hit = solid.scene_cast(SceneCast { category: 0x2, ..ray }).unwrap().unwrap();
+        ])
+        .unwrap();
+        let hit = solid
+            .scene_cast(SceneCast {
+                category: 0x2,
+                ..ray
+            })
+            .unwrap()
+            .unwrap();
         assert_eq!(hit.point, [0.0, 0.0, 1.5]);
         assert_eq!(hit.surface_flags, 0x8123);
     }

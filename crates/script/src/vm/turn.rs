@@ -22,7 +22,8 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
                 config => self.config_number(id, node, config).unwrap_or(0.0),
             });
         self.register_movement(
-            key,node,
+            key,
+            node,
             Behaviour::Turn(Turn::from_degrees(acceleration, deceleration, greatest)),
         );
         if !field(&node.fields, "m_9F17FE89").is_null() {

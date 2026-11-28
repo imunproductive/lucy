@@ -299,59 +299,84 @@ fn a_path_walk_record_is_the_sixth_flag_block() {
 
 #[test]
 fn wall_climb_record_preserves_phase_relative_frames_identifier_and_normal() {
-    let inactive=WallClimbRecord::default();
-    assert_eq!(inactive.normal,[0.0,1.0,0.0]);
-    assert_eq!((inactive.phase_frame,inactive.start_frame,inactive.facing_frame),(u32::MAX,u32::MAX,u32::MAX));
+    let inactive = WallClimbRecord::default();
+    assert_eq!(inactive.normal, [0.0, 1.0, 0.0]);
+    assert_eq!(
+        (
+            inactive.phase_frame,
+            inactive.start_frame,
+            inactive.facing_frame
+        ),
+        (u32::MAX, u32::MAX, u32::MAX)
+    );
     let mut out = BitWriter::new();
-    write_wall_climb(&mut out, &WallClimbRecord {
-        phase:4, side:2, phase_frame:98, start_frame:90, facing_frame:u32::MAX,
-        identifier:0x4ea, normal:[0.0,0.0,-1.0],
-    }, 100).unwrap();
+    write_wall_climb(
+        &mut out,
+        &WallClimbRecord {
+            phase: 4,
+            side: 2,
+            phase_frame: 98,
+            start_frame: 90,
+            facing_frame: u32::MAX,
+            identifier: 0x4ea,
+            normal: [0.0, 0.0, -1.0],
+        },
+        100,
+    )
+    .unwrap();
     let mut bits = BitReader::new(out.as_bytes());
     assert!(bits.bit().unwrap() && bits.bit().unwrap());
-    for value in [4,2] {
+    for value in [4, 2] {
         assert!(bits.bit().unwrap());
         assert_eq!(bits.bits(8).unwrap(), value);
     }
     // B71250 uses signed4/10-bit deltas against the movement frame.
     assert!(bits.bit().unwrap() && bits.bit().unwrap());
-    assert_eq!(bits.bits(4).unwrap(),14);
+    assert_eq!(bits.bits(4).unwrap(), 14);
     assert!(bits.bit().unwrap() && !bits.bit().unwrap() && bits.bit().unwrap());
-    assert_eq!(bits.bits(10).unwrap(),1014);
+    assert_eq!(bits.bits(10).unwrap(), 1014);
     assert!(bits.bit().unwrap() && !bits.bit().unwrap() && bits.bit().unwrap());
-    assert_eq!(bits.bits(10).unwrap(),923);
+    assert_eq!(bits.bits(10).unwrap(), 923);
     assert!(bits.bit().unwrap() && !bits.bit().unwrap() && !bits.bit().unwrap());
-    assert_eq!(bits.bits(32).unwrap(),0x4ea);
+    assert_eq!(bits.bits(32).unwrap(), 0x4ea);
     assert!(bits.bit().unwrap());
     assert!(!bits.bit().unwrap() && !bits.bit().unwrap());
-    assert!(bits.bit().unwrap() && !bits.bit().unwrap() && !bits.bit().unwrap() && bits.bit().unwrap());
-    assert_eq!(bits.bits(24).unwrap(),0x00ff_fc00);
-    assert_eq!(bits.position(),out.bit_len());
+    assert!(
+        bits.bit().unwrap() && !bits.bit().unwrap() && !bits.bit().unwrap() && bits.bit().unwrap()
+    );
+    assert_eq!(bits.bits(24).unwrap(), 0x00ff_fc00);
+    assert_eq!(bits.position(), out.bit_len());
 }
 
 #[test]
 fn ledge_record_keeps_its_point_yaw_and_heading_instead_of_zero_fields() {
-    let mut out=BitWriter::new();
-    write_nav_path(&mut out,&NavPathRecord {
-        ledge:[1.0,0.0,-0.25],yaw:-1,heading:0.75,
-        ..NavPathRecord::default()
-    }).unwrap();
-    let mut bits=BitReader::new(out.as_bytes());
+    let mut out = BitWriter::new();
+    write_nav_path(
+        &mut out,
+        &NavPathRecord {
+            ledge: [1.0, 0.0, -0.25],
+            yaw: -1,
+            heading: 0.75,
+            ..NavPathRecord::default()
+        },
+    )
+    .unwrap();
+    let mut bits = BitReader::new(out.as_bytes());
     assert!(bits.bit().unwrap() && bits.bit().unwrap());
     assert!(!bits.bit().unwrap());
-    assert_eq!(bits.bits(3).unwrap(),0);
+    assert_eq!(bits.bits(3).unwrap(), 0);
     assert!(bits.bit().unwrap() && bits.bit().unwrap());
-    assert_eq!(bits.bits(8).unwrap(),255);
+    assert_eq!(bits.bits(8).unwrap(), 255);
     assert!(bits.bit().unwrap());
     assert!(bits.bit().unwrap() && !bits.bit().unwrap() && bits.bit().unwrap());
-    assert_eq!(bits.bits(10).unwrap(),256);
+    assert_eq!(bits.bits(10).unwrap(), 256);
     assert!(!bits.bit().unwrap());
     assert!(bits.bit().unwrap() && bits.bit().unwrap());
-    assert_eq!(bits.bits(8).unwrap(),192);
+    assert_eq!(bits.bits(8).unwrap(), 192);
     assert!(bits.bit().unwrap() && bits.bit().unwrap());
-    assert_eq!(bits.f32().unwrap(),0.75);
+    assert_eq!(bits.f32().unwrap(), 0.75);
     assert!(!bits.bit().unwrap());
-    assert_eq!(bits.position(),out.bit_len());
+    assert_eq!(bits.position(), out.bit_len());
 }
 
 /// A running turn's rate goes as the fifth flag block (flag 0x40,

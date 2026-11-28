@@ -67,6 +67,8 @@ pub mod ledge;
 pub mod modifiers;
 mod motion;
 pub mod move_to;
+mod native;
+mod native_step;
 pub mod path_walk;
 pub mod platform;
 #[cfg(test)]
@@ -75,8 +77,6 @@ pub(crate) mod posture;
 pub mod rise;
 pub mod settings;
 pub mod trial;
-mod native;
-mod native_step;
 pub use native::Request as BehaviourRequest;
 pub mod turn;
 pub mod wall_climb;
@@ -94,8 +94,8 @@ use crate::{
     mover::ground::{GroundProbe, ProbePose, pogo, standing_body},
     mover::kinematics::{Ground, MotionInput, Poses, VelocityStep, poses},
     mover::modifiers::{
-        KNOCKBACK_SCALE, Modifier, ModifierKey, ModifierTimeline, TAKE_OFF,
-        VelocityChange, VelocityElement, change_velocity, narrow,
+        KNOCKBACK_SCALE, Modifier, ModifierKey, ModifierTimeline, TAKE_OFF, VelocityChange,
+        VelocityElement, change_velocity, narrow,
     },
     mover::posture::{
         CROUCHED, FELL, IN_AIR, JUMPED, NOT_GROUND_UNDER, Posture, PostureStep, TOUCHING, snap,
@@ -170,10 +170,15 @@ pub fn sample_movement_flags(pose: &Movement) -> Option<u16> {
             | u16::from(pose.throttles != [0; 2]) << 5
             | u16::from(pose.flags & CROUCHED != 0) << 6
             | u16::from(pose.flags & 0x20 != 0 && pose.nav_path.is_some_and(|r| r.state == 1)) << 7
-            | u16::from(pose.flags & 0x80 != 0 && pose.wall_climb.is_some_and(|r| (2..=5).contains(&r.phase))) << 8
+            | u16::from(
+                pose.flags & 0x80 != 0
+                    && pose.wall_climb.is_some_and(|r| (2..=5).contains(&r.phase)),
+            ) << 8
             | u16::from(pose.flags & NOT_GROUND_UNDER != 0) << 9
             | u16::from(pose.flags & JUMPED != 0) << 11
-            | u16::from(pose.flags & 0x80 != 0 && pose.wall_climb.is_some_and(|r| r.identifier != 0)) << 12,
+            | u16::from(
+                pose.flags & 0x80 != 0 && pose.wall_climb.is_some_and(|r| r.identifier != 0),
+            ) << 12,
     )
 }
 
@@ -347,9 +352,14 @@ impl Mover {
     /// The target of the `MoveTo` move the body runs (the client's kind-1
     /// block `+0x20`), if any.
     pub fn move_target(&self) -> Option<[f64; 3]> {
-        self.native.rows.iter().rev().find_map(|row|match &row.run {
-            native::Run::MoveTo(run)=>Some(run.target()),_=>None
-        })
+        self.native
+            .rows
+            .iter()
+            .rev()
+            .find_map(|row| match &row.run {
+                native::Run::MoveTo(run) => Some(run.target()),
+                _ => None,
+            })
     }
 
     /// Whether its last pose landed it on the ground, from a jump or a fall.
@@ -508,12 +518,15 @@ impl Mover {
         dt: f64,
         behaviour: Option<(MoveKey, &Behaviour)>,
     ) -> Result<Option<MoveEnd>, HullContactError> {
-        let request=behaviour.map(|(key,params)|BehaviourRequest {key,params,priority:0.0,start_frame:None});
-        self.step_pose_requests(rays,command,dt,request.into_iter())?;
-        Ok(self.move_ends().first().map(|(_,end)|*end))
+        let request = behaviour.map(|(key, params)| BehaviourRequest {
+            key,
+            params,
+            priority: 0.0,
+            start_frame: None,
+        });
+        self.step_pose_requests(rays, command, dt, request.into_iter())?;
+        Ok(self.move_ends().first().map(|(_, end)| *end))
     }
-
-
 
     /// A frame Meteor Strike's flight moves ([`rise`]): the spring pinned
     /// to the pogo below the feet (slot 10), the capsule put where the
@@ -897,7 +910,13 @@ mod tests {
             .unwrap();
         assert_eq!(mover.pose().velocity, [0.0, 0.0, 5.0]);
         mover.step_pose_to(&rays, idle(2), 0.016, None).unwrap();
-        assert!(!mover.native.rows.iter().any(|row|matches!(row.run,native::Run::MoveTo(_))));
+        assert!(
+            !mover
+                .native
+                .rows
+                .iter()
+                .any(|row| matches!(row.run, native::Run::MoveTo(_)))
+        );
         assert!(mover.pose().velocity[1] < 0.0);
         let again = MoveKey {
             activation: 2,
@@ -906,7 +925,13 @@ mod tests {
         mover
             .step_pose_to(&rays, idle(3), 0.016, Some((again, &params)))
             .unwrap();
-        assert!(mover.native.rows.iter().any(|row|row.key==again && matches!(row.run,native::Run::MoveTo(_))));
+        assert!(
+            mover
+                .native
+                .rows
+                .iter()
+                .any(|row| row.key == again && matches!(row.run, native::Run::MoveTo(_)))
+        );
     }
 
     #[test]
@@ -1015,20 +1040,28 @@ mod tests {
 
     #[test]
     fn native_wall_and_ledge_samples_use_their_distinct_nested_records() {
-        let mut pose=Movement {
-            flags:lucy_wire::entity::WALL_CLIMB | lucy_wire::entity::NAV_PATH,
-            wall_climb:Some(lucy_wire::entity::WallClimbRecord {
-                phase:4,identifier:0x4ea,..Default::default()
+        let mut pose = Movement {
+            flags: lucy_wire::entity::WALL_CLIMB | lucy_wire::entity::NAV_PATH,
+            wall_climb: Some(lucy_wire::entity::WallClimbRecord {
+                phase: 4,
+                identifier: 0x4ea,
+                ..Default::default()
             }),
-            nav_path:Some(lucy_wire::entity::NavPathRecord {state:1,..Default::default()}),
+            nav_path: Some(lucy_wire::entity::NavPathRecord {
+                state: 1,
+                ..Default::default()
+            }),
             ..Movement::default()
         };
-        assert_eq!(sample_movement_flags(&pose),Some((1<<1)|(1<<7)|(1<<8)|(1<<12)));
-        pose.wall_climb.as_mut().unwrap().phase=6;
-        pose.wall_climb.as_mut().unwrap().identifier=0;
-        assert_eq!(sample_movement_flags(&pose),Some((1<<1)|(1<<7)));
-        pose.nav_path=None;
-        assert_eq!(sample_movement_flags(&pose),None);
+        assert_eq!(
+            sample_movement_flags(&pose),
+            Some((1 << 1) | (1 << 7) | (1 << 8) | (1 << 12))
+        );
+        pose.wall_climb.as_mut().unwrap().phase = 6;
+        pose.wall_climb.as_mut().unwrap().identifier = 0;
+        assert_eq!(sample_movement_flags(&pose), Some((1 << 1) | (1 << 7)));
+        pose.nav_path = None;
+        assert_eq!(sample_movement_flags(&pose), None);
     }
 
     #[test]

@@ -156,7 +156,11 @@ pub(crate) fn scene_shape_cast(
 }
 
 fn cast_normalize<const NATIVE: bool>(vector: Vec3) -> Vec3 {
-    if NATIVE { native_normalize(vector) } else { normalize(vector) }
+    if NATIVE {
+        native_normalize(vector)
+    } else {
+        normalize(vector)
+    }
 }
 
 fn shape_cast_inner<const NATIVE: bool>(

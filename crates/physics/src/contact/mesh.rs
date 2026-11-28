@@ -280,7 +280,10 @@ impl ContactMesh {
     /// Native triangle record `+26`: the upper word of a scene hit's
     /// flags, retained as `Triangle::surface` by the collision cache.
     pub fn surface_flags(&self, number: u32) -> Option<u16> {
-        self.raw.triangles.get(number as usize).map(|face| face.surface)
+        self.raw
+            .triangles
+            .get(number as usize)
+            .map(|face| face.surface)
     }
 
     pub fn triangle(&self, number: u32) -> Option<&ContactTriangle> {

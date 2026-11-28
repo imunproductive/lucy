@@ -84,7 +84,7 @@ impl Run {
 
     /// Slot 7: one tick's rate from the command's right throttle, and the
     /// yaw (16-bit turn units) it turns the body to from `yaw`.
-    pub fn step(&self, prediction:&mut f32, yaw: i32, right: i8, dt: f32) -> i32 {
+    pub fn step(&self, prediction: &mut f32, yaw: i32, right: i8, dt: f32) -> i32 {
         let throttle = f32::from(right) * THROTTLE;
         let mut rate = *prediction - dt * self.turn.acceleration * throttle;
         if throttle.abs() < NO_THROTTLE {
@@ -123,25 +123,25 @@ mod tests {
     #[test]
     fn the_side_key_turns_the_charge_up_to_its_greatest_rate() {
         let run = charge();
-        let mut rate=0.0;
+        let mut rate = 0.0;
         let mut yaw = 28672; // 157.5°
-        yaw = run.step(&mut rate,yaw, 127, 0.016);
+        yaw = run.step(&mut rate, yaw, 127, 0.016);
         assert_eq!(rate, -0.067_020_65);
         // −0.0614° is 11.2 units.
         assert_eq!(yaw, 28661);
         for _ in 0..20 {
-            yaw = run.step(&mut rate,yaw, 127, 0.016);
+            yaw = run.step(&mut rate, yaw, 127, 0.016);
         }
         assert_eq!(rate, -30.0 * RADIANS);
         let held = yaw;
-        yaw = run.step(&mut rate,yaw, 0, 0.016);
+        yaw = run.step(&mut rate, yaw, 0, 0.016);
         assert!(rate > -30.0 * RADIANS && rate < 0.0);
         assert!(yaw < held);
         for _ in 0..10 {
-            yaw = run.step(&mut rate,yaw, 0, 0.016);
+            yaw = run.step(&mut rate, yaw, 0, 0.016);
         }
         assert_eq!(rate, 0.0);
-        assert_eq!(run.step(&mut rate,yaw, 0, 0.016), yaw);
+        assert_eq!(run.step(&mut rate, yaw, 0, 0.016), yaw);
     }
 
     /// The crash's turn (st7) has no rate at all: the body keeps its yaw
@@ -149,8 +149,8 @@ mod tests {
     #[test]
     fn a_turn_without_a_rate_holds_the_yaw() {
         let run = Run::start(Turn::from_degrees(0.0, 0.0, 0.0));
-        let mut rate=0.0;
-        assert_eq!(run.step(&mut rate,-32000, -127, 0.016), -32000);
+        let mut rate = 0.0;
+        assert_eq!(run.step(&mut rate, -32000, -127, 0.016), -32000);
         assert_eq!(rate, 0.0);
     }
 
@@ -158,13 +158,13 @@ mod tests {
     #[test]
     fn the_turned_yaw_wraps_at_half_a_turn() {
         let run = charge();
-        let mut rate=0.0;
+        let mut rate = 0.0;
         for _ in 0..20 {
-            run.step(&mut rate,0, -127, 0.016);
+            run.step(&mut rate, 0, -127, 0.016);
         }
         assert_eq!(rate, 30.0 * RADIANS);
         // 179.995° + 0.48°: 32854 units, past 32767.
-        assert_eq!(run.step(&mut rate,32767, -127, 0.016), 32854 - 65536);
+        assert_eq!(run.step(&mut rate, 32767, -127, 0.016), 32854 - 65536);
     }
 }
 
@@ -173,13 +173,14 @@ mod shared_prediction_tests {
     use super::*;
     #[test]
     fn ordered_turn_rows_update_one_native_rate() {
-        let first=Run::start(Turn::from_degrees(240.0,240.0,120.0));
-        let second=Run::start(Turn::from_degrees(120.0,120.0,120.0));
-        let mut rate=0.0;
-        let yaw=first.step(&mut rate,0,127,0.016);
-        second.step(&mut rate,yaw,127,0.016);
-        let throttle=127.0*THROTTLE;
-        let expected=(0.0-0.016*(240.0*RADIANS)*throttle)-0.016*(120.0*RADIANS)*throttle;
-        assert_eq!(rate,expected);
+        let first = Run::start(Turn::from_degrees(240.0, 240.0, 120.0));
+        let second = Run::start(Turn::from_degrees(120.0, 120.0, 120.0));
+        let mut rate = 0.0;
+        let yaw = first.step(&mut rate, 0, 127, 0.016);
+        second.step(&mut rate, yaw, 127, 0.016);
+        let throttle = 127.0 * THROTTLE;
+        let expected =
+            (0.0 - 0.016 * (240.0 * RADIANS) * throttle) - 0.016 * (120.0 * RADIANS) * throttle;
+        assert_eq!(rate, expected);
     }
 }

@@ -522,7 +522,7 @@ fn pull_from_the_spawn(
         exit_on_end: false,
         abort_past: true,
     });
-    let key = |raw_state,node_rid| MoveKey {
+    let key = |raw_state, node_rid| MoveKey {
         instance: 1,
         raw_state,
         node_rid,
@@ -545,14 +545,14 @@ fn pull_from_the_spawn(
             break (end, frame);
         }
     };
-    let (end, driven) = run(&mut mover, Some((key(1,2), &pull)));
+    let (end, driven) = run(&mut mover, Some((key(1, 2), &pull)));
     let velocity = mover.pose().velocity;
     let walked = walk.map_or(0, |point| {
         let walk = Behaviour::PathWalk(PathWalk {
             point,
             seconds: f64::from(0.2_f32),
         });
-        run(&mut mover, Some((key(30,46), &walk))).1 - driven
+        run(&mut mover, Some((key(30, 46), &walk))).1 - driven
     });
     let mut frame = driven + walked;
     for _ in 0..after {
@@ -2605,7 +2605,9 @@ fn genjis_swift_strike_passes_the_peer_its_graph_disables() {
     for (axis, part) in direction.iter().enumerate() {
         capsule.position[axis] += (*part * 2.0) as f32;
     }
-    genji.world.set_blockers(vec![Blocker { capsule, bot: None }]);
+    genji
+        .world
+        .set_blockers(vec![Blocker { capsule, bot: None }]);
     let progress = |position: [f64; 3]| {
         (0..3)
             .map(|axis| (position[axis] - start[axis]) * direction[axis])

@@ -10,8 +10,8 @@ use crate::contact::gjk::sweep::{
     CastOptions, CastShape, MeshProbe, ShapeHit, mesh_sweep_with_initial, scene_shape_cast,
 };
 use crate::contact::math::{
-    ContactFrame, TINY, Vec3, add, cross, dot, maxps, minps, mul,
-    native_normalize as normalize, rotate, scale, sub,
+    ContactFrame, TINY, Vec3, add, cross, dot, maxps, minps, mul, native_normalize as normalize,
+    rotate, scale, sub,
 };
 use crate::contact::round::{Capsule, RoundShape, Sphere};
 use crate::contact::triangle::{SKIN, TOUCH};
@@ -55,7 +55,9 @@ pub(super) fn cast_shape(
             let mut limit = max_fraction;
             let mut nearest = None;
             for triangle in mesh.query_precise(low, high, query.category) {
-                let corners = mesh.raw_corners(triangle).expect("mesh query returned a valid face");
+                let corners = mesh
+                    .raw_corners(triangle)
+                    .expect("mesh query returned a valid face");
                 if let Some(mut hit) = triangle_ray(corners, start, translation, limit) {
                     limit = hit.fraction;
                     hit.point = frame.place(mul(hit.point, mesh_scale));
@@ -78,10 +80,13 @@ pub(super) fn cast_shape(
                 CastShape {
                     points: &point,
                     radius: maxps(SKIN, query.radius),
-                    frame: Some(ContactFrame {
-                        translation: query.start,
-                        ..ContactFrame::IDENTITY
-                    }.into()),
+                    frame: Some(
+                        ContactFrame {
+                            translation: query.start,
+                            ..ContactFrame::IDENTITY
+                        }
+                        .into(),
+                    ),
                 },
                 CastOptions {
                     translation: sub(query.end, query.start),
@@ -89,7 +94,8 @@ pub(super) fn cast_shape(
                     hit_touching: query.hit_initial_overlap,
                     shrink: false,
                 },
-            )?.map(|hit| (hit, None)));
+            )?
+            .map(|hit| (hit, None)));
         }
         StaticGeometry::Hull(hull) => hull_ray(
             &hull.planes,
@@ -98,7 +104,10 @@ pub(super) fn cast_shape(
             max_fraction,
             query.hit_initial_overlap,
         ),
-        StaticGeometry::Round { shape: RoundShape::Sphere(sphere), .. } => sphere_cast(
+        StaticGeometry::Round {
+            shape: RoundShape::Sphere(sphere),
+            ..
+        } => sphere_cast(
             *sphere,
             start,
             sub(end, start),
@@ -106,7 +115,10 @@ pub(super) fn cast_shape(
             max_fraction,
             query.hit_initial_overlap,
         ),
-        StaticGeometry::Round { shape: RoundShape::Capsule(capsule), .. } => capsule_cast(
+        StaticGeometry::Round {
+            shape: RoundShape::Capsule(capsule),
+            ..
+        } => capsule_cast(
             *capsule,
             start,
             sub(end, start),
@@ -115,11 +127,16 @@ pub(super) fn cast_shape(
             query.hit_initial_overlap,
         ),
     };
-    Ok(local_hit.map(|hit| (ShapeHit {
-        point: frame.place(hit.point),
-        normal: rotate(frame.rotation, hit.normal),
-        ..hit
-    }, None)))
+    Ok(local_hit.map(|hit| {
+        (
+            ShapeHit {
+                point: frame.place(hit.point),
+                normal: rotate(frame.rotation, hit.normal),
+                ..hit
+            },
+            None,
+        )
+    }))
 }
 
 fn triangle_ray(
@@ -130,9 +147,13 @@ fn triangle_ray(
 ) -> Option<ShapeHit> {
     let [va, vb, vc] = [a, b, c].map(|point| sub(point, start));
     if minps(
-        minps(dot(cross(vc, vb), translation), dot(cross(va, vc), translation)),
+        minps(
+            dot(cross(vc, vb), translation),
+            dot(cross(va, vc), translation),
+        ),
         dot(cross(vb, va), translation),
-    ) < 0.0 {
+    ) < 0.0
+    {
         return None;
     }
     let normal = cross(sub(b, a), sub(c, a));
@@ -176,20 +197,36 @@ fn hull_ray(
         }
     }
     if let Some(normal) = normal {
-        Some(ShapeHit { point: add(scale(translation, entry), start), normal, fraction: entry })
+        Some(ShapeHit {
+            point: add(scale(translation, entry), start),
+            normal,
+            fraction: entry,
+        })
     } else if hit_initial && !planes.is_empty() {
-        Some(ShapeHit { point: start, normal: unit_or_zero(scale(translation, -1.0)), fraction: 0.0 })
+        Some(ShapeHit {
+            point: start,
+            normal: unit_or_zero(scale(translation, -1.0)),
+            fraction: 0.0,
+        })
     } else {
         None
     }
 }
 
 fn unit_or_zero(vector: Vec3) -> Vec3 {
-    if dot(vector, vector) > TINY { normalize(vector) } else { vector }
+    if dot(vector, vector) > TINY {
+        normalize(vector)
+    } else {
+        vector
+    }
 }
 
 fn initial_hit(start: Vec3, translation: Vec3, enabled: bool) -> Option<ShapeHit> {
-    enabled.then(|| ShapeHit { point: start, normal: unit_or_zero(translation), fraction: 0.0 })
+    enabled.then(|| ShapeHit {
+        point: start,
+        normal: unit_or_zero(translation),
+        fraction: 0.0,
+    })
 }
 
 fn sphere_cast(
@@ -207,23 +244,36 @@ fn sphere_cast(
         return initial_hit(start, translation, hit_initial);
     }
     let speed_sq = dot(translation, translation);
-    if speed_sq <= TINY { return None; }
+    if speed_sq <= TINY {
+        return None;
+    }
     let speed = speed_sq.sqrt();
     let direction = normalize(translation);
     let closest = -dot(direction, offset);
     let gap = add(scale(direction, closest), offset);
     let gap_sq = dot(gap, gap);
-    if square < gap_sq { return None; }
+    if square < gap_sq {
+        return None;
+    }
     let distance = closest - (square - gap_sq).sqrt();
-    if distance < 0.0 || max_fraction * speed < distance { return None; }
+    if distance < 0.0 || max_fraction * speed < distance {
+        return None;
+    }
     let gap = add(scale(direction, distance), offset);
-    let normal = if dot(gap, gap) > TINY { normalize(gap) } else { scale(direction, -1.0) };
+    let normal = if dot(gap, gap) > TINY {
+        normalize(gap)
+    } else {
+        scale(direction, -1.0)
+    };
     // CEC7F0+0x5AC uses RCPPS, not a correctly rounded division seed.
     let reciprocal = lucy_simd::reciprocal_estimate(speed);
     Some(ShapeHit {
         point: add(scale(normal, sphere.radius), sphere.center),
         normal,
-        fraction: minps(((2.0 - reciprocal * speed) * reciprocal) * distance, max_fraction),
+        fraction: minps(
+            ((2.0 - reciprocal * speed) * reciprocal) * distance,
+            max_fraction,
+        ),
     })
 }
 
@@ -237,10 +287,19 @@ fn capsule_cast(
 ) -> Option<ShapeHit> {
     let segment = sub(capsule.b, capsule.a);
     let length_sq = dot(segment, segment);
-    let sphere = |center| sphere_cast(
-        Sphere { center, radius: capsule.radius }, start, translation,
-        radius, max_fraction, hit_initial,
-    );
+    let sphere = |center| {
+        sphere_cast(
+            Sphere {
+                center,
+                radius: capsule.radius,
+            },
+            start,
+            translation,
+            radius,
+            max_fraction,
+            hit_initial,
+        )
+    };
     if length_sq <= TINY {
         return sphere(scale(add(capsule.a, capsule.b), 0.5));
     }
@@ -260,12 +319,16 @@ fn capsule_cast(
         return sphere(add(capsule.a, nearest));
     }
     let speed_sq = dot(translation, translation);
-    if speed_sq <= TINY { return None; }
+    if speed_sq <= TINY {
+        return None;
+    }
     let speed = speed_sq.sqrt();
     let direction = normalize(translation);
     let axial_speed = dot(direction, axis);
     let determinant = 1.0 - axial_speed * axial_speed;
-    if determinant < f32::EPSILON { return None; }
+    if determinant < f32::EPSILON {
+        return None;
+    }
     let projected = dot(direction, offset);
     // CEBEB0+0x62A uses RCPPS for the cylinder determinant; the
     // final distance/speed fraction below is a real DIVPS (+0x812).
@@ -277,15 +340,27 @@ fn capsule_cast(
         scale(axis, (along - projected * axial_speed) * inverse),
     );
     let nearest_sq = dot(nearest, nearest);
-    if square < nearest_sq { return None; }
+    if square < nearest_sq {
+        return None;
+    }
     let distance = midpoint - ((square - nearest_sq) * inverse).sqrt();
     let axial_hit = distance * axial_speed + along;
-    if axial_hit < 0.0 { return sphere(capsule.a); }
-    if length < axial_hit { return sphere(capsule.b); }
-    if distance < 0.0 || max_fraction * speed < distance { return None; }
+    if axial_hit < 0.0 {
+        return sphere(capsule.a);
+    }
+    if length < axial_hit {
+        return sphere(capsule.b);
+    }
+    if distance < 0.0 || max_fraction * speed < distance {
+        return None;
+    }
     let point = add(scale(direction, distance), offset);
     let radial = sub(point, scale(axis, axial_hit));
-    let normal = if dot(radial, radial) > TINY { normalize(radial) } else { scale(direction, -1.0) };
+    let normal = if dot(radial, radial) > TINY {
+        normalize(radial)
+    } else {
+        scale(direction, -1.0)
+    };
     Some(ShapeHit {
         point: sub(add(capsule.a, point), scale(normal, radius)),
         normal,
@@ -339,7 +414,10 @@ mod tests {
 
     #[test]
     fn round_scene_casts_use_authored_radii_and_initial_overlap_policy() {
-        let target = Sphere { center: [0.0, 0.0, 2.0], radius: 0.5 };
+        let target = Sphere {
+            center: [0.0, 0.0, 2.0],
+            radius: 0.5,
+        };
         let capsule = Capsule {
             a: [0.0, -1.0, 2.0],
             b: [0.0, 1.0, 2.0],
@@ -372,7 +450,10 @@ mod tests {
             let normal = [0.0, y * factor, z * factor];
             let hit = capsule_cast(capsule, [0.0; 3], [0.0, 0.0, 4.0], radius, 1.0, false).unwrap();
             assert_eq!(hit.normal, normal);
-            assert_eq!(hit.point, [0.0, -radius * normal[1], (2.0 + z) - radius * normal[2]]);
+            assert_eq!(
+                hit.point,
+                [0.0, -radius * normal[1], (2.0 + z) - radius * normal[2]]
+            );
             assert_eq!(hit.fraction, distance / 4.0);
         }
         assert!(sphere_cast(target, target.center, [0.0, 0.0, 1.0], 0.25, 1.0, false).is_none());

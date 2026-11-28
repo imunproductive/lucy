@@ -237,10 +237,7 @@ pub(super) struct Body<'a> {
 
 impl Run {
     /// The state's begin and the behaviour's first block.
-    pub(super) fn start(
-        params: MoveTo,
-        at: Body<'_>,
-    ) -> Result<Self, HullContactError> {
+    pub(super) fn start(params: MoveTo, at: Body<'_>) -> Result<Self, HullContactError> {
         let goal = add(
             params.destination,
             stand_off(params.surface, at.base, at.crouched),
@@ -288,13 +285,7 @@ impl Run {
         self.target
     }
 
-    /// What the movement state keeps of the behaviour while the mover runs
-    /// it (flag [`MOVE_TO`]): none when the state's begin aborted.
-    pub(super) fn record(&self, prediction: &Prediction) -> Option<MoveToRecord> {
-        self.submitted.then(|| prediction.record())
-    }
-
-    /// The movement state's flag of the behaviour, as [`Run::record`].
+    /// The movement state's flag, present when this row was submitted.
     pub(super) fn flag(&self) -> u32 {
         if self.submitted { MOVE_TO } else { 0 }
     }
@@ -578,7 +569,6 @@ mod tests {
         }
     }
 
-
     #[test]
     fn duplicate_rows_share_landing_but_keep_their_own_exit_limits_and_callbacks() {
         let mut first = run([1.0, 0.0, 0.0]);
@@ -629,12 +619,24 @@ mod tests {
             row.step(&mut prediction, [0.0; 3], [0.0; 3], &mut lateral, 0.125);
         }
         assert_eq!(prediction.still_frames, 2);
-        second.step(&mut prediction, [2.0, 0.0, 0.0], [0.0; 3], &mut lateral, 0.125);
+        second.step(
+            &mut prediction,
+            [2.0, 0.0, 0.0],
+            [0.0; 3],
+            &mut lateral,
+            0.125,
+        );
         assert_eq!(prediction.checkpoint, [2.0, 0.0, 0.0]);
         assert_eq!(prediction.still_frames, 0);
         first.params.stuck_seconds = 100_000.0;
         prediction.still_frames = u32::from(u16::MAX);
-        first.step(&mut prediction, [2.0, 0.0, 0.0], [0.0; 3], &mut lateral, 0.125);
+        first.step(
+            &mut prediction,
+            [2.0, 0.0, 0.0],
+            [0.0; 3],
+            &mut lateral,
+            0.125,
+        );
         assert_eq!(prediction.still_frames, 65_536);
         assert_eq!(prediction.record().still, 0);
         first.params.abort_past = true;
@@ -656,7 +658,7 @@ mod tests {
         aborted.submitted = false;
         aborted.begin_prediction(&mut prediction, [9.0; 3]);
         assert_eq!(prediction.record(), shared);
-        assert_eq!(aborted.record(&prediction), None);
+        assert_eq!((aborted.flag() != 0).then(|| prediction.record()), None);
         assert_eq!(aborted.flag(), 0);
         assert_eq!(aborted.take_end(&prediction), Some(MoveEnd::Blocked));
         assert_eq!(aborted.take_end(&prediction), None);

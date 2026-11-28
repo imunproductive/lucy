@@ -715,10 +715,10 @@ mod tests {
             0x3f21_47ae
         );
 
-        // The installed-peer path also casts round capsules. Native
-        // CDBA70 advances to sigma = rA + rB - 0.01: a Training-Bot-
-        // sized capsule 1.5 m ahead meets a 50 m/s, 16 ms move at
-        // (1.5 - 0.99) / 0.8, before the requested endpoint.
+        // The installed-peer path also casts round capsules. CDBA70
+        // advances by (vp - sigma) / vr, where vp and vr both use the
+        // float32-normalized search direction, not an ideal unit axis.
+        // Keep the movement entrypoint's existing deterministic seed.
         let geometry = StaticGeometry::Round {
             shape: RoundShape::Capsule(Capsule {
                 a: [0.0, 0.5, 1.5],
@@ -731,13 +731,19 @@ mod tests {
         let mut contact = ProxyContact::new(&obstacle, 0x08);
         let end = [0.0, 0.0, 50.0 * 0.016];
         let sigma = (body.radius + 0.5) - SKIN;
+        let square = 1.5_f32 * 1.5;
+        let estimate = (1.0 / f64::from(square).sqrt()) as f32;
+        let gain = (0.5 - (square * 0.5) * (estimate * estimate)) * estimate + estimate;
+        let direction = 1.5 * gain;
+        let vp = 1.5 * direction;
+        let vr = end[2] * direction;
         assert_eq!(
             contact
                 .cast(body, body.swept_bounds(end), end)
                 .unwrap()
                 .unwrap()
                 .to_bits(),
-            ((1.5 - sigma) / end[2]).to_bits()
+            ((vp - sigma) / vr).to_bits()
         );
     }
 }

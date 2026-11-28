@@ -6540,18 +6540,38 @@ impl WorldDelivery {
                 // order. A prior handled result is input to later handlers,
                 // not permission to drop their graph states.
                 let requests = script.runtime.move_requests();
-                mover.step_pose_requests(rays, command, dt, requests.iter().map(|request| {
-                    lucy_physics::mover::BehaviourRequest {
-                        key: MoveKey {instance:request.instance,raw_state:request.raw_state,node_rid:request.node_rid,activation:request.activation},
-                        priority:request.priority,start_frame:Some(request.start_frame),params:&request.params,
-                    }
-                }))?;
+                mover.step_pose_requests(
+                    rays,
+                    command,
+                    dt,
+                    requests
+                        .iter()
+                        .map(|request| lucy_physics::mover::BehaviourRequest {
+                            key: MoveKey {
+                                instance: request.instance,
+                                raw_state: request.raw_state,
+                                node_rid: request.node_rid,
+                                activation: request.activation,
+                            },
+                            priority: request.priority,
+                            start_frame: Some(request.start_frame),
+                            params: &request.params,
+                        }),
+                )?;
                 knocks.posed(mover.landed(), mover.jumped());
-                let ended = mover.move_ends().iter().try_for_each(|(key,end)| {
-                    let request=requests.iter().find(|request|
-                        request.instance==key.instance && request.raw_state==key.raw_state && request.node_rid==key.node_rid && request.activation==key.activation
-                    ).expect("a native completion belongs to a held state");
-                    script.runtime.finish_move(*request,*end==MoveEnd::Arrived,command.frame)
+                let ended = mover.move_ends().iter().try_for_each(|(key, end)| {
+                    let request = requests
+                        .iter()
+                        .find(|request| {
+                            request.instance == key.instance
+                                && request.raw_state == key.raw_state
+                                && request.node_rid == key.node_rid
+                                && request.activation == key.activation
+                        })
+                        .expect("a native completion belongs to a held state");
+                    script
+                        .runtime
+                        .finish_move(*request, *end == MoveEnd::Arrived, command.frame)
                 });
                 let advanced = ended
                     .and_then(|()| script.advance(mover, command, BodyStep::Posed, rewind, false));

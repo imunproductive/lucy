@@ -571,9 +571,7 @@ fn server_placeables(
             && found.is_some_and(|found| STATE_PLACED.iter().any(|class| found.contains(class)));
         // The idle animation poses the animated parts on their bones,
         // where the path (component 98) puts the model when it has one.
-        if placeable_shapes(install, models, entity, moving, state_placed)?
-            || state_placed
-        {
+        if placeable_shapes(install, models, entity, moving, state_placed)? || state_placed {
             entry.insert("rotation".into(), json!(entity.rotation.map(short)));
             entry.insert("scale".into(), json!(entity.scale.map(short)));
             if let Some(look) = props::model_look_override(entity) {
@@ -774,7 +772,9 @@ fn placeable_shapes(
         .collect::<Vec<_>>();
     models.shapes.insert(key.clone(), Json::from(shapes));
     if let Some((_, animation)) = idle {
-        models.idle_animations.insert(guid_hex(definition), animation);
+        models
+            .idle_animations
+            .insert(guid_hex(definition), animation);
     }
     Ok(true)
 }

@@ -86,11 +86,13 @@ fn ai_spawners_matches_the_pack() {
 /// Range's definitions 049A to 049F (models 1391 to 1396). Their models have
 /// no static shape that stops the mover. Two further empty entries now
 /// distinguish authored looks: model 0B2E has looks 0B9B/17AC, model 118E
-/// has 1469/17B3. Both are motion-0 hulls with m_B4D8D9BB = 0, so they
-/// belong to the catalogue but have no kept static geometry. Thus there
-/// are 41 versus 33 models and eight empty extras, not six. All prior
-/// geometry/header/placement assertions remain exact; only new solid
-/// flags, absent from the old format, are projected out on both sides.
+/// has 1469/17B3. Each has exactly one motion-0 hull with holder
+/// m_B4D8D9BB = 0 (native category 0x100, excluded by the mover), so it
+/// enters the catalogue without kept static geometry: 41 versus 33
+/// models and eight empty extras. New solid flags, absent from the old
+/// format, are projected out on both sides. The one mesh material
+/// override absent from the old extractor is asserted explicitly below;
+/// all geometric/header/placement comparisons remain exact.
 #[test]
 #[ignore = "requires an Overwatch 1.74 install and a runtime pack (just test-assets <install> <pack>)"]
 fn collision_matches_the_pack() {
@@ -112,13 +114,32 @@ fn collision_matches_the_pack() {
     );
 
     let derived = collision_legacy::Geometry::from(read_cache(output.bytes.as_slice()).unwrap());
-    let oracle = collision_legacy::read(&std::fs::read(pack.join(&output.path)).unwrap());
+    let mut oracle = collision_legacy::read(&std::fs::read(pack.join(&output.path)).unwrap());
     let mut header = derived.header.clone();
     assert_eq!((header.models, oracle.header.models), (41, 33));
     header.models = oracle.header.models;
     assert_eq!(header, oracle.header);
     assert_eq!(derived.meshes, oracle.meshes);
     assert_eq!(derived.hulls, oracle.hulls);
+    // Definition 25DB/placeable 498: model 1076, look 131E. Its first
+    // mesh has 44 native records {material 0x8000, flags 0, mask 0x189F}.
+    // MDLC slot 0 = 93396BA299BA1273; that identifier in the effective
+    // look binds material 0E000000000008A5. AA60950 replaces all 44 query
+    // highwords with that compiled material's word+56, which is 1.
+    // The legacy extractor kept the raw zeros instead. Assert them
+    // before applying this independently authored expected correction;
+    // no v7 output supplies expected metadata, and no field is ignored.
+    let material = install.raw(0x0E00_0000_0000_08A5).unwrap();
+    assert_eq!(&material[56..58], &1u16.to_le_bytes());
+    assert_eq!(oracle.models[31].len(), 1);
+    let collision_legacy::Shape::Mesh { mesh, .. } = &mut oracle.models[31][0] else {
+        panic!("the legacy model 1076 is a mesh");
+    };
+    assert_eq!(mesh.triangles.len(), 44);
+    for triangle in &mut mesh.triangles {
+        assert_eq!(triangle.surface, 0);
+        triangle.surface = 1;
+    }
     // The oracle's models are the derived ones without eight empty ones.
     let mut number = Vec::new();
     let mut extra = 0;

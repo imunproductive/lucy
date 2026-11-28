@@ -3271,16 +3271,29 @@ fn buffered_action_press_uses_the_shared_clock_and_releases_after_one_millisecon
     ] {
         let mut fixture = fixture.clone();
         fixture["nodes"][1]["fields"]["m_logicalButton"]["m_logicalButton"] = json!(11);
-        fixture["nodes"][1]["fields"]["m_246438AD"] = duration.map_or(Json::Null, |value| {
-            json!({"$":"STUConfigVarFloat","m_value":value})
-        });
+        fixture["nodes"][1]["fields"]["m_246438AD"] = duration.map_or(
+            Json::Null,
+            |value| json!({"$":"STUConfigVarFloat","m_value":value}),
+        );
         let graphs = Arc::new(store(vec![fixture]));
         let mut component = start(graphs, 100, &mut EmptyWorld);
         component
             .run(&mut EmptyWorld, |vm| {
-                vm.button_edge(1, ButtonEdge { button: 11, pressed: true })?;
+                vm.button_edge(
+                    1,
+                    ButtonEdge {
+                        button: 11,
+                        pressed: true,
+                    },
+                )?;
                 if !held {
-                    vm.button_edge(1, ButtonEdge { button: 11, pressed: false })?;
+                    vm.button_edge(
+                        1,
+                        ButtonEdge {
+                            button: 11,
+                            pressed: false,
+                        },
+                    )?;
                 }
                 vm.machine.now_ms += age_ms;
                 Ok(())
@@ -3295,7 +3308,9 @@ fn buffered_action_press_uses_the_shared_clock_and_releases_after_one_millisecon
         );
         assert_eq!(
             snapshot.instances[&1].states[&0].kind,
-            StateKind::LogicalButton { down: held || expected }
+            StateKind::LogicalButton {
+                down: held || expected
+            }
         );
     }
 }

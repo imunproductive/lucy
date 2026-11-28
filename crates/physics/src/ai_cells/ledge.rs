@@ -89,11 +89,17 @@ pub fn mantle_path(cells: &AiCells, feet: Vec3, landing: Vec3) -> Option<Vec<Vec
     if let Some(entry) = cells.walk_entry(goal) {
         let original = goal;
         for (mask, axis, delta) in [
-            (0x0400_0000, 2, -1), (0x0800_0000, 0, -1),
-            (0x1000_0000, 2, 1), (0x2000_0000, 0, 1),
+            (0x0400_0000, 2, -1),
+            (0x0800_0000, 0, -1),
+            (0x1000_0000, 2, 1),
+            (0x2000_0000, 0, 1),
         ] {
             if entry & mask != 0 {
-                if axis == 0 { goal.x += delta; } else { goal.z += delta; }
+                if axis == 0 {
+                    goal.x += delta;
+                } else {
+                    goal.z += delta;
+                }
             }
         }
         if entry & 0x3c00_0000 != 0 {

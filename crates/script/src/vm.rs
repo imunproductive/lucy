@@ -11,6 +11,7 @@ mod actions;
 mod arrays;
 mod auras;
 mod buttons;
+mod climb;
 mod context;
 mod entities;
 mod filter_array;
@@ -31,7 +32,6 @@ mod residency;
 mod scopes;
 mod shockwave;
 mod state_kinds;
-mod climb;
 mod stats;
 mod statuses;
 mod switches;
@@ -1453,11 +1453,11 @@ pub struct MoveRequest {
     pub params: Behaviour,
 }
 
-#[derive(Clone,Copy)]
+#[derive(Clone, Copy)]
 struct NativeMovement {
-    params:Behaviour,
-    priority:f32,
-    start_frame:u32,
+    params: Behaviour,
+    priority: f32,
+    start_frame: u32,
 }
 
 /// An AI movement state's (`STU_ECAEE401`) point to walk to, from its move
@@ -2943,9 +2943,13 @@ impl Component {
             .movements
             .iter()
             .filter_map(|(key, registered)| {
-                let instance=self.machine.snapshot.instances.get(&key.instance)?;
-                let state=instance.states.get(&key.raw).filter(|state|state.active)?;
-                let node_rid=self.graphs.graph(instance.graph)?.state(usize::from(key.raw))?.rid;
+                let instance = self.machine.snapshot.instances.get(&key.instance)?;
+                let state = instance.states.get(&key.raw).filter(|state| state.active)?;
+                let node_rid = self
+                    .graphs
+                    .graph(instance.graph)?
+                    .state(usize::from(key.raw))?
+                    .rid;
                 Some(MoveRequest {
                     instance: key.instance,
                     raw_state: key.raw,
@@ -4655,14 +4659,9 @@ fn is_server_ended(node: &Node) -> bool {
 fn is_owner_movement_sampler(node: &Node) -> bool {
     node.is_networked()
         && node.remote == -1
-        && [
-            "m_entity",
-            "m_4F8F2F3F",
-            "m_8BF03679",
-            "m_BF5B22B7",
-        ]
-        .iter()
-        .all(|name| field(&node.fields, name).is_null())
+        && ["m_entity", "m_4F8F2F3F", "m_8BF03679", "m_BF5B22B7"]
+            .iter()
+            .all(|name| field(&node.fields, name).is_null())
         && MOVEMENT_BOOLEAN_OUTPUTS
             .iter()
             .all(|name| expr::lvalue(field(&node.fields, name)).is_ok())
