@@ -28,6 +28,9 @@ pub struct Actor {
     pub(super) frame: Option<(ProjectedSnapshot, PlacedFrame)>,
     logged_assumptions: usize,
     logged_diagnostics: usize,
+    /// Startup already consumed the birth frame. Message/health processing
+    /// can run again in that frame, but its clock must not advance twice.
+    last_advanced_frame: u32,
 }
 
 impl Actor {
@@ -136,6 +139,7 @@ impl Actor {
         let mut actor = Self {
             entity, source, creation, world, create, component, frame: None,
             logged_assumptions: 0, logged_diagnostics: 0,
+            last_advanced_frame: tick,
         };
         actor.log_content_gaps();
         Ok(actor)
@@ -153,6 +157,19 @@ impl Actor {
         *candidates = self.world.targets.take().unwrap_or_default();
         self.log_content_gaps();
         result
+    }
+
+    pub(super) fn advance_frame(
+        &mut self,
+        tick: u32,
+        candidates: &mut Vec<TargetCandidate>,
+    ) -> Result<(), InitFault> {
+        if tick == self.last_advanced_frame {
+            return Ok(());
+        }
+        self.run(candidates, |component, world| component.advance_frame(tick, world))?;
+        self.last_advanced_frame = tick;
+        Ok(())
     }
 
     pub(super) fn receive(
@@ -243,5 +260,53 @@ impl Actor {
 
     pub fn into_parts(self) -> (Component, PlayerWorld) {
         (self.component, self.world)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn actor_at(frame: u32) -> Actor {
+        let graphs = Arc::new(GraphStore::from_json(
+            &serde_json::to_vec(&serde_json::json!({
+                "version": 1, "graphs": [], "bodies": {}, "missing": [],
+                "entities": { "0x0400000000001234": {
+                    "hero": null, "name": "clock", "graphs": [],
+                    "manager": null, "weapons": [], "target_tags": []
+                }}
+            })).unwrap(),
+        ).unwrap());
+        Actor::start(
+            graphs, 0x8f00_0042,
+            Site { entity: 0xa000_0101, instance: 1, graph: 1, node: None },
+            EntityCreation {
+                definition: 0x0400_0000_0000_1234,
+                ..EntityCreation::default()
+            },
+            0, 0, 0xa000_0100, 0, 0, frame, 0.0, None, &Arc::from([]),
+            false, &mut Vec::new(),
+        ).unwrap()
+    }
+
+    #[test]
+    fn the_birth_frame_is_advanced_exactly_once() {
+        let mut actor = actor_at(42);
+        actor.advance_frame(42, &mut Vec::new()).unwrap();
+        assert_eq!(actor.last_advanced_frame, 42);
+        // Birth frame42 already consumed42*16+15=687ms, not merely its
+        // start. Rejecting frame41 proves the same component kept that clock.
+        let error = actor.advance_frame(41, &mut Vec::new()).unwrap_err();
+        assert_eq!(error.to_string(), "statescript frame 41 starts before 687 ms");
+    }
+
+    #[test]
+    fn an_older_frame_still_fails_after_the_next_frame() {
+        let mut actor = actor_at(42);
+        actor.advance_frame(43, &mut Vec::new()).unwrap();
+        // The next frame consumed43*16+15=703ms. Only duplicate current
+        // frames are skipped; stale frames retain the VM's exact error.
+        let error = actor.advance_frame(42, &mut Vec::new()).unwrap_err();
+        assert_eq!(error.to_string(), "statescript frame 42 starts before 703 ms");
     }
 }
