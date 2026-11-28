@@ -941,7 +941,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                 // The volley's growing spread turns the aim, each pellet its
                 // own way (a guessed seed; `weapon_spread::shot_directions`).
                 let pellets = projectiles_per_shot(node, &mut evaluate).ok()?;
-                let spreads = shot_directions(&shot, node, aim, pellets, &mut evaluate).ok()?;
+                let mut spreads = shot_directions(&shot, node, aim, pellets, &mut evaluate).ok()?;
                 let spread = spreads[0];
                 // Every direction the shot leaves along takes its launch's
                 // lift last (`weapon_spread::lifted`).
@@ -983,8 +983,8 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                     // shooter's feet whatever its arc does.
                     let spawn = spawned_definitions(node).first().copied();
                     // A networked volley the client doesn't shoot itself:
-                    // the server flies its one projectile and shows it to
-                    // every client, its shooter's included, whose Volley
+                    // the server flies its authored projectile count and
+                    // shows the complete list to every client. Its Volley
                     // waits for the server's shot record
                     // (`projectiles::ServerCopies`; beyond Python), whether
                     // it deals damage where it hits or its entity does
@@ -994,8 +994,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                         && node.is_networked()
                         && !local_prediction(node)
                         && ballistics.definition.is_some()
-                        && spawn.is_none()
-                        && projectiles == 1;
+                        && spawn.is_none();
                     if !leased && !server_shown && !ballistics.damaging() {
                         return None;
                     }
@@ -1023,9 +1022,17 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                     // each of the shot's projectiles flies for its damage,
                     // along the client's layout around the direction (any
                     // sync).
-                    let pellets = launch_layout(&shot, node, direction, projectiles, &mut evaluate)
-                        .ok()?
-                        .unwrap_or_else(|| vec![direction]);
+                    let pellets = if let Some(layout) =
+                        launch_layout(&shot, node, direction, projectiles, &mut evaluate).ok()? {
+                        layout
+                    } else {
+                        // Keep the existing single-projectile launch direction,
+                        // and reuse the already-authored cone for every index.
+                        if projectiles == 1 {
+                            spreads[0] = direction;
+                        }
+                        spreads
+                    };
                     return Some(vec![PosedShot::Projectile(Box::new(PosedProjectile {
                         shot,
                         ballistics,

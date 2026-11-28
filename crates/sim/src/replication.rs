@@ -36,14 +36,14 @@ use crate::{
     projectile_flight::{FlightEnd, ProjectileFlight},
     projectiles::{
         FieldCopies, FieldDeliver, FieldDelivery, FiredProjectile, OwnerProjectiles,
-        ProjectileDelivery, ProjectileEvent, ProjectileLeases, ProjectileToken, ServerCopies,
-        ShotKey,
+        ProjectileActorKey, ProjectileDelivery, ProjectileEvent, ProjectileLeases, ProjectileToken,
+        ServerCopies, ShotKey,
     },
     scene::{
         PlayerAppearance, Possession, SHIELDED, body_filter, filter_component, player_team_bit,
     },
     scene_assets::PreparedScene,
-    spawned::ServerFlight,
+    spawned::ProjectileActorFlight,
     voice_lines::{VoiceLine, VoiceState, delay_ticks, is_death_cry},
     workshop::WorkshopView,
 };
@@ -693,17 +693,55 @@ pub enum BodyStep {
     UnposedTimer,
 }
 
+#[derive(Clone, Copy)]
+struct ProjectileBirth {
+    hero: u64,
+    owner: u32,
+    team: i64,
+}
+
+struct PhysicalProjectile {
+    token: Option<ProjectileToken>,
+    shot: lucy_script::vm::ShotEvent,
+    index: u8,
+    entity: Option<u32>,
+    flight: ProjectileFlight,
+}
+
+impl PhysicalProjectile {
+    fn actor(&self, body: BodyId, birth: ProjectileBirth) -> Option<ProjectileActorFlight> {
+        Some(ProjectileActorFlight {
+            key: ProjectileActorKey { shot: (body, self.token?), index: self.index },
+            entity: self.entity?,
+            definition: self.flight.definition()?,
+            position: self.flight.position(),
+            hero: birth.hero,
+            owner: birth.owner,
+            team: birth.team,
+        })
+    }
+}
+
+struct CompletedProjectile {
+    actor: ProjectileActorFlight,
+    shot: lucy_script::vm::ShotEvent,
+}
+
 struct BodyScript {
     id: BodyId,
+    projectile_birth: ProjectileBirth,
     runtime: Box<dyn OwnerBodyRuntime>,
     stream: BodyStream<ProjectedSnapshot>,
     frame: u32,
     unsent_delta: Option<(u32, DeltaKind)>,
     corrections: Option<CorrectionHistory>,
     projectiles: Option<OwnerProjectiles>,
-    /// Each projectile in flight, with its lease token when the owner's
-    /// client shot it too (combat.py `Combat.rockets`).
-    flights: Vec<(Option<ProjectileToken>, ProjectileFlight)>,
+    /// One real flight per native projectile index; no zero-damage aim proxy.
+    flights: Vec<PhysicalProjectile>,
+    /// Normal completions remain visible through this tick's actor admission,
+    /// including projectiles that hit during their very first physical step.
+    completed_flights: Vec<CompletedProjectile>,
+    completed_at: Option<u32>,
     /// The server projectiles fired so far ([`ProjectileToken::server`]).
     server_shots: u64,
     /// The projectiles fired since the match last took them, for the other
@@ -725,7 +763,13 @@ struct BodyScript {
 }
 
 impl BodyScript {
-    fn new(body: Body, frame: u32, runtime: Box<dyn OwnerBodyRuntime>) -> io::Result<Self> {
+    fn new(
+        body: Body,
+        frame: u32,
+        runtime: Box<dyn OwnerBodyRuntime>,
+        owner: u32,
+        team: i64,
+    ) -> io::Result<Self> {
         let snapshot = runtime
             .snapshot()
             .ok_or_else(|| invalid("body VM is unavailable"))?;
@@ -749,6 +793,9 @@ impl BodyScript {
             .map(|leases| OwnerProjectiles::new(body.id.entity, leases.clone()));
         Ok(Self {
             id: body.id,
+            projectile_birth: ProjectileBirth { hero: body.hero, owner, team },
+            completed_flights: Vec::new(),
+            completed_at: None,
             runtime,
             stream: BodyStream::new(body.id.entity),
             frame,
@@ -922,19 +969,9 @@ impl BodyScript {
         Ok(hits)
     }
 
-    /// projectiles.py `fired` for a leased projectile: the Biotic Field
-    /// canister leaves its field where it lands, another spawning volley
-    /// (Torbjörn's turret, Zarya's Graviton Surge) its entity; any other
-    /// flies, and the other clients see it (one copy, as Python, whatever
-    /// the volley's count of projectiles a shot), while each of the owner's
-    /// projectiles of the shot is confirmed. A server projectile (Biotic
-    /// Grenade, [`PosedProjectile::server_shown`]) flies and every client
-    /// sees it, its shooter's included ([`ServerCopies`]). combat.py
-    /// `_shoot`: another unleased one flies for its damage alone. A shot of
-    /// pellet rings (upstream 7cb4018) or a fan (Genji's Fan of Blades)
-    /// flies each pellet for its damage; a leased one's confirmation and
-    /// release still follow one projectile along the aim, which then does
-    /// no damage, so the wire is as without them.
+    /// Fly every physical index along its authored layout. A leased index
+    /// names its original f/index entity; native/server ids are assigned once
+    /// by the room before the complete volley launch fans out to viewers.
     fn launch_projectile(&mut self, projectile: PosedProjectile) {
         let bound = (projectile.ballistics.bound() / TICK_PERIOD.as_secs_f64()).ceil() as u32;
         let definition = projectile.ballistics.definition;
@@ -948,40 +985,39 @@ impl BodyScript {
             projectile.direction,
             projectile.pellets
         );
-        let rings = projectile.pellets.len() > 1;
-        let pellets: Vec<_> = if rings && damaging {
-            projectile
-                .pellets
-                .iter()
-                .filter_map(|&pellet| {
-                    ProjectileFlight::new(
-                        projectile.ballistics.clone(),
-                        projectile.origin,
-                        crate::weapon_spread::lifted(pellet, projectile.lift),
-                        None,
-                    )
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let tracked = if rings {
-            ProjectileBallistics {
-                direct: None,
-                blast: None,
-                ..projectile.ballistics
-            }
-        } else {
-            projectile.ballistics
-        };
-        let Some(flight) = ProjectileFlight::new(
-            tracked,
-            projectile.origin,
-            crate::weapon_spread::lifted(projectile.direction, projectile.lift),
-            None,
-        ) else {
+        let mut directions = projectile.pellets;
+        let Some(last_direction) = directions.pop() else {
             return;
         };
+        let last_index = directions.len() as u8;
+        let first = self.flights.len();
+        self.flights.reserve(directions.len() + 1);
+        let origin = projectile.origin;
+        let shot = projectile.shot;
+        let lift = projectile.lift;
+        let mut launch = |index, direction, ballistics| {
+            if let Some(flight) = ProjectileFlight::new(
+                ballistics,
+                origin,
+                crate::weapon_spread::lifted(direction, lift),
+                None,
+            ) {
+                self.flights.push(PhysicalProjectile {
+                    token: None,
+                    shot,
+                    index,
+                    entity: None,
+                    flight,
+                });
+            }
+        };
+        for (index, direction) in directions.into_iter().enumerate() {
+            launch(index as u8, direction, projectile.ballistics.clone());
+        }
+        launch(last_index, last_direction, projectile.ballistics);
+        if self.flights.len() == first {
+            return;
+        }
         let token = match (&mut self.projectiles, definition) {
             (Some(projectiles), Some(definition)) if projectile.leased => {
                 match (projectile.field, projectile.spawn) {
@@ -1006,23 +1042,41 @@ impl BodyScript {
             }
             _ => None,
         };
-        self.flights
-            .extend(pellets.into_iter().map(|pellet| (None, pellet)));
-        if token.is_none() && (rings || !damaging) {
+        if token.is_none() && !damaging {
+            self.flights.truncate(first);
             return;
         }
-        self.flights.push((token.map(|(token, _)| token), flight));
-        if let Some((token, definition)) = token.filter(|_| projectile.spawn.is_none()) {
-            self.fired.push(FiredProjectile {
-                body: self.id,
-                token,
-                shot: projectile.shot,
-                definition,
-                volleys: u16::from(projectile.volleys),
-                origin: projectile.origin,
-                direction: projectile.direction,
-                bound,
-            });
+        if let Some((token, definition)) = token {
+            for physical in &mut self.flights[first..] {
+                physical.token = Some(token);
+                if projectile.leased {
+                    physical.entity = self.projectiles.as_ref()
+                        .and_then(|owner| owner.canonical_entity(token, physical.index));
+                }
+            }
+            if projectile.spawn.is_none() {
+                let entities = if projectile.leased {
+                    (0..projectile.projectiles)
+                        .map(|index| self.projectiles.as_ref()
+                            .and_then(|owner| owner.canonical_entity(token, index))
+                            .expect("an admitted volley reserves every physical lease id"))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                self.fired.push(FiredProjectile {
+                    body: self.id,
+                    token,
+                    shot: projectile.shot,
+                    definition,
+                    volleys: u16::from(projectile.volleys),
+                    origin: projectile.origin,
+                    direction: projectile.direction,
+                    bound,
+                    projectiles: projectile.projectiles,
+                    entities,
+                });
+            }
         }
     }
 
@@ -1223,6 +1277,12 @@ enum Delivery {
     ProjectileDestroy {
         id: BodyId,
         token: ProjectileToken,
+    },
+    ProjectileFrame {
+        id: BodyId,
+        token: ProjectileToken,
+        last: u32,
+        serial: u64,
     },
     Script {
         last: u32,
@@ -3431,6 +3491,12 @@ impl WorldDelivery {
             Delivery::ProjectileDestroy { id, token } => {
                 self.projectile_destroys.get(&entity) == Some(&(id, token))
             }
+            Delivery::ProjectileFrame { id, token, serial, .. } => self
+                .body_script
+                .as_ref()
+                .filter(|script| script.id == id)
+                .and_then(|script| script.projectiles.as_ref())
+                .is_some_and(|owner| owner.frame_current(token, entity, serial)),
             Delivery::Other(other) => self.others.current(other, entity),
             Delivery::Field(field) => self.fields.current(field, entity),
             Delivery::BotFrames { last } => self.bot_views.current(entity, last),
@@ -3507,6 +3573,17 @@ impl WorldDelivery {
                     (arrived, Delivery::ServerSeen(seen)) => {
                         let entity = record.update.entity;
                         if self.server_copies.delivered(seen, entity, arrived) {
+                            retry.push(record);
+                        }
+                    }
+                    (arrived, Delivery::ProjectileFrame { token, last, .. }) => {
+                        if arrived {
+                            self.body_script
+                                .as_mut()
+                                .and_then(|script| script.projectiles.as_mut())
+                                .expect("current projectile frame tracker")
+                                .frame_arrived(token, record.update.entity, last);
+                        } else {
                             retry.push(record);
                         }
                     }
@@ -6159,14 +6236,25 @@ impl WorldDelivery {
         let Some(script) = &mut self.body_script else {
             return Ok(());
         };
+        if script.completed_at != Some(tick) {
+            script.completed_flights.clear();
+            script.completed_at = Some(tick);
+        }
+        let birth = script.projectile_birth;
+        let completed = &mut script.completed_flights;
         let mover = &mut self.mover;
         let knocks = &mut self.knocks;
         let id = script.id;
         let mut deliveries = Vec::new();
         let projectiles = &mut script.projectiles;
         let events = &mut self.projectile_events;
-        script.flights.retain_mut(|(token, flight)| {
-            let result = step(id.entity, flight);
+        script.flights.retain_mut(|physical| {
+            let result = step(id.entity, &mut physical.flight);
+            if matches!(&result, Ok(Some(_))) {
+                if let Some(actor) = physical.actor(id, birth) {
+                    completed.push(CompletedProjectile { actor, shot: physical.shot });
+                }
+            }
             if let (
                 Ok(Some(FlightEnd {
                     knockback: Some(knockback),
@@ -6178,26 +6266,31 @@ impl WorldDelivery {
                 mover.push(*knockback);
                 knocks.own_push();
             }
-            if let Some(token) = token.filter(|token| token.is_server()) {
-                let exploded = match &result {
+            if let Some(token) = physical.token.filter(|token| token.is_server()) {
+                let (exploded, drain) = match &result {
                     Ok(None) => return true,
-                    Ok(Some(end)) => end.exploded.then(|| end.point.map(|value| value as f32)),
-                    Err(_) => None,
+                    Ok(Some(end)) => (
+                        end.exploded.then(|| end.point.map(|value| value as f32)),
+                        true,
+                    ),
+                    Err(_) => (None, false),
                 };
-                events.push((id, ProjectileEvent::ServerEnded { token, exploded }));
+                events.push((id, ProjectileEvent::ServerEnded {
+                    token, index: physical.index, exploded, drain,
+                }));
                 return false;
             }
-            let (Some(token), Some(projectiles)) = (*token, projectiles.as_mut()) else {
+            let (Some(token), Some(projectiles)) = (physical.token, projectiles.as_mut()) else {
                 return matches!(result, Ok(None));
             };
             match result {
                 Ok(None) => true,
                 Ok(Some(end)) => {
-                    projectiles.flight_ended(token, tick, end.exploded.then_some(end.point));
+                    projectiles.flight_ended(token, physical.index, tick, end.exploded.then_some(end.point));
                     false
                 }
                 Err(_) => {
-                    projectiles.cancel(token, &mut deliveries);
+                    projectiles.cancel(token, physical.index, &mut deliveries);
                     false
                 }
             }
@@ -6227,12 +6320,7 @@ impl WorldDelivery {
     /// projectile, when this client has his body's statescript; and this
     /// player's own server projectile ([`ServerCopies`]), when his body's
     /// script fired it.
-    pub(crate) fn show_projectile(
-        &mut self,
-        fired: &FiredProjectile,
-        tick: u32,
-        next_id: impl FnOnce() -> u32,
-    ) {
+    pub(crate) fn show_projectile(&mut self, fired: &FiredProjectile, tick: u32) {
         if !self.world_started() {
             return;
         }
@@ -6242,12 +6330,12 @@ impl WorldDelivery {
             .filter(|script| fired.token.is_server() && script.id == fired.body);
         if let Some(script) = own {
             let has_base = script.stream.base().is_some();
-            for (update, delivery) in self.server_copies.show(fired, has_base, tick, next_id) {
+            for (update, delivery) in self.server_copies.show(fired, has_base, tick) {
                 self.push(Record::new(update, Delivery::ServerSeen(delivery)));
             }
             return;
         }
-        for (update, delivery) in self.others.show_projectile(fired, tick, next_id) {
+        for (update, delivery) in self.others.show_projectile(fired, tick) {
             self.push(Record::new(update, Delivery::Other(delivery)));
         }
     }
@@ -6256,51 +6344,70 @@ impl WorldDelivery {
         std::mem::take(&mut self.projectile_events)
     }
 
-    /// The player's server projectiles in flight that name an entity
-    /// definition, where each is now ([`crate::spawned`] runs the graphs
-    /// of those whose entity starts any).
-    pub(crate) fn server_flights(&self) -> Vec<ServerFlight> {
-        let Some(script) = &self.body_script else {
-            return Vec::new();
-        };
-        let hero = self
-            .body
-            .filter(|body| body.id == script.id)
-            .map_or(0, |body| body.hero);
-        script
-            .flights
-            .iter()
-            .filter_map(|(token, flight)| {
-                let token = token.filter(|token| token.is_server())?;
-                Some(ServerFlight {
-                    shot: (script.id, token),
-                    hero,
-                    definition: flight.definition()?,
-                    position: flight.position(),
-                })
-            })
-            .collect()
-    }
-
-    /// The server projectile `token` of `body` removed itself (its graph,
-    /// [`crate::spawned`]): its flight ends here, where it is, without an
-    /// explosion; the match finishes its copies.
-    pub(crate) fn end_server_flight(&mut self, body: BodyId, token: ProjectileToken) {
+    /// Bind the room-assigned native ids before actor admission or fanout.
+    /// Leased ids already name f/index and are never selected from ACKs.
+    pub(crate) fn set_projectile_entities(&mut self, (body, token): ShotKey, entities: &[u32]) {
         if let Some(script) = self.body_script.as_mut().filter(|script| script.id == body) {
-            script.flights.retain(|(flown, _)| *flown != Some(token));
+            for physical in script.flights.iter_mut()
+                .filter(|physical| physical.token == Some(token)) {
+                physical.entity = Some(entities[usize::from(physical.index)]);
+            }
         }
     }
 
-    /// The graphs of the server projectile `shot` give it this speed scale
-    /// ([`crate::spawned`]): its flight flies at it from its next step.
-    pub(crate) fn set_server_flight_speed(&mut self, (body, token): ShotKey, scale: f64) {
-        if let Some(script) = self.body_script.as_mut().filter(|script| script.id == body) {
-            for (_, flight) in script
-                .flights
-                .iter_mut()
-                .filter(|(flown, _)| *flown == Some(token))
-            {
-                flight.set_speed_scale(scale);
+    /// Active physical actors and this tick's terminal snapshots. Returning
+    /// an iterator avoids a temporary allocation for each player's flights.
+    pub(crate) fn projectile_flights(&self, tick: u32) -> impl Iterator<Item = ProjectileActorFlight> + '_ {
+        self.body_script.iter().flat_map(move |script| {
+            let completed = if script.completed_at == Some(tick) {
+                script.completed_flights.len()
+            } else {
+                0
+            };
+            script.flights.iter()
+                .filter_map(move |physical| physical.actor(script.id, script.projectile_birth))
+                .chain(script.completed_flights[..completed].iter().map(|finished| finished.actor))
+        })
+    }
+
+    /// Source context for a successfully admitted actor's once-only native
+    /// output, including an actor born and completed in the same tick.
+    pub(crate) fn projectile_shot(&self, key: ProjectileActorKey) -> Option<lucy_script::vm::ShotEvent> {
+        let script = self.body_script.as_ref().filter(|script| script.id == key.shot.0)?;
+        script.projectiles.as_ref().and_then(|owner| {
+            owner.canonical_entity(key.token(), key.index())?;
+            owner.shot(key.token())
+        }).or_else(|| {
+            script.flights.iter().find(|physical| {
+                physical.token == Some(key.token()) && physical.index == key.index()
+            }).map(|physical| physical.shot)
+        }).or_else(|| {
+            script.completed_flights.iter().find(|finished| finished.actor.key == key)
+                .map(|finished| finished.shot)
+        })
+    }
+
+    /// Only this physical actor's flight ends when its graph removes it.
+    pub(crate) fn end_projectile_flight(&mut self, key: ProjectileActorKey, tick: u32) {
+        if let Some(script) = self.body_script.as_mut().filter(|script| script.id == key.shot.0) {
+            script.flights.retain(|physical| {
+                physical.token != Some(key.token()) || physical.index != key.index()
+            });
+            if !key.token().is_server() {
+                if let Some(owner) = &mut script.projectiles {
+                    owner.flight_ended(key.token(), key.index(), tick, None);
+                }
+            }
+        }
+    }
+
+    /// A projectile graph changes only its own index's native speed scale.
+    pub(crate) fn set_projectile_flight_speed(&mut self, key: ProjectileActorKey, scale: f64) {
+        if let Some(script) = self.body_script.as_mut().filter(|script| script.id == key.shot.0) {
+            for physical in script.flights.iter_mut().filter(|physical| {
+                physical.token == Some(key.token()) && physical.index == key.index()
+            }) {
+                physical.flight.set_speed_scale(scale);
             }
         }
     }
@@ -6333,35 +6440,37 @@ impl WorldDelivery {
     /// player's shot.
     pub(crate) fn finish_projectile(
         &mut self,
-        body: BodyId,
-        token: ProjectileToken,
+        key: ProjectileActorKey,
         tick: u32,
         explode: bool,
+        drain: bool,
     ) {
-        self.others.finish_projectile(body, token, tick, explode);
+        self.others.finish_projectile(key, tick, explode, drain);
     }
 
     /// A server projectile's flight ended (`ProjectileEvent::ServerEnded`):
     /// this client's copy of it, another player's or its own, finishes.
     pub(crate) fn finish_server_projectile(
         &mut self,
-        body: BodyId,
-        token: ProjectileToken,
+        key: ProjectileActorKey,
         tick: u32,
         exploded: Option<[f32; 3]>,
+        drain: bool,
     ) {
-        self.others
-            .finish_server_projectile(body, token, tick, exploded);
-        self.server_copies.finish(body, token, tick, exploded);
+        self.others.finish_server_projectile(key, tick, exploded, drain);
+        self.server_copies.finish(key, tick, exploded, drain);
     }
 
-    /// The graphs of a server projectile's entity have a frame
-    /// ([`crate::spawned`]: a Biotic Orb's): this client's copy of it,
-    /// another player's or its own, sends it once its create arrived
-    /// ([`Self::advance_observed`]).
-    pub(crate) fn refresh_server_projectile(&mut self, shot: ShotKey, frame: &PlacedFrame) {
-        self.others.set_projectile_frame(shot, frame);
-        self.server_copies.set_frame(shot, frame);
+    /// The same physical actor's frame fans out to its canonical copy and
+    /// that index's owner lease aliases, never to sibling projectiles.
+    pub(crate) fn set_projectile_frame(&mut self, key: ProjectileActorKey, frame: &PlacedFrame) {
+        if let Some(script) = self.body_script.as_mut().filter(|script| script.id == key.shot.0) {
+            if let Some(owner) = &mut script.projectiles {
+                owner.set_frame(key.token(), key.index(), frame);
+            }
+        }
+        self.others.set_projectile_frame(key, frame);
+        self.server_copies.set_frame(key, frame);
     }
 
     /// `_ObservedProjectile.advance` for this client's copies.
@@ -6379,6 +6488,22 @@ impl WorldDelivery {
             .map(|script| (script.id, script.stream.base().map(|(_, base)| base)));
         for (update, delivery) in self.server_copies.advance(tick, source) {
             self.push(Record::new(update, Delivery::ServerSeen(delivery)));
+        }
+        let owner_frames = self.body_script.as_mut().and_then(|script| {
+            let id = script.id;
+            script.projectiles.as_mut().map(|owner| (id, owner.take_frames()))
+        });
+        if let Some((id, frames)) = owner_frames {
+            match frames {
+                Ok(frames) => {
+                    for (update, token, _, last, serial) in frames {
+                        self.push(Record::new(update, Delivery::ProjectileFrame {
+                            id, token, last, serial,
+                        }));
+                    }
+                }
+                Err(error) => eprintln!("owner projectile frames failed ({error})"),
+            }
         }
         self.remove_stale();
     }
@@ -6808,7 +6933,14 @@ impl WorldDelivery {
                 }
                 Some(runtime)
             })
-            .and_then(|runtime| BodyScript::new(body, start_frame, runtime).ok());
+            .and_then(|runtime| {
+                let team = if scene.map().free_for_all {
+                    crate::instance::FREE_FOR_ALL_TEAM
+                } else {
+                    viewer.team
+                };
+                BodyScript::new(body, start_frame, runtime, self.owner, i64::from(team)).ok()
+            });
         // The tags its states took as it started go in its create, as the
         // other clients' creates of it carry them (`Others::ensure_body`).
         let tags = script

@@ -98,6 +98,8 @@ pub fn field_create(
 /// The count-only state uses a blank baseline and a frame ahead of its flight.
 /// `position` is where an impact the client hasn't had yet plays (the state's
 /// position, +16): [`HIDDEN_POSITION`] keeps it out of sight.
+/// A zero count completes quietly: native A42960 dispatches an extra
+/// explosion only when this count exceeds the client's consumed count.
 pub fn release(frame: u32, impacts: u32, position: [f32; 3]) -> Result<BitWriter, BitError> {
     let mut out = BitWriter::new();
     out.bit(false); // no shot events
@@ -279,6 +281,7 @@ mod tests {
             "b21c030000000000801e31000000000000000000000000000000000000e00f0000e00f0000e00f0000e00f00",
         );
         for (count, bits, bytes) in [
+            (0, 169, "feffffff9f0e0c0000000000007ac400000000600000"),
             (1, 169, "feffffff9f0e0c0000000000007ac400000000e00000"),
             (15, 169, "feffffff9f0e0c0000000000007ac400000000e00700"),
             (16, 174, "feffffff9f0e0c0000000000007ac400000000a01000"),
