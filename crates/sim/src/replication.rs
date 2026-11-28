@@ -4734,7 +4734,7 @@ impl WorldDelivery {
                 scene.player_target(hero, pose.position, pose.yaw, mover.crouched())
             },
             dead: self.death.is_some(),
-            health: vitals.map(|vitals| [vitals.total(), vitals.maximum()]),
+            health: vitals.map(Vitals::health_snapshot),
             tags: scene.body_tags(hero.body),
             hardpoints: scene.body_hardpoints(hero.body),
             ai: self.ai_control(scene.graphs(), body.hero),

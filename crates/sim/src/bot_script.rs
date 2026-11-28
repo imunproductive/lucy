@@ -293,7 +293,7 @@ impl BotScripts {
             frame: tick,
             mode: self.mode,
             ruleset: self.ruleset,
-            health: bot.spawn.health,
+            vitals: Arc::clone(&bot.vitals),
             firing_position: (bot.spawn.firing && self.practice).then_some(bot.position),
             patrol: bot.patrol(),
             respawned,
@@ -470,7 +470,7 @@ impl BotScripts {
         damage.extend(parameters.clone());
         let result = script
             .body
-            .set_health(0.0)
+            .health_changed()
             .and_then(|()| script.body.take_damage(tick, damage))
             .and_then(|_| {
                 let frame = tick.max(script.body.frame());
@@ -563,12 +563,12 @@ impl BotScripts {
 
     /// combat.py `_sync_body_health`: the script's #253 follows the bot's
     /// pools after a hit that didn't kill it.
-    pub(crate) fn set_health(&mut self, entity: u32, health: f64) {
+    pub(crate) fn health_changed(&mut self, entity: u32) {
         let Some(slot) = self.slot(entity) else {
             return;
         };
         let script = self.slots[slot].as_mut().expect("a running bot script");
-        if let Err(error) = script.body.set_health(health) {
+        if let Err(error) = script.body.health_changed() {
             eprintln!("bot {entity:08X}'s body script failed on its health ({error})");
             self.slots[slot] = None;
         }

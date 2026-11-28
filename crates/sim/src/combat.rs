@@ -55,7 +55,7 @@ use lucy_script::{
     ai_definitions::AiControl,
     bot::{DAMAGE_AMOUNT, DAMAGE_DIRECTION, DAMAGE_SOURCE, DAMAGE_TAGS, DAMAGED, DIED},
     ultimate::Dealt,
-    vitals::{Death, Vitals},
+    vitals::{Death, HealthScope, HealthSnapshot, Vitals},
     vm::{
         ASSIST_DEFENSIVE, ASSIST_OFFENSIVE, AssistLink, AuraChange, BodyEffects, CombatMod,
         DAMAGE_DEALT, DAMAGE_TAKEN, GameMessage, HEALING_DEALT, HEALING_TAKEN, HEALTH_PACK,
@@ -569,11 +569,9 @@ pub struct PlayerTarget {
     pub team: u8,
     pub pose: TargetPose,
     pub dead: bool,
-    /// Its pools' health and their maximum, every kind together; none:
-    /// unknown. A hit that strikes hurt allies strikes it while hurt
-    /// ([`Self::hurt`]); the graphs' searches read it
-    /// ([`TargetCandidate::health`]).
-    pub health: Option<[f64; 2]>,
+    /// Immutable values from the body's authoritative pools, retaining each
+    /// native scope and kind. None: unknown.
+    pub health: Option<HealthSnapshot>,
     /// Its body definition's target tags, if the data gives them
     /// ([`PreparedScene::body_tags`]).
     pub tags: Option<Arc<BTreeSet<u64>>>,
@@ -593,21 +591,23 @@ impl PlayerTarget {
     /// Its pools are below their maximum, as a statescript expression
     /// compares them ([`Vitals::hurt`]).
     pub fn hurt(&self) -> bool {
-        self.health
-            .is_some_and(|[now, most]| now < most - lucy_script::expr::EPSILON)
+        self.health.as_ref().is_some_and(|health| {
+            health.amount(HealthScope::All, None, false)
+                < health.amount(HealthScope::All, None, true) - lucy_script::expr::EPSILON
+        })
     }
 }
 
 struct Target {
-    vitals: Vitals,
+    vitals: lucy_script::vitals::SharedVitals,
     history: TargetHistory,
     respawn_at: Option<Duration>,
 }
 
 impl Target {
-    fn new(health: f64, replacement: Option<u32>) -> Self {
+    fn new(vitals: lucy_script::vitals::SharedVitals, replacement: Option<u32>) -> Self {
         Self {
-            vitals: Vitals::new(health, 0.0, 0.0),
+            vitals,
             history: TargetHistory::new(replacement),
             respawn_at: None,
         }
@@ -712,7 +712,7 @@ impl Combat {
             targets: scene
                 .bots()
                 .iter()
-                .map(|bot| Target::new(bot.spawn.health, None))
+                .map(|bot| Target::new(Arc::clone(&bot.vitals), None))
                 .collect(),
             players: Vec::new(),
             rockets: Vec::new(),
@@ -829,7 +829,10 @@ impl Combat {
             .chain(scene.bots().iter().enumerate().map(|(slot, bot)| {
                 let controller = bot_controller_entity(slot).ok();
                 let pose = scene.bot_target(bot);
-                let vitals = self.targets.get(slot).map(|target| &target.vitals);
+                let vitals = self
+                    .targets
+                    .get(slot)
+                    .map(|target| target.vitals.lock().expect("bot vitals poisoned"));
                 TargetCandidate {
                     hardpoints: scene.body_hardpoints(bot.spawn.body),
                     movement_parent: bot.movement_parent(),
@@ -841,7 +844,7 @@ impl Combat {
                         true,
                         &pose,
                         scene.body_tags(bot.spawn.body),
-                        vitals.map(|vitals| [vitals.total(), vitals.maximum()]),
+                        vitals.map(|vitals| vitals.health_snapshot()),
                     )
                 }
             }))
@@ -860,8 +863,42 @@ impl Combat {
     }
 
     /// The pools of the bot in `slot` now.
-    pub fn bot_vitals(&self, slot: usize) -> Option<&Vitals> {
-        self.targets.get(slot).map(|target| &target.vitals)
+    pub fn bot_vitals(&self, slot: usize) -> Option<std::sync::MutexGuard<'_, Vitals>> {
+        self.targets
+            .get(slot)
+            .map(|target| target.vitals.lock().expect("bot vitals poisoned"))
+    }
+
+    /// Pool changes authored by bot graphs (grants, decay and removal),
+    /// not combat hits: replicate them without damage/heal credit.
+    pub fn take_bot_pool_changes(&mut self, scene: &PreparedScene) -> Vec<BotHit> {
+        scene
+            .bots()
+            .iter()
+            .zip(&self.targets)
+            .filter_map(|(bot, target)| {
+                let mut vitals = target.vitals.lock().expect("bot vitals poisoned");
+                let component = vitals.changed_component()?;
+                let remaining = vitals.total();
+                vitals.clear_changed();
+                Some(BotHit {
+                    notices: [None, None],
+                    health: EntityUpdate {
+                        entity: bot.entity,
+                        operation: Some(Operation::Update(vec![component])),
+                        ..EntityUpdate::default()
+                    },
+                    bot: bot.entity,
+                    dealer: 0,
+                    remaining,
+                    death: None,
+                    healed: 0.0,
+                    damage: None,
+                    tags: DamageTags::default(),
+                    source: None,
+                })
+            })
+            .collect()
     }
 
     /// The hits on players' bodies since the last call, in order.
@@ -1804,7 +1841,11 @@ impl Combat {
             .zip(&mut self.targets)
             .find(|(bot, _)| !bot.dead && bot.entity == impact.entity)?;
         if heal {
-            let given = target.vitals.heal(amount);
+            let given = target
+                .vitals
+                .lock()
+                .expect("bot vitals poisoned")
+                .heal(amount);
             let hit = (given > 0.0).then(|| healed_bot(bot, target, given, tags, shooter.source));
             // A player healer's Healing Done counts what the pools took.
             if hit.is_some() && !shooter.bot {
@@ -1816,7 +1857,8 @@ impl Combat {
             return None;
         }
         let death_tick = world_tick.unwrap_or(context.tick);
-        let result = target.vitals.damage(
+        let mut vitals = target.vitals.lock().expect("bot vitals poisoned");
+        let result = vitals.damage(
             amount,
             Death {
                 time: context.now.as_secs_f64(),
@@ -1827,7 +1869,10 @@ impl Combat {
         if result.dealt == 0.0 {
             return None;
         }
-        let mut components = vec![target.vitals.component()];
+        let mut components = vec![vitals.component()];
+        let remaining = vitals.total();
+        vitals.clear_changed();
+        drop(vitals);
         if result.killed {
             bot.died();
             target.respawn_at = Some(context.now.saturating_add(respawn));
@@ -1840,7 +1885,6 @@ impl Combat {
             operation: Some(Operation::Update(components)),
             ..EntityUpdate::default()
         };
-        target.vitals.clear_changed();
         // A bot's hit tells no one (combat.py `_damage`: only a player
         // shooter gets 25001 and 25005).
         let player = !shooter.bot;
@@ -1862,7 +1906,7 @@ impl Combat {
             health,
             bot: bot.entity,
             dealer: shooter.source,
-            remaining: target.vitals.total(),
+            remaining,
             healed: 0.0,
             tags,
             source: None,
@@ -1928,7 +1972,7 @@ impl Combat {
         Ok(prepared
             .into_iter()
             .map(|(slot, fresh, replacement)| {
-                self.targets[slot] = Target::new(fresh.spawn.health, Some(tick));
+                self.targets[slot] = Target::new(Arc::clone(&fresh.vitals), Some(tick));
                 scene.bots_mut()[slot] = fresh;
                 replacement
             })
@@ -1939,18 +1983,19 @@ impl Combat {
 /// A bot's heal of `given`: its new pools for every client, and no notice
 /// (combat.py `_heal` sends none).
 fn healed_bot(bot: &Bot, target: &mut Target, given: f64, tags: DamageTags, dealer: u32) -> BotHit {
+    let mut vitals = target.vitals.lock().expect("bot vitals poisoned");
     let health = EntityUpdate {
         entity: bot.entity,
-        operation: Some(Operation::Update(vec![target.vitals.component()])),
+        operation: Some(Operation::Update(vec![vitals.component()])),
         ..EntityUpdate::default()
     };
-    target.vitals.clear_changed();
+    vitals.clear_changed();
     BotHit {
         notices: [None, None],
         health,
         bot: bot.entity,
         dealer,
-        remaining: target.vitals.total(),
+        remaining: vitals.total(),
         death: None,
         healed: given,
         damage: None,
@@ -2761,7 +2806,10 @@ fn eligible_bot(
         && bot.entity != shooter.source
         && (free_for_all
             || bot.spawn.team != shooter.team
-            || strikes_ally(allies, target.vitals.hurt()))
+            || strikes_ally(
+                allies,
+                target.vitals.lock().expect("bot vitals poisoned").hurt(),
+            ))
 }
 
 /// Whether `shooter`'s hit can hurt the bot `entity` (`apply_bot_impact`'s

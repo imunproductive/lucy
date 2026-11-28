@@ -11,6 +11,8 @@ mod auras;
 mod death_cam;
 mod entities;
 mod flow;
+mod health;
+mod health_pools;
 mod messages;
 mod motions;
 mod rays;
@@ -955,8 +957,14 @@ fn base_health_pool_keeps_remaining_amount_before_on_end_and_restarts_fresh() {
 
     struct PoolWorld(Vitals);
     impl World for PoolWorld {
-        fn body_health(&self, _: Site, kind: Option<PoolKind>, maximum: bool) -> Option<f64> {
-            Some(self.0.amount(kind, maximum))
+        fn body_health(
+            &self,
+            _: Site,
+            scope: HealthScope,
+            kind: Option<PoolKind>,
+            maximum: bool,
+        ) -> Option<f64> {
+            Some(self.0.scoped_amount(scope, kind, maximum))
         }
 
         fn add_health_pool(
@@ -5049,6 +5057,104 @@ fn body(entity: u32, team: u8, feet: [f64; 3]) -> TargetCandidate {
         spawned: Vec::new(),
         movement_parent: None,
     }
+}
+
+#[test]
+fn foreign_health_reads_keep_pool_kinds_and_a_known_zero_pool_set() {
+    use crate::vitals::{PoolFlags, Vitals};
+
+    let site = Site {
+        entity: SEARCHER,
+        instance: 1,
+        graph: 42,
+        node: None,
+    };
+    let mut vitals = Vitals::empty();
+    vitals.add_pool(PoolKind::Health, 200.0, 80.0).unwrap();
+    vitals.add_pool(PoolKind::Armour, 100.0, 60.0).unwrap();
+    vitals.add_pool(PoolKind::Shields, 75.0, 30.0).unwrap();
+    vitals
+        .add_pool_with_flags(
+            PoolKind::Shields,
+            50.0,
+            40.0,
+            PoolFlags {
+                temporary: true,
+                normal: false,
+                exclude_from_normal: false,
+            },
+            None,
+        )
+        .unwrap();
+    let mut world = Bodies(vec![body(ALLY, 0, [0.0; 3])]);
+    world.0[0].health = Some(vitals.health_snapshot());
+    for scope in [HealthScope::Normal, HealthScope::All] {
+        assert_eq!(
+            world.listed_health(site, ALLY, scope, Some(PoolKind::Health), false),
+            Some(80.0)
+        );
+        assert_eq!(
+            world.listed_health(site, ALLY, scope, Some(PoolKind::Armour), false),
+            Some(60.0)
+        );
+    }
+    assert_eq!(
+        world.listed_health(site, ALLY, HealthScope::Normal, None, false),
+        Some(170.0)
+    );
+    assert_eq!(
+        world.listed_health(site, ALLY, HealthScope::All, None, false),
+        Some(210.0)
+    );
+    assert_eq!(
+        world.listed_health(
+            site,
+            ALLY,
+            HealthScope::Normal,
+            Some(PoolKind::Shields),
+            true
+        ),
+        Some(75.0)
+    );
+    assert_eq!(
+        world.listed_health(site, ALLY, HealthScope::All, Some(PoolKind::Shields), true),
+        Some(125.0)
+    );
+    assert_eq!(
+        world.listed_health(site, ENEMY, HealthScope::All, None, false),
+        None
+    );
+
+    // Keep the same listed body, but publish its now-empty authoritative
+    // pools. A foreign death criterion needs zero, not missing metadata.
+    world.0[0].dead = true;
+    world.0[0].health = Some(Vitals::empty().health_snapshot());
+    assert_eq!(world.0[0].entity, ALLY);
+    for scope in [HealthScope::Normal, HealthScope::All] {
+        for kind in [
+            None,
+            Some(PoolKind::Health),
+            Some(PoolKind::Armour),
+            Some(PoolKind::Shields),
+        ] {
+            for maximum in [false, true] {
+                assert_eq!(
+                    world.listed_health(site, ALLY, scope, kind, maximum),
+                    Some(0.0)
+                );
+            }
+        }
+    }
+    world.0[0].health = None;
+    assert_eq!(
+        world.listed_health(site, ALLY, HealthScope::All, None, false),
+        None
+    );
+    world.0.clear();
+    assert_eq!(
+        world.listed_health(site, ALLY, HealthScope::All, None, false),
+        None
+    );
 }
 
 /// A cone takes a body when its capsule's surface comes within the

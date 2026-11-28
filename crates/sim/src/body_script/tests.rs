@@ -295,7 +295,7 @@ fn typed_health_queries_read_the_live_distribution_after_damage() {
     }
     let mut body = factory.start(spawn).unwrap();
     for (kind, amount) in [(0, 200.0), (1, 50.0), (2, 25.0)] {
-        // `STU_F1C45C59`/`STU_005D99E6` read the same pools.
+        // These canonical records' default flags include them in both scopes.
         for class in [current, maximum, "STU_F1C45C59", "STU_005D99E6"] {
             assert_eq!(
                 evaluate(&mut body, &query(class, kind)),
@@ -327,11 +327,18 @@ fn typed_health_queries_read_the_live_distribution_after_damage() {
             Ok(Value::Float(0.0))
         );
     }
-    let mut foreign = query(current, 0);
-    foreign["m_entity"] = json!({"$":"STU_F76C486C","m_D63CBEC2":{"$":"STU_B5A0CAF0"}});
-    for config in [query(current, 3), foreign] {
-        assert_eq!(evaluate(&mut single, &config), unsupported(current));
-    }
+    assert_eq!(
+        evaluate(&mut single, &query(current, 3)),
+        unsupported(current)
+    );
+    let mut null_controller = query(current, 0);
+    null_controller["m_entity"] = json!({"$":"STU_F76C486C","m_D63CBEC2":{"$":"STU_B5A0CAF0"}});
+    // Native C2AC30 writes0 for an invalid/null entity; an unsupported
+    // selector remains an error above, and valid unknown bodies are not0.
+    assert_eq!(
+        evaluate(&mut single, &null_controller),
+        Ok(Value::Float(0.0))
+    );
 }
 
 #[test]

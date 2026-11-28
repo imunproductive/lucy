@@ -119,7 +119,7 @@ fn repeated_rifle_hits_retire_and_respawn_only_the_hit_bot() {
             })
         );
         assert_eq!(
-            combat.targets[slot].vitals.total(),
+            combat.targets[slot].vitals.lock().unwrap().total(),
             160.0 - f64::from(index) * 40.0
         );
         assert_eq!(result.remaining, 160.0 - f64::from(index) * 40.0);
@@ -212,7 +212,7 @@ fn repeated_rifle_hits_retire_and_respawn_only_the_hit_bot() {
         Some(Operation::Create(_))
     ));
     assert!(!scene.bots()[slot].dead);
-    assert_eq!(combat.targets[slot].vitals.total(), 200.0);
+    assert_eq!(combat.targets[slot].vitals.lock().unwrap().total(), 200.0);
     context.tick = 1188;
     context.now = due;
     combat.record_poses(&scene, &[], context.tick);
@@ -230,7 +230,54 @@ fn repeated_rifle_hits_retire_and_respawn_only_the_hit_bot() {
             .unwrap()
             .is_some()
     );
-    assert_eq!(combat.targets[slot].vitals.total(), 160.0);
+    assert_eq!(combat.targets[slot].vitals.lock().unwrap().total(), 160.0);
+}
+
+#[test]
+#[ignore = "requires a derived 104319 Practice Range scene"]
+fn native_bot_graph_pool_changes_share_authority_and_replicate_once() {
+    let runtime = lucy_testkit::runtime_dir();
+    let mut assets = SceneAssets::load(runtime).unwrap();
+    assets.set_bot_unknowns(lucy_script::vm::Unknowns::Tolerate);
+    let mut scene = assets.prepare(GameMap::practice_range()).unwrap();
+    for tick in 1..=scene.bots().len() as u32 + 1 {
+        scene.step_bots(tick, &[]);
+    }
+    assert!(scene.bot_scripts_ready());
+    assert_eq!(scene.bot_scripts().entities().len(), scene.bots().len());
+    for bot in scene.bots() {
+        let vitals = bot.vitals.lock().unwrap();
+        assert_eq!(
+            vitals.amount(None, true),
+            bot.spawn.health,
+            "{}",
+            bot.spawn.name
+        );
+        assert_eq!(vitals.total(), bot.spawn.health, "{}", bot.spawn.name);
+    }
+    let mut combat = Combat::new(&scene);
+    // Initial graph registration was already delivered with body startup.
+    let _ = combat.take_bot_pool_changes(&scene);
+    let bot = &scene.bots()[0];
+    assert!(Arc::ptr_eq(&bot.vitals, &combat.targets[0].vitals));
+    let pool = bot
+        .vitals
+        .lock()
+        .unwrap()
+        .add_temporary_pool(lucy_script::vitals::PoolKind::Shields, 750.0, 750.0, None)
+        .unwrap();
+    let changes = combat.take_bot_pool_changes(&scene);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].remaining, bot.spawn.health + 750.0);
+    assert!(changes[0].notices.iter().all(Option::is_none));
+    assert!(changes[0].damage.is_none());
+    assert_eq!(changes[0].healed, 0.0);
+    assert!(combat.take_bot_pool_changes(&scene).is_empty());
+    bot.vitals.lock().unwrap().drain_pool(pool, 125.0);
+    let changes = combat.take_bot_pool_changes(&scene);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].remaining, bot.spawn.health + 625.0);
+    assert!(combat.take_bot_pool_changes(&scene).is_empty());
 }
 
 #[test]
@@ -485,7 +532,17 @@ fn shooters_hit_other_teams_and_everyone_in_a_free_for_all() {
                 shapes: None,
             },
             dead,
-            health: Some([if hurt { 100.0 } else { 200.0 }, 200.0]),
+            health: Some({
+                let mut vitals = Vitals::empty();
+                vitals
+                    .add_pool(
+                        lucy_script::vitals::PoolKind::Health,
+                        200.0,
+                        if hurt { 100.0 } else { 200.0 },
+                    )
+                    .unwrap();
+                vitals.health_snapshot()
+            }),
             hardpoints: None,
             tags: None,
             ai: None,
@@ -787,7 +844,11 @@ fn the_biotic_rifle_heals_hurt_allies_and_damages_enemies() {
         frame: 0,
         killer: 0,
     };
-    combat.targets[friendly].vitals.damage(100.0, wound);
+    combat.targets[friendly]
+        .vitals
+        .lock()
+        .unwrap()
+        .damage(100.0, wound);
     for (given, total) in [(70.0, full - 30.0), (30.0, full)] {
         let hit = fire(&mut combat, &mut scene).expect("the friendly bot heals");
         assert_eq!(
@@ -811,7 +872,10 @@ fn the_biotic_rifle_heals_hurt_allies_and_damages_enemies() {
             shot_frame: shot.shot_frame,
         })
     );
-    assert_eq!(combat.targets[friendly].vitals.total(), full);
+    assert_eq!(
+        combat.targets[friendly].vitals.lock().unwrap().total(),
+        full
+    );
 
     // An allied player's body in front: struck while hurt, for the match
     // to heal; passed through at full health.
@@ -827,7 +891,17 @@ fn the_biotic_rifle_heals_hurt_allies_and_damages_enemies() {
             shapes: None,
         },
         dead: false,
-        health: Some([if hurt { 100.0 } else { 200.0 }, 200.0]),
+        health: Some({
+            let mut vitals = Vitals::empty();
+            vitals
+                .add_pool(
+                    lucy_script::vitals::PoolKind::Health,
+                    200.0,
+                    if hurt { 100.0 } else { 200.0 },
+                )
+                .unwrap();
+            vitals.health_snapshot()
+        }),
         hardpoints: None,
         tags: None,
         ai: None,
@@ -847,7 +921,11 @@ fn the_biotic_rifle_heals_hurt_allies_and_damages_enemies() {
 
     // The hip dart flies (125 m/s) and heals the same.
     combat.record_poses(&scene, &[], context.tick);
-    combat.targets[friendly].vitals.damage(50.0, wound);
+    combat.targets[friendly]
+        .vitals
+        .lock()
+        .unwrap()
+        .damage(50.0, wound);
     let dart = ProjectileBallistics {
         speed: 125.0,
         lifetime: 0.8,

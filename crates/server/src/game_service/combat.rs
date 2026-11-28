@@ -632,6 +632,15 @@ impl RoomState {
             self.deliver_bot_hits(Some(connection), hits);
         }
         self.apply_auras(tick, now);
+        let pool_changes = {
+            let world = self.room.world.as_mut().expect("room with a world");
+            world
+                .combat
+                .as_mut()
+                .map(|combat| combat.take_bot_pool_changes(&world.scene))
+                .unwrap_or_default()
+        };
+        self.deliver_bot_hits(None, pool_changes);
         // The environment kills a living body whose capsule centre is in
         // a death zone (`lucy_sim::map_areas`), with the tick's hits.
         {
@@ -738,7 +747,7 @@ fn bot_hit_script(scene: &mut PreparedScene, hit: &BotHit) {
     match hit.death {
         Some(death) => scene.bot_died(&death),
         None => {
-            scene.bot_health(hit.bot, hit.remaining);
+            scene.bot_health(hit.bot);
             if let Some(damage) = &hit.damage {
                 scene.bot_hurt(hit.bot, damage);
             }

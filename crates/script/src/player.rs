@@ -21,7 +21,7 @@ use crate::{
     map_tags::{MapTags, TaggedEntity},
     placed::{DummyChange, EntityVolumes, NextDummy},
     target_tags::{TargetTagLists, TargetTags},
-    vitals::{PoolKind, Vitals},
+    vitals::{HealthScope, PoolKind, Vitals},
     vm::{
         AssistLink, AuraChange, BodyEffects, CombatMod, DEAD_FILTER_BIT, DummyBot,
         EnvironmentCredit, GameMessage, HealthChange, Knockback, MapRays, MessageEnd, ParentWrite,
@@ -540,11 +540,17 @@ impl World for PlayerWorld {
         }
     }
 
-    fn body_health(&self, site: Site, kind: Option<PoolKind>, maximum: bool) -> Option<f64> {
+    fn body_health(
+        &self,
+        site: Site,
+        scope: HealthScope,
+        kind: Option<PoolKind>,
+        maximum: bool,
+    ) -> Option<f64> {
         if !self.is_player_site(site) || (kind.is_some() && !self.pool_types_known) {
             return None;
         }
-        let amount = self.vitals.amount(kind, maximum);
+        let amount = self.vitals.scoped_amount(scope, kind, maximum);
         (amount.is_finite() && amount >= 0.0).then_some(amount)
     }
 
@@ -594,6 +600,13 @@ impl World for PlayerWorld {
             return None;
         }
         Some(self.vitals.drain_named(name, amount))
+    }
+
+    fn drain_health_pool(&mut self, site: Site, pool: u32, amount: f64) -> Option<f64> {
+        if !self.is_player_site(site) || !self.pool_types_known {
+            return None;
+        }
+        self.vitals.drain_pool(pool, amount)
     }
 
     fn has_target_tag(&self, site: Site, entity: u32, tag: u64) -> Option<bool> {

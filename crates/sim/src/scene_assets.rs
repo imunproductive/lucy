@@ -1699,8 +1699,8 @@ impl PreparedScene {
 
     /// A bot's pools after a hit it survived or a heal (combat.py
     /// `_sync_body_health`).
-    pub fn bot_health(&mut self, entity: u32, health: f64) {
-        self.bot_scripts.set_health(entity, health);
+    pub fn bot_health(&mut self, entity: u32) {
+        self.bot_scripts.health_changed(entity);
     }
 
     /// A hit the bot survived reaches its script as `0011.025` (its flinch,

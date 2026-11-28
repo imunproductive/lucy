@@ -8,7 +8,7 @@ use serde_json::Value as Json;
 use crate::{
     expr::{Context, EvalError, evaluate, to_float, truthy},
     graph::{Node, asset_guid},
-    vitals::PoolKind,
+    vitals::{HealthScope, PoolKind},
     wire::Value,
 };
 
@@ -173,7 +173,13 @@ impl Context for AllyProbe {
         }
     }
 
-    fn body_health(&mut self, entity: u32, kind: Option<PoolKind>, maximum: bool) -> Option<f64> {
+    fn body_health(
+        &mut self,
+        entity: u32,
+        _scope: HealthScope,
+        kind: Option<PoolKind>,
+        maximum: bool,
+    ) -> Option<f64> {
         (entity == PROBE_ALLY && kind.is_none()).then_some(if maximum || !self.hurt {
             200.0
         } else {

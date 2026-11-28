@@ -77,7 +77,7 @@ use crate::{
     graph::{Body, Graph, GraphStore, Node, asset_guid, member},
     timeline::{ButtonEdge, FRAME_MS, QueueFull, Timeline, button_edges, frame_start},
     track::Track,
-    vitals::PoolKind,
+    vitals::{HealthScope, HealthSnapshot, PoolKind},
     wheel,
     wire::{Value, Variables},
 };
@@ -325,11 +325,9 @@ pub struct TargetCandidate {
     /// tag its own graphs add or suppress (only the player's own body
     /// knows those).
     pub tags: Option<Arc<BTreeSet<u64>>>,
-    /// Its pools' health and their maximum, every kind together: what
-    /// `STU_32E6E4D8` and `STU_7D7D2470` read of it from another entity's
-    /// graph (the healing Biotic Orb `10FF` st0 finds only hurt allies).
-    /// None: unknown.
-    pub health: Option<[f64; 2]>,
+    /// Immutable normal/all current/max values for each authoritative pool
+    /// kind. None means the match has no health metadata for this body.
+    pub health: Option<HealthSnapshot>,
     /// The spawned entities the match runs whose owner is its controller
     /// (its Biotic Fields: [`crate::placed::MapEntityWorld::spawn`]), for
     /// the owner relation, and the projectiles among them that this body
@@ -679,29 +677,34 @@ pub trait World {
         None
     }
 
-    /// A missing kind reads the total across all pools.
-    fn body_health(&self, _site: Site, _kind: Option<PoolKind>, _maximum: bool) -> Option<f64> {
+    /// Read the owner's authoritative pools, preserving the native family.
+    fn body_health(
+        &self,
+        _site: Site,
+        _scope: HealthScope,
+        _kind: Option<PoolKind>,
+        _maximum: bool,
+    ) -> Option<f64> {
         None
     }
 
-    /// Another body's health or its maximum, every kind together: a listed
-    /// body's ([`TargetCandidate::health`]). None: unknown, or a pool kind.
+    /// A known foreign body's pools from the same immutable target snapshot.
+    /// Missing metadata/entities remain unsupported; an empty pool set is0.
     fn listed_health(
         &self,
         site: Site,
         entity: u32,
+        scope: HealthScope,
         kind: Option<PoolKind>,
         maximum: bool,
     ) -> Option<f64> {
-        if kind.is_some() {
-            return None;
-        }
-        let [current, most] = self
+        let health = self
             .target_candidates(site)?
             .iter()
             .find(|body| body.entity == entity)?
-            .health?;
-        Some(if maximum { most } else { current })
+            .health
+            .as_ref()?;
+        Some(health.amount(scope, kind, maximum))
     }
 
     fn add_health_pool(
@@ -738,6 +741,11 @@ pub trait World {
     /// Takes up to `amount` from the pools named `name` of the body of
     /// `site`; what it took. None: this world has no such pools.
     fn drain_named_pool(&mut self, _site: Site, _name: u64, _amount: f64) -> Option<f64> {
+        None
+    }
+
+    /// A ModifyHealth names a concrete pool handle (Sound Barrier decay).
+    fn drain_health_pool(&mut self, _site: Site, _pool: u32, _amount: f64) -> Option<f64> {
         None
     }
 
@@ -2377,6 +2385,17 @@ pub struct Component {
     halted: bool,
 }
 
+const HEALTH_NATIVE_READS: &[&str] = &[
+    "STU_9B7648C3",
+    "STU_32E6E4D8",
+    "STU_7D7D2470",
+    "STU_60146072",
+    "STU_783B4CF0",
+    "STU_68883EAC",
+    "STU_F1C45C59",
+    "STU_005D99E6",
+];
+
 impl Component {
     pub fn start(
         graphs: Arc<GraphStore>,
@@ -2679,6 +2698,11 @@ impl Component {
         })
     }
 
+    /// Native current/maximum and per-kind pool reads changed in this world.
+    pub fn health_changed(&mut self, world: &mut impl World) -> Result<(), InitFault> {
+        self.natives_changed(HEALTH_NATIVE_READS, world)
+    }
+
     /// What the world answers for the native configs `classes` changed:
     /// each active state whose expressions read one of them takes it as
     /// the client takes a change of a value it depends on
@@ -2692,34 +2716,7 @@ impl Component {
         world: &mut impl World,
     ) -> Result<(), InitFault> {
         let world = erase(world);
-        self.run(world, |vm| {
-            let mut watchers: Vec<StateKey> = Vec::new();
-            for class in classes {
-                for &watcher in vm.machine.native_watchers.get(*class).into_iter().flatten() {
-                    if !watchers.contains(&watcher) {
-                        watchers.push(watcher);
-                    }
-                }
-            }
-            for watcher in watchers {
-                let Some(state) = vm
-                    .state_mut(watcher)
-                    .filter(|state| state.active && !state.ending)
-                else {
-                    continue;
-                };
-                if state.kind.updates_on_change() {
-                    if !state.pending_change {
-                        state.pending_change = true;
-                        vm.post(watcher.instance, Event::Changed(watcher.raw))?;
-                    }
-                } else if !state.pending_check {
-                    state.pending_check = true;
-                    vm.post(watcher.instance, Event::Check(watcher.raw))?;
-                }
-            }
-            Ok(())
-        })
+        self.run(world, |vm| vm.natives_changed(classes))
     }
 
     /// Authoritative modifiers require a fully supported runtime path.
@@ -3440,6 +3437,41 @@ struct Vm<'graph, 'world, 'machine, W: ?Sized> {
 }
 
 impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W> {
+    fn natives_changed(&mut self, classes: &[&str]) -> Result<(), InitFault> {
+        let mut watchers: Vec<StateKey> = Vec::new();
+        for class in classes {
+            for &watcher in self
+                .machine
+                .native_watchers
+                .get(*class)
+                .into_iter()
+                .flatten()
+            {
+                if !watchers.contains(&watcher) {
+                    watchers.push(watcher);
+                }
+            }
+        }
+        for watcher in watchers {
+            let Some(state) = self
+                .state_mut(watcher)
+                .filter(|state| state.active && !state.ending)
+            else {
+                continue;
+            };
+            if state.kind.updates_on_change() {
+                if !state.pending_change {
+                    state.pending_change = true;
+                    self.post(watcher.instance, Event::Changed(watcher.raw))?;
+                }
+            } else if !state.pending_check {
+                state.pending_check = true;
+                self.post(watcher.instance, Event::Check(watcher.raw))?;
+            }
+        }
+        Ok(())
+    }
+
     fn new(
         graphs: &'graph GraphStore,
         world: &'world mut W,

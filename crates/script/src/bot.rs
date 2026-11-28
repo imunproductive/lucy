@@ -17,7 +17,7 @@ use crate::{
     snapshot::SnapshotEncoder,
     target_tags::{TargetTagLists, TargetTags},
     timeline::FRAME_MS,
-    vitals::PoolKind,
+    vitals::{HealthScope, PoolKind, SharedVitals},
     vm::{
         AiMoveRequest, AuraChange, BodyEffects, CombatMod, Component, HealthChange, InitFault,
         Knockback, MAX_INIT_WORK, MapRays, Motion, PlayRequest, RaisedCriteria, Scaled, SeenBodies,
@@ -160,9 +160,8 @@ pub struct BotWorld {
     /// tick; none: the world lists no bodies.
     pub targets: Option<Vec<TargetCandidate>>,
     pub unknowns: Unknowns,
-    /// The body's health now and at most, as the match keeps it (#253).
-    pub health: f64,
-    pub max_health: f64,
+    /// The same authoritative pools the match's native combat uses.
+    pub vitals: SharedVitals,
     /// The criteria the body raised on itself ([`World::criteria`]) since
     /// the match last took them, in order.
     pub criteria: Vec<RaisedCriteria>,
@@ -239,15 +238,76 @@ impl World for BotWorld {
             .find_map(|&(item, button)| (item == slot).then_some(button))
     }
 
-    /// The body's own total (`STU_9B7648C3` on the owner: `0C17` #520 reads
-    /// it after a hit). A bot has one pool as far as the match knows, so a
-    /// pool kind is unknown.
-    fn body_health(&self, _site: Site, kind: Option<PoolKind>, maximum: bool) -> Option<f64> {
-        kind.is_none().then_some(if maximum {
-            self.max_health
-        } else {
-            self.health
-        })
+    fn body_health(
+        &self,
+        _site: Site,
+        scope: HealthScope,
+        kind: Option<PoolKind>,
+        maximum: bool,
+    ) -> Option<f64> {
+        Some(
+            self.vitals
+                .lock()
+                .expect("bot vitals poisoned")
+                .scoped_amount(scope, kind, maximum),
+        )
+    }
+
+    fn add_health_pool(
+        &mut self,
+        _site: Site,
+        kind: PoolKind,
+        maximum: f64,
+        current: f64,
+    ) -> Option<u32> {
+        self.vitals
+            .lock()
+            .expect("bot vitals poisoned")
+            .add_pool(kind, maximum, current)
+    }
+
+    fn add_temporary_pool(
+        &mut self,
+        _site: Site,
+        kind: PoolKind,
+        maximum: f64,
+        current: f64,
+        name: Option<u64>,
+    ) -> Option<u32> {
+        self.vitals
+            .lock()
+            .expect("bot vitals poisoned")
+            .add_temporary_pool(kind, maximum, current, name)
+    }
+
+    fn health_pool_current(&self, _site: Site, pool: u32) -> Option<f64> {
+        self.vitals
+            .lock()
+            .expect("bot vitals poisoned")
+            .pool_current(pool)
+    }
+
+    fn remove_health_pool(&mut self, _site: Site, pool: u32) -> Option<f64> {
+        self.vitals
+            .lock()
+            .expect("bot vitals poisoned")
+            .remove_pool(pool)
+    }
+
+    fn drain_named_pool(&mut self, _site: Site, name: u64, amount: f64) -> Option<f64> {
+        Some(
+            self.vitals
+                .lock()
+                .expect("bot vitals poisoned")
+                .drain_named(name, amount),
+        )
+    }
+
+    fn drain_health_pool(&mut self, _site: Site, pool: u32, amount: f64) -> Option<f64> {
+        self.vitals
+            .lock()
+            .expect("bot vitals poisoned")
+            .drain_pool(pool, amount)
     }
 
     /// The criteria a bot raises on itself (its pain lines); one aimed at
@@ -553,7 +613,7 @@ impl From<InitFault> for BotError {
 }
 
 /// Where and as what an NPC body starts.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct BotSpawn<'a> {
     /// The entity body definition (`0x0400…`).
     pub body: u64,
@@ -565,7 +625,7 @@ pub struct BotSpawn<'a> {
     pub frame: u32,
     pub mode: u64,
     pub ruleset: u64,
-    pub health: f64,
+    pub vitals: SharedVitals,
     /// The firing placement's position; none for a bot without one.
     pub firing_position: Option<[f64; 3]>,
     /// The patrol's route, for a spawner that lists [`PATROL_GRAPH`]: the
@@ -634,6 +694,13 @@ impl BotBody {
         if body.hero.is_some() {
             crate::vm::body_defaults(&mut roots, &graphs)?;
         }
+        // Native construction bootstraps base HP before scripts are available.
+        // The body's HealthPool states now own the actual pool records.
+        let previous_vitals = std::mem::replace(
+            &mut *spawn.vitals.lock().expect("bot vitals poisoned"),
+            crate::vitals::Vitals::empty(),
+        );
+        let health = previous_vitals.total();
         let mut world = BotWorld {
             graphs: Arc::clone(&graphs),
             hero: spawn.hero,
@@ -644,8 +711,7 @@ impl BotBody {
             owner_position: spawn.firing_position.filter(|_| firing),
             targets: None,
             unknowns,
-            health: spawn.health,
-            max_health: spawn.health,
+            vitals: Arc::clone(&spawn.vitals),
             criteria: Vec::new(),
             movement_sample: BOT_MOVEMENT_SAMPLE,
             health_changes: Vec::new(),
@@ -655,67 +721,76 @@ impl BotBody {
             target_tags: TargetTags::default(),
             map_rays: spawn.map_rays.cloned(),
         };
-        let mut component = Component::start(
-            graphs,
-            spawn.entity,
-            Variables::from([(OWNER_HEALTH, Value::Float(spawn.health))]),
-            roots,
-            spawn.frame,
-            &mut world,
-            MAX_INIT_WORK,
-        )?;
-        component.advance_frame(spawn.frame, &mut world)?;
-        let mut behaviors = Vec::new();
-        if world.owner_position.is_some()
-            && let Some(id) = component.add_instance(FIRING_GRAPH, Variables::new(), &mut world)?
-        {
-            behaviors.push(id);
-            // The reconstructed spawn reset goes to this instance only;
-            // other 0013 receivers have their own rules.
-            component.queue_message(id, RESET, Variables::new())?;
-            component.run_now(&mut world)?;
-        }
-        if let Some(patrol) = spawn.patrol {
-            let route = patrol.route.iter().copied().map(Value::Vector).collect();
-            let variables = Variables::from([
-                (PATROL_ROUTE, Value::Array(route)),
-                (PATROL_INDEX, Value::Integer(patrol.index)),
-            ]);
-            if let Some(id) = component.add_instance(PATROL_GRAPH, variables, &mut world)? {
+        // Pool registration commits only after every startup operation succeeds.
+        let initialize = || -> Result<Self, BotError> {
+            let mut component = Component::start(
+                graphs,
+                spawn.entity,
+                Variables::from([(OWNER_HEALTH, Value::Float(health))]),
+                roots,
+                spawn.frame,
+                &mut world,
+                MAX_INIT_WORK,
+            )?;
+            component.advance_frame(spawn.frame, &mut world)?;
+            let mut behaviors = Vec::new();
+            if world.owner_position.is_some()
+                && let Some(id) =
+                    component.add_instance(FIRING_GRAPH, Variables::new(), &mut world)?
+            {
                 behaviors.push(id);
+                // The reconstructed spawn reset goes to this instance only;
+                // other 0013 receivers have their own rules.
+                component.queue_message(id, RESET, Variables::new())?;
                 component.run_now(&mut world)?;
             }
-        }
-        if spawn.respawned {
-            let rebuilds: Vec<u16> = component
-                .snapshot()
-                .into_iter()
-                .flat_map(|snapshot| &snapshot.instances)
-                .filter(|(_, instance)| instance.graph == REBUILD_GRAPH)
-                .map(|(&id, _)| id)
-                .collect();
-            for id in rebuilds {
-                component.queue_message(id, RESET, Variables::new())?;
+            if let Some(patrol) = spawn.patrol {
+                let route = patrol.route.iter().copied().map(Value::Vector).collect();
+                let variables = Variables::from([
+                    (PATROL_ROUTE, Value::Array(route)),
+                    (PATROL_INDEX, Value::Integer(patrol.index)),
+                ]);
+                if let Some(id) = component.add_instance(PATROL_GRAPH, variables, &mut world)? {
+                    behaviors.push(id);
+                    component.run_now(&mut world)?;
+                }
             }
-            component.run_now(&mut world)?;
-        }
-        if !spawn.name.is_empty() {
-            for id in nameplates(&component) {
-                component.set_instance_variable(
-                    id,
-                    NAMEPLATE_TEXT,
-                    Value::String(spawn.name.to_owned()),
-                    &mut world,
-                )?;
+            if spawn.respawned {
+                let rebuilds: Vec<u16> = component
+                    .snapshot()
+                    .into_iter()
+                    .flat_map(|snapshot| &snapshot.instances)
+                    .filter(|(_, instance)| instance.graph == REBUILD_GRAPH)
+                    .map(|(&id, _)| id)
+                    .collect();
+                for id in rebuilds {
+                    component.queue_message(id, RESET, Variables::new())?;
+                }
+                component.run_now(&mut world)?;
             }
+            if !spawn.name.is_empty() {
+                for id in nameplates(&component) {
+                    component.set_instance_variable(
+                        id,
+                        NAMEPLATE_TEXT,
+                        Value::String(spawn.name.to_owned()),
+                        &mut world,
+                    )?;
+                }
+            }
+            Ok(Self {
+                component,
+                world,
+                behaviors,
+                frame: spawn.frame,
+                death_frame: None,
+            })
+        };
+        let result = initialize();
+        if result.is_err() {
+            *spawn.vitals.lock().expect("bot vitals poisoned") = previous_vitals;
         }
-        Ok(Self {
-            component,
-            world,
-            behaviors,
-            frame: spawn.frame,
-            death_frame: None,
-        })
+        result
     }
 
     pub fn snapshot(&self) -> Option<&Snapshot> {
@@ -840,13 +915,17 @@ impl BotBody {
             })
     }
 
-    /// The owner's health input #253 (`set_health` in driver.py), kept in
-    /// step with the bot's pools after each hit (combat.py
-    /// `_sync_body_health`).
-    pub fn set_health(&mut self, health: f64) -> Result<(), BotError> {
-        self.world.health = health;
+    /// Mirror the shared native pools into the body's health input.
+    pub fn health_changed(&mut self) -> Result<(), BotError> {
+        let health = self
+            .world
+            .vitals
+            .lock()
+            .expect("bot vitals poisoned")
+            .total();
         self.component
             .set_entity_variable(OWNER_HEALTH, Value::Float(health), &mut self.world)?;
+        self.component.health_changed(&mut self.world)?;
         Ok(())
     }
 
@@ -1034,7 +1113,7 @@ impl BotBody {
         self.component.release_buttons();
         self.component
             .set_entity_variable(DEAD_FLAG, Value::Bool(true), &mut self.world)?;
-        self.world.health = 0.0;
+        // Native combat already owns the death and has emptied these pools.
         self.component
             .set_entity_variable(OWNER_HEALTH, Value::Float(0.0), &mut self.world)?;
         if self
@@ -1267,12 +1346,120 @@ mod tests {
             frame: 100,
             mode: PRACTICE_RANGE_MODE,
             ruleset: 0,
-            health: 200.0,
+            vitals: Arc::new(std::sync::Mutex::new(crate::vitals::Vitals::new(
+                200.0, 0.0, 0.0,
+            ))),
             firing_position,
             patrol: None,
             respawned: false,
             map_rays: None,
         }
+    }
+
+    #[test]
+    fn failed_start_restores_the_native_pools_after_partial_graph_registration() {
+        let owner = json!({"$":"STU_B5A0CAF0","m_EE729DCB":0});
+        let current = json!({"$":"STUConfigVarDynamic","m_identifier":9000});
+        // Only a registered pool publishes `current`; gate the bounded
+        // action cycle on that output so the InitFault proves a mutation.
+        let failing = graph(
+            WEAPON,
+            vec![
+                node(
+                    0,
+                    "STUStatescriptEntry",
+                    None,
+                    json!({"m_outPlug":{"$":"Plug",
+                        "links":[[1,"m_beginPlug"],[2,"m_beginPlug"]],"m_FF3DAF1E":[]}}),
+                ),
+                node(
+                    1,
+                    "STUStatescriptStateBooleanSwitch",
+                    Some(0),
+                    json!({
+                        "m_condition":current,
+                        "m_onTruePlug":plug(3, "m_inPlug"),
+                    }),
+                ),
+                node(
+                    2,
+                    "STUStatescriptStateHealthPool",
+                    Some(1),
+                    json!({
+                        "m_FA3ECC43":owner,
+                        "m_amount":{"$":"STUConfigVarFloat","m_value":25.0},
+                        "m_BCFDD2E9":null,
+                        "m_7BE02F89":null,
+                        "m_7E8B666C":0,
+                        "m_69A20070":{"$":"STU_FEDD683C","m_entity":owner},
+                        "m_0E8A5C8E":{"$":"STUConfigVarBool","m_value":0},
+                        "m_4895B8B6":{"$":"STUConfigVarBool","m_value":1},
+                        "m_64839023":{"$":"STUConfigVarBool","m_value":0},
+                        "m_CEAB19E8":current,
+                    }),
+                ),
+                node(
+                    3,
+                    "STUStatescriptActionSetVar",
+                    None,
+                    json!({
+                        "m_out_Var":{"$":"STUConfigVarDynamic","m_identifier":LIVE},
+                        "m_value":true,
+                        "m_outPlug":plug(3, "m_inPlug"),
+                    }),
+                ),
+            ],
+            json!([1, 2]),
+            json!([0]),
+        );
+        let graphs = Arc::new(
+            GraphStore::from_json(
+                &serde_json::to_vec(&json!({
+                    "version":1,
+                    "graphs":[failing],
+                    "bodies":{},
+                    "entities":{
+                        format!("0x{BODY:016X}"):{
+                            "hero":null, "name":"Fixture", "manager":null,
+                            "weapons":[], "ai_weapon_buttons":{},
+                            "graphs":[{"graph":WEAPON,"m_1EB5A024":null,"m_75408640":0}],
+                        },
+                    },
+                    "missing":[],
+                }))
+                .unwrap(),
+            )
+            .unwrap(),
+        );
+        let spawn = spawn(None);
+        let native = Arc::clone(&spawn.vitals);
+        let shield = {
+            let mut vitals = native.lock().unwrap();
+            vitals.damage(
+                20.0,
+                crate::vitals::Death {
+                    time: 0.0,
+                    frame: 1,
+                    killer: ENTITY,
+                },
+            );
+            vitals
+                .add_temporary_pool(PoolKind::Shields, 35.0, 35.0, None)
+                .unwrap()
+        };
+        let Err(error) = BotBody::start(graphs, spawn, Unknowns::Refuse) else {
+            panic!("the bounded cyclic action must fail after pool registration");
+        };
+        assert!(
+            matches!(&error, BotError::Script(InitFault::PlugDepth)),
+            "{error}"
+        );
+        let vitals = native.lock().unwrap();
+        assert_eq!(vitals.amount(Some(PoolKind::Health), false), 180.0);
+        assert_eq!(vitals.amount(Some(PoolKind::Health), true), 200.0);
+        assert_eq!(vitals.pool_current(shield), Some(35.0));
+        assert_eq!(vitals.total(), 215.0);
+        assert!(vitals.death().is_none());
     }
 
     #[test]
@@ -1282,7 +1469,7 @@ mod tests {
             body: NAMED_BODY,
             ..spawn(None)
         };
-        let bot = BotBody::start(Arc::clone(&graphs), named, Unknowns::Refuse).unwrap();
+        let bot = BotBody::start(Arc::clone(&graphs), named.clone(), Unknowns::Refuse).unwrap();
         let snapshot = bot.snapshot().unwrap();
         let (_, nameplate) = snapshot
             .instances
@@ -1408,8 +1595,9 @@ mod tests {
             owner_position: Some([1.0, 2.0, 3.0]),
             targets: None,
             unknowns: Unknowns::Refuse,
-            health: 200.0,
-            max_health: 200.0,
+            vitals: Arc::new(std::sync::Mutex::new(crate::vitals::Vitals::new(
+                200.0, 0.0, 0.0,
+            ))),
             criteria: Vec::new(),
             movement_sample: BOT_MOVEMENT_SAMPLE,
             health_changes: Vec::new(),
@@ -1581,6 +1769,47 @@ mod tests {
         assert_eq!(rebuild(true), [false, true]);
     }
 
+    #[test]
+    #[ignore = "requires the derived 104319 bot and aura graphs"]
+    fn sound_barrier_uses_the_native_bots_shared_pools() {
+        let data = lucy_testkit::runtime_dir().join("data");
+        let graphs =
+            Arc::new(GraphStore::load_runtime(&data, "game_graphs_bots_174.json.gz").unwrap());
+        let spawn = spawn(None);
+        let vitals = Arc::clone(&spawn.vitals);
+        let mut bot = BotBody::start(graphs, spawn, Unknowns::Tolerate).unwrap();
+        // The body HealthPool graph replaces the bootstrap; never 200 + 200.
+        assert_eq!(vitals.lock().unwrap().total(), 200.0);
+        let change = AuraChange::Apply {
+            source: None,
+            target: ENTITY,
+            aura: 0x04a0_0000_0000_0191,
+            instigator: 0xa000_0201,
+            creator: 0xa000_0201,
+            parameters: vec![(0x0a40_0000_0000_002b, Value::Float(6.0))],
+        };
+        assert!(bot.change_aura(100, &change).unwrap());
+        assert_eq!(vitals.lock().unwrap().total(), 950.0);
+        for frame in 101..=475 {
+            bot.advance_live(frame, None).unwrap();
+            if frame == 101 {
+                // Authored 750 / 6 = 125 per second: 16 ms takes 2.
+                assert_eq!(vitals.lock().unwrap().total(), 948.0);
+            }
+            for change in bot.take_health_changes() {
+                // 0033 node5's passive shield regen still runs after 3 s.
+                // No 073B combat hit is allowed, and those ordinary heals
+                // cannot refill a temporary Sound Barrier pool.
+                assert_eq!(
+                    (change.site.graph, change.site.node, change.heal),
+                    (0x0033, Some(5), true)
+                );
+                assert_eq!(vitals.lock().unwrap().heal(change.amount), 0.0);
+            }
+        }
+        assert_eq!(vitals.lock().unwrap().total(), 200.0);
+    }
+
     /// The pack's Training Bot takes a Heavy Pulse Rifle hit it survives
     /// (`0011.025` with the rifle's tags, graph `0254` rid 25): its flinch
     /// graph `0E8C` sets the strength #1024 to 0.2 for tag `09A2`, with the
@@ -1620,7 +1849,15 @@ mod tests {
             .into_iter()
             .collect();
         let hit = 130;
-        bot.set_health(181.0).unwrap();
+        bot.world.vitals.lock().unwrap().damage(
+            19.0,
+            crate::vitals::Death {
+                time: 0.0,
+                frame: hit,
+                killer: 0,
+            },
+        );
+        bot.health_changed().unwrap();
         assert!(
             bot.take_damage(
                 hit,
@@ -1909,7 +2146,15 @@ mod tests {
             ]);
             let mut damage = parameters.clone();
             damage.insert(DAMAGE_AMOUNT, Value::Float(200.0));
-            bot.set_health(0.0).unwrap();
+            bot.world.vitals.lock().unwrap().damage(
+                200.0,
+                crate::vitals::Death {
+                    time: 0.0,
+                    frame: 200,
+                    killer: KILLER,
+                },
+            );
+            bot.health_changed().unwrap();
             bot.take_damage(200, damage).unwrap();
             assert!(bot.die(200, parameters).unwrap());
             let mut criteria: Vec<_> = Vec::new();

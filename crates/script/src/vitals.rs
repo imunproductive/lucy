@@ -17,6 +17,9 @@ use lucy_wire::entity::{
     ARMOUR_POOL, Component, HEALTH_POOL, POOLS, SHIELDS_POOL, pool, pool_component,
 };
 
+/// Native bot combat and the bot's graph share one pool authority.
+pub type SharedVitals = std::sync::Arc<std::sync::Mutex<Vitals>>;
+
 const ARMOUR_BLOCK: f64 = 5.0;
 const DEATH_EPSILON: f64 = 1e-9;
 
@@ -26,6 +29,63 @@ pub enum PoolKind {
     Health = HEALTH_POOL,
     Armour = ARMOUR_POOL,
     Shields = SHIELDS_POOL,
+}
+
+/// Which component51 records a native getter includes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HealthScope {
+    /// Native `4CC080`/`4CC9B0`, or typed `4CFBA0`/`4D01F0`.
+    Normal,
+    /// Every live pool record, including temporary and excluded pools.
+    All,
+}
+
+/// The three flag bytes actually serialized in a component51 pool record.
+/// These are not inferred from similarly named statescript expressions.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PoolFlags {
+    pub temporary: bool,
+    pub normal: bool,
+    pub exclude_from_normal: bool,
+}
+
+impl Default for PoolFlags {
+    fn default() -> Self {
+        // Preserve the existing native `pool()` producer's byte16/17/18.
+        Self {
+            temporary: false,
+            normal: true,
+            exclude_from_normal: false,
+        }
+    }
+}
+
+impl PoolFlags {
+    fn in_scope(self, scope: HealthScope) -> bool {
+        scope == HealthScope::All || (self.normal && !self.exclude_from_normal)
+    }
+}
+
+/// One immutable view of the authoritative pools, shared with foreign graphs.
+/// Kinds remain distinct; a total is never substituted for kind0 health.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct HealthSnapshot {
+    normal: [[f64; 2]; 3],
+    all: [[f64; 2]; 3],
+}
+
+impl HealthSnapshot {
+    pub fn amount(&self, scope: HealthScope, kind: Option<PoolKind>, maximum: bool) -> f64 {
+        let pools = match scope {
+            HealthScope::Normal => &self.normal,
+            HealthScope::All => &self.all,
+        };
+        let column = usize::from(maximum);
+        match kind {
+            Some(kind) => pools[kind as usize][column],
+            None => pools.iter().map(|pool| pool[column]).sum(),
+        }
+    }
 }
 
 const DAMAGE_ORDER: [PoolKind; 3] = [PoolKind::Shields, PoolKind::Armour, PoolKind::Health];
@@ -53,7 +113,7 @@ struct Pool {
     id: u32,
     maximum: f64,
     current: f64,
-    temporary: bool,
+    flags: PoolFlags,
     name: Option<u64>,
 }
 
@@ -69,7 +129,9 @@ impl Pool {
             self.maximum as f32,
             self.current as f32,
         );
-        bytes[16] = u8::from(self.temporary);
+        bytes[16] = u8::from(self.flags.temporary);
+        bytes[17] = u8::from(self.flags.normal);
+        bytes[18] = u8::from(self.flags.exclude_from_normal);
         bytes
     }
 }
@@ -122,7 +184,7 @@ impl Vitals {
     }
 
     pub fn add_pool(&mut self, kind: PoolKind, maximum: f64, current: f64) -> Option<u32> {
-        self.insert_pool(kind, maximum, current, false, None)
+        self.add_pool_with_flags(kind, maximum, current, PoolFlags::default(), None)
     }
 
     /// A temporary pool (see the module notes), named or not.
@@ -133,15 +195,26 @@ impl Vitals {
         current: f64,
         name: Option<u64>,
     ) -> Option<u32> {
-        self.insert_pool(kind, maximum, current, true, name)
+        self.add_pool_with_flags(
+            kind,
+            maximum,
+            current,
+            PoolFlags {
+                temporary: true,
+                ..PoolFlags::default()
+            },
+            name,
+        )
     }
 
-    fn insert_pool(
+    /// Register a pool with its actual native record flags, without deriving
+    /// eligibility from its kind, name or temporary-damage ordering.
+    pub fn add_pool_with_flags(
         &mut self,
         kind: PoolKind,
         maximum: f64,
         current: f64,
-        temporary: bool,
+        flags: PoolFlags,
         name: Option<u64>,
     ) -> Option<u32> {
         if !(0.0..=f64::from(f32::MAX)).contains(&maximum) || !(0.0..=maximum).contains(&current) {
@@ -169,7 +242,7 @@ impl Vitals {
                 id,
                 maximum,
                 current,
-                temporary,
+                flags,
                 name,
             },
         );
@@ -195,6 +268,20 @@ impl Vitals {
             }
         }
         amount - left
+    }
+
+    /// Drain only this pool, without damage mitigation, death or credit.
+    pub fn drain_pool(&mut self, id: u32, amount: f64) -> Option<f64> {
+        let pool = self.pools.iter_mut().find(|pool| pool.id == id)?;
+        if !amount.is_finite() || amount <= 0.0 {
+            return Some(0.0);
+        }
+        let taken = amount.min(pool.current);
+        if taken > 0.0 {
+            pool.current -= taken;
+            self.changed |= 1 << pool.field;
+        }
+        Some(taken)
     }
 
     pub fn pool_current(&self, id: u32) -> Option<f64> {
@@ -226,10 +313,29 @@ impl Vitals {
         self.total() < self.maximum() - crate::expr::EPSILON
     }
 
+    pub fn health_snapshot(&self) -> HealthSnapshot {
+        let mut snapshot = HealthSnapshot::default();
+        for pool in &self.pools {
+            let kind = pool.kind();
+            snapshot.all[kind][0] += pool.current;
+            snapshot.all[kind][1] += pool.maximum;
+            if pool.flags.in_scope(HealthScope::Normal) {
+                snapshot.normal[kind][0] += pool.current;
+                snapshot.normal[kind][1] += pool.maximum;
+            }
+        }
+        snapshot
+    }
+
     pub fn amount(&self, kind: Option<PoolKind>, maximum: bool) -> f64 {
+        self.scoped_amount(HealthScope::All, kind, maximum)
+    }
+
+    pub fn scoped_amount(&self, scope: HealthScope, kind: Option<PoolKind>, maximum: bool) -> f64 {
         self.pools
             .iter()
             .filter(|pool| kind.is_none_or(|kind| pool.kind() == kind as usize))
+            .filter(|pool| pool.flags.in_scope(scope))
             .map(|pool| if maximum { pool.maximum } else { pool.current })
             .sum()
     }
@@ -248,11 +354,9 @@ impl Vitals {
         let mut reduce_armour = true;
         'damage: for temporary in [true, false] {
             for kind in DAMAGE_ORDER {
-                for pool in self
-                    .pools
-                    .iter_mut()
-                    .filter(|pool| pool.kind() == kind as usize && pool.temporary == temporary)
-                {
+                for pool in self.pools.iter_mut().filter(|pool| {
+                    pool.kind() == kind as usize && pool.flags.temporary == temporary
+                }) {
                     if left <= 0.0 {
                         break 'damage;
                     }
@@ -301,7 +405,7 @@ impl Vitals {
     /// their ids. Temporary pools belong to the states that created them.
     pub fn revive(&mut self) {
         self.death = None;
-        for pool in self.pools.iter_mut().filter(|pool| !pool.temporary) {
+        for pool in self.pools.iter_mut().filter(|pool| !pool.flags.temporary) {
             if pool.current != pool.maximum {
                 pool.current = pool.maximum;
                 self.changed |= 1 << pool.field;
@@ -314,7 +418,7 @@ impl Vitals {
             return 0.0;
         }
         let mut left = amount;
-        for pool in self.pools.iter_mut().filter(|pool| !pool.temporary) {
+        for pool in self.pools.iter_mut().filter(|pool| !pool.flags.temporary) {
             if left <= 0.0 {
                 break;
             }
@@ -386,6 +490,137 @@ mod tests {
         frame: 1042,
         killer: 9,
     };
+
+    #[test]
+    fn snapshots_preserve_native_scope_kind_and_wire_flags() {
+        let mut vitals = Vitals::empty();
+        vitals.add_pool(PoolKind::Health, 200.0, 150.0).unwrap();
+        vitals.add_pool(PoolKind::Armour, 50.0, 40.0).unwrap();
+        vitals.add_pool(PoolKind::Shields, 25.0, 10.0).unwrap();
+        let temporary = vitals
+            .add_pool_with_flags(
+                PoolKind::Shields,
+                750.0,
+                600.0,
+                PoolFlags {
+                    temporary: true,
+                    normal: false,
+                    exclude_from_normal: false,
+                },
+                None,
+            )
+            .unwrap();
+        let excluded = vitals
+            .add_pool_with_flags(
+                PoolKind::Health,
+                10.0,
+                7.0,
+                PoolFlags {
+                    temporary: false,
+                    normal: true,
+                    exclude_from_normal: true,
+                },
+                None,
+            )
+            .unwrap();
+        let snapshot = vitals.health_snapshot();
+        for (scope, totals, health, shields) in [
+            (
+                HealthScope::Normal,
+                [200.0, 275.0],
+                [150.0, 200.0],
+                [10.0, 25.0],
+            ),
+            (
+                HealthScope::All,
+                [807.0, 1035.0],
+                [157.0, 210.0],
+                [610.0, 775.0],
+            ),
+        ] {
+            for maximum in [false, true] {
+                let column = usize::from(maximum);
+                for (kind, expected) in [
+                    (None, totals[column]),
+                    (Some(PoolKind::Health), health[column]),
+                    (Some(PoolKind::Armour), [40.0, 50.0][column]),
+                    (Some(PoolKind::Shields), shields[column]),
+                ] {
+                    assert_eq!(snapshot.amount(scope, kind, maximum), expected);
+                    assert_eq!(vitals.scoped_amount(scope, kind, maximum), expected);
+                }
+            }
+        }
+        let flags = |id| {
+            let record = vitals
+                .pools
+                .iter()
+                .find(|pool| pool.id == id)
+                .unwrap()
+                .wire();
+            [record[16], record[17], record[18]]
+        };
+        assert_eq!(flags(temporary), [1, 0, 0]);
+        assert_eq!(flags(excluded), [0, 1, 1]);
+    }
+
+    #[test]
+    fn normal_eligibility_is_not_inferred_from_temporary_damage_ordering() {
+        let mut vitals = Vitals::empty();
+        vitals
+            .add_pool_with_flags(
+                PoolKind::Shields,
+                75.0,
+                30.0,
+                PoolFlags {
+                    temporary: true,
+                    normal: true,
+                    exclude_from_normal: false,
+                },
+                None,
+            )
+            .unwrap();
+        assert_eq!(vitals.scoped_amount(HealthScope::Normal, None, false), 30.0);
+        assert_eq!(
+            vitals
+                .health_snapshot()
+                .amount(HealthScope::Normal, None, true),
+            75.0
+        );
+    }
+
+    #[test]
+    fn a_health_snapshot_does_not_change_when_its_authoritative_pools_change() {
+        let mut vitals = Vitals::empty();
+        let health = vitals.add_pool(PoolKind::Health, 200.0, 150.0).unwrap();
+        let shields = vitals.add_pool(PoolKind::Shields, 50.0, 25.0).unwrap();
+        let snapshot = vitals.health_snapshot();
+        assert_eq!(vitals.drain_pool(health, 20.0), Some(20.0));
+        assert_eq!(vitals.remove_pool(shields), Some(25.0));
+        assert_eq!(snapshot.amount(HealthScope::All, None, false), 175.0);
+        assert_eq!(
+            snapshot.amount(HealthScope::Normal, Some(PoolKind::Shields), true),
+            50.0
+        );
+        assert_eq!(
+            vitals
+                .health_snapshot()
+                .amount(HealthScope::All, None, false),
+            130.0
+        );
+        let empty = Vitals::empty().health_snapshot();
+        for scope in [HealthScope::Normal, HealthScope::All] {
+            for kind in [
+                None,
+                Some(PoolKind::Health),
+                Some(PoolKind::Armour),
+                Some(PoolKind::Shields),
+            ] {
+                assert_eq!(empty.amount(scope, kind, false), 0.0);
+                assert_eq!(empty.amount(scope, kind, true), 0.0);
+            }
+        }
+    }
 
     #[test]
     fn shield_armour_health_order_and_partial_updates_match_reference() {
@@ -544,6 +779,24 @@ mod tests {
         assert_eq!(vitals.heal(11.0), 11.0);
         assert_eq!(vitals.pool_current(1), Some(10.0));
         assert_eq!(vitals.pool_current(extra_armour), Some(16.0));
+    }
+
+    #[test]
+    fn handle_decay_takes_only_the_named_grant_without_damage() {
+        let mut vitals = Vitals::new(200.0, 0.0, 0.0);
+        let first = vitals
+            .add_temporary_pool(PoolKind::Shields, 100.0, 100.0, None)
+            .unwrap();
+        let second = vitals
+            .add_temporary_pool(PoolKind::Shields, 50.0, 50.0, None)
+            .unwrap();
+        assert_eq!(vitals.drain_pool(first, 40.0), Some(40.0));
+        assert_eq!(vitals.drain_pool(first, 90.0), Some(60.0));
+        assert_eq!(vitals.drain_pool(first, 90.0), Some(0.0));
+        assert_eq!(vitals.pool_current(second), Some(50.0));
+        assert_eq!(vitals.total(), 250.0);
+        assert!(vitals.death.is_none());
+        assert_eq!(vitals.drain_pool(u32::MAX, 1.0), None);
     }
 
     /// Damage takes a temporary pool first, and names what it took from a
