@@ -14,7 +14,7 @@ use std::cmp::Ordering;
 use std::error::Error;
 use std::fmt;
 
-use crate::contact::math::{TINY, Vec3, add, cross, dot, maxps, normalize, scale, sub};
+use crate::contact::math::{TINY, Vec3, add, cross, dot, maxps, native_normalize, scale, sub};
 
 pub mod sweep;
 
@@ -615,7 +615,7 @@ pub fn gjk(
             point_a: add(point_a, origin),
             point_b: add(point_b, origin),
             normal: if dot(normal, normal) > TINY {
-                normalize(normal)
+                native_normalize(normal)
             } else {
                 [0.0; 3]
             },
@@ -700,7 +700,8 @@ mod tests {
         assert_eq!((witness.point_a, witness.point_b), (a[0], b[0]));
         assert_eq!(
             witness.normal.map(f32::to_bits),
-            [0x3f19_9999, 0x3f4c_cccc, 0]
+            // CD9967: hardware RSQRTPS + float32 Newton for [3, 4, 0].
+            [0x3f19_999a, 0x3f4c_cccd, 0]
         );
         let stale = SimplexCache {
             index_a: [3, ABSENT, ABSENT, ABSENT],
