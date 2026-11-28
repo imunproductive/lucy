@@ -104,7 +104,7 @@ use crate::{
         VectorModifier, VectorModifierTimeline, VelocityChange, VelocityElement, narrow,
     },
     mover::posture::{
-        CROUCHED, FELL, IN_AIR, JUMPED, NOT_GROUND_UNDER, Posture, PostureStep, TOUCHING, snap,
+        CROUCHED, IN_AIR, JUMPED, NOT_GROUND_UNDER, Posture, PostureStep, TOUCHING, snap,
     },
     mover::settings::MoverSettings,
     nav::Navigation,
