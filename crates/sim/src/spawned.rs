@@ -15,7 +15,7 @@ use lucy_script::{
          PlayRequest, Site, TargetCandidate, TrackedStat, Unknowns},
 };
 
-use crate::{placed_script::PlacedFrame, projectiles::{FIELD_ENTITY, ShotKey}};
+use crate::{placed_script::PlacedFrame, projectiles::{FIELD_ENTITY, ProjectileActorKey, ShotKey}};
 
 mod actor;
 pub use actor::Actor;
@@ -24,17 +24,28 @@ pub use actor::Actor;
 /// and bindings come from the complete definition in GraphStore.
 pub type SpawnGraphs = BTreeMap<u64, Vec<u32>>;
 
+/// One physical projectile's canonical identity and immutable birth
+/// provenance, independent of which viewer has ACKed its create.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct ServerFlight {
-    pub shot: ShotKey,
-    pub hero: u64,
+pub(crate) struct ProjectileActorFlight {
+    pub key: ProjectileActorKey,
+    pub entity: u32,
     pub definition: u64,
     pub position: [f64; 3],
+    pub hero: u64,
+    pub owner: u32,
+    pub team: i64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ActorOrigin {
+    Created,
+    Field(ShotKey),
+    Projectile(ProjectileActorKey),
 }
 
 struct Spawned {
-    shot: Option<ShotKey>,
-    projectile: bool,
+    origin: ActorOrigin,
     actor: Actor,
 }
 
@@ -50,9 +61,9 @@ pub struct SpawnedEntities {
     map_rays: Option<Arc<dyn MapRays>>,
     candidates: Vec<TargetCandidate>,
     spawned: Vec<Spawned>,
-    failed: Vec<ShotKey>,
+    failed: Vec<ProjectileActorKey>,
     ended: Vec<ShotKey>,
-    ended_flights: Vec<ShotKey>,
+    ended_flights: Vec<ProjectileActorKey>,
     auras: Vec<AuraChange>,
     messages: Vec<GameMessage>,
     message_ends: Vec<MessageEnd>,
@@ -85,7 +96,10 @@ impl SpawnedEntities {
 
     pub fn owned_by(&self, body: u32) -> Vec<OwnedEntity> {
         self.spawned.iter().filter(|item| item.actor.source.entity == body)
-            .map(|item| OwnedEntity { entity: item.actor.entity, projectile: item.projectile })
+            .map(|item| OwnedEntity {
+                entity: item.actor.entity,
+                projectile: matches!(item.origin, ActorOrigin::Projectile(_)),
+            })
             .collect()
     }
 
@@ -132,7 +146,7 @@ impl SpawnedEntities {
     /// restarting any of its instances.
     pub fn take_actor(&mut self, entity: u32) -> Option<Actor> {
         let index = self.spawned.iter().position(|item| {
-            item.actor.entity == entity && item.shot.is_none()
+            item.actor.entity == entity && item.origin == ActorOrigin::Created
         })?;
         Some(self.spawned.remove(index).actor)
     }
@@ -178,7 +192,7 @@ impl SpawnedEntities {
     }
 
     pub(crate) fn replicated_actors(&self) -> impl Iterator<Item = &Actor> {
-        self.spawned.iter().filter(|item| item.shot.is_none()).map(|item| &item.actor)
+        self.spawned.iter().filter(|item| item.origin == ActorOrigin::Created).map(|item| &item.actor)
     }
 
     /// A native projectile contact creates an actor through the same
@@ -189,7 +203,7 @@ impl SpawnedEntities {
         hero: u64, team: i64, owner: u32,
     ) -> Option<u32> {
         let entity = lucy_script::player::allocate_entity()?;
-        self.start(entity, source, creation, hero, team, owner, tick, None, false)
+        self.start(entity, source, creation, hero, team, owner, tick, ActorOrigin::Created)
             .then_some(entity)
     }
 
@@ -207,7 +221,7 @@ impl SpawnedEntities {
                     if self.spawned.iter().any(|item| item.actor.entity == entity) {
                         continue;
                     }
-                    self.start(entity, source, creation, hero, team, owner, tick, None, false);
+                    self.start(entity, source, creation, hero, team, owner, tick, ActorOrigin::Created);
                 }
                 EntityChange::Destroy(entity) => {
                     if let Some(index) = self.spawned.iter().position(|item| item.actor.entity == entity) {
@@ -220,19 +234,19 @@ impl SpawnedEntities {
 
     #[allow(clippy::too_many_arguments)]
     fn start(&mut self, entity: u32, source: Site, creation: EntityCreation, hero: u64,
-             team: i64, owner: u32, tick: u32, shot: Option<ShotKey>, projectile: bool) -> bool {
+             team: i64, owner: u32, tick: u32, origin: ActorOrigin) -> bool {
         match Actor::start(Arc::clone(&self.graphs), entity, source, creation, hero, team,
                            owner, self.mode, self.ruleset, tick, self.mode_random,
                            self.map_rays.clone(), &self.foreign_variables,
-                           projectile, &mut self.candidates) {
+                           matches!(origin, ActorOrigin::Projectile(_)), &mut self.candidates) {
             Ok(actor) => {
-                self.spawned.push(Spawned { shot, projectile, actor });
+                self.spawned.push(Spawned { origin, actor });
                 true
             }
             Err(error) => {
                 eprintln!("spawned entity {entity:08X} of {:08X} did not start: {error}", source.entity);
-                if let Some(shot) = shot {
-                    self.failed.push(shot);
+                if let ActorOrigin::Projectile(key) = origin {
+                    self.failed.push(key);
                 }
                 false
             }
@@ -242,14 +256,14 @@ impl SpawnedEntities {
     pub(crate) fn advance(
         &mut self, tick: u32, candidates: Vec<TargetCandidate>,
         opened: impl IntoIterator<Item = (ShotKey, u32, [f64; 3])>,
-        flights: &[ServerFlight], mut next_id: impl FnMut() -> u32,
+        flights: &[ProjectileActorFlight],
     ) {
         self.candidates = candidates;
         let mut index = 0;
         while index < self.spawned.len() {
             let item = &mut self.spawned[index];
-            if item.projectile {
-                let flight = flights.iter().find(|flight| Some(flight.shot) == item.shot);
+            if let ActorOrigin::Projectile(key) = item.origin {
+                let flight = flights.iter().find(|flight| flight.key == key);
                 let Some(flight) = flight else {
                     self.remove(index);
                     continue;
@@ -264,18 +278,24 @@ impl SpawnedEntities {
                 index += 1;
             }
         }
-        self.failed.retain(|shot| flights.iter().any(|flight| flight.shot == *shot));
+        self.failed.retain(|key| flights.iter().any(|flight| flight.key == *key));
         for (shot, entity, position) in opened {
-            self.start_shot(shot, entity, FIELD_ENTITY, position, 0, tick, false);
+            self.start_field(shot, entity, position, tick);
         }
         for flight in flights {
-            if self.spawned.iter().any(|item| item.shot == Some(flight.shot))
-                || self.failed.contains(&flight.shot)
+            let origin = ActorOrigin::Projectile(flight.key);
+            if self.spawned.iter().any(|item| item.origin == origin)
+                || self.failed.contains(&flight.key)
                 || !self.spawn_graphs.contains_key(&flight.definition) {
                 continue;
             }
-            self.start_shot(flight.shot, next_id(), flight.definition, flight.position,
-                            flight.hero, tick, true);
+            let source = Site {
+                entity: flight.key.shot.0.entity, instance: 0, graph: 0, node: None,
+            };
+            self.start(flight.entity, source, EntityCreation {
+                definition: flight.definition, position: Some(flight.position),
+                ..EntityCreation::default()
+            }, flight.hero, flight.team, flight.owner, tick, origin);
         }
         for item in &mut self.spawned {
             match item.actor.refresh_health(&mut self.candidates) {
@@ -297,15 +317,14 @@ impl SpawnedEntities {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn start_shot(&mut self, shot: ShotKey, entity: u32, definition: u64,
-                  position: [f64; 3], hero: u64, tick: u32, projectile: bool) {
+    fn start_field(&mut self, shot: ShotKey, entity: u32, position: [f64; 3], tick: u32) {
         let source = Site { entity: shot.0.entity, instance: 0, graph: 0, node: None };
         let body = self.candidates.iter().find(|body| body.entity == source.entity);
         let team = body.and_then(|body| body.team).map_or(-1, i64::from);
         let owner = body.and_then(|body| body.player.or(body.controller))
             .unwrap_or(source.entity & !0xff);
-        self.start(entity, source, EntityCreation { definition, position: Some(position),
-                   ..EntityCreation::default() }, hero, team, owner, tick, Some(shot), projectile);
+        self.start(entity, source, EntityCreation { definition: FIELD_ENTITY, position: Some(position),
+                   ..EntityCreation::default() }, 0, team, owner, tick, ActorOrigin::Field(shot));
     }
 
     fn drain(&mut self, actor: &mut Actor) {
@@ -323,9 +342,10 @@ impl SpawnedEntities {
             eprintln!("spawned actor {:08X} cleanup failed: {error}", item.actor.entity);
         }
         self.drain(&mut item.actor);
-        if let Some(shot) = item.shot {
-            if item.projectile { self.ended_flights.push(shot); }
-            else { self.ended.push(shot); }
+        match item.origin {
+            ActorOrigin::Created => {}
+            ActorOrigin::Projectile(key) => self.ended_flights.push(key),
+            ActorOrigin::Field(shot) => self.ended.push(shot),
         }
     }
 
@@ -350,14 +370,14 @@ impl SpawnedEntities {
         let mut index = 0;
         while index < self.spawned.len() {
             let item = &self.spawned[index];
-            if !item.projectile && item.shot.is_some_and(|shot| !live.contains(&shot)) {
+            if matches!(item.origin, ActorOrigin::Field(shot) if !live.contains(&shot)) {
                 self.remove(index);
             } else { index += 1; }
         }
     }
 
     pub(crate) fn take_ended(&mut self) -> Vec<ShotKey> { std::mem::take(&mut self.ended) }
-    pub(crate) fn take_ended_flights(&mut self) -> Vec<ShotKey> { std::mem::take(&mut self.ended_flights) }
+    pub(crate) fn take_ended_flights(&mut self) -> Vec<ProjectileActorKey> { std::mem::take(&mut self.ended_flights) }
     pub fn take_auras(&mut self) -> Vec<AuraChange> { std::mem::take(&mut self.auras) }
     pub fn take_messages(&mut self) -> (Vec<GameMessage>, Vec<MessageEnd>) {
         (std::mem::take(&mut self.messages), std::mem::take(&mut self.message_ends))
@@ -414,16 +434,20 @@ impl SpawnedEntities {
     }
 
     pub(crate) fn frame(&self, shot: ShotKey) -> Option<&PlacedFrame> {
-        self.spawned.iter().find(|item| item.shot == Some(shot) && !item.projectile)?
+        self.spawned.iter().find(|item| item.origin == ActorOrigin::Field(shot))?
             .actor.frame()
     }
-    pub(crate) fn flight_frames(&self) -> impl Iterator<Item = (ShotKey, &PlacedFrame)> {
-        self.spawned.iter().filter(|item| item.projectile)
-            .filter_map(|item| Some((item.shot?, item.actor.frame()?)))
+    pub(crate) fn flight_frames(&self) -> impl Iterator<Item = (ProjectileActorKey, &PlacedFrame)> {
+        self.spawned.iter().filter_map(|item| match item.origin {
+            ActorOrigin::Projectile(key) => Some((key, item.actor.frame()?)),
+            _ => None,
+        })
     }
-    pub(crate) fn flight_speeds(&self) -> impl Iterator<Item = (ShotKey, f64)> + '_ {
-        self.spawned.iter().filter(|item| item.projectile)
-            .filter_map(|item| Some((item.shot?, item.actor.world.projectile_speed)))
+    pub(crate) fn flight_speeds(&self) -> impl Iterator<Item = (ProjectileActorKey, f64)> + '_ {
+        self.spawned.iter().filter_map(|item| match item.origin {
+            ActorOrigin::Projectile(key) => Some((key, item.actor.world.projectile_speed)),
+            _ => None,
+        })
     }
 }
 
@@ -504,9 +528,7 @@ mod tests {
             policy: 0,
             site,
         }, 0));
-        spawned.advance(0, vec![body(SOURCE, 0, [1.0, 2.0, 3.0])], [], &[], || {
-            panic!("a native-created bubble needs no projectile identity")
-        });
+        spawned.advance(0, vec![body(SOURCE, 0, [1.0, 2.0, 3.0])], [], &[]);
         let actor = spawned.actors().next().unwrap();
         assert_eq!(actor.entity, ACTOR);
         assert_eq!(actor.world.vitals.total(), 700.0);
@@ -703,13 +725,17 @@ mod tests {
             other.health = Some([100.0, 200.0]);
             vec![moira, other]
         };
-        let flight = [ServerFlight {
-            shot,
+        let key = ProjectileActorKey { shot, index: 0 };
+        let flight = [ProjectileActorFlight {
+            key,
+            entity: ORB,
+            owner: MOIRA & !0xff,
+            team: 1,
             hero: MOIRA_HERO,
             definition: orb.definition,
             position: [0.0, 1.0, 0.0],
         }];
-        spawned.advance(100, candidates(&spawned), [], &flight, || ORB);
+        spawned.advance(100, candidates(&spawned), [], &flight);
         assert_eq!(
             spawned.owned_by(MOIRA),
             [OwnedEntity {
@@ -736,7 +762,7 @@ mod tests {
         assert!(frame.state(1, orb.slow).is_some());
         assert_eq!(
             spawned.flight_speeds().collect::<Vec<_>>(),
-            [(shot, f64::from(0.275_f32))]
+            [(key, f64::from(0.275_f32))]
         );
         let last = 100 + orb.pool as u32;
         for tick in 101..=last {
@@ -758,20 +784,63 @@ mod tests {
                 message,
                 parameters,
             });
-            spawned.advance(tick, candidates(&spawned), [], &flight, || ORB);
+            spawned.advance(tick, candidates(&spawned), [], &flight);
             let (messages, _) = spawned.take_messages();
             let ended = spawned.take_ended_flights();
             if tick < last {
                 assert!(messages.is_empty() && ended.is_empty(), "{tick}");
                 continue;
             }
-            assert_eq!(ended, [shot]);
+            assert_eq!(ended, [key]);
             let [done] = messages.as_slice() else {
                 panic!("{messages:?}");
             };
             assert_eq!((done.message, done.target), (ORB_DONE, MOIRA));
         }
         assert!(spawned.owned_by(MOIRA).is_empty());
+    }
+
+    #[test]
+    fn physical_projectiles_of_one_shot_keep_distinct_ids_and_lifetimes() {
+        let definition = 0x0400_0000_0000_1234;
+        let graphs = Arc::new(GraphStore::from_json(
+            &serde_json::to_vec(&serde_json::json!({
+                "version": 1, "graphs": [], "bodies": {}, "missing": [],
+                "entities": { "0x0400000000001234": {
+                    "hero": null, "name": "physical", "graphs": [],
+                    "manager": null, "weapons": [], "target_tags": []
+                }}
+            })).unwrap(),
+        ).unwrap());
+        let mut spawned = SpawnedEntities::new(
+            graphs, Arc::new(SpawnGraphs::from([(definition, vec![])])),
+            0, 0, 0.0, None,
+        );
+        let shot = (BodyId { entity: 0xa000_0101, generation: 7 }, ProjectileToken::server(17));
+        let first = ProjectileActorFlight {
+            key: ProjectileActorKey { shot, index: 0 },
+            entity: 0x8001_0000, definition, position: [1.0, 2.0, 3.0],
+            hero: 0, owner: 0xa000_0100, team: 2,
+        };
+        let second = ProjectileActorFlight {
+            key: ProjectileActorKey { shot, index: 1 },
+            entity: 0x8001_0001, position: [4.0, 5.0, 6.0], ..first
+        };
+        // No live source body exists: ownership must come from birth
+        // provenance, never a participant-prefix reconstruction.
+        spawned.advance(10, vec![], [], &[first, second]);
+        assert_eq!(spawned.entities(), [first.entity, second.entity]);
+        assert_eq!(
+            spawned.actors().map(|actor| actor.world.position).collect::<Vec<_>>(),
+            [first.position, second.position],
+        );
+        assert!(spawned.actors().all(|actor| actor.world.actor_owner == Some(first.owner)));
+        let moved = ProjectileActorFlight { position: [8.0, 9.0, 10.0], ..second };
+        spawned.advance(11, vec![], [], &[moved]);
+        assert_eq!(spawned.entities(), [second.entity]);
+        assert_eq!(spawned.actors().next().unwrap().world.position, moved.position);
+        assert_eq!(spawned.take_ended_flights(), [first.key]);
+        assert_eq!(spawned.flight_speeds().collect::<Vec<_>>(), [(second.key, 1.0)]);
     }
 
     /// The damaging orb (`1E61.003`, graph `1100`): `02D5` (50 a second)
