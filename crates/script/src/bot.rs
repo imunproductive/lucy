@@ -159,6 +159,8 @@ pub struct BotWorld {
     /// The bodies a target search can find, as the match placed them this
     /// tick; none: the world lists no bodies.
     pub targets: Option<Vec<TargetCandidate>>,
+    /// Other bodies', controllers' and spawned entities' effective variables.
+    pub foreign_variables: Arc<[(u32, Variables)]>,
     pub unknowns: Unknowns,
     /// The body's health now and at most, as the match keeps it (#253).
     pub health: f64,
@@ -224,6 +226,14 @@ impl World for BotWorld {
     }
 
     fn entity_variable(&mut self, entity: u32, id: u32) -> Value {
+        if let Some(value) = self
+            .foreign_variables
+            .iter()
+            .find(|(other, _)| *other == entity)
+            .and_then(|(_, variables)| variables.get(&id))
+        {
+            return value.clone();
+        }
         if entity != GAME_MODE_ENTITY {
             return Value::Null;
         }
@@ -643,6 +653,7 @@ impl BotBody {
             weapon_buttons,
             owner_position: spawn.firing_position.filter(|_| firing),
             targets: None,
+            foreign_variables: Arc::from([]),
             unknowns,
             health: spawn.health,
             max_health: spawn.health,
@@ -720,6 +731,19 @@ impl BotBody {
 
     pub fn snapshot(&self) -> Option<&Snapshot> {
         self.component.snapshot()
+    }
+
+    pub fn set_foreign_variables(
+        &mut self,
+        variables: &Arc<[(u32, Variables)]>,
+    ) -> Result<(), BotError> {
+        if Arc::ptr_eq(&self.world.foreign_variables, variables) {
+            return Ok(());
+        }
+        let previous = std::mem::replace(&mut self.world.foreign_variables, Arc::clone(variables));
+        self.component
+            .foreign_snapshot_changed(&previous, variables, &mut self.world)?;
+        Ok(())
     }
 
     /// The observer frames' encoder: it leaves the AI behaviors out.
@@ -1407,6 +1431,7 @@ mod tests {
             weapon_buttons: vec![(0, 20)],
             owner_position: Some([1.0, 2.0, 3.0]),
             targets: None,
+            foreign_variables: Arc::from([]),
             unknowns: Unknowns::Refuse,
             health: 200.0,
             max_health: 200.0,

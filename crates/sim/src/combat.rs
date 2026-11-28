@@ -41,7 +41,7 @@ use crate::{
     hitscan::{HitscanShot, Impact, TargetHistory, TargetPose, ViewFrame},
     projectile_flight::{FlightEnd, ProjectileFlight},
     projectiles::{
-        FIELD_ENTITY, FieldDeliver, FieldIds, FiredProjectile, ProjectileEvent, SeenIds, ShotKey,
+        FieldDeliver, FieldIds, FiredProjectile, ProjectileEvent, SeenIds, ShotKey,
     },
     replication::WorldDelivery,
     scene::{bot_controller_entity, bot_controller_link, bot_create, bot_filter},
@@ -377,6 +377,9 @@ pub struct PosedProjectile {
     /// client lifts a record's direction itself (its remote launch
     /// `0x7FF789A50D40` builds it with the same `0x7FF789C6EBA0`).
     pub lift: f64,
+    /// The predicted parent's entity id and native expiry child volley.
+    /// Its seed uses the parent projectile id, not the body's shot seed.
+    pub expiry_volley: Option<(u32, Box<lucy_script::weapons::ExpiryVolley>)>,
 }
 
 #[derive(Clone, Copy)]
@@ -723,11 +726,6 @@ impl Combat {
             field_ids: FieldIds::default(),
             spawned: SpawnedEntities::new(
                 scene.shared_graphs(),
-                scene
-                    .spawn_graphs()
-                    .get(&FIELD_ENTITY)
-                    .cloned()
-                    .unwrap_or_default(),
                 Arc::clone(scene.spawn_graphs()),
                 scene.map().mode_guid,
                 scene.map().ruleset,
@@ -1326,6 +1324,16 @@ impl Combat {
         self.spawned.take_auras()
     }
 
+    /// The room's spawned scripts participate in the same variable snapshot
+    /// as bodies and map placeables.
+    pub fn spawned_entity_variables(&self) -> Vec<(u32, Variables)> {
+        self.spawned.entity_variables()
+    }
+
+    pub fn set_foreign_variables(&mut self, variables: &Arc<[(u32, Variables)]>) {
+        self.spawned.set_foreign_variables(variables);
+    }
+
     /// The stats the room counted since the last call, for the players
     /// they name: what its Biotic Fields' graphs counted (`0258` rid14
     /// "Biotic Fields Deployed", for its owner's player), and what the
@@ -1450,8 +1458,8 @@ impl Combat {
             .advance(
                 context.tick,
                 &candidates,
-                |origin, direction, reach, profile| {
-                    scene.projectile_wall(origin, direction, reach, profile)
+                |origin, direction, reach, profile, shape| {
+                    scene.projectile_wall(origin, direction, reach, profile, shape)
                 },
             )
             .map_err(io::Error::other)?;
@@ -1508,8 +1516,8 @@ impl Combat {
                     continue;
                 }
                 let push = flight
-                    .blast_push(pose, |origin, direction, reach, profile| {
-                        scene.projectile_wall(origin, direction, reach, profile)
+                    .blast_push(pose, |origin, direction, reach, profile, shape| {
+                        scene.projectile_wall(origin, direction, reach, profile, shape)
                     })
                     .map_err(io::Error::other)?;
                 if let Some(push) = push {
@@ -1526,8 +1534,8 @@ impl Combat {
                     continue;
                 }
                 let push = flight
-                    .blast_push(pose, |origin, direction, reach, profile| {
-                        scene.projectile_wall(origin, direction, reach, profile)
+                    .blast_push(pose, |origin, direction, reach, profile, shape| {
+                        scene.projectile_wall(origin, direction, reach, profile, shape)
                     })
                     .map_err(io::Error::other)?;
                 if let Some(push) = push {
@@ -1550,8 +1558,8 @@ impl Combat {
             let mut reached = Vec::new();
             for (body, pose) in living_players.chain(living_bots) {
                 let aura = flight
-                    .blast_aura(&pose, |origin, direction, reach, profile| {
-                        scene.projectile_wall(origin, direction, reach, profile)
+                    .blast_aura(&pose, |origin, direction, reach, profile, shape| {
+                        scene.projectile_wall(origin, direction, reach, profile, shape)
                     })
                     .map_err(io::Error::other)?;
                 if let Some(aura) = aura {
@@ -1574,9 +1582,12 @@ impl Combat {
                 .find(|slot| slot.target.body == shooter.source && !slot.target.dead)
         }) {
             Some(slot) => flight
-                .own_blast(&slot.target.pose, |origin, direction, reach, profile| {
-                    scene.projectile_wall(origin, direction, reach, profile)
-                })
+                .own_blast(
+                    &slot.target.pose,
+                    |origin, direction, reach, profile, shape| {
+                        scene.projectile_wall(origin, direction, reach, profile, shape)
+                    },
+                )
                 .map_err(io::Error::other)?,
             None => None,
         };
@@ -2594,6 +2605,9 @@ pub fn deliver_projectiles(
     tick: u32,
 ) {
     let mut events = Vec::new();
+    let changes: Vec<_> = worlds.iter_mut().flatten()
+        .flat_map(|world| world.take_entity_changes()).collect();
+    combat.spawned.change_entities(tick, changes);
     for world in worlds.iter_mut().flatten() {
         let (owner, caster) = (world.owner(), (world.skin(), world.team_bit()));
         events.extend(
@@ -2613,14 +2627,22 @@ pub fn deliver_projectiles(
     let mut delivers = Vec::new();
     for (owner, caster, body, event) in events {
         match event {
-            ProjectileEvent::Ended { token, explode } => {
+            ProjectileEvent::Ended {
+                token,
+                explode,
+                drain,
+            } => {
                 for world in worlds.iter_mut().flatten() {
-                    world.finish_projectile(body, token, tick, explode);
+                    world.finish_projectile(body, token, tick, explode, drain);
                 }
             }
-            ProjectileEvent::ServerEnded { token, exploded } => {
+            ProjectileEvent::ServerEnded {
+                token,
+                exploded,
+                drain,
+            } => {
                 for world in worlds.iter_mut().flatten() {
-                    world.finish_server_projectile(body, token, tick, exploded);
+                    world.finish_server_projectile(body, token, tick, exploded, drain);
                 }
             }
             ProjectileEvent::FieldOpened { token, feet } => {
@@ -2653,7 +2675,7 @@ pub fn deliver_projectiles(
             world.end_server_flight(body, token);
         }
         for world in worlds.iter_mut().flatten() {
-            world.finish_server_projectile(body, token, tick, None);
+            world.finish_server_projectile(body, token, tick, None, false);
         }
     }
     for (shot, frame) in combat.spawned.flight_frames() {
@@ -2694,9 +2716,14 @@ pub fn deliver_projectiles(
         .flatten()
         .flat_map(|world| world.live_fields())
         .collect();
+    let health_updates = combat.spawned.take_health_updates();
     for world in worlds.iter_mut().flatten() {
         world.end_fields(&live);
         world.advance_observed(tick);
+        world.update_spawned_entities(&combat.spawned);
+        for update in &health_updates {
+            world.queue_health(update.clone());
+        }
     }
 }
 

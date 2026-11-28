@@ -360,6 +360,9 @@ pub enum ProjectileEvent {
     Ended {
         token: ProjectileToken,
         explode: bool,
+        /// Physical completion lets a delayed copy finish its flight;
+        /// cancellation and body teardown retire it immediately.
+        drain: bool,
     },
     /// A server projectile's flight ended ([`ServerCopies`]): the copies
     /// on every client, its shooter's included, finish, and a copy that
@@ -368,6 +371,7 @@ pub enum ProjectileEvent {
     ServerEnded {
         token: ProjectileToken,
         exploded: Option<[f32; 3]>,
+        drain: bool,
     },
     /// The field opens where the shooter stood: the match spawns its entity
     /// and runs its graph (`crate::spawned`).
@@ -631,7 +635,7 @@ impl OwnerProjectiles {
     }
 
     /// The server's flight of the shot ended at server tick `tick`, with
-    /// its explosion at `exploded` (none: it ran out in the air)
+    /// its explosion at `exploded` (none: a quiet collision or air expiry)
     /// (projectiles.py `flown`): each confirmed id's release is due then,
     /// later by its lease frame's offset from the shot's frame: K − f for
     /// an alias of an owner frame that came at command frame K, as the
@@ -700,13 +704,14 @@ impl OwnerProjectiles {
                 return true;
             }
             confirm(leases, occupied, pending, tick, &mut out);
-            // `_end(explode=True)`, for each id on its own: its destroy goes
-            // with the release once it is due and its create arrived, and
-            // without one DELIVERY_GRACE later (the release needs
-            // `shot.spawn is None`). Python ended the shot only once every
-            // create arrived, so the shot's own id waited for an alias's
+            // Each id's destroy goes with an explosion release only when
+            // its flight exploded and its create arrived; a quiet end must
+            // not become a hidden-position explosion. Unflown legacy shots
+            // keep their bound-based release. Python ended the shot only
+            // once every create arrived, so its own id waited for an alias's
             // create (beyond Python).
             let token = pending.token;
+            let explode = pending.flown.is_none_or(|(_, point)| point.is_some());
             let mut retired = false;
             for index in 0..pending.creates.len() {
                 let (&entity, &create) = pending.creates.get_index(index).expect("in range");
@@ -722,9 +727,11 @@ impl OwnerProjectiles {
                 out.push(ProjectileDelivery::Destroy {
                     token,
                     entity,
-                    explosion: (create.arrived && !pending.spawning).then(|| Explosion {
-                        frame: tick.saturating_add(RELEASE_AHEAD),
-                        position: pending.explosion_at(&create),
+                    explosion: (create.arrived && !pending.spawning && explode).then(|| {
+                        Explosion {
+                            frame: tick.saturating_add(RELEASE_AHEAD),
+                            position: pending.explosion_at(&create),
+                        }
                     }),
                 });
                 retired = true;
@@ -740,7 +747,8 @@ impl OwnerProjectiles {
                 pending.ended = true;
                 events.push(ProjectileEvent::Ended {
                     token,
-                    explode: true,
+                    explode,
+                    drain: true,
                 });
             }
             // The shot stays while an owner frame may still bring an alias.
@@ -762,6 +770,7 @@ impl OwnerProjectiles {
                 self.events.push(ProjectileEvent::Ended {
                     token: pending.token,
                     explode: false,
+                    drain: false,
                 });
             }
         }
@@ -781,6 +790,7 @@ impl OwnerProjectiles {
                 self.events.push(ProjectileEvent::Ended {
                     token,
                     explode: false,
+                    drain: false,
                 });
             }
         }
@@ -942,6 +952,32 @@ impl FieldSchedule {
 
 /// A shot as the room names it: its owner's body and token.
 pub(crate) type ShotKey = (BodyId, ProjectileToken);
+
+/// One physical projectile within its original volley and body generation.
+///
+/// This identity is not a viewer's network alias or the mutable damage source:
+/// reflecting a projectile must keep its original key and pellet index.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct ProjectileActorKey {
+    pub(crate) shot: ShotKey,
+    pub(crate) index: u8,
+}
+
+impl ProjectileActorKey {
+    /// The original firing body, not a later reflected damage source.
+    pub fn source(self) -> u32 {
+        self.shot.0.entity
+    }
+
+    pub fn token(self) -> ProjectileToken {
+        self.shot.1
+    }
+
+    /// Native zero-based position in the volley's projectile-entity list.
+    pub fn index(self) -> u8 {
+        self.index
+    }
+}
 
 /// What a [`FieldCopies`] record is, for its acknowledgement.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1410,8 +1446,8 @@ impl ObservedProjectile {
     /// launched a round trip after the server's flight began) plays it
     /// there, not out of sight. Assumption: the client's own impact, when
     /// it had one, plays at its own point as for the other copies.
-    pub fn finish_at(&mut self, tick: u32, exploded: Option<[f32; 3]>) {
-        self.finish(tick, exploded.is_some(), false);
+    pub fn finish_at(&mut self, tick: u32, exploded: Option<[f32; 3]>, drain: bool) {
+        self.finish(tick, exploded.is_some(), drain);
         if let Some(point) = exploded {
             self.release_at = point;
         }
@@ -1629,13 +1665,14 @@ impl ServerCopies {
         token: ProjectileToken,
         tick: u32,
         exploded: Option<[f32; 3]>,
+        drain: bool,
     ) {
         for copy in self
             .copies
             .iter_mut()
             .filter(|copy| copy.body == body && copy.token == token)
         {
-            copy.projectile.finish_at(tick, exploded);
+            copy.projectile.finish_at(tick, exploded, drain);
         }
     }
 
@@ -1772,6 +1809,53 @@ mod tests {
     /// Where the server's flight of a test shot ended.
     const LANDED: Vec3 = [4.0, 0.5, -2.25];
     const HIDDEN: Vec3 = [0.0, -1000.0, 0.0];
+
+    #[test]
+    fn physical_projectile_keys_distinguish_pellets_and_body_generations() {
+        let body = BodyId {
+            entity: BODY,
+            generation: 1,
+        };
+        let token = ProjectileToken::server(7);
+        for index in 0..=u8::MAX {
+            let key = ProjectileActorKey {
+                shot: (body, token),
+                index,
+            };
+            assert_eq!(key.source(), BODY);
+            assert_eq!(key.token(), token);
+            assert_eq!(key.index(), index);
+            assert_ne!(
+                key,
+                ProjectileActorKey {
+                    shot: (
+                        BodyId {
+                            generation: 2,
+                            ..body
+                        },
+                        token
+                    ),
+                    index,
+                }
+            );
+            assert_ne!(
+                key,
+                ProjectileActorKey {
+                    shot: (body, ProjectileToken::server(8)),
+                    index,
+                }
+            );
+            if index != 0 {
+                assert_ne!(
+                    key,
+                    ProjectileActorKey {
+                        shot: (body, token),
+                        index: 0
+                    }
+                );
+            }
+        }
+    }
 
     /// The release at `tick`, playing an explosion the client hasn't had yet
     /// at `position`.
@@ -1969,7 +2053,8 @@ mod tests {
             tracker.take_events(),
             [ProjectileEvent::Ended {
                 token,
-                explode: true
+                explode: true,
+                drain: true
             }]
         );
         assert!(!tracker.confirmation_current(token, original));
@@ -2034,7 +2119,8 @@ mod tests {
             tracker.take_events(),
             [ProjectileEvent::Ended {
                 token,
-                explode: true
+                explode: true,
+                drain: true
             }]
         );
         tracker.create_arrived(token, ids[2]);
@@ -2130,7 +2216,8 @@ mod tests {
             tracker.take_events(),
             [ProjectileEvent::Ended {
                 token,
-                explode: true
+                explode: true,
+                drain: true
             }]
         );
     }
@@ -2186,30 +2273,44 @@ mod tests {
     /// out of sight, as the client may not have flown it.
     #[test]
     fn an_aliased_release_waits_for_its_frames_offset() {
-        let frame = 1000;
-        let shot = shot(frame);
-        let leases = ProjectileLeases::new(0, frame, [(HELIX, 1)]).unwrap();
-        let original = leases.entity(HELIX, frame, 0).unwrap();
-        let alias = leases.entity(HELIX, frame + 3, 0).unwrap();
-        let mut tracker = OwnerProjectiles::new(BODY, leases);
-        let token = tracker.admit(shot, HELIX, 80).unwrap();
-        let identity = |_, _| Some((shot.activation, shot.activation_ms));
-        tracker.owner_sent(2, frame + 1, identity, |_, _| true);
-        tracker.owner_sent(3, frame + 3, identity, |_, _| true);
-        tracker.owner_arrival(2, false);
-        tracker.owner_arrival(3, true);
-        assert_eq!(tracker.advance(992).len(), 2);
-        tracker.create_arrived(token, original);
-        tracker.create_arrived(token, alias);
-        tracker.flight_ended(token, 1000, Some(LANDED));
-        let destroy = |entity, tick: u32, position| ProjectileDelivery::Destroy {
-            token,
-            entity,
-            explosion: explosion(tick, position),
-        };
-        assert_eq!(tracker.advance(1000), [destroy(original, 1000, LANDED)]);
-        assert!(tracker.advance(1002).is_empty());
-        assert_eq!(tracker.advance(1003), [destroy(alias, 1003, HIDDEN)]);
+        for point in [Some(LANDED), None] {
+            let frame = 1000;
+            let shot = shot(frame);
+            let leases = ProjectileLeases::new(0, frame, [(HELIX, 1)]).unwrap();
+            let original = leases.entity(HELIX, frame, 0).unwrap();
+            let alias = leases.entity(HELIX, frame + 3, 0).unwrap();
+            let mut tracker = OwnerProjectiles::new(BODY, leases);
+            let token = tracker.admit(shot, HELIX, 80).unwrap();
+            let identity = |_, _| Some((shot.activation, shot.activation_ms));
+            tracker.owner_sent(2, frame + 1, identity, |_, _| true);
+            tracker.owner_sent(3, frame + 3, identity, |_, _| true);
+            tracker.owner_arrival(2, false);
+            tracker.owner_arrival(3, true);
+            assert_eq!(tracker.advance(992).len(), 2);
+            tracker.create_arrived(token, original);
+            tracker.create_arrived(token, alias);
+            tracker.flight_ended(token, 1000, point);
+            let destroy = |entity, tick: u32, position: Option<Vec3>| ProjectileDelivery::Destroy {
+                token,
+                entity,
+                explosion: position.and_then(|position| explosion(tick, position)),
+            };
+            assert_eq!(tracker.advance(1000), [destroy(original, 1000, point)]);
+            assert_eq!(
+                tracker.take_events(),
+                [ProjectileEvent::Ended {
+                    token,
+                    explode: point.is_some(),
+                    drain: true
+                }]
+            );
+            assert!(tracker.advance(1002).is_empty());
+            assert_eq!(
+                tracker.advance(1003),
+                [destroy(alias, 1003, point.map(|_| HIDDEN))]
+            );
+            assert!(tracker.take_events().is_empty());
+        }
     }
 
     #[test]
@@ -2302,6 +2403,21 @@ mod tests {
                 .as_bytes()
         );
         assert_eq!(out[1], ObservedOut::Done);
+        let mut quiet = observed(2000);
+        assert!(quiet.open(true).is_some());
+        quiet.creation_arrived();
+        assert!(matches!(
+            quiet.advance(1005, true, true, true).as_slice(),
+            [ObservedOut::Launch(_)]
+        ));
+        quiet.launch_arrived();
+        quiet.finish(1010, false, true);
+        assert!(quiet.advance(1010, true, true, true).is_empty());
+        assert!(quiet.advance(1014, true, true, true).is_empty());
+        let out = quiet.advance(1015, true, true, true);
+        assert_eq!(out.len(), 2);
+        assert_eq!(destroy(&out[0]).ch2, None);
+        assert_eq!(out[1], ObservedOut::Done);
     }
 
     /// A server projectile's copy (Biotic Grenade, `ServerCopies`) plays
@@ -2318,7 +2434,7 @@ mod tests {
             [ObservedOut::Launch(_)]
         ));
         seen.launch_arrived();
-        seen.finish_at(1010, Some(landed));
+        seen.finish_at(1010, Some(landed), true);
         let out = seen.advance(1011, true, true, true);
         assert_eq!(
             destroy(&out[0]).ch2.as_ref().unwrap().as_bytes(),
@@ -2333,9 +2449,22 @@ mod tests {
         seen.creation_arrived();
         seen.advance(1001, true, true, true);
         seen.launch_arrived();
-        seen.finish_at(1010, None);
+        seen.finish_at(1010, None, true);
+        assert!(seen.advance(1010, true, true, true).is_empty());
         let out = seen.advance(1011, true, true, true);
         assert_eq!(destroy(&out[0]).ch2, None);
+        // An error or explicit script removal does not drain that last
+        // tick of a delayed flight.
+        let mut canceled = observed(2000);
+        assert!(canceled.open(true).is_some());
+        canceled.creation_arrived();
+        canceled.advance(1001, true, true, true);
+        canceled.launch_arrived();
+        canceled.finish_at(1010, None, false);
+        let out = canceled.advance(1010, true, true, true);
+        assert_eq!(out.len(), 2);
+        assert_eq!(destroy(&out[0]).ch2, None);
+        assert_eq!(out[1], ObservedOut::Done);
     }
 
     #[test]
@@ -2605,7 +2734,7 @@ mod tests {
         );
         assert!(!copies.delivered(newer, SEEN_FIRST, true));
 
-        copies.finish(body, token, 1005, None);
+        copies.finish(body, token, 1005, None, false);
         copies.set_frame((body, token), &frame(4, 0b111));
         assert!(frames(copies.advance(1005, source)).is_empty());
     }

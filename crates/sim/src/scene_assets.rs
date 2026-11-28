@@ -40,7 +40,7 @@ use crate::{
     objectives::CaptureBox,
     placed_script::PlacedScripts,
     pools::PoolCatalog,
-    projectile_flight::WallHit,
+    projectile_flight::{MapShape, WallHit},
     replication::OwnerBodyRuntime,
     scene::{PlayerAppearance, initial_world, mode_ui, placeable_components, placeable_movement},
     spawned::SpawnGraphs,
@@ -1362,6 +1362,18 @@ impl PreparedScene {
         self.placed_scripts.set_target_candidates(candidates);
     }
 
+    /// Variables of every native Training Bot and map placeable script.
+    pub fn entity_variables(&self) -> Vec<(u32, Variables)> {
+        let mut variables = self.placed_scripts.entity_variables();
+        variables.extend(self.bot_scripts.entity_variables());
+        variables
+    }
+
+    pub fn set_foreign_variables(&mut self, variables: &Arc<[(u32, Variables)]>) {
+        self.bot_scripts.set_foreign_variables(variables);
+        self.placed_scripts.set_foreign_variables(variables);
+    }
+
     /// The mode entity's variables as the mode's graph keeps them, for the
     /// placed scripts that read them (`PlacedScripts::set_mode_variables`).
     pub fn set_placed_mode_variables(&mut self, variables: &Variables) {
@@ -1506,35 +1518,50 @@ impl PreparedScene {
         reach: f64,
         profile: Option<u64>,
     ) -> Result<Option<f64>, lucy_physics::collision::index::IndexError> {
-        self.projectile_wall(origin, direction, reach, profile)
+        self.projectile_wall(origin, direction, reach, profile, MapShape::Ray)
             .map(|hit| hit.map(|hit| hit.distance))
     }
 
-    /// [`Self::hitscan_wall`] with the normal of the surface it meets, which
-    /// a bouncing projectile leaves by (`crate::projectile_flight`).
+    /// [`Self::hitscan_wall`] with the obstacle witness and normal, using
+    /// the requested legacy ray, native projectile point or sphere policy.
     pub(crate) fn projectile_wall(
         &self,
         origin: [f64; 3],
         direction: [f64; 3],
         reach: f64,
         profile: Option<u64>,
+        shape: MapShape,
     ) -> Result<Option<WallHit>, lucy_physics::collision::index::IndexError> {
-        self.placeable_rays
-            .cast_ray(
-                &self.rays,
-                None,
-                origin,
-                direction,
-                reach,
-                self.ray_profiles.map_mask(profile),
-                false,
-            )
-            .map(|hit| {
-                hit.map(|hit| WallHit {
-                    distance: hit.distance,
-                    normal: hit.normal,
-                })
+        let mask = self.ray_profiles.map_mask(profile);
+        let hit = match shape {
+            MapShape::Ray => self
+                .placeable_rays
+                .cast_ray(&self.rays, None, origin, direction, reach, mask, false),
+            MapShape::ProjectilePoint => self
+                .placeable_rays
+                .cast_ray_including_origin(&self.rays, None, origin, direction, reach, mask, false),
+            MapShape::Sphere(radius) => {
+                let start = origin.map(|component| component as f32);
+                let end = std::array::from_fn(|k| (origin[k] + direction[k] * reach) as f32);
+                return self
+                    .placeable_rays
+                    .sweep_sphere(&self.rays, None, start, end, radius as f32, mask, false)
+                    .map(|hit| {
+                        hit.map(|hit| WallHit {
+                            distance: f64::from(hit.fraction) * reach,
+                            point: hit.point.map(f64::from),
+                            normal: hit.normal.map(f64::from),
+                        })
+                    });
+            }
+        };
+        hit.map(|hit| {
+            hit.map(|hit| WallHit {
+                distance: hit.distance,
+                point: hit.point,
+                normal: hit.normal,
             })
+        })
     }
 
     /// Whether a shot or a projectile's sweep of the volley's ray profile

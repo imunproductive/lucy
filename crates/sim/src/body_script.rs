@@ -48,8 +48,8 @@ use lucy_script::{
         TargetCandidate, TrackedStat, Unknowns, VoiceRequest, World,
     },
     weapons::{
-        DamageTags, HitDefinition, ProjectileBallistics, launch_direction, launch_lift, pellet_fan,
-        pellet_rings, ray_profile,
+        DamageTags, ExpiryVolley, HitDefinition, ProjectileBallistics, launch_direction,
+        launch_lift, pellet_fan, pellet_rings, ray_profile,
     },
     wire::{Value, Variables},
 };
@@ -383,18 +383,20 @@ impl PlayerBodyFactory {
 /// Every assumption once per server run, as the Python reference warned
 /// once: the answers the server gives without knowing they are right,
 /// including, in release builds, the graph content it tolerates.
-fn log_assumption(graph: u32, node: Option<u16>, class: &str, answer: &str) {
+pub(crate) fn log_assumption(graph: u32, node: Option<u16>, class: &str, answer: &str) {
     use std::{
-        collections::HashSet,
+        collections::{HashMap, HashSet},
         sync::{LazyLock, Mutex},
     };
     /// Graph, node and class of each assumption already logged.
-    type Logged = HashSet<(u32, Option<u16>, String)>;
+    type Logged = HashMap<(u32, Option<u16>), HashSet<String>>;
     static LOGGED: LazyLock<Mutex<Logged>> = LazyLock::new(Mutex::default);
     let mut logged = LOGGED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if logged.insert((graph, node, class.to_owned())) {
+    let classes = logged.entry((graph, node)).or_default();
+    if !classes.contains(class) {
+        classes.insert(class.to_owned());
         eprintln!("statescript graph {graph:04X} node {node:?}: {class} -> {answer}");
     }
 }
@@ -459,6 +461,12 @@ impl PlayerBodyRuntime {
             .flat_map(|snapshot| &snapshot.assumptions)
         {
             log_assumption(item.site.graph, item.site.node, &item.class, item.answer);
+        }
+        for item in self.component.snapshot().into_iter().flat_map(|snapshot| &snapshot.diagnostics) {
+            if let lucy_script::vm::Issue::UnsupportedField(field) = &item.issue {
+                log_assumption(item.site.graph, item.site.node, field,
+                               "unsupported field; see statescript diagnostic");
+            }
         }
     }
 
@@ -680,6 +688,10 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         self.world.take_play_requests()
     }
 
+    fn take_entity_changes(&mut self) -> Vec<lucy_script::player::EntityChange> {
+        self.world.take_entity_changes()
+    }
+
     fn play_script(&mut self, request: &PlayRequest) -> io::Result<bool> {
         self.component
             .play_script(request, &mut self.world)
@@ -821,8 +833,23 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         self.world.pickups = Some(pickups.to_vec());
     }
 
-    fn set_map_variables(&mut self, variables: &Arc<[(u32, Variables)]>) {
-        self.world.map_variables = Some(Arc::clone(variables));
+    fn set_map_variables(&mut self, variables: &Arc<[(u32, Variables)]>) -> io::Result<()> {
+        if self
+            .world
+            .map_variables
+            .as_ref()
+            .is_some_and(|old| Arc::ptr_eq(old, variables))
+        {
+            return Ok(());
+        }
+        let previous = self.world.map_variables.replace(Arc::clone(variables));
+        self.component
+            .foreign_snapshot_changed(
+                previous.as_deref().unwrap_or(&[]),
+                variables,
+                &mut self.world,
+            )
+            .map_err(unsupported)
     }
 
     fn set_cosmetics(&mut self, cosmetics: lucy_script::wheel::Cosmetics) {
@@ -934,6 +961,17 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                     let projectiles = pellets;
                     let ballistics =
                         ProjectileBallistics::from_authored(node, &mut evaluate).ok()??;
+                    // The native burst seed names the parent projectile,
+                    // not the shooter's body. Capture the evaluated child
+                    // config and canonical predicted identity together.
+                    let expiry_volley =
+                        match ExpiryVolley::from_authored(node, &mut evaluate).ok()? {
+                            Some(volley) => Some((
+                                self.leases.entity(ballistics.definition?, shot.frame, 0)?,
+                                volley,
+                            )),
+                            None => None,
+                        };
                     for class in &ballistics.unmodelled {
                         log_assumption(shot.graph, None, class, "flies as if it weren't there");
                     }
@@ -1013,6 +1051,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                         projectiles,
                         pellets,
                         lift,
+                        expiry_volley,
                     }))]);
                 }
                 let hit = HitDefinition::from_authored(node.field("m_6396149F")?, &mut evaluate)

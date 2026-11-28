@@ -1,99 +1,67 @@
-//! The communication wheel's PlayScript actions and the networked actions
-//! its graphs send the clients.
+//! PlayScript actions on this entity and other bodies.
 //!
-//! Ported from leafall903/ORPHEUS (MIT): `play.resolve_request`,
-//! `play_queue.Queue` and `Instance.start_entries` (906E49..9070D0,
-//! 64D2C0/64CD10, 1B95950), `BodyWorld.play_script` and
-//! `BodyWorld.replicate_wheel_event` in `driver.py`. The wheel's own
-//! self-targeted PlayScript nodes ([`wheel::PLAY_SCRIPTS`]), the aura
-//! graphs' (`vm/auras.rs`), the hero body's attacker list
-//! ([`ATTACKER_LIST`]), the Workshop's actions' (Chase Variable `1CCC`
-//! playing `1CCF` on a player, [`World::play_script`]) and a hero
-//! ability's plays on the other bodies it struck ([`Plays::Others`]) run;
-//! every other PlayScript stays a no-op, as in the Python reference.
+//! The client's run (0x7FF789816D50) resolves `m_69F4B52C` first, then
+//! legacy `m_script`. GraphWithOverrides is a value tree keyed by 4065
+//! (graph) and schema variable ids (0x7FF789C158D0/C155D0). Overrides are
+//! evaluated in the caller, separate from the start-entry parameters.
+//! There is no graph/hero whitelist: victim helpers must be able to play
+//! their own reaction graphs (Flashbang/Sleep 224E, EMP 0B1F).
 //!
-//! A request needs a target that is the body itself, or a world that
-//! plays it on the other entity. Its parameters are
-//! always arrays (1BA7C60). Policy (`m_AA4DE426`) 0 keeps a running instance
-//! of the graph and does nothing, 2 reuses it, 3 replaces it; otherwise a
-//! new root instance is made. Then each start entry (`STU_BB4AC733`) takes
-//! the parameters named in its rows and the caller in `m_B60ABDA4`, and runs.
+//! Parameters are arrays (1BA7C60). Policy (`m_AA4DE426`) 0 keeps a
+//! running instance, 2 reuses it, 3 replaces it; otherwise a new root
+//! instance is made. Start entries take the parameters and caller.
 
 use super::*;
-
-/// The hero body's `01CF` rid175 (node 201, server-only): on the damage
-/// message `0011.025` it plays `1901` on the body for an attacker not yet
-/// listed, with the attacker's owner (`STU_F76C486C`, #9737) as `06C5`.
-/// `1901` (7 nodes, all server-only) adds him to the body's #17557e, and
-/// takes him off 5 s after his last hit (each `0011.025` from him restarts
-/// the wait). No graph reads the list but `01CF` itself (a listed attacker
-/// plays no second `1901`) and the client's nameplate `0D24` st55: the
-/// retail server's credit for assists was its own.
-pub const ATTACKER_LIST: ((u32, u16), u32) = ((0x01cf, 201), 0x1901);
-
-/// A health pack's script, `0216` (big: 250 health, 15 s) or `0217`
-/// (small: 75, 10 s), the server placeables `0FC2`/`0FC3` start: its one
-/// PlayScript plays `0046` on the pack itself, which heals and respawns
-/// it, and one server frame after it starts (rid28 WaitForServerFrames 1)
-/// reads the ruleset's "Spawn Health Packs" (`#9542`, rid29): Disabled,
-/// or Determined By Mode with the mode's `#9664` set, removes the pack
-/// (rid31 `STU_523EE38D` on `owner()`). `0046` itself plays `0EB9` (rid37)
-/// on the visual its StateCreateEntity st15 made (#38) while the pack is
-/// up (`vm/pickups.rs`).
-pub const HEALTH_PACKS: [u32; 3] = [0x0216, 0x0217, HEALTH_PACK];
 
 /// The health pack graph `0046`: its ModifyHealth st0 is the pack's heal
 /// (the Workshop's Event Was Health Pack, `lucy_sim::combat`).
 pub const HEALTH_PACK: u32 = 0x0046;
 
-/// Where a PlayScript action plays its graph ([`Vm::play_script`]).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Plays {
-    /// On each of its targets, the entity itself included.
-    Everywhere,
-    /// On its targets other than the entity itself: a hero ability's
-    /// victim graph (Rocket Punch `0D06` plays `0D07` on #375, Soundwave
-    /// `0776` plays `0ECA` on #375), which the world plays in the struck
-    /// body's script ([`World::play_script`]). Its plays on its own body
-    /// stay no-ops, as before.
-    Others,
-}
-
-/// Doomfist's passive The Best Defense `0DDD`: on each damage his abilities
-/// deal (`0012.025`, tags `245A` 30 shields, `01FD` 75) its rid4 plays
-/// `0DF3` on him with the grant (`002A`, `min` of the room under the 150
-/// cap and the grant) and the cap (`03D1`); `0DF3` st0 is the grant's
-/// temporary shield pool, named `249D.01C`, and exits when it runs out.
-/// `0DDD` st1 drains the named pools 3 a second, 1 s after the last grant.
-pub const BEST_DEFENSE: u32 = 0x0ddd;
-
-/// The graph a server PlayScript node (not the wheel's) plays, if it is one.
-pub(super) fn server_played_graph(graph: u32, node: u16) -> Option<u32> {
-    let (site, played) = ATTACKER_LIST;
-    (site == (graph, node)).then_some(played)
-}
-
 impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
-    pub(super) fn play_script(
-        &mut self,
-        id: u16,
-        node: &Node,
-        graph: u32,
-        plays: Plays,
-    ) -> Result<(), InitFault> {
-        let resource = node.field("m_script.m_graph").and_then(asset_guid);
-        if resource != Some(0x0580 << 48 | u64::from(graph)) {
-            self.report(
-                self.site(id, node),
-                Issue::UnsupportedField("PlayScript resource"),
-            );
-            return Ok(());
+    pub(super) fn play_script(&mut self, id: u16, node: &Node) -> Result<(), InitFault> {
+        let mut resolved = None;
+        for name in ["m_69F4B52C", "m_script"] {
+            let config = field(&node.fields, name);
+            if config.is_null() {
+                continue;
+            }
+            let Some(value) = self.evaluate(id, node, config, None) else {
+                return Ok(());
+            };
+            let (resource, variables) = match value {
+                Value::Asset(guid) => (guid, Variables::new()),
+                Value::Map(entries) => {
+                    let mut resource = 0;
+                    let mut variables = Variables::new();
+                    for (key, value) in entries {
+                        let Value::Integer(key) = key else {
+                            continue;
+                        };
+                        if key == 0x4065 {
+                            if let Value::Asset(guid) = value {
+                                resource = guid;
+                            }
+                        } else if let Ok(key) = u32::try_from(key) {
+                            variables.insert(key, value);
+                        }
+                    }
+                    (resource, variables)
+                }
+                _ => continue,
+            };
+            if resource >> 48 == 0x0580 {
+                resolved = Some((resource as u32, variables));
+                break;
+            }
         }
+        let Some((graph, variables)) = resolved else {
+            return Ok(());
+        };
         let entity = self.machine.snapshot.entity;
         let Some(targets) = self.evaluate(id, node, field(&node.fields, "m_targets"), None) else {
             return Ok(());
         };
-        let mut targets: Vec<u32> = match targets {
+        let targets: Vec<u32> = match targets {
             Value::Entity(target) => vec![target],
             Value::Array(items) => items
                 .iter()
@@ -104,9 +72,6 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
                 .collect(),
             _ => Vec::new(),
         };
-        if plays == Plays::Others {
-            targets.retain(|&target| target != entity);
-        }
         if targets.is_empty() {
             return Ok(());
         }
@@ -118,16 +83,25 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
             .get("m_AA4DE426")
             .and_then(Json::as_i64)
             .unwrap_or(0);
+        let creator = match field(&node.fields, "m_6D7701B7") {
+            Json::Null => self.source_of(id),
+            config => self
+                .evaluate(id, node, config, None)
+                .and_then(|value| expr::to_entity(&value))
+                .unwrap_or_else(|| self.source_of(id)),
+        };
         let site = self.site(id, node);
         for target in targets {
             if target == entity {
-                self.play_here(graph, &parameters, policy, self.source_of(id), entity)?;
+                self.play_here(graph, &variables, &parameters, policy, creator, entity)?;
                 continue;
             }
             // Another entity's: a world that plays none there leaves it.
             let request = PlayRequest {
                 target,
                 graph,
+                variables: variables.clone(),
+                creator,
                 parameters: parameters.clone(),
                 policy,
                 caller: entity,
@@ -144,6 +118,7 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
     pub(super) fn play_here(
         &mut self,
         graph: u32,
+        variables: &Variables,
         parameters: &[(u64, Value)],
         policy: i64,
         source: u32,
@@ -168,12 +143,20 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
                 }
                 let created = u16::try_from(self.machine.next_id)
                     .map_err(|_| InitFault::InstanceIdExhausted)?;
-                if !self.create(created, graph, None, Variables::new(), source)? {
+                let mut root = Root::new(created, graph);
+                if let Some(definition) = self.graphs.graph(graph) {
+                    bind_defaults(&mut root, definition)?;
+                }
+                root.variables.extend(variables.clone());
+                if !self.create(created, graph, None, root.variables, source)? {
                     return Ok(());
                 }
                 created
             }
         };
+        for (&key, value) in variables {
+            self.write(VarKey::Instance(target, key), value.clone())?;
+        }
         self.start_entries(target, parameters, caller)
     }
 

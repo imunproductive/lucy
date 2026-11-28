@@ -517,7 +517,6 @@ fn shooters_hit_other_teams_and_everyone_in_a_free_for_all() {
                 )
                 .unwrap(),
             ),
-            Vec::new(),
             Arc::default(),
             0,
             0,
@@ -856,6 +855,7 @@ fn the_biotic_rifle_heals_hurt_allies_and_damages_enemies() {
         direct: Some(RIFLE),
         blast: None,
         radius: 0.0,
+        map_radius: 0.0,
         gravity: 0.0,
         fuse: None,
         bounce: None,
@@ -959,6 +959,7 @@ fn a_projectile_deals_with_the_modifiers_of_its_launch() {
         direct: Some(DART),
         blast: None,
         radius: 0.0,
+        map_radius: 0.0,
         gravity: 0.0,
         fuse: None,
         bounce: None,

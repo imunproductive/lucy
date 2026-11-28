@@ -285,17 +285,19 @@ impl Machine {
         &self,
         key: VarKey,
         priority: StackPriority,
-        exclude: Option<StateKey>,
+        requester: Option<StateKey>,
     ) -> bool {
-        self.links.get(&key).is_none_or(|entries| {
-            entries
-                .iter()
-                .filter(|entry| Some(entry.state) != exclude)
-                .all(|entry| {
-                    entry.priority.level < priority.level
-                        || (entry.priority.level == priority.level && priority.above_equals)
-                })
-        })
+        // Native would-stack (0x7FF78AAA5E10) compares only the actual top.
+        // The top's own state is always allowed, even with an equal-priority
+        // entry beneath it or a continuing priority below its push priority.
+        self.links
+            .get(&key)
+            .and_then(|entries| entries.last())
+            .is_none_or(|top| {
+                Some(top.state) == requester
+                    || top.priority.level < priority.level
+                    || (top.priority.level == priority.level && priority.above_equals)
+            })
     }
 }
 

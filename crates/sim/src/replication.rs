@@ -79,7 +79,7 @@ use lucy_script::{
         ParentWrite, Pickup, PlayRequest, RaisedCriteria, Revision, Scaled, ScopeChange,
         ScopeSource, Snapshot, TargetCandidate, TrackedStat, VoiceRequest, combat_scale,
     },
-    weapons::{DamageTags, ProjectileBallistics},
+    weapons::DamageTags,
     wire::{Value as ScriptValue, Variables},
 };
 use lucy_wire::{
@@ -350,7 +350,7 @@ fn touching(one: CapsulePose, other: CapsulePose) -> bool {
     flat.hypot(rise) <= f64::from(one.radius + other.radius + 2.0 * SKIN)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct BodyId {
     pub(crate) entity: u32,
     pub(crate) generation: u64,
@@ -484,6 +484,10 @@ pub trait OwnerBodyRuntime: Send {
     /// the last call (Rocket Punch's `0D07` on its victims), for the match
     /// to play in their scripts ([`Self::play_script`]).
     fn take_play_requests(&mut self) -> Vec<PlayRequest> {
+        Vec::new()
+    }
+
+    fn take_entity_changes(&mut self) -> Vec<lucy_script::player::EntityChange> {
         Vec::new()
     }
 
@@ -640,9 +644,10 @@ pub trait OwnerBodyRuntime: Send {
     /// the body's search (`0033` st11, `lucy_script` `vm/pickups.rs`).
     fn set_pickups(&mut self, _pickups: &[Pickup]) {}
 
-    /// The map placeables' entity variables now, which the body's graphs
-    /// read of other entities.
-    fn set_map_variables(&mut self, _variables: &Arc<[(u32, Variables)]>) {}
+    /// The effective entity variables of other scripts in the match.
+    fn set_map_variables(&mut self, _variables: &Arc<[(u32, Variables)]>) -> io::Result<()> {
+        Ok(())
+    }
 
     /// What the player has equipped on the communication wheel for the
     /// body's hero, which the wheel's graphs read (`STU_250DEABD`,
@@ -943,40 +948,6 @@ impl BodyScript {
             projectile.direction,
             projectile.pellets
         );
-        let rings = projectile.pellets.len() > 1;
-        let pellets: Vec<_> = if rings && damaging {
-            projectile
-                .pellets
-                .iter()
-                .filter_map(|&pellet| {
-                    ProjectileFlight::new(
-                        projectile.ballistics.clone(),
-                        projectile.origin,
-                        crate::weapon_spread::lifted(pellet, projectile.lift),
-                        None,
-                    )
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let tracked = if rings {
-            ProjectileBallistics {
-                direct: None,
-                blast: None,
-                ..projectile.ballistics
-            }
-        } else {
-            projectile.ballistics
-        };
-        let Some(flight) = ProjectileFlight::new(
-            tracked,
-            projectile.origin,
-            crate::weapon_spread::lifted(projectile.direction, projectile.lift),
-            None,
-        ) else {
-            return;
-        };
         let token = match (&mut self.projectiles, definition) {
             (Some(projectiles), Some(definition)) if projectile.leased => {
                 match (projectile.field, projectile.spawn) {
@@ -1001,6 +972,50 @@ impl BodyScript {
             }
             _ => None,
         };
+        // A rejected duplicate of a predicted shot must not start an
+        // unleased damage flight (and hence another expiry child volley).
+        if projectile.leased && token.is_none() {
+            return;
+        }
+        let rings = projectile.pellets.len() > 1;
+        let pellets: Vec<_> = if rings && damaging {
+            projectile
+                .pellets
+                .iter()
+                .filter_map(|&pellet| {
+                    ProjectileFlight::new(
+                        projectile.ballistics.clone(),
+                        projectile.origin,
+                        crate::weapon_spread::lifted(pellet, projectile.lift),
+                        None,
+                    )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut tracked = projectile.ballistics;
+        if rings {
+            tracked.direct = None;
+            // The independent pellets do the damage, but the tracked aim
+            // flight still needs the authored explosion kind and timing.
+            if let Some(blast) = &mut tracked.blast {
+                blast.hit.amount = 0.0;
+                blast.aura = None;
+                blast.knockback = None;
+            }
+        }
+        let Some(mut flight) = ProjectileFlight::new(
+            tracked,
+            projectile.origin,
+            crate::weapon_spread::lifted(projectile.direction, projectile.lift),
+            None,
+        ) else {
+            return;
+        };
+        if let Some((entity, volley)) = projectile.expiry_volley {
+            flight.set_expiry_volley(volley, entity, projectile.shot.frame);
+        }
         self.flights
             .extend(pellets.into_iter().map(|pellet| (None, pellet)));
         if token.is_none() && (rings || !damaging) {
@@ -1181,6 +1196,7 @@ pub(crate) enum Lifetime {
 enum MadeBy {
     Mode,
     Placeables,
+    Spawned,
 }
 
 #[derive(Clone, Copy)]
@@ -2035,6 +2051,10 @@ pub struct WorldDelivery {
     /// The entities the placeables' graphs made that this client is given
     /// (a health pack's visual), as [`Self::mode_entities`].
     placed_made: HashSet<u32>,
+    spawned_entities: HashSet<u32>,
+    /// Latest live actor poses, replaced each simulation update and sent
+    /// transiently only after that client's create ACK.
+    spawned_movement: Vec<(u32, Movement)>,
     /// The bodies the target searches can find, as the match last placed
     /// them; a new body starts with them.
     target_candidates: Vec<TargetCandidate>,
@@ -2295,6 +2315,8 @@ impl WorldDelivery {
             mode_entities: HashSet::new(),
             mode_entity_destroys: HashSet::new(),
             placed_made: HashSet::new(),
+            spawned_entities: HashSet::new(),
+            spawned_movement: Vec::new(),
             target_candidates: Vec::new(),
             pickups: Vec::new(),
             map_variables: Arc::new([]),
@@ -2453,6 +2475,7 @@ impl WorldDelivery {
         self.mode_entities.clear();
         self.mode_entity_destroys.clear();
         self.placed_made.clear();
+        self.spawned_entities.clear();
         self.target_candidates.clear();
         self.pickups.clear();
         self.notices = SwitchNotices::default();
@@ -3067,7 +3090,7 @@ impl WorldDelivery {
             body.id.entity == entity
                 && self.bodies.get(&entity) == Some(&(body.id.generation, Lifetime::Live))
         });
-        if !live_bot && !live_body {
+        if !live_bot && !live_body && !self.spawned_entities.contains(&entity) {
             return;
         }
         self.health_revision = self.health_revision.wrapping_add(1);
@@ -3169,9 +3192,25 @@ impl WorldDelivery {
                 definition: made.entity.definition,
                 position: made.entity.position,
                 frame: made.frame(),
+                create: None,
             })
             .collect();
         self.update_made(MadeBy::Mode, &made);
+    }
+
+    pub fn update_spawned_entities(&mut self, spawned: &crate::spawned::SpawnedEntities) {
+        if !self.world_started() {
+            self.spawned_movement.clear();
+            return;
+        }
+        let made: Vec<_> = spawned.replicated_actors().map(|actor| MadeView {
+            entity: actor.entity,
+            definition: actor.creation.definition,
+            position: actor.world.position,
+            frame: actor.frame(),
+            create: Some(&actor.create),
+        }).collect();
+        self.update_made(MadeBy::Spawned, &made);
     }
 
     /// The entities a graph made, as they are now: a create for each new
@@ -3179,9 +3218,16 @@ impl WorldDelivery {
     /// create arrived and whenever they change (as a server placeable's,
     /// on the entity's own stream), a destroy for each that went.
     fn update_made(&mut self, by: MadeBy, made: &[MadeView<'_>]) {
+        if matches!(by, MadeBy::Spawned) {
+            self.spawned_movement.clear();
+            self.spawned_movement.extend(made.iter().filter_map(|made| {
+                Some((made.entity, made.create?.movement?))
+            }));
+        }
         let known = match by {
             MadeBy::Mode => &self.mode_entities,
             MadeBy::Placeables => &self.placed_made,
+            MadeBy::Spawned => &self.spawned_entities,
         };
         let gone: Vec<u32> = known
             .iter()
@@ -3192,6 +3238,7 @@ impl WorldDelivery {
             match by {
                 MadeBy::Mode => self.mode_entities.remove(&entity),
                 MadeBy::Placeables => self.placed_made.remove(&entity),
+                MadeBy::Spawned => self.spawned_entities.remove(&entity),
             };
             self.created.remove(&entity);
             self.placed_views.forget(entity);
@@ -3210,13 +3257,17 @@ impl WorldDelivery {
             let new = match by {
                 MadeBy::Mode => self.mode_entities.insert(made.entity),
                 MadeBy::Placeables => self.placed_made.insert(made.entity),
+                MadeBy::Spawned => self.spawned_entities.insert(made.entity),
             };
             if !new {
                 continue;
             }
             self.mode_entity_destroys.remove(&made.entity);
-            let mut create = Create::new(made.definition, Vec::new());
-            create.position = made.position.map(|part| part as f32);
+            let create = made.create.cloned().unwrap_or_else(|| {
+                let mut create = Create::new(made.definition, Vec::new());
+                create.position = made.position.map(|part| part as f32);
+                create
+            });
             self.push(Record::new(
                 EntityUpdate {
                     entity: made.entity,
@@ -3398,6 +3449,7 @@ impl WorldDelivery {
             Delivery::Placed { last } => self.placed_views.current(entity, last),
             Delivery::ModeEntity { destroy: false } => {
                 self.mode_entities.contains(&entity) || self.placed_made.contains(&entity)
+                    || self.spawned_entities.contains(&entity)
             }
             Delivery::ModeEntity { destroy: true } => self.mode_entity_destroys.contains(&entity),
         }
@@ -4512,15 +4564,29 @@ impl WorldDelivery {
         }
     }
 
-    /// The map placeables' entity variables now
-    /// (`PlacedScripts::entity_variables`), which the body's graphs read
-    /// (the capture area aura's `0F00` st8 asks its point's owner
-    /// `#9901.id(99)`).
+    /// Other scripts' effective entity variables, shared for this tick.
     pub fn set_map_variables(&mut self, variables: &Arc<[(u32, Variables)]>) {
         self.map_variables = Arc::clone(variables);
-        if let Some(script) = &mut self.body_script {
-            script.runtime.set_map_variables(variables);
+        if let Some(script) = &mut self.body_script
+            && let Err(error) = script.runtime.set_map_variables(variables)
+        {
+            self.drop_failed_script(&error.to_string());
         }
+    }
+
+    /// The controller and body variables other entities' graphs can read.
+    pub fn entity_variables(&self) -> Vec<(u32, Variables)> {
+        self.controller_script
+            .as_ref()
+            .and_then(|script| script.snapshot())
+            .into_iter()
+            .chain(
+                self.body_script
+                    .as_ref()
+                    .and_then(|script| script.runtime.snapshot()),
+            )
+            .map(|snapshot| (snapshot.entity, snapshot.entity_variables()))
+            .collect()
     }
 
     /// Tests: the player's controller's instances of scope `scope`
@@ -5393,6 +5459,12 @@ impl WorldDelivery {
             .map_or_else(Vec::new, |script| script.runtime.take_play_requests())
     }
 
+    pub fn take_entity_changes(&mut self) -> Vec<lucy_script::player::EntityChange> {
+        self.body_script.as_mut().map_or_else(Vec::new, |script| {
+            script.runtime.take_entity_changes()
+        })
+    }
+
     /// Another body's ability graph played `request.graph` on this
     /// player's current body (`lucy_script` `vm/play.rs`
     /// `Plays::Others`): its body script plays it as the PlayScript would
@@ -6100,10 +6172,7 @@ impl WorldDelivery {
         let mover = &mut self.mover;
         let knocks = &mut self.knocks;
         let id = script.id;
-        let mut deliveries = Vec::new();
-        let projectiles = &mut script.projectiles;
-        let events = &mut self.projectile_events;
-        script.flights.retain_mut(|(token, flight)| {
+        let mut advance = |flight: &mut ProjectileFlight| {
             let result = step(id.entity, flight);
             if let (
                 Ok(Some(FlightEnd {
@@ -6116,13 +6185,35 @@ impl WorldDelivery {
                 mover.push(*knockback);
                 knocks.own_push();
             }
+            result
+        };
+        let mut deliveries = Vec::new();
+        let projectiles = &mut script.projectiles;
+        let events = &mut self.projectile_events;
+        let mut children = Vec::new();
+        script.flights.retain_mut(|(token, flight)| {
+            let result = advance(flight);
+            // Native expiry dispatch creates independent child flights.
+            // They keep flying after this parent lease is released. Owner
+            // confirmation aliases never create another physics flight.
+            children.extend(flight.take_expiry_children());
             if let Some(token) = token.filter(|token| token.is_server()) {
-                let exploded = match &result {
+                let (exploded, drain) = match &result {
                     Ok(None) => return true,
-                    Ok(Some(end)) => end.exploded.then(|| end.point.map(|value| value as f32)),
-                    Err(_) => None,
+                    Ok(Some(end)) => (
+                        end.exploded.then(|| end.point.map(|value| value as f32)),
+                        true,
+                    ),
+                    Err(_) => (None, false),
                 };
-                events.push((id, ProjectileEvent::ServerEnded { token, exploded }));
+                events.push((
+                    id,
+                    ProjectileEvent::ServerEnded {
+                        token,
+                        exploded,
+                        drain,
+                    },
+                ));
                 return false;
             }
             let (Some(token), Some(projectiles)) = (*token, projectiles.as_mut()) else {
@@ -6140,6 +6231,15 @@ impl WorldDelivery {
                 }
             }
         });
+        // A catch-up parent may have expired before this update's target.
+        // Advance those children through the remaining command frames
+        // now; children born at `tick` must wait for the following one.
+        children.retain_mut(|flight| {
+            !flight.needs_advance(tick) || matches!(advance(flight), Ok(None))
+        });
+        script
+            .flights
+            .extend(children.into_iter().map(|flight| (None, flight)));
         let Some(projectiles) = &mut script.projectiles else {
             return Ok(());
         };
@@ -6275,8 +6375,10 @@ impl WorldDelivery {
         token: ProjectileToken,
         tick: u32,
         explode: bool,
+        drain: bool,
     ) {
-        self.others.finish_projectile(body, token, tick, explode);
+        self.others
+            .finish_projectile(body, token, tick, explode, drain);
     }
 
     /// A server projectile's flight ended (`ProjectileEvent::ServerEnded`):
@@ -6287,10 +6389,12 @@ impl WorldDelivery {
         token: ProjectileToken,
         tick: u32,
         exploded: Option<[f32; 3]>,
+        drain: bool,
     ) {
         self.others
-            .finish_server_projectile(body, token, tick, exploded);
-        self.server_copies.finish(body, token, tick, exploded);
+            .finish_server_projectile(body, token, tick, exploded, drain);
+        self.server_copies
+            .finish(body, token, tick, exploded, drain);
     }
 
     /// The graphs of a server projectile's entity have a frame
@@ -6737,7 +6841,7 @@ impl WorldDelivery {
                     runtime.set_cosmetics(scene.graphs().wheel_cosmetics(wheel));
                 }
                 runtime.set_pickups(&self.pickups);
-                runtime.set_map_variables(&self.map_variables);
+                runtime.set_map_variables(&self.map_variables).ok()?;
                 // The body starts with the defaults; what the client sent
                 // replaces them.
                 let settings = hero_setting_variables(&self.hero_settings, hero.guid);
@@ -6992,11 +7096,23 @@ impl WorldDelivery {
         Ok(())
     }
 
+    fn actor_movements(&self) -> impl Iterator<Item = EntityUpdate> + '_ {
+        self.spawned_movement
+            .iter()
+            .filter(|(entity, _)| self.created.contains(entity))
+            .map(|&(entity, movement)| EntityUpdate {
+                entity,
+                movement: Some(movement),
+                ..EntityUpdate::default()
+            })
+    }
+
     /// The movement records of this send frame: every other player's body
     /// from the frame after its create (match.py `remote_movements`), then
     /// the training bots once their creates had time to arrive.
     pub fn movement(&self, scene: &PreparedScene, tick: u32) -> Vec<EntityUpdate> {
         let mut records = self.others.movements().to_vec();
+        records.extend(self.actor_movements());
         if self
             .started
             .is_some_and(|started| tick.saturating_sub(started) >= BOT_RECORD_DELAY)

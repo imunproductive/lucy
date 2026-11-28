@@ -753,6 +753,33 @@ fn projectile_volleys_fly_leased_for_damage_alone_or_not_at_all() {
     assert_eq!(bomb.lift, f64::from(0.1f32));
     assert_eq!(bomb.direction, aim_direction(&fire));
 
+    let mut shell = fixture_projectile_fields(50.0);
+    let mut child = fixture_projectile_fields(6.6);
+    child["m_projectileSpeed"] = json!(80.0);
+    child["m_projectileLifetime"] = json!(5.0);
+    child["m_numProjectilesPerShot"] = json!(25);
+    shell["m_projectileSpeed"] = json!(60.0);
+    shell["m_projectileLifetime"] = json!(0.15);
+    shell["m_747ECB51"] = json!({
+        "$":"STU_DB5FDC79", "m_756187FA":1,
+        "m_0E10C877":180.0, "m_774BACB7":180.0, "m_volley":child
+    });
+    let runtime = fixture_volley_factory(29, true, shell.clone())
+        .start(spawn)
+        .unwrap();
+    let native_entity = runtime
+        .projectile_leases()
+        .unwrap()
+        .entity(FIXTURE_PROJECTILE_DEFINITION, fire.frame, 0)
+        .unwrap();
+    let shell = shoot(shell).unwrap();
+    assert!(shell.leased);
+    let (entity, burst) = shell.expiry_volley.unwrap();
+    assert_eq!(entity, native_entity);
+    assert_eq!(burst.count, 25);
+    assert_eq!(burst.ballistics.direct.unwrap().amount, 6.6);
+    assert_eq!(burst.ballistics.speed, 80.0);
+
     let mut fields = fixture_projectile_fields(40.0);
     fields["m_projectileMotions"] = json!([{"$":"STU_7A5DFFF8"}]);
     let wobble = shoot(fields).expect("an unmodelled motion flies");
@@ -3041,6 +3068,83 @@ fn the_healing_orbs_aura_heals_an_ally_for_its_thrower() {
     }
     let healed: f64 = changes.iter().map(|change| change.amount).sum();
     assert!((healed - 130.0).abs() < 1e-9, "healed {healed}");
+}
+
+/// The actual Crossfade aura watches its creator's song/amp variables:
+/// speed does not heal, healing gives 16/s, Amp gives 52/s, then song
+/// switching removes healing without replacing the patient's aura.
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog"]
+fn crossfade_follows_foreign_song_and_amp_changes() {
+    use lucy_script::vm::{AuraChange, AuraSource};
+    const LUCIO: u32 = 0xa000_0201;
+    let (mut runtime, spawn) = charge_body(SOLDIER, None);
+    runtime.set_target_candidates(&[TargetCandidate {
+        entity: LUCIO,
+        team: Some(0),
+        dead: false,
+        controller: Some(LUCIO & !0xff),
+        player: Some(LUCIO & !0xff),
+        ai: false,
+        ai_control: None,
+        feet: [0.0; 3],
+        height: 1.8,
+        radius: 0.4,
+        yaw: 0.0,
+        tags: None,
+        health: Some([200.0; 2]),
+        hardpoints: None,
+        spawned: vec![],
+        movement_parent: None,
+    }]);
+    let source = AuraSource {
+        entity: LUCIO,
+        instance: 1,
+        state: 4,
+        activation: 1,
+    };
+    let song = |song, amp| {
+        Arc::from(vec![(
+            LUCIO,
+            Variables::from([(1735, Value::Integer(song)), (2381, Value::Integer(amp))]),
+        )])
+    };
+    runtime.set_map_variables(&song(0, 0)).unwrap();
+    runtime
+        .change_aura(&AuraChange::Apply {
+            source: Some(source),
+            target: spawn.entity,
+            aura: 0x04a0_0000_0000_00a4,
+            instigator: LUCIO,
+            creator: LUCIO,
+            parameters: vec![],
+        })
+        .unwrap();
+    let rate = |runtime: &PlayerBodyRuntime| {
+        let snapshot = runtime.snapshot().unwrap();
+        let (&id, _) = snapshot
+            .instances
+            .iter()
+            .find(|(_, instance)| instance.graph == 0x0267)
+            .unwrap();
+        runtime
+            .component
+            .resolved_variable(
+                id,
+                lucy_script::expr::Variable {
+                    scope: lucy_script::expr::Scope::Instance,
+                    id: 420,
+                },
+            )
+            .unwrap()
+    };
+    assert_eq!(rate(&runtime), Value::Integer(0));
+    runtime.set_map_variables(&song(1, 0)).unwrap();
+    assert_eq!(rate(&runtime), Value::Float(16.0));
+    runtime.set_map_variables(&song(1, 1)).unwrap();
+    assert_eq!(rate(&runtime), Value::Float(52.0));
+    runtime.set_map_variables(&song(0, 1)).unwrap();
+    assert_eq!(rate(&runtime), Value::Integer(0));
 }
 
 /// An AI hero's weapons deal his AI profile's damage, as their graphs are

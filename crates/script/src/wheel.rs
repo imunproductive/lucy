@@ -40,15 +40,6 @@ pub const EMOTE_ACTIONS: [u32; 4] = [0x172, 0x1a1, 0x1a0, 0x19f];
 pub const VOICE_ACTIONS: [u32; 4] = [0x16f, 0x19d, 0x19c, 0x19b];
 pub const SPRAY_ACTIONS: [u32; 4] = [0x173, 0x1a5, 0x1a4, 0x1a3];
 
-/// The wheel's own self-targeted PlayScript actions: (graph, node) and the
-/// graph each plays (upstream `WHEEL_PLAY_GRAPHS`).
-pub const PLAY_SCRIPTS: [((u32, u16), u32); 4] = [
-    ((0x05ad, 109), 0x069a),
-    ((0x05ad, 117), 0x0686),
-    ((0x05ad, 131), 0x0686),
-    ((0x069a, 9), 0x1040),
-];
-
 /// The wheel's graphs, whose voice criteria the body's voice set answers
 /// (`PlayerWorld::criteria`).
 pub const GRAPHS: [u32; 3] = [0x02cf, 0x05ad, 0x0686];
@@ -98,14 +89,6 @@ pub fn slot(action: u64, table: &[u32; 4]) -> i64 {
     action_index(action)
         .and_then(|action| table.iter().position(|&entry| entry == action))
         .map_or(-1, |slot| slot as i64)
-}
-
-/// The graph a wheel PlayScript node plays, if it is one.
-pub fn played_graph(graph: u32, node: u16) -> Option<u32> {
-    PLAY_SCRIPTS
-        .iter()
-        .find(|(site, _)| *site == (graph, node))
-        .map(|(_, played)| *played)
 }
 
 /// The equipped wheel cosmetics of a body, four slots each, zero for an
