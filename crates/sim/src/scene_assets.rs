@@ -1080,6 +1080,11 @@ impl PreparedScene {
         self.hitboxes.hardpoints(body)
     }
 
+    /// The single shared skeleton source which places this body's hit shapes.
+    pub fn body_model_frames(&self, body: u64) -> Option<Arc<lucy_script::expr::ModelFrames>> {
+        self.hitboxes.model_frames(body)
+    }
+
     pub fn heroes(&self) -> &HeroCatalog {
         &self.heroes
     }
@@ -2321,6 +2326,8 @@ mod tests {
             tags: None,
             health: None,
             hardpoints: None,
+            transform: None,
+            model_frames: None,
             spawned: Vec::new(),
             movement_parent: None,
         };
@@ -2430,6 +2437,8 @@ mod tests {
             tags: None,
             health: None,
             hardpoints: None,
+            transform: None,
+            model_frames: None,
             spawned: Vec::new(),
             movement_parent: None,
         };
@@ -2543,6 +2552,7 @@ mod tests {
             dead: false,
             health: None,
             hardpoints: None,
+            model_frames: None,
             tags: None,
             ai: None,
             dealt: Vec::new(),
@@ -2838,6 +2848,7 @@ mod tests {
             dead: false,
             health: None,
             hardpoints: scene.body_hardpoints(hero.body),
+            model_frames: scene.body_model_frames(hero.body),
             tags: scene.body_tags(hero.body),
             ai: None,
             dealt: Vec::new(),

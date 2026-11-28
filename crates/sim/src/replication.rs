@@ -4803,6 +4803,7 @@ impl WorldDelivery {
             health: vitals.map(|vitals| [vitals.total(), vitals.maximum()]),
             tags: scene.body_tags(hero.body),
             hardpoints: scene.body_hardpoints(hero.body),
+            model_frames: scene.body_model_frames(hero.body),
             ai: self.ai_control(scene.graphs(), body.hero),
             dealt: self.body_effects().map_or_else(Vec::new, |effects| {
                 effects

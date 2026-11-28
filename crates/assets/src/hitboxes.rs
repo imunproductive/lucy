@@ -662,6 +662,9 @@ pub(crate) fn derive(install: &Install, out: &Path) -> Result<Vec<Output>> {
         );
         let mut listed = Vec::new();
         let mut placed = Map::new();
+        let mut bone_frames = Map::new();
+        let mut attachment_points = Map::new();
+        let mut root_bone = None;
         if let Some((model, _)) = model_components(&asset).into_iter().find(|(_, c)| !c) {
             let failed =
                 |reason: String| asset_error(format!("{key} model {}: {reason}", guid_hex(model)));
@@ -686,11 +689,23 @@ pub(crate) fn derive(install: &Install, out: &Path) -> Result<Vec<Output>> {
                     }
                     None => skeleton.model.clone(),
                 };
+                root_bone = skeleton.ids.first().copied();
+                for (&id, bone) in skeleton.ids.iter().zip(&places) {
+                    bone_frames.insert(id.to_string(), json!({
+                        "rotation": bone.rotation.map(f64::from).map(float),
+                        "scale": point(bone.scale.map(f64::from)),
+                        "translation": point(bone.translation.map(f64::from)),
+                    }));
+                }
                 let zones = zones(install, &asset)?;
                 listed = shapes(&parts, &skeleton, &places, &zones).map_err(failed)?;
                 // A hardpoint on a bone the skeleton lacks has no place.
                 for hardpoint in hardpoints {
                     if let Some(index) = skeleton.bone(hardpoint.bone) {
+                        attachment_points.insert(guid_hex(hardpoint.id), json!({
+                            "bone": hardpoint.bone,
+                            "translation": point(hardpoint.translation.map(f64::from)),
+                        }));
                         placed.insert(
                             guid_hex(hardpoint.id),
                             point(place(&places[index], hardpoint.translation)),
@@ -718,6 +733,9 @@ pub(crate) fn derive(install: &Install, out: &Path) -> Result<Vec<Output>> {
         }
         entry.insert("shapes".into(), json!(listed));
         entry.insert("hardpoints".into(), serde_json::Value::Object(placed));
+        entry.insert("bone_frames".into(), serde_json::Value::Object(bone_frames));
+        entry.insert("attachment_points".into(), serde_json::Value::Object(attachment_points));
+        entry.insert("root_bone".into(), json!(root_bone));
         table.insert(key.to_owned(), serde_json::Value::Object(entry));
     }
     let table: Map<String, serde_json::Value> = table.into_iter().collect();

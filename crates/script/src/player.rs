@@ -1355,6 +1355,8 @@ mod tests {
             yaw: 0.0,
             health: None,
             hardpoints: None,
+            transform: None,
+            model_frames: None,
             spawned: Vec::new(),
             movement_parent: None,
             tags: None,

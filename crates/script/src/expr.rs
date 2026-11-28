@@ -1965,6 +1965,12 @@ impl Evaluator<'_> {
             // its StateCreateEntity makes (`vm/entities.rs`).
             "STU_8556841E" => literal_asset(config, class, "m_entityDef", 0x0400)
                 .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?,
+            // Resource evaluator AA95C30 returns the full identifier. Native
+            // attachment reads it with E75540, then stores its low DWORD.
+            "STUConfigVarBone" => literal_asset(config, class, "m_bone", 0x0880)
+                .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?,
+            "STUConfigVarHardPoint" => literal_asset(config, class, "m_hardPoint", 0x0dc0)
+                .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?,
             "STU_ABB6C23E" => {
                 if !native_shape(config, class, Some("m_resourceKey"))
                     || fields.get("m_resourceKey") != Some(&Json::Null)

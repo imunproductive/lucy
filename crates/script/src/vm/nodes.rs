@@ -914,6 +914,10 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             | "STU_E13B30A8"
             | "STUStatescriptStateUXPresenter"
             | "STUStatescriptStateAnimatedCamera" => StateKind::Plain,
+            // Their native services query these live registrations. They have
+            // no additional state property payload.
+            "STU_33A46033" => StateKind::Plain,
+            "STU_72DDE005" => StateKind::Attachment,
             // A UX presenter (parent `STUStatescriptStateUXPresenter`) whose
             // runtime vtable (0x7FF78B560B70) differs from its parent's only
             // in boilerplate and slot 58, 0x7FF7899E0240, which fills the
@@ -998,11 +1002,6 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             // server keeps the base lifecycle and sends the remote state. Its
             // true mode (`m_9507488A`) aborts at once and is not modelled.
             "STU_B1FA9C2A" if field(&node.fields, "m_9507488A").is_null() => StateKind::Plain,
-            // Entity control (`00F6`'s barriers): its rules set flags on the
-            // client's model of the entity (`ENTITY_CONTROL_STATE.txt`, the
-            // same source); the server keeps the base lifecycle and sends the
-            // remote state. Its payload is the link list (codec `link`).
-            "STU_33A46033" => StateKind::Plain,
             "STU_7B9E8909" => StateKind::Plain,
             // A voice stimulus plays a line on the client that runs it (a
             // networked or client-only state: the server keeps it plain and
@@ -1395,6 +1394,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             StateKind::TrackTargets => self.begin_track_targets(key, node)?,
             StateKind::Ray => self.begin_ray(key, node, depth)?,
             StateKind::Interception => self.begin_interception(key, node),
+            StateKind::Attachment => self.begin_attachment(key, node),
             StateKind::WallCheck => self.begin_wall_check(key, node)?,
             StateKind::AreaResidency => self.begin_area_residency(key, node)?,
             StateKind::Landing => self.begin_landing(key, node)?,

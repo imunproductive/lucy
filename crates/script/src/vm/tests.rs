@@ -5046,6 +5046,8 @@ fn body(entity: u32, team: u8, feet: [f64; 3]) -> TargetCandidate {
         tags: None,
         health: None,
         hardpoints: None,
+        transform: None,
+        model_frames: None,
         spawned: Vec::new(),
         movement_parent: None,
     }

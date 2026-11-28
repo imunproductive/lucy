@@ -822,6 +822,8 @@ mod tests {
             tags: Some(Arc::new(BTreeSet::new())),
             health: None,
             hardpoints: None,
+            transform: None,
+            model_frames: None,
             spawned: Vec::new(),
             movement_parent: None,
         }]);
@@ -1024,6 +1026,8 @@ mod tests {
             tags: None,
             health: None,
             hardpoints: None,
+            transform: None,
+            model_frames: None,
             spawned: Vec::new(),
             movement_parent: None,
         }]);
@@ -1239,6 +1243,8 @@ mod tests {
             tags: None,
             health: None,
             hardpoints: None,
+            transform: None,
+            model_frames: None,
             spawned: Vec::new(),
             movement_parent: None,
         };
@@ -1368,6 +1374,8 @@ mod tests {
             tags: Some(Arc::new(Default::default())),
             health: None,
             hardpoints: None,
+            transform: None,
+            model_frames: None,
             spawned: Vec::new(),
             movement_parent: None,
         };

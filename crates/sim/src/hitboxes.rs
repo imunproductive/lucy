@@ -43,6 +43,7 @@ pub struct HitShape {
 pub struct HitboxCatalog {
     by_body: HashMap<u64, Arc<[HitShape]>>,
     hardpoints: HashMap<u64, Arc<Hardpoints>>,
+    model_frames: HashMap<u64, Arc<lucy_script::expr::ModelFrames>>,
 }
 
 #[derive(Deserialize)]
@@ -50,6 +51,19 @@ struct RawBody {
     shapes: Vec<RawShape>,
     #[serde(default)]
     hardpoints: HashMap<String, Vec3>,
+    #[serde(default)]
+    bone_frames: HashMap<u32, crate::bot_animation::Transform>,
+    #[serde(default)]
+    attachment_points: HashMap<String, AttachmentPoint>,
+    #[serde(default)]
+    root_bone: Option<u32>,
+}
+
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub(crate) struct AttachmentPoint {
+    pub bone: u32,
+    pub translation: Vec3,
 }
 
 #[derive(Deserialize)]
@@ -79,6 +93,7 @@ impl HitboxCatalog {
             serde_json::from_str(text).map_err(|error| invalid(error.to_string()))?;
         let mut by_body = HashMap::new();
         let mut hardpoints = HashMap::new();
+        let mut model_frames = HashMap::new();
         for (body, raw) in raw {
             let guid =
                 parse_guid(&body).ok_or_else(|| invalid(format!("invalid body {body:?}")))?;
@@ -126,10 +141,28 @@ impl HitboxCatalog {
             if !points.is_empty() {
                 hardpoints.insert(guid, Arc::new(points));
             }
+            if let Some(root) = raw.root_bone {
+                let hardpoints = raw.attachment_points.into_iter().map(|(id, point)| {
+                    parse_guid(&id).map(|id| (id, lucy_script::expr::ModelAttachmentPoint {
+                        bone: point.bone, translation: point.translation,
+                    }))
+                        .ok_or_else(|| invalid(format!("invalid attachment point {id:?}")))
+                }).collect::<io::Result<std::collections::BTreeMap<_, _>>>()?;
+                if !raw.bone_frames.contains_key(&root) {
+                    return Err(invalid(format!("body {body} lacks its root bone {root}")));
+                }
+                let bones = raw.bone_frames.into_iter().map(|(id, frame)| {
+                    (id, lucy_script::expr::EntityTransform::from_srt(
+                        frame.rotation, frame.scale, frame.translation,
+                    ))
+                }).collect();
+                model_frames.insert(guid, Arc::new(lucy_script::expr::ModelFrames { root, bones, hardpoints }));
+            }
         }
         Ok(Self {
             by_body,
             hardpoints,
+            model_frames,
         })
     }
 
@@ -143,6 +176,10 @@ impl HitboxCatalog {
     /// any.
     pub fn hardpoints(&self, body: u64) -> Option<Arc<Hardpoints>> {
         self.hardpoints.get(&body).cloned()
+    }
+
+    pub(crate) fn model_frames(&self, body: u64) -> Option<Arc<lucy_script::expr::ModelFrames>> {
+        self.model_frames.get(&body).cloned()
     }
 }
 
@@ -189,5 +226,32 @@ mod tests {
             Hardpoints::from([(0x0dc0_0000_0000_0001, [0.0, 1.3, 0.1])])
         );
         assert!(catalog.hardpoints(0x0400_0000_0000_0001).is_none());
+    }
+}
+
+#[cfg(test)]
+mod model_frame_tests {
+    use super::*;
+    use lucy_script::expr::EntityTransform;
+
+    #[test]
+    fn posed_bones_and_hardpoints_share_one_cached_definition_source() {
+        let catalog = HitboxCatalog::from_json(r#"{
+            "0x0400000000000024":{
+                "shapes":[],"root_bone":7,
+                "bone_frames":{"7":{"rotation":[0,0,0,1],
+                    "scale":[2,3,4],"translation":[1,2,3]}},
+                "attachment_points":{"0x0DC000000000002A":{
+                    "bone":7,"translation":[0.5,1,1.5]}}
+            }
+        }"#).unwrap();
+        let first = catalog.model_frames(0x0400_0000_0000_0024).unwrap();
+        let second = catalog.model_frames(0x0400_0000_0000_0024).unwrap();
+        assert!(Arc::ptr_eq(&first,&second));
+        let root = EntityTransform { translation:[10.0,20.0,30.0], ..EntityTransform::IDENTITY };
+        assert_eq!(first.frame(root,None,None),Some(root));
+        assert_eq!(first.frame(root,Some(0),None),Some(root));
+        assert_eq!(first.frame(root,Some(7),None).unwrap().translation,[11.0,22.0,33.0]);
+        assert_eq!(first.frame(root,None,Some(0x0dc0_0000_0000_002a)).unwrap().translation,[12.0,25.0,39.0]);
     }
 }

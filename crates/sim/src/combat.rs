@@ -583,6 +583,7 @@ pub struct PlayerTarget {
     /// Its body definition's model hardpoints, if the data gives them
     /// ([`PreparedScene::body_hardpoints`]).
     pub hardpoints: Option<Arc<Hardpoints>>,
+    pub model_frames: Option<Arc<lucy_script::expr::ModelFrames>>,
     /// An AI hero's AI entity, which possesses the body; none for a
     /// human's.
     pub ai: Option<AiControl>,
@@ -799,6 +800,14 @@ impl Combat {
                 spawned: Vec::new(),
                 movement_parent: None,
                 hardpoints: None,
+                transform: Some({
+                    let (sin, cos) = pose.yaw.sin_cos();
+                    lucy_script::expr::EntityTransform {
+                        rows: [[cos,0.0,sin],[0.0,1.0,0.0],[-sin,0.0,cos]],
+                        translation: pose.feet,
+                    }
+                }),
+                model_frames: None,
             };
         self.players
             .iter()
@@ -811,6 +820,7 @@ impl Combat {
                     ai_control: target.ai,
                     spawned: self.spawned.owned_by(target.body),
                     hardpoints: target.hardpoints.clone(),
+                    model_frames: target.model_frames.clone(),
                     movement_parent: target.movement_parent,
                     ..candidate(
                         target.body,
@@ -830,6 +840,7 @@ impl Combat {
                 let vitals = self.targets.get(slot).map(|target| &target.vitals);
                 TargetCandidate {
                     hardpoints: scene.body_hardpoints(bot.spawn.body),
+                    model_frames: scene.body_model_frames(bot.spawn.body),
                     movement_parent: bot.movement_parent(),
                     ..candidate(
                         bot.entity,

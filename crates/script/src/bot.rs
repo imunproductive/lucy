@@ -1986,6 +1986,8 @@ mod tests {
                 tags: None,
                 health: None,
                 hardpoints: None,
+                transform: None,
+                model_frames: None,
                 spawned: Vec::new(),
                 movement_parent: None,
             };
