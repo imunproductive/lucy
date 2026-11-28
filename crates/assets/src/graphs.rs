@@ -1240,7 +1240,7 @@ fn spawned_definitions(record: &Json) -> BTreeSet<u64> {
             Some("STUStatescriptStateWeaponVolley") => {
                 &["m_projectileEntity", "m_49CBA3BC"]
             }
-            Some("STU_B6E3C77D" | "STU_2CBEBF06") => &["m_entityDefinition"],
+            Some("STU_B6E3C77D" | "STUStatescriptStatePet") => &["m_entityDefinition"],
             Some("STUStatescriptActionCreateEntity" | "STUStatescriptStateCreateEntity") => {
                 &["m_entityDef"]
             }
@@ -1682,7 +1682,7 @@ mod tests {
             {"class": "STU_B6E3C77D", "fields": {
                 "m_entityDefinition": definition(0x01c3)
             }},
-            {"class": "STU_2CBEBF06", "fields": {
+            {"class": "STUStatescriptStatePet", "fields": {
                 "m_entityDefinition": definition(0x0407)
             }},
             {"class": "STUStatescriptStateWeaponVolley", "fields": {
