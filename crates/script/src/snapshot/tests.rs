@@ -1767,7 +1767,11 @@ fn an_owner_delta_ends_a_plain_state_that_began_and_ended_between_snapshots() {
     stream.arrived(resent);
     assert_eq!(send(&mut stream, &ended, 1019), None);
 
-    snapshot.instances[&1].states.get_mut(&2).unwrap().activation = 2;
+    snapshot.instances[&1]
+        .states
+        .get_mut(&2)
+        .unwrap()
+        .activation = 2;
     let ended_again = encoder.project(&snapshot, View::Owner).unwrap();
     let (last, listed) = send(&mut stream, &ended_again, 1020).unwrap();
     assert!(listed.contains(&plain));

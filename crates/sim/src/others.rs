@@ -49,7 +49,8 @@ use crate::{
     placed_script::PlacedFrame,
     pools::PoolCatalog,
     projectiles::{
-        DELIVERY_GRACE, FiredProjectile, ObservedOut, ObservedProjectile, ProjectileActorKey, ProjectileToken,
+        DELIVERY_GRACE, FiredProjectile, ObservedOut, ObservedProjectile, ProjectileActorKey,
+        ProjectileToken,
     },
     replication::{BODY_REUSE_DELAY, BodyId, Lifetime, kill_feed_fresh},
     scene::{
@@ -513,11 +514,12 @@ impl Others {
             OtherDelivery::Tags { body, revision } => {
                 seen(body, Lifetime::Live) && self.seen[&body.entity].tags == revision
             }
-            OtherDelivery::SeenCreate { serial } => self.observed(serial)
-                .is_some_and(|observed| observed.projectile.creation_current(entity)),
-            OtherDelivery::SeenLaunch { serial } => self
+            OtherDelivery::SeenCreate { serial } => self
                 .observed(serial)
-                .is_some_and(|observed| seen(observed.body, Lifetime::Live) && observed.projectile.launch_current()),
+                .is_some_and(|observed| observed.projectile.creation_current(entity)),
+            OtherDelivery::SeenLaunch { serial } => self.observed(serial).is_some_and(|observed| {
+                seen(observed.body, Lifetime::Live) && observed.projectile.launch_current()
+            }),
             OtherDelivery::SeenDestroy { serial } => {
                 self.observed_destroys.get(&entity) == Some(&serial)
             }
@@ -770,7 +772,9 @@ impl Others {
             .iter_mut()
             .filter(|observed| (observed.body, observed.token) == key.shot)
         {
-            observed.projectile.finish_at(key.index, tick, exploded, drain);
+            observed
+                .projectile
+                .finish_at(key.index, tick, exploded, drain);
         }
     }
 
@@ -831,7 +835,14 @@ impl Others {
                 match item.projectile.take_frames() {
                     Ok(frames) => {
                         for (update, last, frame) in frames {
-                            records.push((update, OtherDelivery::SeenFrame { serial, last, frame }));
+                            records.push((
+                                update,
+                                OtherDelivery::SeenFrame {
+                                    serial,
+                                    last,
+                                    frame,
+                                },
+                            ));
                         }
                     }
                     Err(error) => eprintln!("server projectile frames failed ({error})"),

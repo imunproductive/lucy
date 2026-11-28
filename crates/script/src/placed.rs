@@ -559,7 +559,11 @@ impl World for EntityWorld<'_, '_> {
                     .any(|player| player.entity == entity)
                 || self.shared.tagged(entity).is_some()
                 || self.shared.out.made_entity(entity).is_some()
-                || self.shared.foreign_variables.iter().any(|(current, _)| *current == entity),
+                || self
+                    .shared
+                    .foreign_variables
+                    .iter()
+                    .any(|(current, _)| *current == entity),
         )
     }
 
@@ -967,7 +971,10 @@ impl MapEntityWorld {
     pub fn set_foreign_variables(&mut self, variables: &Arc<[(u32, Variables)]>) {
         if Arc::ptr_eq(&self.foreign_variables, variables)
             && self.entities.iter().all(|entity| {
-                entity.component.as_ref().is_none_or(|component| !component.has_pending_projectile_outputs())
+                entity
+                    .component
+                    .as_ref()
+                    .is_none_or(|component| !component.has_pending_projectile_outputs())
             })
         {
             return;

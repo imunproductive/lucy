@@ -1920,10 +1920,14 @@ impl BotViews {
 
     pub(crate) fn seen_current(&self, delivery: SeenDelivery, entity: u32) -> bool {
         match delivery {
-            SeenDelivery::Create { serial } => self.seen.iter().any(|copy|
-                copy.serial == serial && copy.projectile.creation_current(entity)),
-            SeenDelivery::Launch { serial } => self.seen.iter().any(|copy|
-                copy.serial == serial && copy.projectile.launch_current()),
+            SeenDelivery::Create { serial } => self
+                .seen
+                .iter()
+                .any(|copy| copy.serial == serial && copy.projectile.creation_current(entity)),
+            SeenDelivery::Launch { serial } => self
+                .seen
+                .iter()
+                .any(|copy| copy.serial == serial && copy.projectile.launch_current()),
             SeenDelivery::Destroy { serial } => self.seen_destroys.get(&entity) == Some(&serial),
             // A bot's rocket runs no graphs of its own.
             SeenDelivery::Frame { .. } => false,

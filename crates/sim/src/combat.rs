@@ -43,7 +43,8 @@ use crate::{
     },
     projectile_flight::{FlightEnd, ProjectileActorContact, ProjectileFlight},
     projectiles::{
-        FieldDeliver, FieldIds, FiredProjectile, ProjectileActorKey, ProjectileEvent, SeenIds, ShotKey,
+        FieldDeliver, FieldIds, FiredProjectile, ProjectileActorKey, ProjectileEvent, SeenIds,
+        ShotKey,
     },
     replication::WorldDelivery,
     scene::{bot_controller_entity, bot_controller_link, bot_create, bot_filter},
@@ -1548,11 +1549,17 @@ impl Combat {
             )
             .map_err(io::Error::other)?;
         if let Some((key, entity)) = actor {
-            self.projectile_contacts.extend(
-                step.contacts.iter().copied().map(|contact| ProjectileActorContact {
-                    key, entity, contact,
-                }),
-            );
+            self.projectile_contacts
+                .extend(
+                    step.contacts
+                        .iter()
+                        .copied()
+                        .map(|contact| ProjectileActorContact {
+                            key,
+                            entity,
+                            contact,
+                        }),
+                );
         }
         for impact in &step.impacts {
             tracing::debug!(
@@ -2650,9 +2657,9 @@ pub fn show_fired(
 ) {
     for projectile in fired {
         if projectile.token.is_server() {
-            projectile.entities.extend(
-                (0..projectile.projectiles).map(|_| combat.seen_ids.next())
-            );
+            projectile
+                .entities
+                .extend((0..projectile.projectiles).map(|_| combat.seen_ids.next()));
         }
         let shot = (projectile.body, projectile.token);
         for world in worlds.iter_mut().flatten() {
@@ -2713,8 +2720,11 @@ pub fn deliver_projectiles(
     tick: u32,
 ) {
     let mut events = Vec::new();
-    let changes: Vec<_> = worlds.iter_mut().flatten()
-        .flat_map(|world| world.take_entity_changes()).collect();
+    let changes: Vec<_> = worlds
+        .iter_mut()
+        .flatten()
+        .flat_map(|world| world.take_entity_changes())
+        .collect();
     combat.spawned.change_entities(tick, changes);
     for world in worlds.iter_mut().flatten() {
         let (owner, caster) = (world.owner(), (world.skin(), world.team_bit()));
@@ -2735,14 +2745,30 @@ pub fn deliver_projectiles(
     let mut delivers = Vec::new();
     for (owner, caster, body, event) in events {
         match event {
-            ProjectileEvent::Ended { token, index, explode, drain } => {
-                let key = ProjectileActorKey { shot: (body, token), index };
+            ProjectileEvent::Ended {
+                token,
+                index,
+                explode,
+                drain,
+            } => {
+                let key = ProjectileActorKey {
+                    shot: (body, token),
+                    index,
+                };
                 for world in worlds.iter_mut().flatten() {
                     world.finish_projectile(key, tick, explode, drain);
                 }
             }
-            ProjectileEvent::ServerEnded { token, index, exploded, drain } => {
-                let key = ProjectileActorKey { shot: (body, token), index };
+            ProjectileEvent::ServerEnded {
+                token,
+                index,
+                exploded,
+                drain,
+            } => {
+                let key = ProjectileActorKey {
+                    shot: (body, token),
+                    index,
+                };
                 for world in worlds.iter_mut().flatten() {
                     world.finish_server_projectile(key, tick, exploded, drain);
                 }
@@ -2765,9 +2791,13 @@ pub fn deliver_projectiles(
         .collect();
     combat.spawned.advance(tick, candidates, opened, &flights);
     // Admit first-step completed actors before dispatching their real contact.
-    combat.spawned.receive_projectile_contacts(tick, combat.projectile_contacts.drain(..));
+    combat
+        .spawned
+        .receive_projectile_contacts(tick, combat.projectile_contacts.drain(..));
     for (key, entity) in combat.spawned.take_projectile_births() {
-        if key.index() != 0 { continue; }
+        if key.index() != 0 {
+            continue;
+        }
         for world in worlds.iter_mut().flatten() {
             match world.queue_projectile_output(key, entity) {
                 Ok(true) => break,

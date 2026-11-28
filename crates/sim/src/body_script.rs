@@ -462,10 +462,19 @@ impl PlayerBodyRuntime {
         {
             log_assumption(item.site.graph, item.site.node, &item.class, item.answer);
         }
-        for item in self.component.snapshot().into_iter().flat_map(|snapshot| &snapshot.diagnostics) {
+        for item in self
+            .component
+            .snapshot()
+            .into_iter()
+            .flat_map(|snapshot| &snapshot.diagnostics)
+        {
             if let lucy_script::vm::Issue::UnsupportedField(field) = &item.issue {
-                log_assumption(item.site.graph, item.site.node, field,
-                               "unsupported field; see statescript diagnostic");
+                log_assumption(
+                    item.site.graph,
+                    item.site.node,
+                    field,
+                    "unsupported field; see statescript diagnostic",
+                );
             }
         }
     }
@@ -703,7 +712,8 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
     }
 
     fn queue_projectile_output(&mut self, shot: ShotEvent, entity: u32) -> io::Result<bool> {
-        self.component.queue_projectile_entity_output(shot, entity)
+        self.component
+            .queue_projectile_entity_output(shot, entity)
             .map_err(|error| io::Error::other(error.to_string()))
     }
 
@@ -1042,7 +1052,8 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                     // along the client's layout around the direction (any
                     // sync).
                     let pellets = if let Some(layout) =
-                        launch_layout(&shot, node, direction, projectiles, &mut evaluate).ok()? {
+                        launch_layout(&shot, node, direction, projectiles, &mut evaluate).ok()?
+                    {
                         layout
                     } else {
                         // Keep the existing single-projectile launch direction,

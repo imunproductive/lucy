@@ -21,9 +21,13 @@ impl RoomState {
     pub(super) fn admit_body_entities(&mut self, tick: u32) {
         let room = &mut self.room;
         let Some(world) = &mut room.world else { return };
-        let Some(combat) = &mut world.combat else { return };
+        let Some(combat) = &mut world.combat else {
+            return;
+        };
         let mut peers = room_peers(&mut self.peers, &self.seats, room.players.len());
-        let changes = peers.iter_mut().flatten()
+        let changes = peers
+            .iter_mut()
+            .flatten()
             .flat_map(|peer| peer.world.take_entity_changes());
         combat.spawned_mut().change_entities(tick, changes);
     }
@@ -99,9 +103,10 @@ impl RoomState {
             drop(players);
             let mut opened = Vec::new();
             let mut writes = Vec::new();
-            let mut played = world.combat.as_mut().map_or_else(Vec::new, |combat| {
-                combat.spawned_mut().take_play_requests()
-            });
+            let mut played = world
+                .combat
+                .as_mut()
+                .map_or_else(Vec::new, |combat| combat.spawned_mut().take_play_requests());
             for player in &mut worlds {
                 changes.extend(player.take_dummy_changes());
                 opened.extend(player.take_scope_changes());
@@ -139,9 +144,11 @@ impl RoomState {
         };
         let mut peers = room_peers(&mut self.peers, &self.seats, room.players.len());
         for request in requests {
-            if world.combat.as_mut().is_some_and(|combat| {
-                combat.spawned_mut().play_script(&request, tick)
-            }) {
+            if world
+                .combat
+                .as_mut()
+                .is_some_and(|combat| combat.spawned_mut().play_script(&request, tick))
+            {
                 continue;
             }
             let player = peers

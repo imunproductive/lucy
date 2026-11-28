@@ -3031,7 +3031,11 @@ fn zenyattas_orbs_clear_a_present_target_when_its_health_reaches_zero() {
                 .get(&1606)
                 .cloned()
         };
-        assert_eq!(orb_target(&runtime), Some(Value::Entity(TARGET)), "{graph:04X}");
+        assert_eq!(
+            orb_target(&runtime),
+            Some(Value::Entity(TARGET)),
+            "{graph:04X}"
+        );
         assert!(
             vitals
                 .damage(
