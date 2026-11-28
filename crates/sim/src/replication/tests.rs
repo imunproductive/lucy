@@ -34,6 +34,73 @@ fn forward(frame: u32) -> Command {
 }
 
 #[test]
+fn actor_movement_waits_for_create_ack_and_uses_only_the_latest_live_pose() {
+    use crate::egress::PacketDelivery;
+    use lucy_wire::entity::{Create, MovementParent, NO_INPUT};
+
+    const ACTOR: u32 = 0x8f00_0042;
+    let mut world = WorldDelivery::new(OWNER);
+    world.started = Some(FIRST_TICK);
+    let mut create = Create::new(1, vec![]);
+    let parented = Movement {
+        position: [1.0, 2.0, 3.0],
+        yaw: -100,
+        pitch: 200,
+        euler_pitch: -400,
+        euler_roll: 300,
+        parent: Some(MovementParent { entity: 0x8000_0010, node: 7 }),
+        input_frame: Some(NO_INPUT),
+        ..Movement::default()
+    };
+    create.movement = Some(parented);
+    let update = |world: &mut WorldDelivery, create: &Create| {
+        world.update_made(MadeBy::Spawned, &[MadeView {
+            entity: ACTOR,
+            definition: 1,
+            position: [0.0; 3],
+            frame: None,
+            create: Some(create),
+        }]);
+    };
+    update(&mut world, &create);
+    assert!(world.actor_movements().next().is_none());
+    let ready = &world.ready()[0];
+    let record = ready.tracked();
+    let index = ready.index;
+    world.sent(&[index]);
+    assert!(world.actor_movements().next().is_none());
+    world.acknowledge(DeliveryReport {
+        requeued_reliable: 0,
+        packets: vec![PacketDelivery {
+            sequence: 0,
+            arrived: true,
+            records: vec![record],
+        }],
+    }, Duration::ZERO);
+    assert_eq!(world.actor_movements().collect::<Vec<_>>(), [EntityUpdate {
+        entity: ACTOR, movement: Some(parented), ..EntityUpdate::default()
+    }]);
+    assert!(world.ready().is_empty(), "movement must not enter reliable queues");
+
+    let moved = Movement {
+        position: [4.0, 5.0, 6.0],
+        parent: None,
+        ..parented
+    };
+    create.movement = Some(moved);
+    update(&mut world, &create);
+    assert_eq!(world.actor_movements().collect::<Vec<_>>(), [EntityUpdate {
+        entity: ACTOR, movement: Some(moved), ..EntityUpdate::default()
+    }]);
+    assert!(world.ready().is_empty(), "a pose change must not repeat the create");
+
+    world.update_made(MadeBy::Spawned, &[]);
+    assert!(world.actor_movements().next().is_none());
+    assert!(world.spawned_movement.is_empty());
+    assert!(world.ready().iter().all(|ready| ready.record.update.movement.is_none()));
+}
+
+#[test]
 fn bot_health_replaces_stale_packets_and_respawn_keeps_creation_order() {
     use crate::{bots::BOT_ENTITY, egress::PacketDelivery};
     use lucy_script::vitals::health;
