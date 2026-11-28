@@ -372,6 +372,51 @@ fn the_range_platforms_walk_their_path_where_the_clients_physics_world_had_them(
     }
 }
 
+/// The client's six moving hull bodies with the Range doors held open
+/// (`D:/Temp/sd4/range2/initial_physics.json`, 2026-11-28). The body frame
+/// is the part's move composed with its node's rest place in the model.
+#[test]
+#[ignore = "requires the derived 104319 data"]
+fn the_range_doors_open_collision_matches_the_clients_physics_world() {
+    let data = MapAreaData::load(&lucy_testkit::runtime_dir().join("data")).unwrap();
+    let bodies = data.placeable_bodies(&GameMap::practice_range(), &BTreeSet::new());
+    let client = [
+        (358, [59.73828125, 36.1953125], [4.341678, -11.642448]),
+        (479, [41.5400390625, 31.177734375], [10.341679, -5.642448]),
+        (480, [52.07421875, 27.4521484375], [4.048710, -11.935417]),
+    ];
+    for (placeable, [x, z], [lintel, slab]) in client {
+        let body = bodies
+            .iter()
+            .find(|body| body.placeable.placeable == placeable)
+            .unwrap();
+        let door = body.door().unwrap();
+        let frames = door.frames(Some(DoorPlay {
+            clip: DoorClip::Open,
+            start: 1.0,
+            elapsed: 0.0,
+        }));
+        assert_eq!(frames.len(), 2);
+        for (part, frame) in frames {
+            let shape = &body.model[part as usize];
+            let expected = match shape.node {
+                0x36 => [x, lintel, z],
+                0x0D => [x, slab, z],
+                node => panic!("unexpected door node {node:X}"),
+            };
+            let posed = compose(frame, shape.node_place);
+            // Compare on the movement state's 1/1024 m position grid:
+            // the client's and server's f32 pose compositions differ.
+            let grid = |coordinate: f64| (coordinate * 1024.0).round() as i64;
+            assert_eq!(
+                posed.translation.map(f64::from).map(grid),
+                expected.map(grid),
+                "{placeable}/{part}: {posed:?}"
+            );
+        }
+    }
+}
+
 /// A placeable whose transform comes from a movement state (Volskaya's lift
 /// `3CD8`, component 28 by component 34) stands where its create puts it:
 /// on the 1/1024 m grid, turned by its angle words, unscaled.
