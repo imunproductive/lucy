@@ -9,7 +9,7 @@ use crate::{
 };
 use lucy_content::maps::SpawnChoice;
 use lucy_content::stats::PlayerStats;
-use lucy_core::bits::BitWriter;
+use lucy_core::bits::{BitReader, BitWriter};
 use lucy_wire::combat_messages::CombatNotice;
 
 const SHOOTER: u32 = 0xa000_0100;
@@ -53,6 +53,7 @@ fn spawned_as(
             FIRST_TICK,
         )
         .unwrap();
+    assert!(world.controller.arrived(1).advanced);
     let hero = scene.heroes().get(hero).unwrap();
     world
         .switch(
@@ -65,6 +66,8 @@ fn spawned_as(
             true,
         )
         .unwrap();
+    let selected = world.controller.latest_data();
+    assert!(world.controller.arrived(selected).advanced);
     world
 }
 
@@ -116,6 +119,7 @@ fn a_second_kill_within_two_seconds_pulses_the_announcers_double_kill() {
     let before = controller_frames(&shooter).last().cloned();
     let first = FIRST_TICK + 100;
     let ticks = [first, first + MULTIKILL_WINDOW_TICKS - 1];
+    let mut before_pulse = None;
     for (index, tick) in ticks.into_iter().enumerate() {
         let hit = PlayerHit {
             body: VICTIMS[index] | 1,
@@ -168,6 +172,12 @@ fn a_second_kill_within_two_seconds_pulses_the_announcers_double_kill() {
                 .any(|notice| matches!(notice, CombatNotice::Elimination { .. })),
             "kill {index}"
         );
+        if index == 1 {
+            before_pulse = Some((
+                shooter.controller.base().unwrap().1.clone(),
+                shooter.controller.command_frame(),
+            ));
+        }
         shooter.send_multikills(&scene, tick).unwrap();
         let last = controller_frames(&shooter).last().cloned();
         assert_eq!(
@@ -176,7 +186,7 @@ fn a_second_kill_within_two_seconds_pulses_the_announcers_double_kill() {
             "a frame for the second kill only"
         );
     }
-    assert_double_kill_sent(&scene, &shooter, ticks[1]);
+    assert_double_kill_sent(&scene, &shooter, ticks[1], before_pulse.unwrap());
 }
 
 /// In the Practice Range (mode 005A, controller 0C90), a player kills one
@@ -197,6 +207,7 @@ fn in_the_practice_range_a_second_training_bot_kill_pulses_the_double_kill() {
     let before = controller_frames(&shooter).last().cloned();
     let first = FIRST_TICK + 100;
     let ticks = [first, first + MULTIKILL_WINDOW_TICKS - 1];
+    let mut before_pulse = None;
     for (index, tick) in ticks.into_iter().enumerate() {
         shooter.eliminated(
             &graphs,
@@ -206,6 +217,12 @@ fn in_the_practice_range_a_second_training_bot_kill_pulses_the_double_kill() {
             &DamageTags::NONE,
             true,
         );
+        if index == 1 {
+            before_pulse = Some((
+                shooter.controller.base().unwrap().1.clone(),
+                shooter.controller.command_frame(),
+            ));
+        }
         shooter.send_multikills(&scene, tick).unwrap();
         let last = controller_frames(&shooter).last().cloned();
         assert_eq!(
@@ -214,7 +231,7 @@ fn in_the_practice_range_a_second_training_bot_kill_pulses_the_double_kill() {
             "a frame for the second kill only"
         );
     }
-    assert_double_kill_sent(&scene, &shooter, ticks[1]);
+    assert_double_kill_sent(&scene, &shooter, ticks[1], before_pulse.unwrap());
 }
 
 /// Three Training Bot kills, each within 2 s of the last: `0215` rid85
@@ -271,23 +288,60 @@ fn a_third_kill_in_the_window_makes_the_hero_say_his_multikill_line() {
 /// The controller script's `0215` pulsed st21 once for "Double kill", and
 /// the last controller frame queued for `shooter` is its projection then
 /// (`crate::controller`): it carries st21 and #10122.
-fn assert_double_kill_sent(scene: &PreparedScene, shooter: &WorldDelivery, tick: u32) {
+fn assert_double_kill_sent(
+    scene: &PreparedScene,
+    shooter: &WorldDelivery,
+    tick: u32,
+    before: (ProjectedSnapshot, u32),
+) {
     let script = shooter.controller_script.as_ref().unwrap();
     let multikill = script.multikill().unwrap();
     assert_eq!(multikill.pulses, 1);
     assert_eq!(multikill.stimulus, Some(0x0ee0_0000_0000_058a));
     assert_eq!(multikill.pulsed_ms / 16, u64::from(tick));
     let (_, input) = shooter.select_input(scene.controller().practice()).unwrap();
-    let expected = scene
-        .controller()
-        .controller_frame(script, shooter.controller.command_frame(), input)
+    let graphs = scene.shared_graphs();
+    let codecs = lucy_script::codecs::CodecTable::client();
+    let encoder =
+        SnapshotEncoder::new(&graphs, &codecs).with_unknowns(lucy_script::vm::Unknowns::Tolerate);
+    let mut stream = BodyStream::new(shooter.owner);
+    stream.create_arrived();
+    let full = encoder
+        .queue_owner_full(&mut stream, &before.0, before.1, 16)
+        .unwrap();
+    assert!(stream.arrived(full.last).advanced);
+    let controller = scene.controller();
+    let projection = controller
+        .controller_projection(script, input, &mut None)
+        .unwrap();
+    let expected = controller
+        .queue_controller(
+            script,
+            &projection,
+            &mut stream,
+            shooter.controller.command_frame(),
+        )
+        .unwrap()
         .unwrap();
     let frames = controller_frames(shooter);
     let chunk = frames.last().unwrap();
-    assert!(lucy_testkit::contains_bits(
-        chunk.as_bytes(),
-        chunk.bit_len(),
-        expected.as_bytes(),
-        expected.bit_len()
-    ));
+    // The reconstructed baseline has its own chunk numbers. Compare the
+    // entire encoded sparse payload, not the transport's chunk range.
+    fn payload(chunk: &BitWriter) -> (BitReader<'_>, usize) {
+        let mut bits = BitReader::new(chunk.as_bytes());
+        bits.w_u32().unwrap();
+        bits.w_var().unwrap();
+        assert!(!bits.bit().unwrap());
+        let width = bits.w_var().unwrap() as usize;
+        (bits, width)
+    }
+    let (mut actual, width) = payload(chunk);
+    let (mut expected, expected_width) = payload(expected.update.chunk.as_ref().unwrap());
+    assert_eq!(width, expected_width);
+    let mut remaining = width;
+    while remaining != 0 {
+        let width = remaining.min(64);
+        assert_eq!(actual.bits(width).unwrap(), expected.bits(width).unwrap());
+        remaining -= width;
+    }
 }

@@ -805,6 +805,27 @@ impl ControllerScript {
         self.world.body_variables.clear();
     }
 
+    /// The native hero/possession change finished. `06E4` has no parameters
+    /// in any receiving graph: `0C90` st17 copies #13161e into #8738 while
+    /// it is held; `288B` st71 sets #2114e, including on the client's owner
+    /// frame through its `message` codec's sender entity.
+    ///
+    /// [INFERENCE] The retail server's StateHero implementation is absent
+    /// from the client. Hold this notification after possession commits,
+    /// refreshing it on a hero change, not on a same-hero respawn.
+    pub fn hero_ready(&mut self, frame: u32) -> Result<(), InitFault> {
+        self.advance(frame)?;
+        self.component
+            .end_message(self.world.entity, HERO_READY, &mut self.world)?;
+        self.component.receive_message(
+            self.world.entity,
+            HERO_READY,
+            Variables::new(),
+            &mut self.world,
+        )?;
+        Ok(())
+    }
+
     /// The possessed body's entity variables that the graphs read, from
     /// `value_of` (what the body's script holds): each changed one
     /// re-evaluates the states that read it, as on the client, where the
@@ -901,6 +922,8 @@ const SWITCH_PLAYER: u32 = 4515;
 const SELECT_OPEN: u32 = 2438;
 const PICKED: u32 = 2114;
 const PICKED_HERO: u32 = 13161;
+/// The native hero-ready notification (`0C90` st17, `288B` st71).
+const HERO_READY: u64 = 0x0240_0000_0000_06e4;
 /// The possessed body's dead flag #478e (`crate::bot::DEAD_FLAG`).
 const BODY_DEAD: u32 = crate::bot::DEAD_FLAG;
 
@@ -1084,6 +1107,20 @@ mod tests {
         let picked = Variables::from([(0x5d, Value::Asset(SOLDIER))]);
         assert!(broadcasts.contains(&(0x08be, picked)), "{broadcasts:?}");
         script.possessed(0x20, SOLDIER);
+        script.hero_ready(32).unwrap();
+        assert_eq!(
+            script.snapshot().unwrap().instances[&1]
+                .variables
+                .get(&8738),
+            Some(&Value::Asset(SOLDIER))
+        );
+        let screen = script.screen().unwrap();
+        assert_eq!(
+            script.snapshot().unwrap().instances[&screen].states[&71]
+                .tracked
+                .len(),
+            1
+        );
         script.advance(40).unwrap();
         assert_eq!(script.hero_select_state(), state(false, Some(SOLDIER)));
         let reopen = script.hero_select(50, HeroSelectRequest::OpenOrClose(true));
@@ -1097,12 +1134,26 @@ mod tests {
         let dead = script.hero_select(80, HeroSelectRequest::Pick(ANA));
         assert_eq!(dead.unwrap(), state(false, Some(ANA)));
         script.possessed(0x21, ANA);
+        script.hero_ready(80).unwrap();
+        assert_eq!(
+            script.snapshot().unwrap().instances[&1]
+                .variables
+                .get(&8738),
+            Some(&Value::Asset(ANA))
+        );
         script
             .hero_select(90, HeroSelectRequest::OpenOrClose(true))
             .unwrap();
         let back = script.hero_select(92, HeroSelectRequest::Pick(SOLDIER));
         assert_eq!(back.unwrap(), state(true, Some(SOLDIER)));
         script.possessed(0x22, SOLDIER);
+        script.hero_ready(92).unwrap();
+        assert_eq!(
+            script.snapshot().unwrap().instances[&1]
+                .variables
+                .get(&8738),
+            Some(&Value::Asset(SOLDIER))
+        );
         script
             .hero_select(94, HeroSelectRequest::OpenOrClose(true))
             .unwrap();
@@ -1193,6 +1244,7 @@ mod tests {
             ) == (0x0685, GAME_MODE_ENTITY, &request)
         }));
         script.possessed(0x20, SOLDIER);
+        script.hero_ready(30).unwrap();
         let spawn = Variables::from([(0x3a1, Value::Entity(0x8000_0254)), (0x3d9, Value::Null)]);
         script.receive(RESPAWN_HERE, spawn.clone()).unwrap();
         assert!(assumed(&script, "STUStatescriptStateHero"));
@@ -1200,6 +1252,20 @@ mod tests {
         projects(&script);
         script.receive(RESPAWN_HERE, spawn).unwrap();
         assert!(assumed(&script, "STU_621AF478"));
+        // A same-hero respawn does not release the native notification:
+        // st17 still holds the selected hero and st71 still holds one send.
+        assert_eq!(
+            script.snapshot().unwrap().instances[&1]
+                .variables
+                .get(&8738),
+            Some(&Value::Asset(SOLDIER))
+        );
+        assert_eq!(
+            script.snapshot().unwrap().instances[&script.screen().unwrap()].states[&71]
+                .tracked
+                .len(),
+            1
+        );
         projects(&script);
     }
 
