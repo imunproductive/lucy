@@ -303,6 +303,10 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                         taken = true;
                         continue;
                     }
+                    if target.class == "STUStatescriptStateBlinkEffect" && input == "m_C2440186" {
+                        taken = self.blink_input(key, target) || taken;
+                        continue;
+                    }
                     if target.class == "STU_ECAEE401" && input == "m_8CBFEBB9" {
                         // The AI movement state's request input (an
                         // `STU_A1AAB8C4`, client slot 51 `0x7FF789B8A1A0`
@@ -1224,6 +1228,10 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             "STU_4C96470A" => StateKind::Landing,
             "STU_9935FBC8" => StateKind::ViewLimits { radians: [0; 6] },
             "STUStatescriptStateShockwave" => StateKind::Shockwave,
+            "STUStatescriptStateBlinkEffect" => match self.state(key).map(|state| state.kind) {
+                Some(kind @ StateKind::Blink { .. }) => kind,
+                _ => StateKind::Blink { frame: 0 },
+            },
             "STU_0A6BE10E" if filter_array::is_runnable_filter_array(node) => {
                 StateKind::FilterArray
             }
@@ -1492,6 +1500,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             StateKind::Plain
             | StateKind::MovementMod
             | StateKind::Effect
+            | StateKind::Blink { .. }
             | StateKind::ActiveQuery
             | StateKind::StatTime => {}
         }

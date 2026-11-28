@@ -532,6 +532,12 @@ impl World for PlayerWorld {
         sample_movement_flags(&self.movement)
     }
 
+    fn movement_frame(&self, site: Site) -> Option<u32> {
+        self.is_player_site(site)
+            .then_some(self.movement.frame)
+            .flatten()
+    }
+
     fn movement_restarted(&self, site: Site) -> bool {
         self.movement_fresh && self.is_player_site(site) && movement_restarted(&self.movement)
     }

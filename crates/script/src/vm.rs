@@ -11,6 +11,7 @@ mod actions;
 mod arrays;
 mod auras;
 mod buttons;
+mod blink;
 mod context;
 mod entities;
 mod filter_array;
@@ -661,6 +662,12 @@ pub trait World {
 
     /// The implicit owner's movement sample, if the world knows all its bits.
     fn movement_sample(&self, _site: Site) -> Option<u16> {
+        None
+    }
+
+    /// The implicit owner's current movement-record frame (component 28
+    /// state +8), captured by BlinkEffect's input before its dash moves.
+    fn movement_frame(&self, _site: Site) -> Option<u32> {
         None
     }
 
@@ -1617,6 +1624,11 @@ pub enum StateKind {
     /// each update its wave grows and sends its hits; it finishes once the
     /// wave reaches its radius.
     Shockwave,
+    /// BlinkEffect's last input movement stamp (`STU_99B885B8`); observers
+    /// use its predecessor's movement history for the pre-blink effect.
+    Blink {
+        frame: u32,
+    },
     /// A health change (`vm/health.rs`): a rate keeps when it last applied
     /// its share.
     ModifyHealth {

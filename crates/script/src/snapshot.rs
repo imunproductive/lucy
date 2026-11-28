@@ -3060,6 +3060,10 @@ fn state_payload(
         // Left out, the owner's client ended the shockwave it predicted at
         // its next rollback.
         (StateKind::Shockwave, Some("shockwave")) => StatePayload::new(),
+        (StateKind::Blink { frame }, Some("blink")) => StatePayload::from([(
+            "id".into(),
+            Value::Integer(i64::from(frame)),
+        )]),
         // The view limits (`STU_9935FBC8`, `vm/view_limits.rs`): only the
         // owner's full frames carry the block (no entity, the six angles,
         // the entity's yaw 0); deltas the absent link. Left out, the
