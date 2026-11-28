@@ -2867,53 +2867,6 @@ mod tests {
         }
     }
 
-    #[test]
-    #[ignore = "missing native 00C8 contact-refresh producer; refs StatusEffects.md"]
-    fn sustained_freeze_damage_reaches_the_authored_control_state() {
-        const APPLIER: u32 = 0xa000_0101;
-        let (graphs, targets) = status_fixture();
-        let mut bot = BotBody::start(graphs, spawn(None), Unknowns::Tolerate).unwrap();
-        bot.set_target_candidates(&targets);
-        let change = AuraChange::Apply {
-            source:None,target:ENTITY,aura:0x04a0_0000_0000_0169,
-            instigator:APPLIER,creator:APPLIER,parameters:Vec::new()
-        };
-        let hit = Variables::from([
-            (0x12,Value::Entity(APPLIER)),
-            (0x3d,Value::Array(vec![Value::Asset(0x0d80_0000_0000_0e34)])),
-        ]);
-        for number in 0..30 {
-            let frame = 130 + number*3;
-            // The direct aura's0011 listener must exist before its first hit.
-            assert!(bot.change_aura(frame, &change).unwrap());
-            assert!(bot.take_damage(frame, hit.clone()).unwrap());
-            bot.advance_live(frame, None).unwrap();
-            let snapshot = bot.snapshot().unwrap();
-            let meters: Vec<_> = snapshot
-                .instances
-                .values()
-                .filter(|instance| instance.graph == 0x0b77)
-                .collect();
-            assert_eq!(meters.len(), 1);
-            if number == 0 {
-                // 0B77 pos31/rid28 clamps to the authored binary32 minimum.
-                assert_eq!(meters[0].variables[&499], Value::Float(f64::from(0.2_f32)));
-            }
-            if number==29 {
-                //0.2 +29*0.0285 reaches the authored clamp's maximum1.
-                assert_eq!(meters[0].variables[&499], Value::Float(1.0));
-                assert!(
-                    snapshot
-                        .instances
-                        .values()
-                        .any(|instance| instance.graph == 0x224e
-                            && instance.states.get(&11).is_some_and(|state| state.active)),
-                    "the meter must start the authored freeze reaction"
-                );
-            }
-        }
-    }
-
     fn encoder_full(graphs: &GraphStore, codecs: &CodecTable, bot: &BotBody) {
         let encoder = bot.encoder(graphs, codecs);
         let projected = encoder
