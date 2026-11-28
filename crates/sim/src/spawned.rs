@@ -3,7 +3,7 @@
 //! cleanup; the match supplies native transform/ownership and routes the
 //! graphs' outputs, rather than implementing each hero's ability again.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, io, sync::Arc};
 
 use lucy_script::{
     codecs::CodecTable,
@@ -128,6 +128,36 @@ impl SpawnedEntities {
         self.spawned.iter_mut().map(|item| &mut item.actor)
     }
 
+    /// Run a native query against each existing actor with the shared
+    /// candidate buffer lent to its world, without cloning it per actor.
+    pub(crate) fn try_for_each_actor(
+        &mut self,
+        mut visit: impl FnMut(&mut Actor) -> io::Result<()>,
+    ) -> io::Result<()> {
+        for item in &mut self.spawned {
+            item.actor.world.targets = Some(std::mem::take(&mut self.candidates));
+            let result = visit(&mut item.actor);
+            self.candidates = item.actor.world.targets.take()
+                .expect("native actor query preserves its lent candidates");
+            result?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn with_actor<R>(
+        &mut self,
+        entity: u32,
+        visit: impl FnOnce(&mut Actor) -> R,
+    ) -> Option<R> {
+        let actor = &mut self.spawned.iter_mut()
+            .find(|item| item.actor.entity == entity)?.actor;
+        actor.world.targets = Some(std::mem::take(&mut self.candidates));
+        let result = visit(actor);
+        self.candidates = actor.world.targets.take()
+            .expect("native actor query preserves its lent candidates");
+        Some(result)
+    }
+
     /// Transfer a live native component to possession without ending or
     /// restarting any of its instances.
     pub fn take_actor(&mut self, entity: u32) -> Option<Actor> {
@@ -139,8 +169,7 @@ impl SpawnedEntities {
 
     /// Apply native damage using the caller's pool policy, then deliver
     /// the ordinary graph damage/death messages on this exact component.
-    /// Barrier receivers drain pools without latching a body death; the
-    /// receiver service, not a hero check here, selects that policy.
+    /// Graph-owned actors drain pools without inventing a native death rule.
     pub fn damage_actor(
         &mut self,
         entity: u32,
@@ -164,7 +193,7 @@ impl SpawnedEntities {
                                 (1737, world.vitals.maximum())] {
                 component.set_entity_variable(id, lucy_script::wire::Value::Float(value), world)?;
             }
-            component.set_entity_variable(478, lucy_script::wire::Value::Bool(world.vitals.total() <= 0.0), world)?;
+            component.set_entity_variable(478, lucy_script::wire::Value::Bool(world.vitals.death().is_some()), world)?;
             component.receive_message(source.killer, message, parameters, world)?;
             if let Some((message, parameters)) = death {
                 component.receive_message(source.killer, message, parameters, world)?;

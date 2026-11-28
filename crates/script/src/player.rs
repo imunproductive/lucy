@@ -103,8 +103,10 @@ pub struct PlayerWorld {
     pub ai: Option<AiControl>,
     pub body_filter: u64,
     pub position: [f64; 3],
-    /// How far above its feet the body's eye is now (crouched or not); none
-    /// when the match doesn't say.
+    /// A native actor's authoritative component-1 pose, when its producer supplies it.
+    pub model_transform: Option<crate::expr::EntityTransform>,
+    /// The body's base eye height above its feet (crouched or not), before
+    /// the graph's additional offset; none when the match doesn't say.
     pub eye_height: Option<f64>,
     pub movement: Movement,
     /// `movement` came from this frame's move (not retained over a command
@@ -807,6 +809,38 @@ impl World for PlayerWorld {
             .or_else(|| self.map_entity(entity).map(|placed| placed.position))
     }
 
+    fn entity_transform(
+        &self,
+        site: Site,
+        entity: u32,
+        bone: Option<u32>,
+        hardpoint: Option<u64>,
+    ) -> Option<crate::expr::EntityTransform> {
+        use crate::expr::EntityTransform;
+        if !self.is_player_site(site) {
+            return None;
+        }
+        let listed = self.listed(entity);
+        let root = if entity == self.entity {
+            self.model_transform
+                .or_else(|| listed.and_then(|body| body.transform).map(|mut frame| {
+                    frame.translation = self.position;
+                    frame
+                }))
+                .unwrap_or_else(|| EntityTransform::from_position_yaw(self.position, self.movement.yaw))
+        } else if let Some(body) = listed {
+            body.transform.unwrap_or_else(|| EntityTransform::from_position_yaw(body.feet, body.yaw_units()))
+        } else if let Some(placed) = self.map_entity(entity) {
+            EntityTransform::from_srt(placed.rotation, [1.0; 3], placed.position)
+        } else {
+            return None;
+        };
+        if hardpoint.is_none() && bone.is_none_or(|bone| bone == 0) {
+            return Some(root);
+        }
+        listed?.model_frames.as_ref()?.frame(root, bone, hardpoint)
+    }
+
     /// The body looks along its last movement record's yaw and pitch
     /// (`Match.script_body_facing` in leafall903/ORPHEUS, commit c239a84).
     /// Other bodies' facing is unknown here.
@@ -1134,6 +1168,7 @@ impl PlayerWorld {
             ai: None,
             body_filter,
             position: [0.0; 3],
+            model_transform: None,
             eye_height: None,
             movement: Movement::default(),
             movement_fresh: false,
