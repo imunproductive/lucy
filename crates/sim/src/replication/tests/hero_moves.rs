@@ -2716,12 +2716,15 @@ fn genjis_double_jump_runs_the_authored_single_pose_velocity_action() {
         );
         assert!(genji.pose_waits());
     }
-    // 200*16ms exceeds the reported several-second reset. The installed
-    // gravity17.5 has reached Genji's terminal speed30; another press must
-    // leave that exact velocity unchanged instead of scheduling mod35.
-    assert_eq!(genji.velocity()[1], -30.0);
+    // B416A0 applies quadratic drag before B42100 gravity; terminal30 is
+    // not a hard cap. Starting at9, iterate200 times with dt=.016:
+    // d= y<0 ? -17.5*abs(y)/900*y*.016 :0;
+    // y=grid(f32(y+min(abs(d),abs(y))-.28)), grid(v)=floor(v*1024+.5)/1024.
+    // This gives-27.537109375. A rejected press still advances two poses
+    // (press then release), giving-27.6240234375, not a second jump.
+    assert_eq!(genji.velocity()[1], -27.537_109_375);
     genji.press(JUMP, 0);
-    assert_eq!(genji.velocity()[1], -30.0);
+    assert_eq!(genji.velocity()[1], -27.624_023_437_5);
     assert_eq!(
         genji.graph_variable(0x0157, 1843),
         Some(&ScriptValue::Bool(true))

@@ -251,7 +251,8 @@ fn held_wall_moves_use_native_grounded_phase_and_drop_the_record_on_end() {
     // pose; only the following ground transition leaves it grounded.
     let floor = TriangleIndex::new([SceneTriangle {
         vertices: [[-10.0, 0.0, -10.0], [0.0, 0.0, 10.0], [10.0, 0.0, -10.0]],
-        mask: 0x18,
+        // Ground rays use the body's category, as does the fixture wall.
+        mask: 0x1081,
         surface: 0,
     }])
     .unwrap();
