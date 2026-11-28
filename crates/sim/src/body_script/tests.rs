@@ -2830,6 +2830,87 @@ fn zenyattas_harmony_orb_goes_to_the_ally_in_his_sights() {
     );
 }
 
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog"]
+fn mercys_staff_acquires_and_beams_a_human_players_ally() {
+    const MERCY: u64 = 0x02e0_0000_0000_0004;
+    const ALLY: u32 = 0xa000_0201;
+    const ENEMY: u32 = 0xa000_0301;
+    const WIDE: u32 = 0xa000_0401;
+    let (mut runtime, spawn) = charge_body(MERCY, None);
+    let [x, y, z] = spawn.pose.position;
+    runtime.set_target_candidates(&[
+        standing(spawn.entity, 0, spawn.controller, spawn.pose.position),
+        standing(ENEMY, 1, 0xa000_0300, [x, y, z + 5.0]),
+        standing(WIDE, 0, 0xa000_0400, [x + 10.0, y, z + 5.0]),
+        standing(ALLY, 0, 0xa000_0200, [x, y, z + 10.0]),
+    ]);
+    let mover = Mover::new(
+        MoverSettings::default(),
+        Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+        spawn.pose.position,
+        0,
+        0x18,
+    )
+    .unwrap();
+    let mut applied = Vec::new();
+    for frame in spawn.frame + 1..=spawn.frame + 90 {
+        runtime
+            .advance(
+                Command {
+                    frame,
+                    buttons: if frame >= spawn.frame + 30 { 1 } else { 0 },
+                    ..Command::default()
+                },
+                &mover,
+                BodyStep::Posed,
+            )
+            .unwrap();
+        applied.extend(
+            runtime
+                .take_aura_changes()
+                .into_iter()
+                .filter_map(|change| match change {
+                    AuraChange::Apply { target, aura, .. } => Some((target, aura)),
+                    AuraChange::Remove { .. } => None,
+                }),
+        );
+    }
+    let snapshot = runtime.snapshot().unwrap();
+    let (&id, _) = snapshot
+        .instances
+        .iter()
+        .find(|(_, instance)| instance.graph == 0x006b)
+        .unwrap();
+    let targets = |variable| {
+        runtime.component.resolved_variable(
+            id,
+            lucy_script::expr::Variable {
+                scope: lucy_script::expr::Scope::Instance,
+                id: variable,
+            },
+        )
+    };
+    assert_eq!(
+        targets(375),
+        Some(Value::Array(vec![Value::Entity(ALLY)])),
+        "acquisition; assumptions: {:#?}",
+        snapshot.assumptions
+    );
+    assert_eq!(
+        targets(468),
+        Some(Value::Array(vec![Value::Entity(ALLY)])),
+        "retention; assumptions: {:#?}",
+        snapshot.assumptions
+    );
+    assert_eq!(
+        applied,
+        [(ALLY, 0x04a0_0000_0000_0019)],
+        "beam; assumptions: {:#?}",
+        snapshot.assumptions
+    );
+}
+
 /// Mercy's TOGGLE GUARDIAN ANGEL (`#7780e`, default on) picks her Guardian
 /// Angel ability as her graph `006E` starts: st23 (`#7780e ||` an AI
 /// possessor) takes its true branch, st22, the ability a press of
@@ -3072,7 +3153,7 @@ fn crossfade_follows_foreign_song_and_amp_changes() {
         radius: 0.4,
         yaw: 0.0,
         tags: None,
-        health: Some([200.0; 2]),
+        health: Some(lucy_script::vitals::Vitals::new(200.0, 0.0, 0.0).health_snapshot()),
         hardpoints: None,
         spawned: vec![],
         movement_parent: None,
@@ -3125,6 +3206,39 @@ fn crossfade_follows_foreign_song_and_amp_changes() {
     assert_eq!(rate(&runtime), Value::Float(52.0));
     runtime.set_map_variables(&song(0, 1)).unwrap();
     assert_eq!(rate(&runtime), Value::Integer(0));
+    let speed = |runtime: &mut PlayerBodyRuntime| {
+        let id = runtime
+            .snapshot()
+            .unwrap()
+            .instances
+            .iter()
+            .find_map(|(&id, instance)| (instance.graph == 0x07c7).then_some(id))
+            .unwrap();
+        runtime
+            .component
+            .movement_modifiers(&mut runtime.world)
+            .unwrap()
+            .unwrap()
+            .into_iter()
+            .filter(|(key, _)| key.instance == id)
+            .map(|(_, modifier)| (modifier.index, modifier.operation, modifier.value))
+            .collect::<Vec<_>>()
+    };
+    // 07C7 deliberately waits 0.2 s before changing its speed scalar.
+    runtime
+        .component
+        .advance_frame(spawn.frame + 14, &mut runtime.world)
+        .unwrap();
+    assert_eq!(
+        speed(&mut runtime),
+        [(0, Operation::Add, f64::from(0.6_f32))]
+    );
+    runtime.set_map_variables(&song(0, 0)).unwrap();
+    runtime
+        .component
+        .advance_frame(spawn.frame + 28, &mut runtime.world)
+        .unwrap();
+    assert_eq!(speed(&mut runtime), [(0, Operation::Add, 0.25)]);
 }
 
 /// An AI hero's weapons deal his AI profile's damage, as their graphs are
