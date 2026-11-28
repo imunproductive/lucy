@@ -417,11 +417,10 @@ impl Mover {
         self.vector_modifiers.track(frame, active);
     }
 
-    /// Add `velocity` to the body's at its next posed frame, as a knockback
-    /// (leafall903/ORPHEUS (MIT) `heavy_assault.py` `_push`): each part in
-    /// float32, and an upward push of a body on the ground takes it off
-    /// (FELL, its air ticks from 0), so the frame flies it instead of
-    /// holding it to the ground. Pushes before that frame add up.
+    /// Queue native knockback for the next posed frame's late velocity
+    /// stage, after ordinary friction/gravity and velocity modifiers.
+    /// An eligible upward delta takes off then, with air ticks from zero.
+    /// Pushes before that frame add up.
     pub fn push(&mut self, velocity: [f64; 3]) {
         if !velocity.iter().all(|part| part.is_finite()) {
             return;
@@ -440,25 +439,22 @@ impl Mover {
         self.scheduled_pushes.insert(index, (frame, velocity));
     }
 
-    fn take_push(&mut self, frame: u32) {
+    fn take_push(&mut self, frame: u32, mut velocity: [f64; 3]) -> [f64; 3] {
         while self
             .scheduled_pushes
             .front()
             .is_some_and(|(at, _)| *at <= frame)
         {
-            let (_, velocity) = self.scheduled_pushes.pop_front().unwrap();
-            self.push(velocity);
+            let (_, impulse) = self.scheduled_pushes.pop_front().unwrap();
+            self.push(impulse);
         }
         let Some(push) = self.push.take() else {
-            return;
+            return velocity;
         };
-        for (velocity, part) in self.pose.velocity.iter_mut().zip(push) {
-            *velocity = f64::from((*velocity + part) as f32);
+        for (component, part) in velocity.iter_mut().zip(push) {
+            *component = f64::from((*component + part) as f32);
         }
-        if push[1] > 0.0 && self.posture.flags & IN_AIR == 0 {
-            self.posture.flags |= FELL;
-            self.posture.air_ticks = 0;
-        }
+        velocity
     }
 
     /// One element of a statescript velocity action for the next pose
@@ -916,7 +912,9 @@ mod tests {
             lateral_seconds: 0.048,
             ..move_to([1000.0, 0.0, 0.0])
         };
-        mover.push([0.0, 0.0, 3.0]);
+        // Existing lateral velocity is input to MoveTo; a newly queued
+        // impulse is instead added after its velocity hook.
+        mover.pose.velocity = [0.0, 0.0, 3.0];
         let mut across = Vec::new();
         for frame in 1..=4 {
             mover

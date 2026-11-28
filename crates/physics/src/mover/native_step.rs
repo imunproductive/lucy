@@ -12,8 +12,6 @@ impl Mover {
         dt: f64,
         requests: impl Iterator<Item = Request<'a>> + Clone,
     ) -> Result<(), HullContactError> {
-        // B4B1D0 applies queued impulses before B4C9D0's row lifecycle.
-        self.take_push(command.frame);
         let mut rows = std::mem::take(&mut self.native);
         let result = rows
             .sync(self, requests, command.frame)
@@ -300,6 +298,11 @@ impl Mover {
             if !handled && ground != Ground::Standing {
                 self.posture.apply_fall(settings.gravity_scale, dt);
             }
+            // Native own impulses are added after ordinary velocity/mods
+            // and fall, before takeoff and the slot16 displacement hooks.
+            // Run11's first pushed record is [0,5,-20], air ticks0:
+            // applying it at pose entry incorrectly drags/gravitates it.
+            velocity = self.take_push(command.frame, velocity);
             if narrow(velocity[1] - before[1]) > TAKE_OFF {
                 self.posture.take_off();
             }
