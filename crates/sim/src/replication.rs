@@ -4634,6 +4634,12 @@ impl WorldDelivery {
     /// Other scripts' effective entity variables, shared for this tick.
     pub fn set_map_variables(&mut self, variables: &Arc<[(u32, Variables)]>) {
         self.map_variables = Arc::clone(variables);
+        if let Some(script) = &mut self.controller_script
+            && let Err(error) = script.set_map_variables(variables)
+        {
+            eprintln!("controller script of {:08X} stopped ({error})", self.owner);
+            self.controller_script = None;
+        }
         if let Some(script) = &mut self.body_script
             && let Err(error) = script.runtime.set_map_variables(variables)
         {

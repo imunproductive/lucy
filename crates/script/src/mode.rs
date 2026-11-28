@@ -150,6 +150,9 @@ pub struct ModeWorld {
     /// the server's ([`ModeScript::set_foreign_variable`]) and the graphs'
     /// own writes (a Workshop action's player variables, `STU_0BDBC7B2`).
     foreign: BTreeMap<(u32, u32), Value>,
+    /// Full current entity membership/values, shared with every world.
+    /// `foreign` remains the existing incremental objective/write overlay.
+    map_variables: Option<Arc<[(u32, Variables)]>>,
     /// The graphs' writes of other entities' variables since the server
     /// took them ([`ModeScript::take_variable_writes`]).
     variable_writes: Vec<(u32, u32, Value)>,
@@ -219,6 +222,7 @@ impl ModeWorld {
             placeable_tags: BTreeMap::new(),
             start_variables: Variables::new(),
             foreign: BTreeMap::new(),
+            map_variables: None,
             variable_writes: Vec::new(),
             scope_changes: Vec::new(),
             plays: Vec::new(),
@@ -449,8 +453,11 @@ impl World for ModeWorld {
             || self
                 .map_tags
                 .as_ref()
-                .is_some_and(|tags| tags.get(entity).is_some());
-        known.then_some(true)
+                .is_some_and(|tags| tags.get(entity).is_some())
+            || self.map_variables.as_ref().is_some_and(|snapshot| {
+                snapshot.iter().any(|(current, _)| *current == entity)
+            });
+        Some(known)
     }
 
     fn entity_position(&self, _site: Site, entity: u32) -> Option<[f64; 3]> {
@@ -469,6 +476,10 @@ impl World for ModeWorld {
                 .foreign
                 .get(&(entity, id))
                 .cloned()
+                .or_else(|| self.map_variables.as_ref()
+                    .and_then(|snapshot| snapshot.iter().find(|(current, _)| *current == entity))
+                    .and_then(|(_, variables)| variables.get(&id))
+                    .cloned())
                 .unwrap_or(Value::Null);
         }
         self.graphs
@@ -1047,6 +1058,19 @@ impl ModeScript {
         Ok(())
     }
 
+    /// Full shared snapshot, distinct from incremental objective updates
+    /// above, which retain their existing per-entity settle ordering.
+    pub fn set_map_variables(&mut self, variables: &Arc<[(u32, Variables)]>) -> Result<(), InitFault> {
+        if self.world.map_variables.as_ref().is_some_and(|old| Arc::ptr_eq(old, variables)) {
+            return Ok(());
+        }
+        let previous = self.world.map_variables.replace(Arc::clone(variables));
+        self.component.foreign_snapshot_changed(
+            previous.as_deref().unwrap_or(&[]), variables, &mut self.world,
+        )?;
+        self.settle_quietly().map(drop)
+    }
+
     /// Set Workshop global variable `index`: the mode entity's entity
     /// variable ([`crate::expr::workshop_variable`]); the states that read
     /// it take the change.
@@ -1524,6 +1548,21 @@ mod tests {
         snapshot::{SnapshotEncoder, View},
         timeline::FRAME_MS,
     };
+
+    #[test]
+    fn mode_native_actor_membership_includes_empty_snapshots_and_retirement() {
+        let graphs = Arc::new(GraphStore::from_json(
+            br#"{"version":1,"graphs":[],"bodies":{},"missing":[]}"#,
+        ).unwrap());
+        let mut world = ModeWorld::new(graphs, 0, Unknowns::Refuse);
+        let site = Site { entity: GAME_MODE_ENTITY, instance: 1, graph: 1, node: None };
+        let actor = 0x8001_0000;
+        assert_eq!(world.entity_exists(site, actor), Some(false));
+        world.map_variables = Some(Arc::from([(actor, Variables::new())]));
+        assert_eq!(world.entity_exists(site, actor), Some(true));
+        world.map_variables = Some(Arc::from([]));
+        assert_eq!(world.entity_exists(site, actor), Some(false));
+    }
 
     const ASSAULT: u64 = 0x0230_0000_0000_0014;
     const ESCORT: u64 = 0x0230_0000_0000_0015;

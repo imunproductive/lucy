@@ -121,7 +121,7 @@ impl SpawnedEntities {
                 .is_some_and(|old| Arc::ptr_eq(old, variables)) {
                 continue;
             }
-            let previous = actor.world.map_variables.replace(Arc::clone(variables));
+            let previous = actor.world.install_foreign_snapshot(variables);
             if let Err(error) = actor.run(&mut self.candidates, |component, world| {
                 component.foreign_snapshot_changed(
                     previous.as_deref().unwrap_or(&[]), variables, world,

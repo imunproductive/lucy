@@ -2707,6 +2707,14 @@ impl Component {
                 .and_then(|(_, variables)| variables.get(&id))
                 .unwrap_or(&Value::Null)
         }
+        // Stable snapshot order makes the common check linear. A producer
+        // reordering existing entries is not an existence change.
+        let membership_changed = previous.len() != current.len()
+            || (!previous.iter().map(|(entity, _)| entity)
+                .eq(current.iter().map(|(entity, _)| entity))
+                && previous.iter().any(|(entity, _)| {
+                    !current.iter().any(|(current, _)| current == entity)
+                }));
         let changed: Vec<_> = self
             .machine
             .foreign_watchers
@@ -2716,11 +2724,14 @@ impl Component {
             })
             .copied()
             .collect();
-        if changed.is_empty() {
+        if changed.is_empty() && !membership_changed {
             return Ok(());
         }
         for (entity, id) in changed {
             self.foreign_variable_changed(entity, id, world)?;
+        }
+        if membership_changed {
+            self.natives_changed(&["STU_E72F6348"], world)?;
         }
         self.run_now(world)
     }

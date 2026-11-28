@@ -6043,6 +6043,47 @@ fn a_foreign_snapshot_rechecks_linked_values_and_removals() {
     }
 }
 
+#[test]
+fn foreign_entity_birth_and_retirement_recheck_native_existence_without_scalar_writes() {
+    const SOURCE: u32 = 0x8001_0000;
+    let graphs = Arc::new(store(vec![graph(
+        42,
+        vec![
+            node(0, "STUStatescriptEntry", None,
+                json!({"m_outPlug":plug(&[(1,"m_beginPlug")],&[])})),
+            node(1, "STUStatescriptStateBooleanSwitch", Some(0),
+                json!({"m_condition":{"$":"STU_E72F6348","m_entity":var(500,true)},
+                       "m_trueSubgraphPlug":plug(&[(2,"m_beginPlug")],&[1])})),
+            node(2, "STUStatescriptStateStack", Some(1),
+                json!({"m_out_Var":var(600,true),"m_value":7})),
+        ],
+        json!([1,2]), json!([0]),
+    )]));
+    let mut world = PlayerWorld::new(Arc::clone(&graphs), 0xa000_0100, SEARCHER, 0x41, 0, 0);
+    let mut component = Component::start(
+        graphs, SEARCHER,
+        Variables::from([(500, Value::Entity(SOURCE)), (600, Value::Integer(5))]),
+        vec![Root::new(1,42)], 0, &mut world, MAX_INIT_WORK,
+    ).unwrap();
+    assert_eq!(component.snapshot().unwrap().entity_variables()[&600], Value::Integer(5));
+    for (variables, expected) in [
+        (vec![(SOURCE, Variables::new())], 7),
+        (vec![], 5),
+        (vec![(SOURCE, Variables::new())], 7),
+        (vec![], 5),
+    ] {
+        let current: Arc<[(u32, Variables)]> = variables.into();
+        let previous = world.install_foreign_snapshot(&current);
+        component.foreign_snapshot_changed(
+            previous.as_deref().unwrap_or(&[]), &current, &mut world,
+        ).unwrap();
+        assert_eq!(component.snapshot().unwrap().entity_variables()[&600], Value::Integer(expected));
+        let revision = component.snapshot().unwrap().revision();
+        component.foreign_snapshot_changed(&current, &current, &mut world).unwrap();
+        assert_eq!(component.snapshot().unwrap().revision(), revision);
+    }
+}
+
 /// A body's world that keeps its statuses, modifiers and criteria, and
 /// knows where the entities it lists stand (its own body faces yaw 0,
 /// along +z).

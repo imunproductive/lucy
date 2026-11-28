@@ -540,6 +540,9 @@ impl RoomState {
             let map_variables: Arc<[(u32, lucy_script::wire::Variables)]> = variables.into();
             world.scene.set_foreign_variables(&map_variables);
             combat.set_foreign_variables(&map_variables);
+            if let Some(mode) = mode.as_mut() {
+                mode.set_map_variables(&map_variables);
+            }
             for peer in self.peers.values_mut() {
                 peer.world.set_target_candidates(&candidates);
                 peer.world.set_pickups(&pickups);
