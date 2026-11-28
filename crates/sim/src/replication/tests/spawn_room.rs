@@ -1159,7 +1159,7 @@ fn overtime_makes_0c8e_count_three_seconds_more() {
 /// Training Partner console and pad, ...), none of them with an identifier.
 /// The four moving platforms (definition `0516`: 129, 194, 271, 403) and
 /// the three doors (358, 479, 480) are created in the client's hitscan
-/// group (component 26 = 0x10000); the others carry no components.
+/// group (component 26 = 0x100000); the others carry no components.
 #[test]
 #[ignore = "requires a derived 104319 Practice Range pack"]
 fn the_server_placeables_follow_the_player_and_the_mode() {
