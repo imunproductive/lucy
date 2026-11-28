@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    collision::index::TriangleIndex,
+    collision::index::{SceneTriangle, TriangleIndex},
     contact::{
         round::{Capsule, RoundShape},
         world::{StaticGeometry, StaticShape},
@@ -144,9 +144,27 @@ fn native_startup_ramp_and_exhaustion_keep_their_phase_frames() {
         (record.phase, record.phase_frame, record.identifier),
         (6, 164, 0)
     );
-    body.frame = 165;
+    // B5B3D0 refuses phase6 before querying contact. B60DB0 cannot
+    // release it while any native air bit is present, even after an
+    // upward extra jump or several seconds beside the same wall.
+    body.airborne = true;
+    body.velocity = [0.0, 9.0, 0.0];
+    for number in [165, 166, 290] {
+        body.frame = number;
+        assert!(!run.acquire(&mut record, &world, body).unwrap());
+        assert_eq!(run.velocity(&mut record, body), None);
+        assert_eq!(
+            (record.phase, record.phase_frame, record.start_frame, record.identifier),
+            (6, 164, 100, 0)
+        );
+    }
+    body.frame = 291;
+    body.airborne = false;
     assert_eq!(run.velocity(&mut record, body), None);
-    assert_eq!(record.phase, 1); // B60DB0: grounded exhausted state rearms.
+    assert_eq!(
+        (record.phase, record.phase_frame, record.start_frame),
+        (1, 291, 100)
+    ); // B60DB0: only a grounded exhausted state rearms.
 }
 
 #[test]
@@ -222,6 +240,50 @@ fn held_wall_moves_use_native_grounded_phase_and_drop_the_record_on_end() {
     assert_eq!(mover.pose().flags & WALL_CLIMB, 0);
     assert_eq!(mover.pose().wall_climb, None);
     assert_ne!(mover.pose().flags & super::super::posture::IN_AIR, 0);
+
+    // B60DB0 -> B5FDB0 calls AD0370 even for phase6. The ground
+    // transition happens first, but release puts FELL back for this
+    // pose; only the following ground transition leaves it grounded.
+    let floor = TriangleIndex::new([SceneTriangle {
+        vertices: [[-10.0, 0.0, -10.0], [0.0, 0.0, 10.0], [10.0, 0.0, -10.0]],
+        mask: 0x18,
+        surface: 0,
+    }])
+    .unwrap();
+    let mut exhausted =
+        Mover::new(frame(1).settings, Arc::new(wall()), [0.0; 3], 0, 0x1081).unwrap();
+    exhausted
+        .step_pose_to(
+            &floor,
+            Command { frame: 1, ..Command::default() },
+            0.016,
+            Some((KEY, &behaviour)),
+        )
+        .unwrap();
+    exhausted.native.wall.phase = 6;
+    exhausted.posture.flags |= super::super::posture::FELL;
+    exhausted.posture.air_ticks = 23;
+    for number in 2..=3 {
+        exhausted
+            .step_pose_to(
+                &floor,
+                Command { frame: number, ..Command::default() },
+                0.016,
+                Some((KEY, &behaviour)),
+            )
+            .unwrap();
+        let pose = exhausted.pose();
+        assert_eq!(pose.flags & WALL_CLIMB, WALL_CLIMB);
+        assert_eq!(
+            (pose.wall_climb.unwrap().phase, pose.wall_climb.unwrap().start_frame),
+            (1, 1)
+        );
+        assert_eq!(pose.air_ticks, 0);
+        assert_eq!(
+            pose.flags & super::super::posture::IN_AIR,
+            if number == 2 { super::super::posture::FELL } else { 0 }
+        );
+    }
 }
 
 #[test]
