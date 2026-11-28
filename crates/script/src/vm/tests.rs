@@ -280,8 +280,8 @@ fn networked_for_code_state_keeps_its_subgraph_lifetime() {
 
 /// `STU_295F1CDE` reads the entity's ForCode row `254B` (`0033` st13's
 /// `valueOr(#9527e, 1.0)`, evaluated when read: 0x7FF789B2BBB0 →
-/// 0x7FF789C6ACC0); without a registering state it is unanswered (the
-/// client asks the entity's owner then).
+/// 0x7FF789C6ACC0); without a registering state or owner row it returns 1.0
+/// (`0x7FF789B2BE56`..`0x7FF789B2BE9D`).
 #[test]
 fn the_barrier_scale_reads_the_entitys_for_code_row() {
     let scale = |registered: bool, variables: Variables| {
@@ -353,11 +353,10 @@ fn the_barrier_scale_reads_the_entitys_for_code_row() {
         Some(&Value::Float(1.0))
     );
     let unregistered = scale(false, Variables::new());
-    assert!(matches!(
-        unregistered.snapshot().unwrap().diagnostics.as_slice(),
-        [Diagnostic { issue: Issue::Expression(EvalError::UnsupportedConfig(class)), .. }]
-            if class == "STU_295F1CDE"
-    ));
+    assert_eq!(
+        unregistered.snapshot().unwrap().instances[&1].variables.get(&200),
+        Some(&Value::Float(1.0))
+    );
 }
 
 #[test]

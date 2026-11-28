@@ -1185,6 +1185,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             "STU_2F4E2E3F" => StateKind::Watch,
             "STUStatescriptStateTrackTargets" => StateKind::TrackTargets,
             "STUStatescriptStateRayCast" | "STUStatescriptStateTrackRay" => StateKind::Ray,
+            interception::CLASS => StateKind::Interception,
             "STU_FBFF5DE7" => StateKind::WallCheck,
             "STU_96F571ED" => StateKind::AreaResidency,
             "STU_4C96470A" => StateKind::Landing,
@@ -1258,7 +1259,9 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             // st11 for the pickup it touches.
             "STU_913C09E4" => StateKind::Pickup,
             "STU_87621906" => StateKind::PickupSearch { found: None },
-            "STUStatescriptStateCreateEntity" => StateKind::CreateEntity { entity: None },
+            "STUStatescriptStateCreateEntity" | "STUStatescriptStatePet" => {
+                StateKind::CreateEntity { entity: None }
+            }
             // A wait the server ends (`begin_server_wait`, `end_wind_up`).
             "STU_54FEB21C" => StateKind::Plain,
             class if ASSUMED_PLAIN_STATES.contains(&class) => StateKind::Plain,
@@ -1391,6 +1394,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             StateKind::WeaponVolley { .. } => self.begin_volley(key, node, depth)?,
             StateKind::TrackTargets => self.begin_track_targets(key, node)?,
             StateKind::Ray => self.begin_ray(key, node, depth)?,
+            StateKind::Interception => self.begin_interception(key, node),
             StateKind::WallCheck => self.begin_wall_check(key, node)?,
             StateKind::AreaResidency => self.begin_area_residency(key, node)?,
             StateKind::Landing => self.begin_landing(key, node)?,
@@ -1409,6 +1413,9 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             StateKind::ScaleTime { .. } => self.begin_scale_time(key, node),
             StateKind::Scope => self.begin_scope(key, node, depth)?,
             StateKind::TrackMove { .. } => self.begin_track_move(key, node)?,
+            StateKind::CreateEntity { .. } if node.class == "STUStatescriptStatePet" => {
+                self.begin_pet(key, node)?;
+            }
             StateKind::CreateEntity { .. } => self.begin_create_entity(key, node)?,
             StateKind::Pickup => self.begin_pickup(key, node),
             StateKind::PickupSearch { .. } => {

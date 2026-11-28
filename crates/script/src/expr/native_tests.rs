@@ -924,3 +924,54 @@ fn the_parent_translation_vector_is_not_the_body_velocity_or_a_missing_source() 
         Ok(Value::Vector([0.0; 3]))
     );
 }
+
+/// The native barrier scale's owner fallback is one hop, not a recursive
+/// walk through pet owners (`0x7FF789B2BE56`..`0x7FF789B2BE9D`).
+#[test]
+fn barrier_scale_prefers_own_row_then_owner_then_one() {
+    struct ScaleWorld {
+        own: Option<Value>,
+        parent: Option<Value>,
+        queries: Vec<u32>,
+    }
+    impl Context for ScaleWorld {
+        fn variable(&mut self, _: Variable) -> Value {
+            Value::Null
+        }
+        fn owner(&mut self) -> Value {
+            Value::Entity(BODY)
+        }
+        fn related_entity(&mut self, relation: EntityRelation, entity: u32) -> Option<u32> {
+            assert_eq!(relation, EntityRelation::Owner);
+            assert_eq!(entity, BODY);
+            Some(OTHER)
+        }
+        fn for_code(&mut self, entity: u32, identifier: u64) -> Option<Value> {
+            assert_eq!(identifier, 0x0d80_0000_0000_254b);
+            self.queries.push(entity);
+            match entity {
+                BODY => self.own.clone(),
+                OTHER => self.parent.clone(),
+                _ => panic!("unexpected owner traversal"),
+            }
+        }
+    }
+    for (own, parent, expected, queries) in [
+        (Some(Value::Float(1.5)), Some(Value::Float(2.0)), 1.5, vec![BODY]),
+        (Some(Value::Null), Some(Value::Float(2.0)), 2.0, vec![BODY, OTHER]),
+        (None, None, 1.0, vec![BODY, OTHER]),
+    ] {
+        let mut world = ScaleWorld {
+            own,
+            parent,
+            queries: Vec::new(),
+        };
+        let value = evaluate(
+            &json!({"$":"STU_295F1CDE", "m_EE729DCB":0}),
+            &mut world,
+        )
+        .unwrap();
+        assert_eq!(value, Value::Float(expected));
+        assert_eq!(world.queries, queries);
+    }
+}

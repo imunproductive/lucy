@@ -18,6 +18,7 @@ mod flow;
 mod grapple;
 mod health;
 mod hero_select;
+mod interception;
 mod landing;
 mod lifecycle;
 mod links;
@@ -25,6 +26,8 @@ mod machine;
 mod nodes;
 mod pickups;
 mod play;
+mod pools;
+mod pets;
 mod presenter;
 mod rays;
 mod residency;
@@ -54,6 +57,7 @@ use std::{
 
 pub use auras::{AURA_APPLIED, AuraChange, AuraSource};
 pub use health::HealthChange;
+pub use interception::{InterceptionBox, InterceptionResult, InterceptionToken, InterceptionVolume};
 use indexmap::IndexMap;
 pub use pickups::Pickup;
 pub use play::HEALTH_PACK;
@@ -1621,6 +1625,8 @@ pub enum StateKind {
     /// casts at its begin and each tick and writes its outputs. Forms the
     /// server can't run write nothing.
     Ray,
+    /// An active DeflectProjectiles native registration (`vm/interception.rs`).
+    Interception,
     /// A wall check (`STU_FBFF5DE7`, `vm/walls.rs`): a trial move of the
     /// body each tick, its output true when a wall turns it.
     WallCheck,
@@ -1806,6 +1812,7 @@ pub struct State {
     pub scopes: Vec<ScopeHit>,
     /// A presenter's fades while active (`vm/presenter.rs`).
     pub presenter: Option<Presenter>,
+    interception: Option<interception::InterceptionState>,
 }
 
 impl State {
@@ -1830,6 +1837,7 @@ impl State {
             ability_stack: None,
             scopes: Vec::new(),
             presenter: None,
+            interception: None,
         }
     }
 }
@@ -3372,6 +3380,7 @@ enum Event {
     /// The walker's report that an AI movement state's walk is over
     /// ([`Component::ai_move_arrived`]).
     AiMoveArrived(u16),
+    Interception(u16),
     WatchChanged(u16),
     /// A reusing scope state took this scope instance
     /// ([`Component::change_scope`]): the client's state event of kind 2,
@@ -3400,6 +3409,7 @@ impl Event {
             | Self::Check(state)
             | Self::ChaseReached(state)
             | Self::AiMoveArrived(state)
+            | Self::Interception(state)
             | Self::WatchChanged(state)
             | Self::Rescope(state)
             | Self::Timer(state, _) => Some(state),
@@ -3732,6 +3742,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                     }
                 }
                 Event::AiMoveArrived(raw) => self.ai_move_arrived(key(raw))?,
+                Event::Interception(raw) => self.deliver_interception(key(raw))?,
                 Event::WatchChanged(raw) => self.deliver_watch(key(raw))?,
                 Event::Rescope(raw) => {
                     if self.state(key(raw)).is_some_and(|state| state.active) {
@@ -4783,13 +4794,10 @@ fn for_code_transport(node: &Node) -> bool {
     node.class == FOR_CODE_SYNCED && field(&node.fields, "m_598E32D5").as_u64() == Some(1)
 }
 
-/// The HealthPool forms the VM runs, or None: the body's own pools (`0033`:
-/// `m_4895B8B6`, an output `m_CEAB19E8`, no name), Some(false); and the
-/// temporary ones (`m_0E8A5C8E`: Doomfist's `0DF3` st0, Wrecking Ball's
-/// `1566` st6, `073B`, `12C1`, `1721`, `1D03`), named (`m_7BE02F89`, an
-/// identifier) or not, with or without the outputs `m_CEAB19E8` (its
-/// current amount) and `m_C99FAFDD` (its pool, which `073B`'s ModifyHealth
-/// names in `m_C744A524`), Some(true).
+/// Supported HealthPool forms: permanent pools, including the outputless
+/// barrier pools (`0096`, `0EE4`, `1A2A`, `0256`), Some(false); temporary
+/// overhealth (`0DF3`, `1566` and others), Some(true). Both forms can publish
+/// their current amount and handle; only temporary pools finish at zero.
 fn health_pool_form(node: &Node) -> Option<bool> {
     let config = |name| field(&node.fields, name);
     let is_owner = |value| expr::native_shape(value, "STU_B5A0CAF0", None);
@@ -4821,9 +4829,9 @@ fn health_pool_form(node: &Node) -> Option<bool> {
     }
     if flag("m_0E8A5C8E", false)
         && config("m_7BE02F89").is_null()
-        && config("m_C99FAFDD").is_null()
-        && flag("m_4895B8B6", true)
-        && matches!(expr::lvalue(config("m_CEAB19E8")), Ok(Some(_)))
+        && (config("m_4895B8B6").is_null() || flag("m_4895B8B6", true))
+        && output("m_CEAB19E8")
+        && output("m_C99FAFDD")
     {
         return Some(false);
     }
