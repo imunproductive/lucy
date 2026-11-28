@@ -1275,11 +1275,28 @@ fn expiry_children_outlive_parent_aliases_without_duplicating_the_shot() {
 fn a_controller_frame_bigger_than_a_datagram_goes_in_parts() {
     let mut world = WorldDelivery::new(OWNER);
     world.started = Some(100);
+    let graphs = lucy_script::graph::GraphStore::from_json(
+        br#"{"version":1,"graphs":[],"bodies":{},"missing":[]}"#,
+    )
+    .unwrap();
+    let snapshot = lucy_script::vm::initialize(
+        &graphs,
+        OWNER,
+        Default::default(),
+        Vec::new(),
+        &mut lucy_script::vm::EmptyWorld,
+        lucy_script::vm::MAX_INIT_WORK,
+    )
+    .unwrap();
+    let codecs = lucy_script::codecs::CodecTable::client();
+    let projected = lucy_script::snapshot::SnapshotEncoder::new(&graphs, &codecs)
+        .project(&snapshot, lucy_script::snapshot::View::Owner)
+        .unwrap();
     let mut payload = lucy_core::bits::BitWriter::new();
     for byte in 0..3000u32 {
         payload.bits(u64::from(byte % 251), 8).unwrap();
     }
-    let chunk = world.controller.full(&payload).unwrap();
+    let chunk = world.controller.full(&payload, projected.clone()).unwrap();
     world.push(Record::script(chunk, false));
     let records: Vec<Arc<Record>> = world.queued.clone();
     assert_eq!(records.len(), 3);
@@ -1291,7 +1308,7 @@ fn a_controller_frame_bigger_than_a_datagram_goes_in_parts() {
     world.sent(&[0, 1, 2]);
     let mut next = lucy_core::bits::BitWriter::new();
     next.bits(1, 8).unwrap();
-    let next = world.controller.full(&next).unwrap();
+    let next = world.controller.full(&next, projected.clone()).unwrap();
     world.push(Record::script(next, false));
     assert!(eligible(&world).is_empty(), "the next frame waits");
 
@@ -1306,8 +1323,92 @@ fn a_controller_frame_bigger_than_a_datagram_goes_in_parts() {
     world.sent(&[0]);
     world.acknowledge(outcome(Arc::clone(&records[1]), true), Duration::ZERO);
     // The first frame arrived: the next may go.
-    assert!(!world.controller.arrived(1));
+    assert!(!world.controller.arrived(1).advanced);
     assert_eq!(eligible(&world), [0]);
+
+    // Lose the complete owner bootstrap before any ACK, not just one part.
+    // It must remain a full-frame retry: there is no sparse base yet.
+    let mut fresh = WorldDelivery::new(OWNER);
+    fresh.started = Some(100);
+    let encoder = lucy_script::snapshot::SnapshotEncoder::new(&graphs, &codecs);
+    let mut owner = projected;
+    owner.set_entity_variables([
+        (13161, Some(ScriptValue::Asset(0x02e0_0000_0000_006e))),
+        (7, Some(ScriptValue::Bool(false))),
+    ]);
+    let bootstrap = encoder
+        .queue_owner_full(&mut fresh.controller, &owner, 100, 16)
+        .unwrap();
+    fresh.push(Record::script(bootstrap, false));
+    let bootstrap = Arc::clone(&fresh.queued[0]);
+    fresh.sent(&[0]);
+    fresh.acknowledge(outcome(Arc::clone(&bootstrap), false), Duration::ZERO);
+    assert!(fresh.controller.base().is_none());
+    assert_eq!(eligible(&fresh), [0]);
+    assert!(Arc::ptr_eq(&fresh.queued[0], &bootstrap));
+    fresh.sent(&[0]);
+    fresh.acknowledge(outcome(bootstrap, true), Duration::ZERO);
+    assert!(fresh.controller.base().is_some());
+
+    // A lost sparse UI change is rebuilt cumulatively from the ACKed base,
+    // rather than becoming a full-list replacement or disappearing.
+    owner.set_entity_variable(7, Some(ScriptValue::Bool(true)));
+    let delta = encoder
+        .queue_delta(
+            &mut fresh.controller,
+            &owner,
+            DeltaKind::Correction(101),
+            16,
+        )
+        .unwrap()
+        .unwrap();
+    fresh.push(Record::script(delta, false));
+    let delta = Arc::clone(&fresh.queued[0]);
+    fresh.sent(&[0]);
+    fresh.acknowledge(outcome(Arc::clone(&delta), false), Duration::ZERO);
+    assert!(fresh.queued.is_empty());
+    let replacement = encoder
+        .queue_delta(
+            &mut fresh.controller,
+            &owner,
+            DeltaKind::Correction(102),
+            16,
+        )
+        .unwrap()
+        .unwrap();
+    let last = replacement.last;
+    fresh.push(Record::script(replacement, false));
+    assert!(!fresh.current(&delta));
+    assert_eq!(eligible(&fresh), [0]);
+    let replacement = Arc::clone(&fresh.queued[0]);
+    fresh.sent(&[0]);
+    fresh.acknowledge(outcome(replacement, true), Duration::ZERO);
+    assert_eq!(fresh.controller.base().unwrap().0, last);
+    assert!(
+        encoder
+            .queue_delta(
+                &mut fresh.controller,
+                &owner,
+                DeltaKind::Correction(103),
+                16
+            )
+            .unwrap()
+            .is_none()
+    );
+
+    // A new controller lifetime/layout starts full again without resetting
+    // either wire clock to zero or accepting the old lifetime's records.
+    let frame = fresh.controller.command_frame();
+    fresh.controller.reset_owner();
+    assert!(fresh.controller.base().is_none());
+    assert_eq!(fresh.controller.command_frame(), frame);
+    let restarted = encoder
+        .queue_owner_full(&mut fresh.controller, &owner, frame, 16)
+        .unwrap();
+    assert_eq!(restarted.last, last + 1);
+    assert_eq!(fresh.controller.command_frame(), frame + 1);
+    assert!(fresh.controller.retry(restarted.last));
+    assert!(!fresh.current(&delta));
 }
 
 #[test]

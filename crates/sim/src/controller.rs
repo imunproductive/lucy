@@ -65,6 +65,7 @@ use lucy_script::{
     },
     graph::{Graph, GraphStore},
     snapshot::{ProjectedSnapshot, ProjectionCache, SnapshotEncoder, SnapshotError, View},
+    stream::{BodyStream, DeltaKind, ScriptChunk},
     timeline::FRAME_MS,
     vm::{InitFault, Unknowns},
     wire::{Instance, Layout, Value, Variables, WireError, remote_full},
@@ -207,6 +208,41 @@ impl Controller {
             SnapshotEncoder::new(script.graphs(), &self.codecs).with_unknowns(self.unknowns);
         let frame_ms = u32::try_from(FRAME_MS).map_err(|_| SnapshotError::FrameTime)?;
         encoder.owner_full(projected, command_frame, frame_ms)
+    }
+
+    /// Bootstrap once, then update the existing owner host cumulatively.
+    /// Full-list replacement clears even an unchanged watched variable on
+    /// the client (`991BD50` → `AAB45B0`); deltas leave omitted values alone.
+    pub fn queue_controller(
+        &self,
+        script: &ControllerScript,
+        projected: &ProjectedSnapshot,
+        stream: &mut BodyStream<ProjectedSnapshot>,
+        newest: u32,
+    ) -> Result<Option<ScriptChunk>, SnapshotError> {
+        if stream.data_in_flight() && stream.base().is_none() {
+            return Ok(None);
+        }
+        let encoder =
+            SnapshotEncoder::new(script.graphs(), &self.codecs).with_unknowns(self.unknowns);
+        let frame_ms = u32::try_from(FRAME_MS).map_err(|_| SnapshotError::FrameTime)?;
+        if stream.base().is_none() {
+            return encoder
+                .queue_owner_full(stream, projected, newest, frame_ms)
+                .map(Some);
+        }
+        let frame = stream.next_owner_frame(newest)?;
+        match encoder.queue_delta(stream, projected, DeltaKind::Correction(frame), frame_ms) {
+            Err(SnapshotError::ReboundInstance(_)) => {
+                // Sparse frames cannot change an existing instance's graph
+                // or ownership descriptor. Replace that layout in full.
+                stream.reset_owner();
+                encoder
+                    .queue_owner_full(stream, projected, newest, frame_ms)
+                    .map(Some)
+            }
+            result => result,
+        }
     }
 
     /// What an owner frame of the controller carries: its script's
