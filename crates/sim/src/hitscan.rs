@@ -19,7 +19,7 @@ use std::{
     f64::consts::PI,
     fs, io,
     path::Path,
-    sync::Arc,
+    sync::{Arc, RwLock},
 };
 
 use lucy_core::guid::parse_guid;
@@ -28,10 +28,14 @@ use lucy_physics::{
         index::{IndexError, RayHit, SphereHit},
         scene::CollisionScene,
     },
-    contact::{math::rotate as rotate_contact, world::ContactWorld},
+    contact::{
+        math::{ContactFrame, rotate as rotate_contact},
+        world::{ContactWorld, StaticGeometry},
+    },
     static_ray::{Vec3, capsule_entry_distance, segment_distance},
 };
 use lucy_script::{
+    expr::EntityTransform,
     vm::{MapHit, MapRays},
     weapons::{DamageTags, HitDefinition},
 };
@@ -151,6 +155,29 @@ impl RayProfiles {
     }
 }
 
+/// One authored model part, with both legacy ray geometry and native
+/// contact geometry in the same query frame.
+pub struct ModelQueryPart {
+    pub group: usize,
+    pub entity: u32,
+    pub part: u32,
+    pub node: u32,
+    pub category: u16,
+    pub frame: ContactFrame,
+    pub scene: CollisionScene,
+    pub native: Arc<StaticGeometry>,
+}
+
+struct ModelQueryGeometry {
+    group: usize,
+    entity: u32,
+    part: u32,
+    node: u32,
+    category: u16,
+    scene: CollisionScene,
+    native: Arc<StaticGeometry>,
+}
+
 /// The server placeables' models that the client's rays meet
 /// (`crate::map_areas::PlaceableBody::ray_scene`), each with its switched
 /// group in the movers' world and its entity: a model meets a ray while
@@ -158,12 +185,24 @@ impl RayProfiles {
 /// placeables stand or go), unless the ray is its own entity's. The
 /// world ray meets category `body & 0x81`; the entity query keeps the
 /// profile's complete body mask, including animated category 0x1000.
-/// Moving shapes use their current frames in the movers' world.
+/// Moving physics shapes use their current frames in the movers' world.
+/// Category-zero posed parts are independent model-query geometry, selected
+/// only by the profile's hit-shapes bit, not physics masks or categories.
 #[derive(Default)]
 pub struct PlaceableRays {
     contacts: Option<Arc<ContactWorld>>,
     scenes: Vec<(usize, u32, u16, CollisionScene)>,
     moving: Vec<(usize, u32, u32, u16, CollisionScene)>,
+    models: Vec<ModelQueryGeometry>,
+    model_slots: HashMap<(usize, u32), usize>,
+    poses: RwLock<PlaceablePoses>,
+}
+
+#[derive(Default)]
+struct PlaceablePoses {
+    query_frames: Vec<ContactFrame>,
+    entity_frames: HashMap<(u32, Option<u32>), EntityTransform>,
+    part_nodes: HashMap<u32, u32>,
 }
 
 impl std::fmt::Debug for PlaceableRays {
@@ -178,16 +217,142 @@ impl PlaceableRays {
     /// `scenes`: each model's switched group, entity, category and fixed shapes;
     /// `moving`: each moving shape's group, entity, shape in the movers'
     /// world, category and geometry in that shape's frame.
+    /// `models`: authored parts with their initial query frames. Category
+    /// zero is model-only geometry whose masks must already be normalized
+    /// to `u16::MAX`; physics parts retain their authored geometry masks.
     pub fn new(
         contacts: Arc<ContactWorld>,
         scenes: Vec<(usize, u32, u16, CollisionScene)>,
         moving: Vec<(usize, u32, u32, u16, CollisionScene)>,
+        models: Vec<ModelQueryPart>,
     ) -> Self {
+        let mut model_slots = HashMap::with_capacity(models.len());
+        let mut model_frames = Vec::with_capacity(models.len());
+        let models = models
+            .into_iter()
+            .enumerate()
+            .map(|(slot, model)| {
+                model_slots.insert((model.group, model.part), slot);
+                model_frames.push(model.frame);
+                ModelQueryGeometry {
+                    group: model.group,
+                    entity: model.entity,
+                    part: model.part,
+                    node: model.node,
+                    category: model.category,
+                    scene: model.scene,
+                    native: model.native,
+                }
+            })
+            .collect();
         Self {
             contacts: Some(contacts),
             scenes,
             moving,
+            models,
+            model_slots,
+            poses: RwLock::new(PlaceablePoses {
+                query_frames: model_frames,
+                ..PlaceablePoses::default()
+            }),
         }
+    }
+
+    /// Publish the current query frames of registered model parts.
+    /// Unknown keys are ignored; omitted parts retain their previous pose.
+    pub(crate) fn pose_models(&self, frames: impl IntoIterator<Item = (usize, u32, ContactFrame)>) {
+        let mut current = self.poses.write().unwrap();
+        for (group, part, frame) in frames {
+            if let Some(&slot) = self.model_slots.get(&(group, part)) {
+                current.query_frames[slot] = frame;
+            }
+        }
+    }
+
+    /// Publish an actual world frame: component 1's complete affine root
+    /// for `None`, or a node's world frame after composing its rest frame.
+    /// These are not the bone-delta frames used by model intersections.
+    pub(crate) fn pose_frame(&self, entity: u32, node: Option<u32>, actual: EntityTransform) {
+        self.poses
+            .write()
+            .unwrap()
+            .entity_frames
+            .insert((entity, node), actual);
+    }
+
+    pub(crate) fn entity_frame(&self, entity: u32, node: Option<u32>) -> Option<EntityTransform> {
+        self.poses
+            .read()
+            .unwrap()
+            .entity_frames
+            .get(&(entity, node))
+            .copied()
+    }
+
+    /// Register the raw model node of each global physics proxy shape.
+    pub(crate) fn set_part_nodes(&self, nodes: impl IntoIterator<Item = (u32, u32)>) {
+        self.poses.write().unwrap().part_nodes.extend(nodes);
+    }
+
+    pub(crate) fn part_node(&self, shape: u32) -> Option<u32> {
+        self.poses.read().unwrap().part_nodes.get(&shape).copied()
+    }
+
+    /// Visit enabled native geometry under one shared pose read lock.
+    /// IDs are `0x8000_0000 | ordinal`, stable for this registry's lifetime.
+    /// The frame is the query delta, not the actual world-node frame.
+    /// Callers apply their own profile policy and must not publish poses
+    /// from inside the callback.
+    pub(crate) fn for_each_model_part(
+        &self,
+        caster: Option<u32>,
+        mut visit: impl FnMut(u32, u32, u32, u32, u16, ContactFrame, &StaticGeometry),
+    ) {
+        let Some(contacts) = &self.contacts else {
+            return;
+        };
+        let poses = self.poses.read().unwrap();
+        for (slot, (part, frame)) in self.models.iter().zip(poses.query_frames.iter()).enumerate() {
+            if contacts.is_on(part.group) && caster != Some(part.entity) {
+                visit(
+                    0x8000_0000 | slot as u32,
+                    part.entity,
+                    part.part,
+                    part.node,
+                    part.category,
+                    *frame,
+                    &part.native,
+                );
+            }
+        }
+    }
+
+    /// Revisit one enabled native part under the same pose-lock contract
+    /// as `for_each_model_part`. Static-world IDs occupy the lower half.
+    pub(crate) fn with_model_part<R>(
+        &self,
+        id: u32,
+        visit: impl FnOnce(u32, u32, u32, u32, u16, ContactFrame, &StaticGeometry) -> R,
+    ) -> Option<R> {
+        if id & 0x8000_0000 == 0 {
+            return None;
+        }
+        let contacts = self.contacts.as_ref()?;
+        let slot = (id & 0x7fff_ffff) as usize;
+        let part = self.models.get(slot)?;
+        if !contacts.is_on(part.group) {
+            return None;
+        }
+        let poses = self.poses.read().unwrap();
+        Some(visit(
+            id,
+            part.entity,
+            part.part,
+            part.node,
+            part.category,
+            poses.query_frames[slot],
+            &part.native,
+        ))
     }
 
     /// The map's first hit along a unit direction (`scene`), or a standing
@@ -204,9 +369,10 @@ impl PlaceableRays {
         length: f64,
         mask: u16,
         body_mask: u16,
+        hit_shapes: bool,
     ) -> Result<Option<RayHit>, IndexError> {
         self.cast_ray_with_policy::<false>(
-            scene, caster, origin, direction, length, mask, body_mask,
+            scene, caster, origin, direction, length, mask, body_mask, hit_shapes,
         )
     }
 
@@ -222,8 +388,11 @@ impl PlaceableRays {
         length: f64,
         mask: u16,
         body_mask: u16,
+        hit_shapes: bool,
     ) -> Result<Option<RayHit>, IndexError> {
-        self.cast_ray_with_policy::<true>(scene, caster, origin, direction, length, mask, body_mask)
+        self.cast_ray_with_policy::<true>(
+            scene, caster, origin, direction, length, mask, body_mask, hit_shapes,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -236,8 +405,9 @@ impl PlaceableRays {
         length: f64,
         mask: u16,
         body_mask: u16,
+        hit_shapes: bool,
     ) -> Result<Option<RayHit>, IndexError> {
-        let cast = |model: &CollisionScene, origin, direction, length| {
+        let cast = |model: &CollisionScene, origin, direction, length, mask| {
             if INCLUDING_ORIGIN {
                 model.cast_ray_including_origin(origin, direction, length, mask)
             } else {
@@ -245,7 +415,7 @@ impl PlaceableRays {
             }
         };
         let mut hit = if body_mask & 0x81 != 0 {
-            cast(scene, origin, direction, length)?
+            cast(scene, origin, direction, length, mask)?
         } else {
             None
         };
@@ -257,7 +427,7 @@ impl PlaceableRays {
                 continue;
             }
             let reach = hit.map_or(length, |hit| hit.distance);
-            if let Some(found) = cast(model, origin, direction, reach)? {
+            if let Some(found) = cast(model, origin, direction, reach, mask)? {
                 if found.distance < reach || (INCLUDING_ORIGIN && hit.is_none()) {
                     hit = Some(found);
                 }
@@ -278,7 +448,13 @@ impl PlaceableRays {
             let back = [-turn[0], -turn[1], -turn[2], turn[3]];
             let offset = std::array::from_fn(|k| origin[k] - f64::from(frame.translation[k]));
             let reach = hit.map_or(length, |hit| hit.distance);
-            let local = cast(part, rotate(back, offset), rotate(back, direction), reach)?;
+            let local = cast(
+                part,
+                rotate(back, offset),
+                rotate(back, direction),
+                reach,
+                mask,
+            )?;
             if let Some(found) =
                 local.filter(|found| found.distance < reach || (INCLUDING_ORIGIN && hit.is_none()))
             {
@@ -288,6 +464,46 @@ impl PlaceableRays {
                     normal: rotate(turn, found.normal),
                     ..found
                 });
+            }
+        }
+        if !self.models.is_empty() {
+            let poses = self.poses.read().unwrap();
+            for (part, frame) in self.models.iter().zip(poses.query_frames.iter()) {
+                if !contacts.is_on(part.group) || caster == Some(part.entity) {
+                    continue;
+                }
+                let query_mask = if part.category == 0 {
+                    if !hit_shapes {
+                        continue;
+                    }
+                    u16::MAX
+                } else {
+                    if part.category & body_mask == 0 {
+                        continue;
+                    }
+                    mask
+                };
+                let turn = frame.rotation.map(f64::from);
+                let back = [-turn[0], -turn[1], -turn[2], turn[3]];
+                let offset = std::array::from_fn(|k| origin[k] - f64::from(frame.translation[k]));
+                let reach = hit.map_or(length, |hit| hit.distance);
+                let local = cast(
+                    &part.scene,
+                    rotate(back, offset),
+                    rotate(back, direction),
+                    reach,
+                    query_mask,
+                )?;
+                if let Some(found) =
+                    local.filter(|found| found.distance < reach || (INCLUDING_ORIGIN && hit.is_none()))
+                {
+                    let point = rotate(turn, found.point);
+                    hit = Some(RayHit {
+                        point: std::array::from_fn(|k| point[k] + f64::from(frame.translation[k])),
+                        normal: rotate(turn, found.normal),
+                        ..found
+                    });
+                }
             }
         }
         Ok(hit)
@@ -306,6 +522,7 @@ impl PlaceableRays {
         radius: f32,
         mask: u16,
         body_mask: u16,
+        hit_shapes: bool,
     ) -> Result<Option<SphereHit>, IndexError> {
         let mut hit = if body_mask & 0x81 != 0 {
             scene.sweep_sphere(start, end, radius, mask)?
@@ -350,6 +567,37 @@ impl PlaceableRays {
                     normal: rotate_contact(frame.rotation, found.normal),
                     ..found
                 });
+            }
+        }
+        if !self.models.is_empty() {
+            let poses = self.poses.read().unwrap();
+            for (part, frame) in self.models.iter().zip(poses.query_frames.iter()) {
+                if !contacts.is_on(part.group) || caster == Some(part.entity) {
+                    continue;
+                }
+                let query_mask = if part.category == 0 {
+                    if !hit_shapes {
+                        continue;
+                    }
+                    u16::MAX
+                } else {
+                    if part.category & body_mask == 0 {
+                        continue;
+                    }
+                    mask
+                };
+                let fraction = hit.map_or(1.0, |hit| hit.fraction);
+                if let Some(found) = part
+                    .scene
+                    .sweep_sphere(frame.local(start), frame.local(end), radius, query_mask)?
+                    .filter(|found| found.fraction < fraction)
+                {
+                    hit = Some(SphereHit {
+                        point: frame.place(found.point),
+                        normal: rotate_contact(frame.rotation, found.normal),
+                        ..found
+                    });
+                }
             }
         }
         Ok(hit)
@@ -401,6 +649,7 @@ impl MapRays for SceneRays {
                 reach,
                 self.profiles.map_mask(profile),
                 self.profiles.body_mask(profile),
+                self.profiles.meets_bodies(profile),
             )
             .ok()?;
         Some(hit.map(|hit| MapHit {
@@ -1285,6 +1534,7 @@ mod tests {
                 (1, 0x8000_0002, 0x80, wall(15.0)),
             ],
             vec![(2, 0x8000_0003, 0, 0x1000, wall(0.0))],
+            Vec::new(),
         );
         let cast = |caster: Option<u32>, mask, body_mask| {
             rays.cast_ray(
@@ -1295,6 +1545,7 @@ mod tests {
                 50.0,
                 mask,
                 body_mask,
+                true,
             )
             .unwrap()
         };
@@ -1307,6 +1558,7 @@ mod tests {
                 0.25,
                 mask,
                 body_mask,
+                true,
             )
             .unwrap()
         };
@@ -1325,6 +1577,7 @@ mod tests {
                 length,
                 0x1FDF,
                 body_mask,
+                true,
             )
             .unwrap()
         };
@@ -1444,6 +1697,7 @@ mod tests {
                 0.25,
                 0x1FDF,
                 DEFAULT_BODY_MASK,
+                true,
             )
             .unwrap()
             .unwrap();
@@ -1462,6 +1716,7 @@ mod tests {
                 0.9,
                 0x1FDF,
                 DEFAULT_BODY_MASK,
+                true,
             )
             .unwrap()
             .is_none()
@@ -1476,9 +1731,355 @@ mod tests {
                 0.25,
                 0x1FDF,
                 DEFAULT_BODY_MASK,
+                true,
             )
             .unwrap()
             .is_none()
+        );
+    }
+
+    #[test]
+    fn posed_door_model_queries_are_independent_of_physics_masks() {
+        use lucy_physics::collision::cache::{Mesh, Placement, Shape, Triangle};
+        use lucy_physics::contact::{
+            mesh::ContactMesh,
+            round::{RoundShape, Sphere},
+            world::{StaticGeometry, StaticShape},
+        };
+
+        let mesh = |z: f32, mask| Mesh {
+            vertices: vec![[-5.0, 0.0, z], [5.0, 0.0, z], [0.0, 5.0, z]],
+            triangles: vec![Triangle {
+                corners: [0, 1, 2],
+                wings: [-1; 3],
+                mask,
+                surface: 0,
+            }],
+        };
+        let wall = |z: f32, mask| {
+            CollisionScene::placed_model(
+                &[Shape::Mesh {
+                    mask,
+                    mesh: mesh(z, mask),
+                }],
+                Placement {
+                    model: 0,
+                    group: 0,
+                    translation: [0.0; 3],
+                    scale: [1.0; 3],
+                    rotation: ContactFrame::IDENTITY.rotation,
+                },
+            )
+            .unwrap()
+        };
+        let native_wall = |mask| {
+            Arc::new(StaticGeometry::Mesh(Arc::new(
+                ContactMesh::new(mesh(0.0, mask), [1.0; 3], mask).unwrap(),
+            )))
+        };
+        let frame = ContactFrame {
+            translation: [0.0, 0.0, 3.0],
+            ..ContactFrame::IDENTITY
+        };
+        let physical = StaticShape::new(
+            StaticGeometry::Round {
+                shape: RoundShape::Sphere(Sphere {
+                    center: [0.0; 3],
+                    radius: 0.5,
+                }),
+                mask: 0x98,
+            },
+            Some(frame),
+        )
+        .unwrap()
+        .moving();
+        let contacts = Arc::new(
+            ContactWorld::new(Vec::new())
+                .unwrap()
+                .with_switched(vec![vec![physical]])
+                .unwrap(),
+        );
+        let entity = 0x8000_0378;
+        let map = wall(10.0, DEFAULT_MAP_MASK);
+        let native_model = native_wall(u16::MAX);
+        let native_physics = native_wall(0x98);
+        let rays = PlaceableRays::new(
+            Arc::clone(&contacts),
+            Vec::new(),
+            Vec::new(),
+            vec![
+                ModelQueryPart {
+                    group: 0,
+                    entity,
+                    part: 7,
+                    node: 23,
+                    category: 0,
+                    frame,
+                    scene: wall(0.0, u16::MAX),
+                    native: Arc::clone(&native_model),
+                },
+                ModelQueryPart {
+                    group: 0,
+                    entity,
+                    part: 8,
+                    node: 24,
+                    category: 0x1000,
+                    frame,
+                    scene: wall(0.0, 0x98),
+                    native: Arc::clone(&native_physics),
+                },
+            ],
+        );
+        // Query frames are bone deltas, not component-1 or world-node
+        // transforms. The shared registry exposes only explicitly published
+        // actual frames, preserving nonuniform scale in the root.
+        assert_eq!(rays.entity_frame(entity, None), None);
+        assert_eq!(rays.entity_frame(entity, Some(23)), None);
+        let root = EntityTransform::from_srt(
+            [0.0, 0.0, 0.0, 1.0],
+            [2.0, 3.0, 4.0],
+            [11.0, 12.0, 13.0],
+        );
+        let node = root.then(&EntityTransform {
+            translation: [1.0, 2.0, 3.0],
+            ..EntityTransform::IDENTITY
+        });
+        rays.pose_frame(entity, None, root);
+        rays.pose_frame(entity, Some(23), node);
+        assert_eq!(rays.entity_frame(entity, None), Some(root));
+        assert_eq!(rays.entity_frame(entity, Some(23)), Some(node));
+        assert_eq!(rays.entity_frame(entity, Some(99)), None);
+        assert_eq!(rays.entity_frame(entity + 1, None), None);
+        assert_eq!(rays.part_node(0), None);
+        rays.set_part_nodes([(0, 23)]);
+        assert_eq!(rays.part_node(0), Some(23));
+        assert_eq!(rays.part_node(1), None);
+        let cast = |caster, body_mask, hit_shapes| {
+            rays.cast_ray(
+                &map,
+                caster,
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+                50.0,
+                DEFAULT_MAP_MASK,
+                body_mask,
+                hit_shapes,
+            )
+            .unwrap()
+        };
+        let sweep = |caster, body_mask, hit_shapes| {
+            rays.sweep_sphere(
+                &map,
+                caster,
+                [0.0, 1.0, 0.0],
+                [0.0, 1.0, 50.0],
+                0.25,
+                DEFAULT_MAP_MASK,
+                body_mask,
+                hit_shapes,
+            )
+            .unwrap()
+        };
+        // An off group is excluded from every native query.
+        assert_eq!(cast(None, DEFAULT_BODY_MASK, true).unwrap().distance, 10.0);
+        assert!((sweep(None, 0x81, true).unwrap().fraction * 50.0 - 9.75).abs() < 0.0001);
+        contacts.switch(0, true);
+        // Category 0x1000 is enabled, but its physical mask 0x98 omits
+        // the shot bit 0x40. The independent model query still meets it.
+        assert_eq!(cast(None, DEFAULT_BODY_MASK, false).unwrap().distance, 10.0);
+        assert_eq!(cast(None, DEFAULT_BODY_MASK, true).unwrap().distance, 3.0);
+        assert_eq!(cast(None, 0x81, true).unwrap().distance, 3.0);
+        assert_eq!(cast(None, 0, true).unwrap().distance, 3.0);
+        assert!(cast(None, 0, false).is_none());
+        assert_eq!(cast(Some(entity), 0x81, true).unwrap().distance, 10.0);
+        assert!(cast(Some(entity), 0, true).is_none());
+        let sphere = sweep(None, 0, true).unwrap();
+        assert!((sphere.fraction * 50.0 - 2.75).abs() < 0.0001);
+        assert!((sphere.point[2] - 2.99).abs() < 0.0001);
+        assert!(sphere.normal[2] < -0.9999);
+        assert_eq!(sphere.mask, u16::MAX);
+        assert!(sweep(None, 0, false).is_none());
+        assert!(sweep(Some(entity), 0, true).is_none());
+        assert!((sweep(None, DEFAULT_BODY_MASK, false).unwrap().fraction * 50.0 - 9.75).abs() < 0.0001);
+
+        let point_cast = |origin, length, including_origin, hit_shapes| {
+            let cast = if including_origin {
+                PlaceableRays::cast_ray_including_origin
+            } else {
+                PlaceableRays::cast_ray
+            };
+            cast(
+                &rays,
+                &map,
+                None,
+                origin,
+                [0.0, 0.0, 1.0],
+                length,
+                DEFAULT_MAP_MASK,
+                0,
+                hit_shapes,
+            )
+            .unwrap()
+        };
+        let near = f64::from(f32::EPSILON) * 2.0;
+        for distance in [0.0, near] {
+            let origin = [0.0, 1.0, 3.0 - distance];
+            assert!(point_cast(origin, 1.0, false, true).is_none());
+            let hit = point_cast(origin, 1.0, true, true).unwrap();
+            assert_eq!((hit.distance, hit.point), (distance, [0.0, 1.0, 3.0]));
+            assert!(point_cast(origin, 1.0, true, false).is_none());
+        }
+        let origin = [0.0, 1.0, 3.0 - near];
+        assert_eq!(point_cast(origin, near, true, true).unwrap().distance, near);
+        assert!(point_cast(origin, near * 0.5, true, true).is_none());
+        contacts.switch(0, false);
+        assert!(point_cast(origin, 1.0, true, true).is_none());
+        assert!(cast(None, 0, true).is_none());
+        assert!(sweep(None, 0, true).is_none());
+        contacts.switch(0, true);
+
+        // Unknown part/group keys do not replace registered geometry.
+        rays.pose_models([
+            (0, 99, ContactFrame::IDENTITY),
+            (99, 7, ContactFrame::IDENTITY),
+            (
+                0,
+                7,
+                ContactFrame {
+                    translation: [0.0, 0.0, 6.0],
+                    ..frame
+                },
+            ),
+        ]);
+        assert_eq!(cast(None, 0, true).unwrap().distance, 6.0);
+        assert!((sweep(None, 0, true).unwrap().fraction * 50.0 - 5.75).abs() < 0.0001);
+        assert!(point_cast([0.0, 1.0, 3.0], 1.0, true, true).is_none());
+        let hit = point_cast([0.0, 1.0, 6.0], 1.0, true, true).unwrap();
+        assert_eq!((hit.distance, hit.point), (0.0, [0.0, 1.0, 6.0]));
+
+        // Rotate the query frame as well: hit points and normals are
+        // returned in world space, with the original segment fraction.
+        let half_turn = std::f32::consts::FRAC_1_SQRT_2;
+        rays.pose_models([(
+            0,
+            7,
+            ContactFrame {
+                translation: [0.0, 3.0, 0.0],
+                rotation: [half_turn, 0.0, 0.0, half_turn],
+            },
+        )]);
+        let floor = rays
+            .sweep_sphere(
+                &map,
+                None,
+                [0.0, 4.0, 1.0],
+                [0.0, 3.1, 1.0],
+                0.25,
+                DEFAULT_MAP_MASK,
+                0,
+                true,
+            )
+            .unwrap()
+            .unwrap();
+        assert!((4.0 - 0.9 * floor.fraction - 3.25).abs() < 0.0001);
+        assert!((floor.point[1] - 3.01).abs() < 0.0001);
+        assert!((floor.point[2] - 1.0).abs() < 0.0001);
+        assert!(floor.normal[1] > 0.9999);
+        let floor_ray = rays
+            .cast_ray(
+                &map,
+                None,
+                [0.0, 4.0, 1.0],
+                [0.0, -1.0, 0.0],
+                2.0,
+                DEFAULT_MAP_MASK,
+                0,
+                true,
+            )
+            .unwrap()
+            .unwrap();
+        assert!((floor_ray.distance - 1.0).abs() < 0.0001);
+        assert!((floor_ray.point[1] - 3.0).abs() < 0.0001);
+        assert!(floor_ray.normal[1].abs() > 0.9999);
+        assert_eq!(rays.entity_frame(entity, None), Some(root));
+        assert_eq!(rays.entity_frame(entity, Some(23)), Some(node));
+        // Physics parts in the canonical registry keep the native category
+        // and map-mask policy even when model hit shapes are disabled.
+        let physical_cast = |caster, body_mask| {
+            rays.cast_ray(
+                &map,
+                caster,
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+                50.0,
+                0x8,
+                body_mask,
+                false,
+            )
+            .unwrap()
+        };
+        assert_eq!(physical_cast(None, 0x1000).unwrap().distance, 3.0);
+        assert!(physical_cast(None, 0x81).is_none());
+        assert!(physical_cast(Some(entity), 0x1000).is_none());
+        let physical_sphere = rays
+            .sweep_sphere(
+                &map,
+                None,
+                [0.0, 1.0, 0.0],
+                [0.0, 1.0, 50.0],
+                0.25,
+                0x8,
+                0x1000,
+                false,
+            )
+            .unwrap()
+            .unwrap();
+        assert!((physical_sphere.fraction * 50.0 - 2.75).abs() < 0.0001);
+        assert_eq!(physical_sphere.mask, 0x98);
+        let mut visited = 0;
+        rays.for_each_model_part(None, |id, owner, part, node, category, current, geometry| {
+            visited += 1;
+            assert_eq!(owner, entity);
+            if category == 0 {
+                assert_eq!((part, node), (7, 23));
+                assert_eq!(id, 0x8000_0000);
+                assert!(std::ptr::eq(geometry, native_model.as_ref()));
+                assert_eq!(current.translation, [0.0, 3.0, 0.0]);
+                assert_eq!(current.rotation, [half_turn, 0.0, 0.0, half_turn]);
+            } else {
+                assert_eq!((part, node, category), (8, 24, 0x1000));
+                assert_eq!(id, 0x8000_0001);
+                assert!(std::ptr::eq(geometry, native_physics.as_ref()));
+                assert_eq!(current, frame);
+            }
+        });
+        assert_eq!(visited, 2);
+        rays.for_each_model_part(Some(entity), |_, _, _, _, _, _, _| {
+            panic!("a caster must not visit its own model");
+        });
+        let revisited = rays.with_model_part(
+            0x8000_0000,
+            |id, owner, part, node, category, current, geometry| {
+                assert!(std::ptr::eq(geometry, native_model.as_ref()));
+                (id, owner, part, node, category, current.translation)
+            },
+        );
+        assert_eq!(
+            revisited,
+            Some((0x8000_0000, entity, 7, 23, 0, [0.0, 3.0, 0.0]))
+        );
+        assert!(rays.with_model_part(0, |_, _, _, _, _, _, _| ()).is_none());
+        assert!(
+            rays.with_model_part(0x8000_0002, |_, _, _, _, _, _, _| ())
+                .is_none()
+        );
+        contacts.switch(0, false);
+        rays.for_each_model_part(None, |_, _, _, _, _, _, _| {
+            panic!("a disabled group must not expose model geometry");
+        });
+        assert!(
+            rays.with_model_part(0x8000_0000, |_, _, _, _, _, _, _| ())
+                .is_none()
         );
     }
 }

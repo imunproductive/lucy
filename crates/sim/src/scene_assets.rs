@@ -552,17 +552,9 @@ impl SceneAssets {
             .map(|body| body.shapes())
             .collect::<Result<Vec<_>, _>>()
             .map_err(invalid)?;
-        let mut ray_scenes = Vec::new();
-        let mut ray_parts = Vec::new();
+        let mut model_queries = Vec::new();
         for (group, body) in bodies.iter().enumerate() {
-            for category in [1, 0x80] {
-                if let Some(scene) = body.ray_scene(category).map_err(invalid)? {
-                    ray_scenes.push((group, body.entity(), category, scene));
-                }
-            }
-            for (index, category, part) in body.moving_ray_parts().map_err(invalid)? {
-                ray_parts.push((group, body.entity(), index, category, part));
-            }
+            model_queries.extend(body.query_parts(group)?);
         }
         let (ground, contacts, navigation, rays) = std::thread::scope(|scope| {
             let rays = scope.spawn(|| {
@@ -583,23 +575,22 @@ impl SceneAssets {
         });
         let ground = ground?;
         let contacts = contacts?;
-        let ray_parts = ray_parts
-            .into_iter()
-            .map(|(group, entity, index, category, part)| {
-                (
-                    group,
-                    entity,
-                    contacts.group_shapes(group).start + index,
-                    category,
-                    part,
-                )
-            })
-            .collect();
         let placeable_rays = Arc::new(PlaceableRays::new(
             Arc::clone(&contacts),
-            ray_scenes,
-            ray_parts,
+            Vec::new(),
+            Vec::new(),
+            model_queries,
         ));
+        for (group, body) in bodies.iter().enumerate() {
+            let first = contacts.group_shapes(group).start;
+            placeable_rays.set_part_nodes(body.part_nodes().enumerate()
+                .map(|(index, node)| (first + index as u32, node)));
+            let pose = body.root_pose();
+            placeable_rays.pose_frame(body.entity(), None, pose.root());
+            for (node, frame) in pose.nodes() {
+                placeable_rays.pose_frame(body.entity(), Some(node), frame);
+            }
+        }
         let contacts = Some(contacts);
         let rays = Arc::new(rays?);
         let mut bots = self.bots.make(map.map_guid, |body| {
@@ -1226,13 +1217,12 @@ impl PreparedScene {
         for (group, entity, body) in &self.door_bodies {
             let play = map_areas::door_play(world.and_then(|world| world.entity(*entity)));
             let first = contacts.group_shapes(*group).start;
-            let moves = body
-                .frames(play, place_doors)
-                .into_iter()
-                .map(|(index, frame)| (first + index, frame));
+            let pose = body.pose(play, place_doors);
+            let moves = pose.physical().map(|(index, frame)| (first + index, frame));
             contacts
                 .place(moves)
                 .expect("a door's parts are moving shapes at finite frames");
+            self.publish_model_pose(*group, *entity, &pose);
         }
     }
 
@@ -1283,14 +1273,23 @@ impl PreparedScene {
         let Some(contacts) = &self.contacts else {
             return;
         };
-        for (group, frames) in self.moving_bodies.pose(idle, path) {
+        for (group, entity, pose) in self.moving_bodies.pose(idle, path) {
             let first = contacts.group_shapes(group).start;
-            let moves = frames
-                .into_iter()
-                .map(|(index, frame)| (first + index, frame));
+            let moves = pose.physical().map(|(index, frame)| (first + index, frame));
             contacts
                 .place(moves)
                 .expect("a moving body's shapes are moving shapes at finite frames");
+            self.publish_model_pose(group, entity, &pose);
+        }
+    }
+
+    fn publish_model_pose(&self, group: usize, entity: u32, pose: &map_areas::BodyPose<'_>) {
+        self.placeable_rays.pose_models(
+            pose.queries().map(|(part, frame)| (group, part, frame)),
+        );
+        self.placeable_rays.pose_frame(entity, None, pose.root());
+        for (node, frame) in pose.nodes() {
+            self.placeable_rays.pose_frame(entity, Some(node), frame);
         }
     }
 

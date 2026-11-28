@@ -328,6 +328,7 @@ pub(crate) fn derive(install: &Install, _out: &Path) -> Result<Vec<Output>> {
     }
     let Models {
         mut shapes,
+        queries,
         idle_animations,
         door_animations,
     } = models;
@@ -338,6 +339,7 @@ pub(crate) fn derive(install: &Install, _out: &Path) -> Result<Vec<Output>> {
             "source": SOURCE,
             "maps": derived,
             "models": shapes,
+            "query_models": queries,
             "idle_animations": idle_animations,
             "door_animations": door_animations,
         }),
@@ -736,6 +738,7 @@ fn follower_path(
 #[derive(Default)]
 struct Models {
     shapes: Map<String, Json>,
+    queries: Map<String, Json>,
     idle_animations: Map<String, Json>,
     door_animations: Map<String, Json>,
 }
@@ -760,13 +763,19 @@ fn placeable_shapes(
     if let Some(found) = models.shapes.get(&key) {
         return Ok(!found.is_null());
     }
-    let Some((model, parts)) = props::definition_shapes(install, definition, props::MOVER)?
-        .filter(|(_, parts)| !parts.is_empty())
-    else {
+    let queried = props::definition_query_shapes(install, definition, u16::MAX)?;
+    let Some((model, query_parts)) = queried else {
         models.shapes.insert(key, Json::Null);
         return Ok(false);
     };
-    let animated = parts.iter().any(|part| part.category == ANIMATED);
+    let physical = props::definition_shapes(install, definition, props::MOVER)?;
+    let parts = physical.map_or_else(Vec::new, |(_, parts)| parts);
+    if parts.is_empty() && query_parts.is_empty() {
+        models.shapes.insert(key, Json::Null);
+        return Ok(false);
+    }
+    let animated = parts.iter().any(|part| part.category == ANIMATED)
+        || query_parts.iter().any(|part| part.category == 0 && part.node.is_some());
     let idle = if moving && animated {
         idle_animation(install, definition, model)?
     } else {
@@ -781,9 +790,7 @@ fn placeable_shapes(
         .as_ref()
         .or(door.as_ref())
         .map(|(skeleton, _)| skeleton);
-    let shapes = parts
-        .iter()
-        .map(|part| {
+    let serialize = |part: &props::ModelPart| {
             let mut json = shape_json(&part.shape);
             let category = match part.category {
                 1 if state_placed && !posed => ANIMATED,
@@ -800,15 +807,16 @@ fn placeable_shapes(
                 });
             }
             let bone = skeleton
-                .filter(|_| part.category == ANIMATED)
                 .zip(part.node)
                 .and_then(|(skeleton, node)| skeleton.bone(node));
             if let Some(bone) = bone {
                 json["bone"] = json!(bone);
             }
             json
-        })
-        .collect::<Vec<_>>();
+        };
+    let shapes = parts.iter().map(serialize).collect::<Vec<_>>();
+    let queries = query_parts.iter().map(serialize).collect::<Vec<_>>();
+    models.queries.insert(key.clone(), Json::from(queries));
     models.shapes.insert(key.clone(), Json::from(shapes));
     if let Some((_, animation)) = idle {
         models.idle_animations.insert(key, animation);
