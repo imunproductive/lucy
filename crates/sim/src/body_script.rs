@@ -48,8 +48,8 @@ use lucy_script::{
         TargetCandidate, TrackedStat, Unknowns, VoiceRequest, World,
     },
     weapons::{
-        DamageTags, HitDefinition, ProjectileBallistics, launch_direction, launch_lift, pellet_fan,
-        pellet_rings, ray_profile,
+        DamageTags, ExpiryVolley, HitDefinition, ProjectileBallistics, launch_direction,
+        launch_lift, pellet_fan, pellet_rings, ray_profile,
     },
     wire::{Value, Variables},
 };
@@ -953,6 +953,17 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                     let projectiles = pellets;
                     let ballistics =
                         ProjectileBallistics::from_authored(node, &mut evaluate).ok()??;
+                    // The native burst seed names the parent projectile,
+                    // not the shooter's body. Capture the evaluated child
+                    // config and canonical predicted identity together.
+                    let expiry_volley =
+                        match ExpiryVolley::from_authored(node, &mut evaluate).ok()? {
+                            Some(volley) => Some((
+                                self.leases.entity(ballistics.definition?, shot.frame, 0)?,
+                                volley,
+                            )),
+                            None => None,
+                        };
                     for class in &ballistics.unmodelled {
                         log_assumption(shot.graph, None, class, "flies as if it weren't there");
                     }
@@ -1032,6 +1043,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                         projectiles,
                         pellets,
                         lift,
+                        expiry_volley,
                     }))]);
                 }
                 let hit = HitDefinition::from_authored(node.field("m_6396149F")?, &mut evaluate)

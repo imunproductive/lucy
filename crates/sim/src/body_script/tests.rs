@@ -753,6 +753,33 @@ fn projectile_volleys_fly_leased_for_damage_alone_or_not_at_all() {
     assert_eq!(bomb.lift, f64::from(0.1f32));
     assert_eq!(bomb.direction, aim_direction(&fire));
 
+    let mut shell = fixture_projectile_fields(50.0);
+    let mut child = fixture_projectile_fields(6.6);
+    child["m_projectileSpeed"] = json!(80.0);
+    child["m_projectileLifetime"] = json!(5.0);
+    child["m_numProjectilesPerShot"] = json!(25);
+    shell["m_projectileSpeed"] = json!(60.0);
+    shell["m_projectileLifetime"] = json!(0.15);
+    shell["m_747ECB51"] = json!({
+        "$":"STU_DB5FDC79", "m_756187FA":1,
+        "m_0E10C877":180.0, "m_774BACB7":180.0, "m_volley":child
+    });
+    let runtime = fixture_volley_factory(29, true, shell.clone())
+        .start(spawn)
+        .unwrap();
+    let native_entity = runtime
+        .projectile_leases()
+        .unwrap()
+        .entity(FIXTURE_PROJECTILE_DEFINITION, fire.frame, 0)
+        .unwrap();
+    let shell = shoot(shell).unwrap();
+    assert!(shell.leased);
+    let (entity, burst) = shell.expiry_volley.unwrap();
+    assert_eq!(entity, native_entity);
+    assert_eq!(burst.count, 25);
+    assert_eq!(burst.ballistics.direct.unwrap().amount, 6.6);
+    assert_eq!(burst.ballistics.speed, 80.0);
+
     let mut fields = fixture_projectile_fields(40.0);
     fields["m_projectileMotions"] = json!([{"$":"STU_7A5DFFF8"}]);
     let wobble = shoot(fields).expect("an unmodelled motion flies");

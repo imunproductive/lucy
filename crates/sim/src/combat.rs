@@ -377,6 +377,9 @@ pub struct PosedProjectile {
     /// client lifts a record's direction itself (its remote launch
     /// `0x7FF789A50D40` builds it with the same `0x7FF789C6EBA0`).
     pub lift: f64,
+    /// The predicted parent's entity id and native expiry child volley.
+    /// Its seed uses the parent projectile id, not the body's shot seed.
+    pub expiry_volley: Option<(u32, Box<lucy_script::weapons::ExpiryVolley>)>,
 }
 
 #[derive(Clone, Copy)]
@@ -1455,8 +1458,8 @@ impl Combat {
             .advance(
                 context.tick,
                 &candidates,
-                |origin, direction, reach, profile| {
-                    scene.projectile_wall(origin, direction, reach, profile)
+                |origin, direction, reach, profile, shape| {
+                    scene.projectile_wall(origin, direction, reach, profile, shape)
                 },
             )
             .map_err(io::Error::other)?;
@@ -1513,8 +1516,8 @@ impl Combat {
                     continue;
                 }
                 let push = flight
-                    .blast_push(pose, |origin, direction, reach, profile| {
-                        scene.projectile_wall(origin, direction, reach, profile)
+                    .blast_push(pose, |origin, direction, reach, profile, shape| {
+                        scene.projectile_wall(origin, direction, reach, profile, shape)
                     })
                     .map_err(io::Error::other)?;
                 if let Some(push) = push {
@@ -1531,8 +1534,8 @@ impl Combat {
                     continue;
                 }
                 let push = flight
-                    .blast_push(pose, |origin, direction, reach, profile| {
-                        scene.projectile_wall(origin, direction, reach, profile)
+                    .blast_push(pose, |origin, direction, reach, profile, shape| {
+                        scene.projectile_wall(origin, direction, reach, profile, shape)
                     })
                     .map_err(io::Error::other)?;
                 if let Some(push) = push {
@@ -1555,8 +1558,8 @@ impl Combat {
             let mut reached = Vec::new();
             for (body, pose) in living_players.chain(living_bots) {
                 let aura = flight
-                    .blast_aura(&pose, |origin, direction, reach, profile| {
-                        scene.projectile_wall(origin, direction, reach, profile)
+                    .blast_aura(&pose, |origin, direction, reach, profile, shape| {
+                        scene.projectile_wall(origin, direction, reach, profile, shape)
                     })
                     .map_err(io::Error::other)?;
                 if let Some(aura) = aura {
@@ -1579,9 +1582,12 @@ impl Combat {
                 .find(|slot| slot.target.body == shooter.source && !slot.target.dead)
         }) {
             Some(slot) => flight
-                .own_blast(&slot.target.pose, |origin, direction, reach, profile| {
-                    scene.projectile_wall(origin, direction, reach, profile)
-                })
+                .own_blast(
+                    &slot.target.pose,
+                    |origin, direction, reach, profile, shape| {
+                        scene.projectile_wall(origin, direction, reach, profile, shape)
+                    },
+                )
                 .map_err(io::Error::other)?,
             None => None,
         };
@@ -2621,14 +2627,22 @@ pub fn deliver_projectiles(
     let mut delivers = Vec::new();
     for (owner, caster, body, event) in events {
         match event {
-            ProjectileEvent::Ended { token, explode } => {
+            ProjectileEvent::Ended {
+                token,
+                explode,
+                drain,
+            } => {
                 for world in worlds.iter_mut().flatten() {
-                    world.finish_projectile(body, token, tick, explode);
+                    world.finish_projectile(body, token, tick, explode, drain);
                 }
             }
-            ProjectileEvent::ServerEnded { token, exploded } => {
+            ProjectileEvent::ServerEnded {
+                token,
+                exploded,
+                drain,
+            } => {
                 for world in worlds.iter_mut().flatten() {
-                    world.finish_server_projectile(body, token, tick, exploded);
+                    world.finish_server_projectile(body, token, tick, exploded, drain);
                 }
             }
             ProjectileEvent::FieldOpened { token, feet } => {
@@ -2661,7 +2675,7 @@ pub fn deliver_projectiles(
             world.end_server_flight(body, token);
         }
         for world in worlds.iter_mut().flatten() {
-            world.finish_server_projectile(body, token, tick, None);
+            world.finish_server_projectile(body, token, tick, None, false);
         }
     }
     for (shot, frame) in combat.spawned.flight_frames() {
