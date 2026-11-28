@@ -176,7 +176,13 @@ fn native_total_health_changes_recheck_the_switch_at_the_same_clock() {
 fn current_health_watch_metadata_is_only_collected_for_a_new_watcher() {
     struct Health;
     impl World for Health {
-        fn body_health(&self, _: Site, _: HealthScope, _: Option<PoolKind>, _: bool) -> Option<f64> {
+        fn body_health(
+            &self,
+            _: Site,
+            _: HealthScope,
+            _: Option<PoolKind>,
+            _: bool,
+        ) -> Option<f64> {
             Some(200.0)
         }
     }
@@ -223,14 +229,20 @@ fn current_health_watch_metadata_is_only_collected_for_a_new_watcher() {
         (Some(watcher), Some(PoolKind::Shields), false),
     ] {
         let mut context = context(&machine, &graphs, &mut world, watcher);
-        assert_eq!(context.body_health(SEARCHER, HealthScope::All, kind, maximum), Some(200.0));
+        assert_eq!(
+            context.body_health(SEARCHER, HealthScope::All, kind, maximum),
+            Some(200.0)
+        );
         assert!(context.read_native);
         assert_eq!(context.natives.capacity(), 0);
     }
     {
         let mut context = context(&machine, &graphs, &mut world, Some(watcher));
         for _ in 0..2 {
-            assert_eq!(context.body_health(SEARCHER, HealthScope::All, None, false), Some(200.0));
+            assert_eq!(
+                context.body_health(SEARCHER, HealthScope::All, None, false),
+                Some(200.0)
+            );
         }
         assert!(context.read_native);
         assert_eq!(context.natives, ["STU_9B7648C3"]);
@@ -239,7 +251,10 @@ fn current_health_watch_metadata_is_only_collected_for_a_new_watcher() {
         .native_watchers
         .insert("STU_9B7648C3".to_owned(), vec![watcher]);
     let mut context = context(&machine, &graphs, &mut world, Some(watcher));
-    assert_eq!(context.body_health(SEARCHER, HealthScope::All, None, false), Some(200.0));
+    assert_eq!(
+        context.body_health(SEARCHER, HealthScope::All, None, false),
+        Some(200.0)
+    );
     assert!(context.read_native);
     assert_eq!(context.natives.capacity(), 0);
 }

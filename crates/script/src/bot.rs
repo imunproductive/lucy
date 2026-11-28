@@ -723,67 +723,68 @@ impl BotBody {
         };
         // Pool registration commits only after every startup operation succeeds.
         let initialize = || -> Result<Self, BotError> {
-        let mut component = Component::start(
-            graphs,
-            spawn.entity,
-            Variables::from([(OWNER_HEALTH, Value::Float(health))]),
-            roots,
-            spawn.frame,
-            &mut world,
-            MAX_INIT_WORK,
-        )?;
-        component.advance_frame(spawn.frame, &mut world)?;
-        let mut behaviors = Vec::new();
-        if world.owner_position.is_some()
-            && let Some(id) = component.add_instance(FIRING_GRAPH, Variables::new(), &mut world)?
-        {
-            behaviors.push(id);
-            // The reconstructed spawn reset goes to this instance only;
-            // other 0013 receivers have their own rules.
-            component.queue_message(id, RESET, Variables::new())?;
-            component.run_now(&mut world)?;
-        }
-        if let Some(patrol) = spawn.patrol {
-            let route = patrol.route.iter().copied().map(Value::Vector).collect();
-            let variables = Variables::from([
-                (PATROL_ROUTE, Value::Array(route)),
-                (PATROL_INDEX, Value::Integer(patrol.index)),
-            ]);
-            if let Some(id) = component.add_instance(PATROL_GRAPH, variables, &mut world)? {
+            let mut component = Component::start(
+                graphs,
+                spawn.entity,
+                Variables::from([(OWNER_HEALTH, Value::Float(health))]),
+                roots,
+                spawn.frame,
+                &mut world,
+                MAX_INIT_WORK,
+            )?;
+            component.advance_frame(spawn.frame, &mut world)?;
+            let mut behaviors = Vec::new();
+            if world.owner_position.is_some()
+                && let Some(id) =
+                    component.add_instance(FIRING_GRAPH, Variables::new(), &mut world)?
+            {
                 behaviors.push(id);
+                // The reconstructed spawn reset goes to this instance only;
+                // other 0013 receivers have their own rules.
+                component.queue_message(id, RESET, Variables::new())?;
                 component.run_now(&mut world)?;
             }
-        }
-        if spawn.respawned {
-            let rebuilds: Vec<u16> = component
-                .snapshot()
-                .into_iter()
-                .flat_map(|snapshot| &snapshot.instances)
-                .filter(|(_, instance)| instance.graph == REBUILD_GRAPH)
-                .map(|(&id, _)| id)
-                .collect();
-            for id in rebuilds {
-                component.queue_message(id, RESET, Variables::new())?;
+            if let Some(patrol) = spawn.patrol {
+                let route = patrol.route.iter().copied().map(Value::Vector).collect();
+                let variables = Variables::from([
+                    (PATROL_ROUTE, Value::Array(route)),
+                    (PATROL_INDEX, Value::Integer(patrol.index)),
+                ]);
+                if let Some(id) = component.add_instance(PATROL_GRAPH, variables, &mut world)? {
+                    behaviors.push(id);
+                    component.run_now(&mut world)?;
+                }
             }
-            component.run_now(&mut world)?;
-        }
-        if !spawn.name.is_empty() {
-            for id in nameplates(&component) {
-                component.set_instance_variable(
-                    id,
-                    NAMEPLATE_TEXT,
-                    Value::String(spawn.name.to_owned()),
-                    &mut world,
-                )?;
+            if spawn.respawned {
+                let rebuilds: Vec<u16> = component
+                    .snapshot()
+                    .into_iter()
+                    .flat_map(|snapshot| &snapshot.instances)
+                    .filter(|(_, instance)| instance.graph == REBUILD_GRAPH)
+                    .map(|(&id, _)| id)
+                    .collect();
+                for id in rebuilds {
+                    component.queue_message(id, RESET, Variables::new())?;
+                }
+                component.run_now(&mut world)?;
             }
-        }
-        Ok(Self {
-            component,
-            world,
-            behaviors,
-            frame: spawn.frame,
-            death_frame: None,
-        })
+            if !spawn.name.is_empty() {
+                for id in nameplates(&component) {
+                    component.set_instance_variable(
+                        id,
+                        NAMEPLATE_TEXT,
+                        Value::String(spawn.name.to_owned()),
+                        &mut world,
+                    )?;
+                }
+            }
+            Ok(Self {
+                component,
+                world,
+                behaviors,
+                frame: spawn.frame,
+                death_frame: None,
+            })
         };
         let result = initialize();
         if result.is_err() {
@@ -1358,19 +1359,9 @@ mod tests {
     #[test]
     fn failed_start_restores_the_native_pools_after_partial_graph_registration() {
         let owner = json!({"$":"STU_B5A0CAF0","m_EE729DCB":0});
-        let pool = |amount: Json, on_begin: Json| {
-            json!({
-                "m_FA3ECC43":owner,
-                "m_amount":amount,
-                "m_BCFDD2E9":null,
-                "m_7BE02F89":null,
-                "m_7E8B666C":0,
-                "m_0E8A5C8E":{"$":"STUConfigVarBool","m_value":0},
-                "m_onBeginPlug":on_begin,
-            })
-        };
-        // The first state registers a real pool before beginning the invalid
-        // second state. A failed VM must not leave that partial pool installed.
+        let current = json!({"$":"STUConfigVarDynamic","m_identifier":9000});
+        // Only a registered pool publishes `current`; gate the bounded
+        // action cycle on that output so the InitFault proves a mutation.
         let failing = graph(
             WEAPON,
             vec![
@@ -1378,25 +1369,44 @@ mod tests {
                     0,
                     "STUStatescriptEntry",
                     None,
-                    json!({"m_outPlug":plug(1, "m_beginPlug")}),
+                    json!({"m_outPlug":{"$":"Plug",
+                        "links":[[1,"m_beginPlug"],[2,"m_beginPlug"]],"m_FF3DAF1E":[]}}),
                 ),
                 node(
                     1,
-                    "STUStatescriptStateHealthPool",
+                    "STUStatescriptStateBooleanSwitch",
                     Some(0),
-                    pool(
-                        json!({"$":"STUConfigVarFloat","m_value":25.0}),
-                        plug(2, "m_beginPlug"),
-                    ),
+                    json!({
+                        "m_condition":current,
+                        "m_onTruePlug":plug(3, "m_inPlug"),
+                    }),
                 ),
                 node(
                     2,
                     "STUStatescriptStateHealthPool",
                     Some(1),
-                    pool(
-                        json!({"$":"STUConfigVarString","m_value":"invalid capacity"}),
-                        Json::Null,
-                    ),
+                    json!({
+                        "m_FA3ECC43":owner,
+                        "m_amount":{"$":"STUConfigVarFloat","m_value":25.0},
+                        "m_BCFDD2E9":null,
+                        "m_7BE02F89":null,
+                        "m_7E8B666C":0,
+                        "m_69A20070":{"$":"STU_FEDD683C","m_entity":owner},
+                        "m_0E8A5C8E":{"$":"STUConfigVarBool","m_value":0},
+                        "m_4895B8B6":{"$":"STUConfigVarBool","m_value":1},
+                        "m_64839023":{"$":"STUConfigVarBool","m_value":0},
+                        "m_CEAB19E8":current,
+                    }),
+                ),
+                node(
+                    3,
+                    "STUStatescriptActionSetVar",
+                    None,
+                    json!({
+                        "m_out_Var":{"$":"STUConfigVarDynamic","m_identifier":LIVE},
+                        "m_value":true,
+                        "m_outPlug":plug(3, "m_inPlug"),
+                    }),
                 ),
             ],
             json!([1, 2]),
@@ -1433,12 +1443,17 @@ mod tests {
                     killer: ENTITY,
                 },
             );
-            vitals.add_temporary_pool(PoolKind::Shields, 35.0, 35.0, None)
+            vitals
+                .add_temporary_pool(PoolKind::Shields, 35.0, 35.0, None)
+                .unwrap()
         };
         let Err(error) = BotBody::start(graphs, spawn, Unknowns::Refuse) else {
-            panic!("the second pool's invalid capacity must refuse startup");
+            panic!("the bounded cyclic action must fail after pool registration");
         };
-        assert!(error.to_string().contains("health pool capacity"), "{error}");
+        assert!(
+            matches!(&error, BotError::Script(InitFault::PlugDepth)),
+            "{error}"
+        );
         let vitals = native.lock().unwrap();
         assert_eq!(vitals.amount(Some(PoolKind::Health), false), 180.0);
         assert_eq!(vitals.amount(Some(PoolKind::Health), true), 200.0);

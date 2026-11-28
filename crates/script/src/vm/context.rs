@@ -179,7 +179,9 @@ impl<W: World + ?Sized> Context for InstanceContext<'_, W> {
             self.natives.push("STU_9B7648C3".to_owned());
         }
         if entity != self.site.entity {
-            return self.world.listed_health(self.site, entity, scope, kind, maximum);
+            return self
+                .world
+                .listed_health(self.site, entity, scope, kind, maximum);
         }
         self.world.body_health(self.site, scope, kind, maximum)
     }

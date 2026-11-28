@@ -403,20 +403,29 @@ fn native_health_families_preserve_scope_kind_and_missing_entity_semantics() {
         owner: BODY,
         vitals: Vitals::empty(),
     };
-    world.vitals.add_pool(PoolKind::Health, 200.0, 150.0).unwrap();
+    world
+        .vitals
+        .add_pool(PoolKind::Health, 200.0, 150.0)
+        .unwrap();
     world.vitals.add_pool(PoolKind::Armour, 50.0, 40.0).unwrap();
-    world.vitals.add_pool(PoolKind::Shields, 25.0, 10.0).unwrap();
-    world.vitals.add_pool_with_flags(
-        PoolKind::Shields,
-        750.0,
-        600.0,
-        PoolFlags {
-            temporary: true,
-            normal: false,
-            exclude_from_normal: false,
-        },
-        None,
-    ).unwrap();
+    world
+        .vitals
+        .add_pool(PoolKind::Shields, 25.0, 10.0)
+        .unwrap();
+    world
+        .vitals
+        .add_pool_with_flags(
+            PoolKind::Shields,
+            750.0,
+            600.0,
+            PoolFlags {
+                temporary: true,
+                normal: false,
+                exclude_from_normal: false,
+            },
+            None,
+        )
+        .unwrap();
     let query = |class: &str, kind: Option<usize>| {
         let mut config = json!({"$":class, "m_entity":{"$":"STU_B5A0CAF0"}});
         if let Some(kind) = kind {
@@ -430,7 +439,10 @@ fn native_health_families_preserve_scope_kind_and_missing_entity_semantics() {
         ("STU_9B7648C3", 800.0),
         ("STU_60146072", 1025.0),
     ] {
-        assert_eq!(evaluate(&query(class, None), &mut world), Ok(Value::Float(expected)));
+        assert_eq!(
+            evaluate(&query(class, None), &mut world),
+            Ok(Value::Float(expected))
+        );
     }
     for (kind, normal, all) in [
         (0, [150.0, 200.0], [150.0, 200.0]),
@@ -443,14 +455,25 @@ fn native_health_families_preserve_scope_kind_and_missing_entity_semantics() {
             ("STU_F1C45C59", normal[0]),
             ("STU_005D99E6", normal[1]),
         ] {
-            assert_eq!(evaluate(&query(class, Some(kind)), &mut world), Ok(Value::Float(expected)));
+            assert_eq!(
+                evaluate(&query(class, Some(kind)), &mut world),
+                Ok(Value::Float(expected))
+            );
         }
     }
-    for class in ["STU_783B4CF0", "STU_68883EAC", "STU_F1C45C59", "STU_005D99E6"] {
+    for class in [
+        "STU_783B4CF0",
+        "STU_68883EAC",
+        "STU_F1C45C59",
+        "STU_005D99E6",
+    ] {
         // C2AC30/C2AF70: invalid/null is native zero; a genuinely missing
         // valid entity fails lookup, rather than masquerading as a corpse.
         world.owner = 0;
-        assert_eq!(evaluate(&query(class, Some(0)), &mut world), Ok(Value::Float(0.0)));
+        assert_eq!(
+            evaluate(&query(class, Some(0)), &mut world),
+            Ok(Value::Float(0.0))
+        );
         world.owner = 0xa000_0201;
         assert_eq!(
             evaluate(&query(class, Some(0)), &mut world),
@@ -459,11 +482,18 @@ fn native_health_families_preserve_scope_kind_and_missing_entity_semantics() {
         world.owner = BODY;
     }
     world.vitals = Vitals::empty();
-    for class in ["STU_783B4CF0", "STU_68883EAC", "STU_F1C45C59", "STU_005D99E6"] {
-        assert_eq!(evaluate(&query(class, Some(0)), &mut world), Ok(Value::Float(0.0)));
+    for class in [
+        "STU_783B4CF0",
+        "STU_68883EAC",
+        "STU_F1C45C59",
+        "STU_005D99E6",
+    ] {
+        assert_eq!(
+            evaluate(&query(class, Some(0)), &mut world),
+            Ok(Value::Float(0.0))
+        );
     }
 }
-
 
 /// `STU_7042F028` (`180A`): the identifier map lists its rows in the
 /// native buckets' order (`0x416C % 8` = 4 after `0x4170 % 8` = 0), a

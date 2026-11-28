@@ -244,10 +244,7 @@ fn native_bot_graph_pool_changes_share_authority_and_replicate_once() {
         scene.step_bots(tick, &[]);
     }
     assert!(scene.bot_scripts_ready());
-    assert_eq!(
-        scene.bot_scripts().entity_variables().len(),
-        scene.bots().len()
-    );
+    assert_eq!(scene.bot_scripts().entities().len(), scene.bots().len());
     for bot in scene.bots() {
         let vitals = bot.vitals.lock().unwrap();
         assert_eq!(
@@ -537,7 +534,13 @@ fn shooters_hit_other_teams_and_everyone_in_a_free_for_all() {
             dead,
             health: Some({
                 let mut vitals = Vitals::empty();
-                vitals.add_pool(lucy_script::vitals::PoolKind::Health, 200.0, if hurt { 100.0 } else { 200.0 }).unwrap();
+                vitals
+                    .add_pool(
+                        lucy_script::vitals::PoolKind::Health,
+                        200.0,
+                        if hurt { 100.0 } else { 200.0 },
+                    )
+                    .unwrap();
                 vitals.health_snapshot()
             }),
             hardpoints: None,
@@ -890,7 +893,13 @@ fn the_biotic_rifle_heals_hurt_allies_and_damages_enemies() {
         dead: false,
         health: Some({
             let mut vitals = Vitals::empty();
-            vitals.add_pool(lucy_script::vitals::PoolKind::Health, 200.0, if hurt { 100.0 } else { 200.0 }).unwrap();
+            vitals
+                .add_pool(
+                    lucy_script::vitals::PoolKind::Health,
+                    200.0,
+                    if hurt { 100.0 } else { 200.0 },
+                )
+                .unwrap();
             vitals.health_snapshot()
         }),
         hardpoints: None,

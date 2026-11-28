@@ -331,12 +331,7 @@ impl Vitals {
         self.scoped_amount(HealthScope::All, kind, maximum)
     }
 
-    pub fn scoped_amount(
-        &self,
-        scope: HealthScope,
-        kind: Option<PoolKind>,
-        maximum: bool,
-    ) -> f64 {
+    pub fn scoped_amount(&self, scope: HealthScope, kind: Option<PoolKind>, maximum: bool) -> f64 {
         self.pools
             .iter()
             .filter(|pool| kind.is_none_or(|kind| pool.kind() == kind as usize))
@@ -359,11 +354,9 @@ impl Vitals {
         let mut reduce_armour = true;
         'damage: for temporary in [true, false] {
             for kind in DAMAGE_ORDER {
-                for pool in self
-                    .pools
-                    .iter_mut()
-                    .filter(|pool| pool.kind() == kind as usize && pool.flags.temporary == temporary)
-                {
+                for pool in self.pools.iter_mut().filter(|pool| {
+                    pool.kind() == kind as usize && pool.flags.temporary == temporary
+                }) {
                     if left <= 0.0 {
                         break 'damage;
                     }
@@ -532,8 +525,18 @@ mod tests {
             .unwrap();
         let snapshot = vitals.health_snapshot();
         for (scope, totals, health, shields) in [
-            (HealthScope::Normal, [200.0, 275.0], [150.0, 200.0], [10.0, 25.0]),
-            (HealthScope::All, [807.0, 1035.0], [157.0, 210.0], [610.0, 775.0]),
+            (
+                HealthScope::Normal,
+                [200.0, 275.0],
+                [150.0, 200.0],
+                [10.0, 25.0],
+            ),
+            (
+                HealthScope::All,
+                [807.0, 1035.0],
+                [157.0, 210.0],
+                [610.0, 775.0],
+            ),
         ] {
             for maximum in [false, true] {
                 let column = usize::from(maximum);
@@ -549,7 +552,12 @@ mod tests {
             }
         }
         let flags = |id| {
-            let record = vitals.pools.iter().find(|pool| pool.id == id).unwrap().wire();
+            let record = vitals
+                .pools
+                .iter()
+                .find(|pool| pool.id == id)
+                .unwrap()
+                .wire();
             [record[16], record[17], record[18]]
         };
         assert_eq!(flags(temporary), [1, 0, 0]);
@@ -573,7 +581,12 @@ mod tests {
             )
             .unwrap();
         assert_eq!(vitals.scoped_amount(HealthScope::Normal, None, false), 30.0);
-        assert_eq!(vitals.health_snapshot().amount(HealthScope::Normal, None, true), 75.0);
+        assert_eq!(
+            vitals
+                .health_snapshot()
+                .amount(HealthScope::Normal, None, true),
+            75.0
+        );
     }
 
     #[test]
@@ -585,11 +598,24 @@ mod tests {
         assert_eq!(vitals.drain_pool(health, 20.0), Some(20.0));
         assert_eq!(vitals.remove_pool(shields), Some(25.0));
         assert_eq!(snapshot.amount(HealthScope::All, None, false), 175.0);
-        assert_eq!(snapshot.amount(HealthScope::Normal, Some(PoolKind::Shields), true), 50.0);
-        assert_eq!(vitals.health_snapshot().amount(HealthScope::All, None, false), 130.0);
+        assert_eq!(
+            snapshot.amount(HealthScope::Normal, Some(PoolKind::Shields), true),
+            50.0
+        );
+        assert_eq!(
+            vitals
+                .health_snapshot()
+                .amount(HealthScope::All, None, false),
+            130.0
+        );
         let empty = Vitals::empty().health_snapshot();
         for scope in [HealthScope::Normal, HealthScope::All] {
-            for kind in [None, Some(PoolKind::Health), Some(PoolKind::Armour), Some(PoolKind::Shields)] {
+            for kind in [
+                None,
+                Some(PoolKind::Health),
+                Some(PoolKind::Armour),
+                Some(PoolKind::Shields),
+            ] {
                 assert_eq!(empty.amount(scope, kind, false), 0.0);
                 assert_eq!(empty.amount(scope, kind, true), 0.0);
             }

@@ -650,6 +650,7 @@ mod tests {
     /// which ends its flight, and tells its shooter (`060E.025`).
     fn orb_spends_its_pool(orb: Orb) {
         use lucy_content::maps::{PRACTICE_RANGE_MODE, PRACTICE_RANGE_RULESET};
+        use lucy_script::vitals::{PoolKind, Vitals};
         const MOIRA: u32 = 0x1000_0010;
         const MOIRA_HERO: u64 = 0x02e0_0000_0000_01a2;
         const OTHER: u32 = 0x1000_0210;
@@ -674,12 +675,16 @@ mod tests {
             },
             ProjectileToken::server(1),
         );
+        let full_health = Vitals::new(200.0, 0.0, 0.0).health_snapshot();
+        let mut hurt = Vitals::empty();
+        hurt.add_pool(PoolKind::Health, 200.0, 100.0).unwrap();
+        let hurt_health = hurt.health_snapshot();
         let candidates = |spawned: &SpawnedEntities| {
             let mut moira = body(MOIRA, 1, [0.0; 3]);
             moira.spawned = spawned.owned_by(MOIRA);
-            moira.health = Some([200.0, 200.0]);
+            moira.health = Some(full_health);
             let mut other = body(OTHER, orb.team, [2.0, 0.0, 0.0]);
-            other.health = Some([100.0, 200.0]);
+            other.health = Some(hurt_health);
             vec![moira, other]
         };
         let flight = [ServerFlight {
