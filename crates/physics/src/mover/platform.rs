@@ -133,20 +133,33 @@ impl Matrix {
             [x * y2 - w * z2, 1.0 - (x * x2 + z * z2), y * z2 + w * x2],
             [x * z2 + w * y2, y * z2 - w * x2, 1.0 - (x * x2 + y * y2)],
         ];
-        let rows = if node == 0 {
-            rows
-        } else {
-            rows.map(|row| {
-                let squared = (row[1] * row[1] + row[0] * row[0]) + row[2] * row[2];
-                let r = estimate(squared);
-                let unit = (3.0 - squared * (r * r)) * (r * 0.5);
-                row.map(|value| value * unit)
-            })
-        };
+        let rows = Self::unit_axes(rows, node != 0);
         Self {
             rows,
             origin: frame.translation,
         }
+    }
+
+    /// Conventional affine output rows from the shared script model frame.
+    /// Transpose them into the native matrix's world-axis rows before use.
+    pub(crate) fn from_rows(rows: [Vec3; 3], origin: Vec3, normalize: bool) -> Self {
+        let axes = std::array::from_fn(|i| std::array::from_fn(|j| rows[j][i]));
+        Self {
+            rows: Self::unit_axes(axes, normalize),
+            origin,
+        }
+    }
+
+    fn unit_axes(rows: [Vec3; 3], normalize: bool) -> [Vec3; 3] {
+        if !normalize {
+            return rows;
+        }
+        rows.map(|row| {
+            let squared = (row[1] * row[1] + row[0] * row[0]) + row[2] * row[2];
+            let r = estimate(squared);
+            let unit = (3.0 - squared * (r * r)) * (r * 0.5);
+            row.map(|value| value * unit)
+        })
     }
 
     /// The rows turning `v`: `(v.y M1 + v.x M0) + v.z M2`.
@@ -382,5 +395,25 @@ mod tests {
         for axis in 0..3 {
             assert!((back[axis] - point[axis]).abs() < 1e-5, "{back:?}");
         }
+    }
+
+    #[test]
+    fn attachment_frame_quarter_turn_preserves_root_scale_and_normalizes_nodes() {
+        // Output rows for a quarter-turn about y with axis scales 8, 2, 4.
+        // Powers of two make the native normalization and inverse exact.
+        let rows = [[0.0, 0.0, 4.0], [0.0, 2.0, 0.0], [-8.0, 0.0, 0.0]];
+        let origin = [10.0, 20.0, 30.0];
+        let local = [1.0, 2.0, 3.0];
+        let root = AttachmentFrame::new(rows, origin, 0);
+        assert_eq!(root.turn(local), [12.0, 4.0, -8.0]);
+        assert_eq!(root.place(local), [22.0, 24.0, 22.0]);
+        assert_eq!(root.local([22.0, 24.0, 22.0]), local);
+        assert_eq!(root.authored_facing(0.0), (16_384, 0));
+
+        let node = AttachmentFrame::new(rows, origin, 1);
+        assert_eq!(node.turn(local), [3.0, 2.0, -1.0]);
+        assert_eq!(node.place(local), [13.0, 22.0, 29.0]);
+        assert_eq!(node.local([13.0, 22.0, 29.0]), local);
+        assert_eq!(node.authored_facing(0.0), (16_384, 0));
     }
 }
