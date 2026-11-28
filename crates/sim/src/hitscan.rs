@@ -166,7 +166,6 @@ pub struct PlaceableRays {
     moving: Vec<(usize, u32, u32, u16, CollisionScene)>,
 }
 
-
 impl std::fmt::Debug for PlaceableRays {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PlaceableRays")
@@ -206,7 +205,9 @@ impl PlaceableRays {
         mask: u16,
         body_mask: u16,
     ) -> Result<Option<RayHit>, IndexError> {
-        self.cast_ray_with_policy::<false>(scene, caster, origin, direction, length, mask, body_mask)
+        self.cast_ray_with_policy::<false>(
+            scene, caster, origin, direction, length, mask, body_mask,
+        )
     }
 
     /// The native projectile point query, including contacts at its origin
@@ -1279,7 +1280,10 @@ mod tests {
         );
         let rays = PlaceableRays::new(
             Arc::clone(&contacts),
-            vec![(0, 0x8000_0001, 1, wall(5.0)), (1, 0x8000_0002, 0x80, wall(15.0))],
+            vec![
+                (0, 0x8000_0001, 1, wall(5.0)),
+                (1, 0x8000_0002, 0x80, wall(15.0)),
+            ],
             vec![(2, 0x8000_0003, 0, 0x1000, wall(0.0))],
         );
         let cast = |caster: Option<u32>, mask, body_mask| {
@@ -1334,7 +1338,8 @@ mod tests {
             assert_eq!((hit.distance, hit.point), (distance, [0.0, 1.0, 10.0]));
         }
         let swept_distance = |caster| sweep(caster, 0x1FDF, 0x81).unwrap().fraction * 50.0;
-        let distance = |caster: Option<u32>| cast(caster, 0x1FDF, DEFAULT_BODY_MASK).unwrap().distance;
+        let distance =
+            |caster: Option<u32>| cast(caster, 0x1FDF, DEFAULT_BODY_MASK).unwrap().distance;
         assert_eq!(distance(None), 10.0);
         assert!((swept_distance(None) - 9.75).abs() < 0.0001);
         contacts.switch(1, true);
@@ -1355,9 +1360,7 @@ mod tests {
         }
         let origin = [0.0, 1.0, 5.0 - near];
         assert_eq!(
-            point_cast(origin, near, None, 0x81, true)
-                .unwrap()
-                .distance,
+            point_cast(origin, near, None, 0x81, true).unwrap().distance,
             near
         );
         assert!(point_cast(origin, near * 0.5, None, 0x81, true).is_none());
@@ -1383,7 +1386,12 @@ mod tests {
         let hit = cast(None, 0x1FDF, DEFAULT_BODY_MASK).unwrap();
         assert_eq!((hit.distance, hit.point), (3.0, [0.0, 1.0, 3.0]));
         assert_eq!(cast(None, 0x1FDF, 0x81).unwrap().distance, 10.0);
-        assert_eq!(cast(Some(0x8000_0003), 0x1FDF, DEFAULT_BODY_MASK).unwrap().distance, 10.0);
+        assert_eq!(
+            cast(Some(0x8000_0003), 0x1FDF, DEFAULT_BODY_MASK)
+                .unwrap()
+                .distance,
+            10.0
+        );
         assert_eq!(cast(None, 0x1FDF, 0x1000).unwrap().distance, 3.0);
         let sphere = sweep(None, 0x1FDF, DEFAULT_BODY_MASK).unwrap();
         assert!((sphere.fraction * 50.0 - 2.75).abs() < 0.0001);
@@ -1404,7 +1412,9 @@ mod tests {
         }
         let origin = [0.0, 1.0, 3.0 - near];
         assert_eq!(
-            point_cast(origin, near, None, DEFAULT_BODY_MASK, true).unwrap().distance,
+            point_cast(origin, near, None, DEFAULT_BODY_MASK, true)
+                .unwrap()
+                .distance,
             near
         );
         assert!(point_cast(origin, near * 0.5, None, DEFAULT_BODY_MASK, true).is_none());

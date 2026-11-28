@@ -1509,7 +1509,20 @@ impl PreparedScene {
         profile: Option<u64>,
     ) -> Result<Option<f64>, lucy_physics::collision::index::IndexError> {
         self.projectile_wall(origin, direction, reach, profile, MapShape::Ray)
-            .map(|hit| hit.map(|hit| hit.distance))
+            .map(|hit| {
+                if let Some(hit) = &hit {
+                    tracing::debug!(
+                        target: "lucy::hits",
+                        ?origin,
+                        ?direction,
+                        ?profile,
+                        distance = hit.distance,
+                        point = ?hit.point,
+                        "hitscan stopped by map geometry"
+                    );
+                }
+                hit.map(|hit| hit.distance)
+            })
     }
 
     /// [`Self::hitscan_wall`] with the obstacle witness and normal, using
@@ -1528,9 +1541,9 @@ impl PreparedScene {
             MapShape::Ray => self
                 .placeable_rays
                 .cast_ray(&self.rays, None, origin, direction, reach, mask, body_mask),
-            MapShape::ProjectilePoint => self
-                .placeable_rays
-                .cast_ray_including_origin(&self.rays, None, origin, direction, reach, mask, body_mask),
+            MapShape::ProjectilePoint => self.placeable_rays.cast_ray_including_origin(
+                &self.rays, None, origin, direction, reach, mask, body_mask,
+            ),
             MapShape::Sphere(radius) => {
                 let start = origin.map(|component| component as f32);
                 let end = std::array::from_fn(|k| (origin[k] + direction[k] * reach) as f32);
