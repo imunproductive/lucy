@@ -672,7 +672,7 @@ fn only_collision_doors_need_the_selected_modes_placement() {
             ]}
         }, "models": {
             "0x0400000000001307": [{"kind": "sphere", "category": 1, "mask": 24,
-                "center": [0, 0, 0], "radius": 0.25}],
+                "center": [0, 0, 0], "radius": 0.25, "surface_flags": 0}],
             "0x0400000000001308": []
         }}"#,
     )
