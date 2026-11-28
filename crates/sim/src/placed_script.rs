@@ -1355,7 +1355,7 @@ mod tests {
             0,
         );
         world.set_tracks(BTreeMap::from([(LIFT, Arc::clone(&track))]));
-        world.place([definition.placement()]);
+        world.place([definition.placement(&scene.placed_scripts().references)]);
         let mut rider = TargetCandidate {
             entity: 0xa000_0101,
             team: Some(0),
