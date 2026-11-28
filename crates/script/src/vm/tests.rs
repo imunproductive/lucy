@@ -16,6 +16,14 @@ mod motions;
 mod rays;
 mod track;
 
+#[test]
+fn body_roles_preserve_legacy_kinds_and_distinguish_hero_bodies() {
+    assert_eq!(body_category_bits(BodyRole::Hero), 0x5_0041);
+    for role in [BodyRole::TrainingBot, BodyRole::Actor] {
+        assert_eq!(body_category_bits(role), 0x1_0041);
+    }
+}
+
 fn node(position: u16, class: &str, state: Option<u16>, mut fields: Json) -> Json {
     fields["m_2BBEEAB8"] = json!(state.is_some());
     fields["m_ADEB6E05"] = json!(

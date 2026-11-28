@@ -344,6 +344,29 @@ pub struct TargetCandidate {
 /// (`lucy_assets` `hitboxes`: the bots' idle pose, the heroes' rest).
 pub type Hardpoints = BTreeMap<u64, [f64; 3]>;
 
+/// The body's role in Lucy's model, independent of its owner or possessor.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BodyRole {
+    /// A player's or AI hero's body, including its hero forms.
+    Hero,
+    TrainingBot,
+    /// A controlled actor, deployable or pet, including RIP-Tire.
+    Actor,
+}
+
+/// Static component26 categories, before team/death bits are composed.
+///
+/// [INFERENCE: retail server native, no capture]: hero-role bodies carry
+/// 0x40000; other roles do not. Preserve Lucy's existing kind1|64 bits for
+/// every role. See MeleeCategoryData.md; definitions do not supply this word.
+pub const fn body_category_bits(role: BodyRole) -> u64 {
+    0x1_0041
+        | match role {
+            BodyRole::Hero => 0x4_0000,
+            BodyRole::TrainingBot | BodyRole::Actor => 0,
+        }
+}
+
 /// A spawned entity a listed body's controller owns
 /// ([`TargetCandidate::spawned`]).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
