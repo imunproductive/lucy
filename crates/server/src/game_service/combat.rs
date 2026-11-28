@@ -673,10 +673,12 @@ impl RoomState {
                 });
             struck.push((connection, hits));
         }
+        self.apply_auras(tick, now);
+        // Direct-hit auras must install their damage listeners before the
+        // hit message (Mei0169/0B77 accumulates the very first spray hit).
         for (connection, hits) in struck {
             self.deliver_bot_hits(Some(connection), hits);
         }
-        self.apply_auras(tick, now);
         let pool_changes = {
             let world = self.room.world.as_mut().expect("room with a world");
             world

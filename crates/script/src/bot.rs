@@ -2731,6 +2731,58 @@ mod tests {
         assert_eq!(changes(1), [(130, ENTITY, ANA, 100.0, true)]);
     }
 
+    #[test]
+    #[ignore = "requires the derived game data's bot graph bundle"]
+    fn status_auras_start_the_authored_reactions_and_keep_one_freeze_meter() {
+        const APPLIER: u32 = 0xa000_0101;
+        let graphs = Arc::new(GraphStore::load_runtime(
+            lucy_testkit::runtime_dir().join("data"), "game_graphs_bots_174.json.gz"
+        ).unwrap());
+        for (aura, kind) in [(0x79, 0x4eb6), (0x26f, 0x676b)] {
+            let mut bot = BotBody::start(graphs.clone(),spawn(None),Unknowns::Tolerate).unwrap();
+            let change = AuraChange::Apply {
+                source:None,target:ENTITY,aura:0x04a0_0000_0000_0000 | aura,
+                instigator:APPLIER,creator:APPLIER,parameters:Vec::new()
+            };
+            assert!(bot.change_aura(130,&change).unwrap());
+            let snapshot = bot.snapshot().unwrap();
+            let reaction = snapshot.instances.values().find(|instance| instance.graph==0x224e)
+                .expect("the aura must start common CC graph224E");
+            assert_eq!(reaction.variables[&27606],Value::Asset(0x0d80_0000_0000_0000 | kind));
+            assert_eq!(reaction.source,APPLIER);
+            assert!(reaction.states.values().any(|state| state.active));
+        }
+        let mut bot = BotBody::start(graphs,spawn(None),Unknowns::Tolerate).unwrap();
+        let change = AuraChange::Apply {
+            source:None,target:ENTITY,aura:0x04a0_0000_0000_0169,
+            instigator:APPLIER,creator:APPLIER,parameters:Vec::new()
+        };
+        let hit = Variables::from([
+            (0x12,Value::Entity(APPLIER)),
+            (0x3d,Value::Array(vec![Value::Asset(0x0d80_0000_0000_0e34)])),
+        ]);
+        for number in 0..30 {
+            let frame = 130 + number*3;
+            // The direct aura's0011 listener must exist before its first hit.
+            assert!(bot.change_aura(frame,&change).unwrap());
+            assert!(bot.take_damage(frame,hit.clone()).unwrap());
+            let snapshot = bot.snapshot().unwrap();
+            let meters: Vec<_> = snapshot.instances.values()
+                .filter(|instance| instance.graph==0x0b77).collect();
+            assert_eq!(meters.len(),1);
+            if number==0 {
+                //0B77 rid31 clamps its initial0.0285 increment to minimum0.2.
+                assert_eq!(meters[0].variables[&499],Value::Float(0.2));
+            }
+            if number==29 {
+                //0.2 +29*0.0285 reaches the authored clamp's maximum1.
+                assert_eq!(meters[0].variables[&499],Value::Float(1.0));
+                assert!(snapshot.instances.values().any(|instance| instance.graph==0x224e),
+                    "the meter must start the authored freeze reaction");
+            }
+        }
+    }
+
     fn encoder_full(graphs: &GraphStore, codecs: &CodecTable, bot: &BotBody) {
         let encoder = bot.encoder(graphs, codecs);
         let projected = encoder
