@@ -155,7 +155,11 @@ impl ModelFrames {
         } else {
             return Some(root);
         };
-        let mut frame = root.then(self.bones.get(&bone)?);
+        let mut frame = if bone == 0 {
+            root
+        } else {
+            root.then(self.bones.get(&bone)?)
+        };
         frame.translation = frame.place(offset);
         Some(frame)
     }
