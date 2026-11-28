@@ -1345,7 +1345,7 @@ impl<'a> SnapshotEncoder<'a> {
                     continue;
                 }
                 let Some(payload) = codec.filter(|codec| codec.projected()).and_then(|codec| {
-                    state_payload(state, codec, snapshot.now_ms, &mut instance_fresh_ms)
+                    state_payload(state, codec, view, snapshot.now_ms, &mut instance_fresh_ms)
                 }) else {
                     if self.unknowns == Unknowns::Tolerate {
                         log_left_out(&node.class, codec, state.kind);
@@ -3020,6 +3020,7 @@ fn log_left_out(class: &str, codec: Option<&Codec>, kind: StateKind) {
 fn state_payload(
     state: &State,
     codec: &Codec,
+    view: View,
     now_ms: u64,
     fresh_until_ms: &mut u64,
 ) -> Option<StatePayload> {
@@ -3164,6 +3165,15 @@ fn state_payload(
             "child".into(),
             Value::Integer(i64::from(child.unwrap_or_default())),
         )]),
+        // The owner record's sender (+0x238) is separate from the
+        // parameter-stack flag (+0x23C). These server-side receiver outputs
+        // are ordinary variables, not replay-time stacked bindings.
+        (StateKind::MessageIdle, Some("message")) if view == View::Owner => {
+            StatePayload::from([(
+                "sender".into(),
+                Value::Integer(i64::from(state.message_sender.unwrap_or(0))),
+            )])
+        }
         (StateKind::MessageIdle, Some("message")) => StatePayload::new(),
         (StateKind::WaitFrames { target }, Some("frames")) => {
             StatePayload::from([("target".into(), Value::Integer(i64::from(target)))])
