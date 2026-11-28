@@ -247,8 +247,8 @@ whose definition (003) has neither component 0x737C5C41 nor 0xCA1FB0B8 (those ar
 list), with its definition, its first identifier and its second identifier (body +16), and when its \
 definition's model has static physics shapes that stop the team proxies 0x18 (STUModel m_CB4D298D) \
 its rotation x y z w and scale; when its definition has STU_496257B5, posed: true; when its \
-definition has STU_E272A026 or STU_6235CCE1 without STU_496257B5, or STU_496257B5 without any mover shapes, \
-state_placed: true and its rotation x y z w and scale; when its \
+definition has STU_E272A026, STU_6235CCE1 or STU_496257B5, state_placed: true and its rotation \
+x y z w and scale (even without shapes); when its \
 definition has STUMirroredIdleAnimComponent, moving: true, \
 and its STU_5AD3B86B instance data's idle start (s32 +12, 30 fps frames) and rate (f32 +8); when its \
 definition has STU_66A032BC and its instance data STU_0993C1FE names a path (embedded STU_C12A012E), \
