@@ -354,17 +354,17 @@ pub enum BodyRole {
     Actor,
 }
 
-/// Static component26 categories, before team/death bits are composed.
+/// The role-derived component26 category, excluding all existing filter bits.
 ///
 /// [INFERENCE: retail server native, no capture]: hero-role bodies carry
-/// 0x40000; other roles do not. Preserve Lucy's existing kind1|64 bits for
-/// every role. See MeleeCategoryData.md; definitions do not supply this word.
+/// 0x40000; other roles do not. Callers preserve their existing kind, routing,
+/// team and death bits. See MeleeCategoryData.md; definitions do not supply
+/// this category word.
 pub const fn body_category_bits(role: BodyRole) -> u64 {
-    0x1_0041
-        | match role {
-            BodyRole::Hero => 0x4_0000,
-            BodyRole::TrainingBot | BodyRole::Actor => 0,
-        }
+    match role {
+        BodyRole::Hero => 0x4_0000,
+        BodyRole::TrainingBot | BodyRole::Actor => 0,
+    }
 }
 
 /// A spawned entity a listed body's controller owns

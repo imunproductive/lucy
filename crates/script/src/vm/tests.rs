@@ -17,10 +17,10 @@ mod rays;
 mod track;
 
 #[test]
-fn body_roles_preserve_legacy_kinds_and_distinguish_hero_bodies() {
-    assert_eq!(body_category_bits(BodyRole::Hero), 0x5_0041);
+fn body_roles_contribute_only_the_hero_category() {
+    assert_eq!(body_category_bits(BodyRole::Hero), 0x4_0000);
     for role in [BodyRole::TrainingBot, BodyRole::Actor] {
-        assert_eq!(body_category_bits(role), 0x1_0041);
+        assert_eq!(body_category_bits(role), 0);
     }
 }
 
