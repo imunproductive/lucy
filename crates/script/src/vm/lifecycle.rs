@@ -57,7 +57,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             }
             StateKind::SubScript { child: Some(child) } => self.destroy(child)?,
             StateKind::MessageIdle => {
-                self.machine.collected.remove(&key);
+                self.machine.received.remove(&key);
                 self.exit_subgraph(id, node, "m_33DA5163", depth + 1)?;
                 self.exit_subgraph(id, node, "m_452862E6", depth + 1)?;
             }
@@ -155,6 +155,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         state.pending_check = false;
         state.delayed_timers = [false; 2];
         state.tracked.clear();
+        state.message_sender = None;
         state.dropped_targets.clear();
         state.presenter = None;
         if matches!(kind, StateKind::SubScript { .. }) {
@@ -367,7 +368,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 .retired_movements
                 .retain(|request| request.instance != id);
             self.machine.grapples.retain(|key, _| key.instance != id);
-            self.machine.collected.retain(|key, _| key.instance != id);
+            self.machine.received.retain(|key, _| key.instance != id);
             self.machine
                 .hero_selects
                 .retain(|key, _| key.instance != id);

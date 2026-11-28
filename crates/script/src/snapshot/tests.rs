@@ -2710,3 +2710,66 @@ fn streams_with_the_same_snapshots_share_an_observer_delta() {
         assert_eq!(alone.latest_snapshot(), shared.latest_snapshot());
     }
 }
+
+/// A receiving state's owner payload retains its held sender. It does not
+/// mistake "has a sender" for the independent parameter-stack flag.
+#[test]
+fn message_receivers_project_their_held_sender_and_clear_it_on_release() {
+    let (graphs, mut snapshot) = fixture();
+    let codecs = CodecTable::from_json(CODECS).unwrap();
+    let encoder = SnapshotEncoder::new(&graphs, &codecs);
+    let receiver = snapshot
+        .instances
+        .get_mut(&1)
+        .unwrap()
+        .states
+        .get_mut(&3)
+        .unwrap();
+    receiver.tracked.push(crate::vm::TrackedTarget {
+        entity: 0xa000_0100,
+        since_ms: 0,
+    });
+    receiver.message_sender = Some(0xa000_0100);
+    let mut fresh_until_ms = u64::MAX;
+    assert_eq!(
+        state_payload(
+            receiver,
+            codecs.codec("STUStatescriptStateGameMessageEntry").unwrap(),
+            View::Observer,
+            0,
+            &mut fresh_until_ms,
+        ),
+        Some(StatePayload::new()),
+        "observer payloads do not gain an unused sender field"
+    );
+    let held = encoder.project(&snapshot, View::Owner).unwrap();
+    assert_eq!(
+        held.state_payload(1, 3),
+        Some(&StatePayload::from([(
+            "sender".into(),
+            Value::Integer(0xa000_0100),
+        )]))
+    );
+    snapshot
+        .instances
+        .get_mut(&1)
+        .unwrap()
+        .states
+        .get_mut(&3)
+        .unwrap()
+        .tracked
+        .clear();
+    snapshot
+        .instances
+        .get_mut(&1)
+        .unwrap()
+        .states
+        .get_mut(&3)
+        .unwrap()
+        .message_sender = None;
+    let released = encoder.project(&snapshot, View::Owner).unwrap();
+    assert_eq!(
+        released.state_payload(1, 3),
+        Some(&StatePayload::from([("sender".into(), Value::Integer(0))]))
+    );
+}
