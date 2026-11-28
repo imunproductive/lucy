@@ -6809,6 +6809,17 @@ impl WorldDelivery {
                 Some(Ok(None)) | None => {}
             }
         }
+        // [INFERENCE] Retail's native StateHero is server-only; after a
+        // committed first possession or hero change, hold its `06E4`
+        // notification through the existing statescript message path.
+        // A same-hero respawn keeps that send (and the picked state).
+        if old.is_none_or(|old| old.hero != hero.guid)
+            && let Some(controller) = &mut self.controller_script
+            && let Err(error) = controller.hero_ready(tick)
+        {
+            eprintln!("controller script of {:08X} stopped ({error})", self.owner);
+            self.controller_script = None;
+        }
         self.push(Record::new(create, Delivery::CreateBody(id)));
         self.push(Record::new(
             EntityUpdate {
