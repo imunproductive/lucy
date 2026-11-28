@@ -566,12 +566,18 @@ fn verified_body_starts_fresh_instances_and_advances_only_its_own_retail_clock()
 
 #[test]
 fn posed_volley_keeps_the_authored_shot_frame_and_drains_unposed_reports() {
-    let mut factory = fixture_volley_factory(20, false, serde_json::json!({
-        "m_A17BE89B":2, "m_numShotsPerSecond":9, "m_FEC435C6":180,
-        "m_6396149F": {"m_modifyHealth":{"m_amount":20.0}, "m_A872C70E":2, "m_57DAE1B5":0,
-            "m_71A4B759":{"$":"STUConfigVarDynamic","m_identifier":10601}}
-    }));
-    factory.variables.insert(10601, Value::Float(f64::from(0.4_f32)));
+    let mut factory = fixture_volley_factory(
+        20,
+        false,
+        serde_json::json!({
+            "m_A17BE89B":2, "m_numShotsPerSecond":9, "m_FEC435C6":180,
+            "m_6396149F": {"m_modifyHealth":{"m_amount":20.0}, "m_A872C70E":2, "m_57DAE1B5":0,
+                "m_71A4B759":{"$":"STUConfigVarDynamic","m_identifier":10601}}
+        }),
+    );
+    factory
+        .variables
+        .insert(10601, Value::Float(f64::from(0.4_f32)));
     let (_, spawn) = fixture_body_factory();
     let mut runtime = factory.start(spawn).unwrap();
     let mover = Mover::new(
@@ -602,7 +608,13 @@ fn posed_volley_keeps_the_authored_shot_frame_and_drains_unposed_reports() {
     assert_eq!(shot.origin, [1.0, 3.55, 3.0]);
     assert_eq!(shot.shot_frame, 101);
     assert_eq!(shot.command, command);
-    assert_eq!(shot.actor_radii, lucy_script::weapons::ActorRadii { enemy: 0.0, ally: f64::from(0.4_f32) });
+    assert_eq!(
+        shot.actor_radii,
+        lucy_script::weapons::ActorRadii {
+            enemy: 0.0,
+            ally: f64::from(0.4_f32)
+        }
+    );
     // No spread ramp: the shot leaves along the aim.
     assert_eq!(shot.direction, aim_direction(&command));
     assert_eq!(
@@ -632,9 +644,12 @@ fn posed_volley_keeps_the_authored_shot_frame_and_drains_unposed_reports() {
 #[test]
 fn secondary_volley_uses_authored_projectile_and_owner_lease() {
     let mut fields = fixture_projectile_fields(40.0);
-    fields["m_6396149F"]["m_71A4B759"] = serde_json::json!({"$":"STUConfigVarDynamic","m_identifier":10601});
+    fields["m_6396149F"]["m_71A4B759"] =
+        serde_json::json!({"$":"STUConfigVarDynamic","m_identifier":10601});
     let mut factory = fixture_volley_factory(29, true, fields);
-    factory.variables.insert(10601, Value::Float(f64::from(0.3_f32)));
+    factory
+        .variables
+        .insert(10601, Value::Float(f64::from(0.3_f32)));
     let (_, mut spawn) = fixture_body_factory();
     spawn.slot = 2;
     let mover = Mover::new(

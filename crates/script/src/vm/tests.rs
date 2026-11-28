@@ -2655,7 +2655,7 @@ fn authored_helix_uses_its_six_second_cooldown_before_the_next_volley() {
         (rocket.speed, rocket.lifetime, rocket.range),
         (50.0, 5.0, Some(100.0))
     );
-    assert_eq!(rocket.radius, f64::from(0.2_f32));
+    assert_eq!(rocket.actor_radii.enemy, f64::from(0.2_f32));
     let direct = rocket.direct.unwrap();
     assert_eq!(
         (direct.amount, direct.loadout),

@@ -85,8 +85,8 @@ fn repeated_rifle_hits_retire_and_respawn_only_the_hit_bot() {
             .hitscan(
                 &mut scene,
                 PosedHitscan {
-        actor_radii: lucy_script::weapons::ActorRadii::default(),
-        map_radius: 0.0,
+                    actor_radii: lucy_script::weapons::ActorRadii::default(),
+                    map_radius: 0.0,
                     ray_profile: Some(0x0690_0000_0000_011d),
                     ..shot
                 },
@@ -539,7 +539,7 @@ fn shooters_hit_other_teams_and_everyone_in_a_free_for_all() {
             .player_candidates(SHOOTER, free_for_all, allies, |slot| {
                 Some(slot.target.pose.clone())
             })
-            .map(|(body, _)| body)
+            .map(|target| target.entity)
             .collect()
     };
     // Not himself, not an ally, not the dead.
@@ -770,7 +770,10 @@ fn the_biotic_rifle_heals_hurt_allies_and_damages_enemies() {
     };
     combat.record_poses(&scene, &[], context.tick);
     let shot = PosedHitscan {
-        actor_radii: ActorRadii { enemy: 0.0, ally: f64::from(0.3_f32) },
+        actor_radii: ActorRadii {
+            enemy: 0.0,
+            ally: f64::from(0.3_f32),
+        },
         map_radius: 0.0,
         source: SHOOTER.source,
         origin: [x - 8.0, y + 1.2, z],
@@ -863,7 +866,10 @@ fn the_biotic_rifle_heals_hurt_allies_and_damages_enemies() {
         definition: None,
         direct: Some(RIFLE),
         blast: None,
-        actor_radii: ActorRadii { enemy: 0.0, ally: f64::from(0.3_f32) },
+        actor_radii: ActorRadii {
+            enemy: 0.0,
+            ally: f64::from(0.3_f32),
+        },
         body_continuations: 0,
         map_radius: 0.0,
         gravity: 0.0,
@@ -873,8 +879,13 @@ fn the_biotic_rifle_heals_hurt_allies_and_damages_enemies() {
         unmodelled: Vec::new(),
         ray_profile: None,
     };
-    let mut flight =
-        ProjectileFlight::new(dart.clone(), shot.origin, shot.direction, Some(context.tick)).unwrap();
+    let mut flight = ProjectileFlight::new(
+        dart.clone(),
+        shot.origin,
+        shot.direction,
+        Some(context.tick),
+    )
+    .unwrap();
     let mut hits = Vec::new();
     for tick in context.tick + 1..context.tick + 10 {
         let context = ShotContext { tick, ..context };
@@ -988,7 +999,10 @@ fn a_projectile_deals_with_the_modifiers_of_its_launch() {
         definition: None,
         direct: Some(DART),
         blast: None,
-        actor_radii: lucy_script::weapons::ActorRadii { enemy: 0.0, ally: 0.0 },
+        actor_radii: lucy_script::weapons::ActorRadii {
+            enemy: 0.0,
+            ally: 0.0,
+        },
         body_continuations: 0,
         map_radius: 0.0,
         gravity: 0.0,

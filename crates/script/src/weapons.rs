@@ -317,7 +317,11 @@ impl ActorRadii {
     ) -> Result<Self, EvalError> {
         let mut radius = |field| -> Result<f64, EvalError> {
             let value = authored_number(contact.get(field), 0.0, &mut evaluate)?;
-            Ok(if value.is_finite() { value.max(0.0) } else { 0.0 })
+            Ok(if value.is_finite() {
+                value.max(0.0)
+            } else {
+                0.0
+            })
         };
         Ok(Self {
             enemy: radius("m_57DAE1B5")?,
@@ -332,7 +336,11 @@ pub fn contact_map_radius(
     mut evaluate: impl FnMut(&Json) -> Result<Value, EvalError>,
 ) -> Result<f64, EvalError> {
     let radius = authored_number(contact.get("m_1FFD8312"), 0.0, &mut evaluate)?;
-    Ok(if radius.is_finite() { radius.max(0.0) } else { 0.0 })
+    Ok(if radius.is_finite() {
+        radius.max(0.0)
+    } else {
+        0.0
+    })
 }
 
 /// Native sticky contact policy (`m_55E8761C`, setup +98;
@@ -366,16 +374,28 @@ impl Stick {
         // These attachment modifiers require native bone/model witnesses or
         // response flags the current body kernels do not expose. Keep them
         // visible rather than inventing their semantics.
-        for name in ["m_C176AA10", "m_5A05F629", "m_EBCED433", "m_2829D9BF", "m_12654E6E"] {
+        for name in [
+            "m_C176AA10",
+            "m_5A05F629",
+            "m_EBCED433",
+            "m_2829D9BF",
+            "m_12654E6E",
+        ] {
             if authored_number(config.get(name), 0.0, &mut evaluate)? != 0.0 {
                 unmodelled.push(name.to_owned());
             }
         }
         Ok(Some(Self {
-            surfaces: [authored_number(config.get("m_FAEB0057"), 0.0, &mut evaluate)? != 0.0, authored_number(config.get("m_BE271EB6"), 0.0, &mut evaluate)? != 0.0, authored_number(config.get("m_1A15C84F"), 0.0, &mut evaluate)? != 0.0],
+            surfaces: [
+                authored_number(config.get("m_FAEB0057"), 0.0, &mut evaluate)? != 0.0,
+                authored_number(config.get("m_BE271EB6"), 0.0, &mut evaluate)? != 0.0,
+                authored_number(config.get("m_1A15C84F"), 0.0, &mut evaluate)? != 0.0,
+            ],
             body: authored_number(config.get("m_283B8D7D"), 0.0, &mut evaluate)? != 0.0,
-            max_attachments: authored_number(config.get("m_E02616D1"), 1.0, &mut evaluate)?.max(0.0) as u32,
-            release_threshold: authored_number(config.get("m_89D71A4D"), 0.0, &mut evaluate)?.max(0.0) as u32,
+            max_attachments: authored_number(config.get("m_E02616D1"), 1.0, &mut evaluate)?.max(0.0)
+                as u32,
+            release_threshold: authored_number(config.get("m_89D71A4D"), 0.0, &mut evaluate)?
+                .max(0.0) as u32,
             pause_lifetime: authored_number(config.get("m_24EAC676"), 1.0, &mut evaluate)? != 0.0,
             lifetime_cap: authored_number(config.get("m_F969FA7A"), 0.0, &mut evaluate)?,
             hold: authored_number(config.get("m_BCC78F70"), 0.0, &mut evaluate)?,
@@ -389,8 +409,13 @@ impl Stick {
     }
 
     pub fn meets_surface(self, normal: [f64; 3]) -> bool {
-        let kind = if normal[1] <= self.ceiling_normal { 0 }
-            else if normal[1] >= self.floor_normal { 2 } else { 1 };
+        let kind = if normal[1] <= self.ceiling_normal {
+            0
+        } else if normal[1] >= self.floor_normal {
+            2
+        } else {
+            1
+        };
         self.surfaces[kind]
     }
 }
@@ -911,18 +936,21 @@ impl ProjectileBallistics {
             field("m_6396149F").unwrap_or(&Json::Null),
             &mut evaluate,
         )?;
-        let actor_radii = ActorRadii::from_authored(
-            field("m_6396149F").unwrap_or(&Json::Null), &mut evaluate,
-        )?;
-        let simple_contact = ["m_E365DB20", "m_55E8761C", "m_49CBA3BC"].into_iter()
+        let actor_radii =
+            ActorRadii::from_authored(field("m_6396149F").unwrap_or(&Json::Null), &mut evaluate)?;
+        let simple_contact = ["m_E365DB20", "m_55E8761C", "m_49CBA3BC"]
+            .into_iter()
             .all(|name| field(name).is_none_or(Json::is_null))
             && field("m_projectileMotions").is_none_or(|motions| {
                 motions.is_null() || motions.as_array().is_some_and(Vec::is_empty)
             });
         let body_continuations = if simple_contact {
             authored_number(field("m_6396149F.m_B4454CD7"), 0.0, &mut evaluate)?.max(0.0) as u32
-        } else { 0 };
-        let map_radius = contact_map_radius(field("m_6396149F").unwrap_or(&Json::Null), &mut evaluate)?;
+        } else {
+            0
+        };
+        let map_radius =
+            contact_map_radius(field("m_6396149F").unwrap_or(&Json::Null), &mut evaluate)?;
         let config = field("m_D2D11CE9").unwrap_or(&Json::Null);
         let blast = if let Some(hit) = HitDefinition::from_authored(config, &mut evaluate)? {
             let rings = authored_rings(config.get("m_0D30E40C"), "m_B399CACB", 0.0, &mut evaluate)?;
@@ -1025,7 +1053,11 @@ impl ProjectileBallistics {
 
     /// Lifetime bound, including a hold that pauses the original clock.
     pub fn bound(&self) -> f64 {
-        self.lifetime + self.stick.filter(|stick| stick.pause_lifetime).map_or(0.0, |stick| stick.hold.max(0.0))
+        self.lifetime
+            + self
+                .stick
+                .filter(|stick| stick.pause_lifetime)
+                .map_or(0.0, |stick| stick.hold.max(0.0))
     }
 }
 
@@ -1675,7 +1707,8 @@ mod tests {
     fn only_simple_straight_contacts_use_authored_continuation_budget() {
         let read = |fields: &Json| {
             ProjectileBallistics::from_fields(fields, |value| evaluate(value, &mut EmptyContext))
-                .unwrap().unwrap()
+                .unwrap()
+                .unwrap()
         };
         let simple = json!({"m_projectileSpeed":125.0,
             "m_6396149F":{"m_modifyHealth":{"m_amount":100.0},
@@ -1722,8 +1755,15 @@ mod tests {
                 } else {
                     evaluate(value, &mut EmptyContext)
                 }
-            }).unwrap();
-            assert_eq!(radii, ActorRadii { enemy: 0.0, ally: f64::from(width) });
+            })
+            .unwrap();
+            assert_eq!(
+                radii,
+                ActorRadii {
+                    enemy: 0.0,
+                    ally: f64::from(width)
+                }
+            );
         }
         let count = read(Some(json!({"m_B4454CD7":{
             "$":"STUConfigVarInt", "m_value":999
@@ -1738,7 +1778,10 @@ mod tests {
         );
         // Roadhog's shell has no authored map radius; there is no global 0.1.
         let shell = read(Some(json!({"m_57DAE1B5":float(0.2)})));
-        assert_eq!((shell.actor_radii.enemy, shell.map_radius), (f64::from(0.2f32), 0.0));
+        assert_eq!(
+            (shell.actor_radii.enemy, shell.map_radius),
+            (f64::from(0.2f32), 0.0)
+        );
         let map_only = read(Some(json!({"m_1FFD8312":float(0.1)})));
         assert_eq!(
             (map_only.actor_radii.enemy, map_only.map_radius),
@@ -1772,7 +1815,10 @@ mod tests {
             })
             .unwrap()
             .unwrap();
-            assert_eq!((parsed.actor_radii.enemy, parsed.map_radius), (f64::from(0.2f32), 0.0));
+            assert_eq!(
+                (parsed.actor_radii.enemy, parsed.map_radius),
+                (f64::from(0.2f32), 0.0)
+            );
         }
     }
 
@@ -1846,11 +1892,20 @@ mod tests {
         assert_eq!(radii(0x0d0a), [(5, 0.0)]);
         for (graph, position, budget) in [(0x00e2, 3, 999), (0x14fd, 18, 0), (0x16da, 36, 0)] {
             let graph = graphs.graph(graph).unwrap();
-            let node = graph.nodes.iter().find(|node| node.pos == position).unwrap();
+            let node = graph
+                .nodes
+                .iter()
+                .find(|node| node.pos == position)
+                .unwrap();
             let ballistics = ProjectileBallistics::from_authored(node, |value| {
                 Ok(evaluate(value, &mut EmptyContext).unwrap_or(Value::Null))
-            }).unwrap().unwrap();
-            assert_eq!(ballistics.body_continuations, budget, "volley pos{position}");
+            })
+            .unwrap()
+            .unwrap();
+            assert_eq!(
+                ballistics.body_continuations, budget,
+                "volley pos{position}"
+            );
         }
     }
 

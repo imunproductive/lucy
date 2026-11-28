@@ -242,10 +242,12 @@ impl ProjectileFlight {
             || ballistics.lifetime <= 0.0
             || !(ballistics.speed * ballistics.lifetime).is_finite()
             || !ballistics.gravity.is_finite()
-            || ballistics
-                .stick
-                .is_some_and(|stick| !stick.lifetime_cap.is_finite() || !stick.hold.is_finite()
-                    || !stick.map_normal_offset.is_finite() || !stick.direction_offset.is_finite())
+            || ballistics.stick.is_some_and(|stick| {
+                !stick.lifetime_cap.is_finite()
+                    || !stick.hold.is_finite()
+                    || !stick.map_normal_offset.is_finite()
+                    || !stick.direction_offset.is_finite()
+            })
             || !position.into_iter().chain(direction).all(f64::is_finite)
             || (direction.iter().map(|value| value * value).sum::<f64>() - 1.0).abs() > 1e-6
         {
@@ -493,7 +495,7 @@ impl ProjectileFlight {
         let mut left = 1.0f32;
         let mut age = self.deadline_age();
         let mut spent = 0.0;
-        for contact in 0..MAX_CONTACTS_A_FRAME {
+        for contact_index in 0..MAX_CONTACTS_A_FRAME {
             let start = self.position.map(|part| part as f32);
             let before = self.velocity;
             let seconds = left * MOTION_TICK;
@@ -549,7 +551,8 @@ impl ProjectileFlight {
                     reach,
                     self.ballistics.actor_radii,
                     self.ballistics.map_radius,
-                    if self.passes_bodies { &[] } else { targets }, &self.contact_history,
+                    if self.passes_bodies { &[] } else { targets },
+                    &self.contact_history,
                     |radius| {
                         wall(
                             start64,
@@ -601,39 +604,59 @@ impl ProjectileFlight {
                 Some((distance, met)) => {
                     let centre = self.position;
                     let kind = match met {
-                        Contact::Body { entity, critical } => ContactKind::Body { entity, critical },
-                        Contact::Map { hit, .. } => ContactKind::Map { witness: hit.point, normal: hit.normal },
+                        Contact::Body { entity, critical } => {
+                            ContactKind::Body { entity, critical }
+                        }
+                        Contact::Map { hit, .. } => ContactKind::Map {
+                            witness: hit.point,
+                            normal: hit.normal,
+                        },
                     };
                     let sticking = self.ballistics.stick.is_some_and(|stick| {
-                        self.attachment_count < stick.max_attachments && match met {
-                            Contact::Body { .. } => stick.body,
-                            Contact::Map { hit, .. } => stick.meets_surface(hit.normal),
-                        }
+                        self.attachment_count < stick.max_attachments
+                            && match met {
+                                Contact::Body { .. } => stick.body,
+                                Contact::Map { hit, .. } => stick.meets_surface(hit.normal),
+                            }
                     });
-                    let bounced = !sticking && match met {
-                        Contact::Map { hit, radius } => self.bounce(hit, radius, fraction),
-                        Contact::Body { .. } => false,
-                    };
-                    let continuing = if !sticking
-                        && self.ballistics.body_continuations > 0
-                    {
+                    let bounced = !sticking
+                        && match met {
+                            Contact::Map { hit, radius } => self.bounce(hit, radius, fraction),
+                            Contact::Body { .. } => false,
+                        };
+                    let continuing = if !sticking && self.ballistics.body_continuations > 0 {
                         if let Contact::Body { entity, .. } = met {
                             let budget = self.ballistics.body_continuations as usize;
                             if self.contact_history.is_empty() {
-                                self.contact_history.reserve(targets.len().min(budget.saturating_add(1)));
+                                self.contact_history
+                                    .reserve(targets.len().min(budget.saturating_add(1)));
                             }
                             self.contact_history.push(entity);
                             // C89F00 ends when accumulated count > B4454CD7:
                             // the authored value is a continuation budget.
                             self.contact_history.len() <= budget
-                        } else { false }
-                    } else { false };
-                    let disposition = if bounced { ContactDisposition::Bounce }
-                        else if sticking { ContactDisposition::Stick }
-                        else if continuing { ContactDisposition::Continue } else { ContactDisposition::End };
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    let disposition = if bounced {
+                        ContactDisposition::Bounce
+                    } else if sticking {
+                        ContactDisposition::Stick
+                    } else if continuing {
+                        ContactDisposition::Continue
+                    } else {
+                        ContactDisposition::End
+                    };
                     step.contacts.push(FlightContact {
-                        frame: self.last_tick.expect("a physical contact has a command frame"),
-                        centre, kind, disposition,
+                        frame: self
+                            .last_tick
+                            .expect("a physical contact has a command frame"),
+                        centre,
+                        kind,
+                        disposition,
                     });
                     if !bounced {
                         self.hit(distance, met, sticking, continuing, targets, wall, step)?;
@@ -648,7 +671,7 @@ impl ProjectileFlight {
                 }
                 None => return Ok(0.0),
             }
-            if contact + 1 == MAX_CONTACTS_A_FRAME {
+            if contact_index + 1 == MAX_CONTACTS_A_FRAME {
                 self.expire(targets, wall, step)?;
                 return Ok(0.0);
             }
@@ -777,12 +800,19 @@ impl ProjectileFlight {
         step: &mut FlightStep,
     ) -> Result<(), IndexError> {
         let entity = match met {
-            Contact::Body { entity, critical: head } => {
+            Contact::Body {
+                entity,
+                critical: head,
+            } => {
                 if let Some(direct) = self.ballistics.direct.filter(|hit| hit.amount > 0.0) {
                     step.impacts.push(Impact {
-                        entity, distance, damage: direct.damage_at(self.flown, head),
+                        entity,
+                        distance,
+                        damage: direct.damage_at(self.flown, head),
                         critical: head && direct.critical > 1.0,
-                        loadout: direct.loadout, tags: direct.tags, heal: direct.ally_heal(),
+                        loadout: direct.loadout,
+                        tags: direct.tags,
+                        heal: direct.ally_heal(),
                     });
                 }
                 Some(entity)
@@ -790,9 +820,16 @@ impl ProjectileFlight {
             Contact::Map { .. } => None,
         };
         if !sticking {
-            return if continuing { Ok(()) } else { self.explode(targets, wall, step) };
+            return if continuing {
+                Ok(())
+            } else {
+                self.explode(targets, wall, step)
+            };
         }
-        let stick = self.ballistics.stick.expect("the authored policy accepted this attachment");
+        let stick = self
+            .ballistics
+            .stick
+            .expect("the authored policy accepted this attachment");
         self.attachment_count += 1;
         // C88EB3 starts map attachment at raw hit+00 (the obstacle
         // witness), deliberately replacing the backed-off centre at +70.
@@ -800,22 +837,30 @@ impl ProjectileFlight {
         if let Contact::Map { hit, .. } = met {
             self.position = hit.point;
             for (position, normal) in self.position.iter_mut().zip(hit.normal) {
-                *position = f64::from(*position as f32 + normal as f32 * stick.map_normal_offset as f32);
+                *position =
+                    f64::from(*position as f32 + normal as f32 * stick.map_normal_offset as f32);
             }
         }
         let speed = dot32(self.velocity, self.velocity).sqrt();
         let heading = if speed > 0.0 {
             self.velocity.map(|part| part / speed)
-        } else { [0.0; 3] };
+        } else {
+            [0.0; 3]
+        };
         for (position, direction) in self.position.iter_mut().zip(heading) {
             *position = f64::from(*position as f32 + direction * stick.direction_offset as f32);
         }
-        let offset = entity.and_then(|entity| pose_of(targets, entity)).map_or([0.0; 3], |pose| {
-            std::array::from_fn(|axis| self.position[axis] - pose.feet[axis])
-        });
+        let offset = entity
+            .and_then(|entity| pose_of(targets, entity))
+            .map_or([0.0; 3], |pose| {
+                std::array::from_fn(|axis| self.position[axis] - pose.feet[axis])
+            });
         self.stuck = Some(Stuck {
-            entity, offset,
-            release_frame: self.frame_age.wrapping_add((stick.hold as f32 / MOTION_TICK).max(0.0) as u32),
+            entity,
+            offset,
+            release_frame: self
+                .frame_age
+                .wrapping_add((stick.hold as f32 / MOTION_TICK).max(0.0) as u32),
         });
         // C890BB..C89109 advances the integer age, rounding ties away
         // from zero. This is NOT one additional physical second.
@@ -825,7 +870,9 @@ impl ProjectileFlight {
             return self.explode(targets, wall, step);
         }
         if cap > 0.0 && cap < remaining {
-            self.sticky_age_offset = self.sticky_age_offset.wrapping_add(((remaining - cap) / MOTION_TICK).round() as i32);
+            self.sticky_age_offset = self
+                .sticky_age_offset
+                .wrapping_add(((remaining - cap) / MOTION_TICK).round() as i32);
         }
         Ok(())
     }
@@ -838,8 +885,13 @@ impl ProjectileFlight {
         wall: &mut impl MapRay,
         step: &mut FlightStep,
     ) -> Result<(), IndexError> {
-        let Some(stuck) = self.stuck else { return Ok(()); };
-        let stick = self.ballistics.stick.expect("held projectiles have an authored policy");
+        let Some(stuck) = self.stuck else {
+            return Ok(());
+        };
+        let stick = self
+            .ballistics
+            .stick
+            .expect("held projectiles have an authored policy");
         if let Some(entity) = stuck.entity {
             let Some(pose) = pose_of(targets, entity) else {
                 return self.release_attachment(step);
@@ -867,7 +919,13 @@ impl ProjectileFlight {
     fn release_attachment(&mut self, step: &mut FlightStep) -> Result<(), IndexError> {
         self.stuck = None;
         self.velocity = [0.0; 3];
-        if self.attachment_count > self.ballistics.stick.expect("an attachment has a policy").release_threshold {
+        if self.attachment_count
+            > self
+                .ballistics
+                .stick
+                .expect("an attachment has a policy")
+                .release_threshold
+        {
             step.end = Some(self.finish());
         }
         Ok(())
@@ -1109,22 +1167,34 @@ mod tests {
     use super::*;
     use lucy_physics::collision::index::{SceneTriangle, TriangleIndex};
     use lucy_script::weapons::{
-        AllyHits, BLAST_SIGHT_PROFILE, Blast, DamageFalloff, DamageTags, HitDefinition, Knockback,
-        ActorRadii, Stick,
+        ActorRadii, AllyHits, BLAST_SIGHT_PROFILE, Blast, DamageFalloff, DamageTags, HitDefinition,
+        Knockback, Stick,
     };
 
     fn enemies(targets: &[(u32, TargetPose)]) -> Vec<ActorTarget> {
-        targets.iter().map(|(entity, pose)| ActorTarget {
-            entity: *entity, pose: pose.clone(), relation: crate::hitscan::TargetRelation::Enemy,
-        }).collect()
+        targets
+            .iter()
+            .map(|(entity, pose)| ActorTarget {
+                entity: *entity,
+                pose: pose.clone(),
+                relation: crate::hitscan::TargetRelation::Enemy,
+            })
+            .collect()
     }
 
     fn pulse_stick() -> Stick {
         Stick {
-            surfaces: [true; 3], body: true, max_attachments: 1,
-            release_threshold: 0, pause_lifetime: false, lifetime_cap: 1.0,
-            hold: 999.0, map_normal_offset: 0.0, direction_offset: 0.0,
-            release_on_dead: true, align_normal: true,
+            surfaces: [true; 3],
+            body: true,
+            max_attachments: 1,
+            release_threshold: 0,
+            pause_lifetime: false,
+            lifetime_cap: 1.0,
+            hold: 999.0,
+            map_normal_offset: 0.0,
+            direction_offset: 0.0,
+            release_on_dead: true,
+            align_normal: true,
             ceiling_normal: -std::f64::consts::FRAC_1_SQRT_2,
             floor_normal: std::f64::consts::FRAC_1_SQRT_2,
         }
@@ -1213,7 +1283,10 @@ mod tests {
             )
             .unwrap();
             let step = flight.advance(1001, &[], no_wall).unwrap();
-            assert!(step.contacts.is_empty(), "range/lifetime clipping is not a contact");
+            assert!(
+                step.contacts.is_empty(),
+                "range/lifetime clipping is not a contact"
+            );
             // C8042A..C804AD: trial velocity first, then endpoint;
             // C82C80 interpolates BOTH from their pre-step values.
             let fraction = if clip_lifetime {
@@ -1246,9 +1319,18 @@ mod tests {
                 normal: [0.0, 0.0, -1.0],
             }))
         };
-        let (distance, met) = contact([0.0, 1.0, 0.0], [0.0, 0.0, 1.0], 2.0, ActorRadii::default(), 0.1, &[], &[], |radius| query([0.0, 1.0, 0.0], [0.0, 0.0, 1.0], 2.0, radius))
-            .unwrap()
-            .unwrap();
+        let (distance, met) = contact(
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            2.0,
+            ActorRadii::default(),
+            0.1,
+            &[],
+            &[],
+            |radius| query([0.0, 1.0, 0.0], [0.0, 0.0, 1.0], 2.0, radius),
+        )
+        .unwrap()
+        .unwrap();
         // C85500: f32(.9 + .1) == f32(1), so the initial point wins.
         assert_eq!(distance, 1.0);
         let Contact::Map { hit, radius } = met else {
@@ -1606,16 +1688,16 @@ mod tests {
             // does a later boost replace the parent's captured modifiers.
             child.launch(|| panic!("a child must inherit the launch capture"));
             assert_eq!(
-                child.advance(tick,&enemies(&target), no_wall).unwrap(),
+                child.advance(tick, &enemies(&target), no_wall).unwrap(),
                 FlightStep::default()
             );
             // The burst is now at8.04 m, not9: the body at10.5 m is
             // beyond one 1.28 m child step, but within its second step.
             assert_eq!(
-                child.advance(tick + 1,&enemies(&target), no_wall).unwrap(),
+                child.advance(tick + 1, &enemies(&target), no_wall).unwrap(),
                 FlightStep::default()
             );
-            let step = child.advance(tick + 2,&enemies(&target), no_wall).unwrap();
+            let step = child.advance(tick + 2, &enemies(&target), no_wall).unwrap();
             assert_eq!(step.impacts.len(), 1);
             damage += step.impacts[0].damage;
         }
@@ -1628,7 +1710,7 @@ mod tests {
         let targets = [(7, target(0.0, 5.0))];
         let hit = (1000..1010)
             .find_map(|tick| {
-                let step = shell.advance(tick,&enemies(&targets), no_wall).unwrap();
+                let step = shell.advance(tick, &enemies(&targets), no_wall).unwrap();
                 step.end.map(|end| (tick, step.impacts, end))
             })
             .unwrap();
@@ -1679,7 +1761,10 @@ mod tests {
                     upward_rings: vec![(0.5, 1.0), (3.0, 0.25)],
                 }),
             }),
-            actor_radii: ActorRadii { enemy: 0.0, ally: 0.0 },
+            actor_radii: ActorRadii {
+                enemy: 0.0,
+                ally: 0.0,
+            },
             body_continuations: 0,
             map_radius: 0.0,
             gravity: 0.0,
@@ -1711,7 +1796,10 @@ mod tests {
                 self_knockback: 1.0,
                 knockback: None,
             }),
-            actor_radii: ActorRadii { enemy: 0.0, ally: 0.0 },
+            actor_radii: ActorRadii {
+                enemy: 0.0,
+                ally: 0.0,
+            },
             body_continuations: 0,
             map_radius: 0.0,
             gravity,
@@ -1848,16 +1936,18 @@ mod tests {
         let mut flight =
             ProjectileFlight::new(helix(), [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], None).unwrap();
         assert_eq!(
-            flight.advance(1000,&enemies(&targets), no_wall).unwrap(),
+            flight.advance(1000, &enemies(&targets), no_wall).unwrap(),
             FlightStep::default()
         );
         assert_eq!(
             flight
-                .advance(1000,&enemies(&targets), |_, _, _, _, _| panic!("duplicate tick"))
+                .advance(1000, &enemies(&targets), |_, _, _, _, _| panic!(
+                    "duplicate tick"
+                ))
                 .unwrap(),
             FlightStep::default()
         );
-        let step = flight.advance(1004,&enemies(&targets), no_wall).unwrap();
+        let step = flight.advance(1004, &enemies(&targets), no_wall).unwrap();
         let end = step.end.as_ref().unwrap();
         assert_eq!(end.point, [0.0, 1.0, 2.5]);
         let physical = straight_contact([0.0, 1.0, 0.0], 50.0, 3, 2.5).1;
@@ -1871,7 +1961,9 @@ mod tests {
         );
         assert_eq!(
             flight
-                .advance(1005,&enemies(&targets), |_, _, _, _, _| panic!("already ended"))
+                .advance(1005, &enemies(&targets), |_, _, _, _, _| panic!(
+                    "already ended"
+                ))
                 .unwrap(),
             FlightStep::default()
         );
@@ -1887,7 +1979,7 @@ mod tests {
             let mut flight =
                 ProjectileFlight::new(ballistics, [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], Some(1000))
                     .unwrap();
-            let step = flight.advance(1004,&enemies(&targets), no_wall).unwrap();
+            let step = flight.advance(1004, &enemies(&targets), no_wall).unwrap();
             let end = step.end.as_ref().unwrap();
             assert_eq!(end.point, [0.0, 1.0, 2.5]);
             assert!((end.travelled - physical).abs() < 1e-12);
@@ -1906,17 +1998,36 @@ mod tests {
         // one command frame, each accepted once despite overlapping them.
         let mut strike = ProjectileFlight::new(
             ProjectileBallistics {
-                speed: 125.0, blast: None, body_continuations: 999,
+                speed: 125.0,
+                blast: None,
+                body_continuations: 999,
                 ..helix()
             },
-            [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], Some(1000),
-        ).unwrap();
-        let actors = enemies(&[(1, target(0.0, 0.5)), (2, target(0.0, 1.0)), (3, target(0.0, 1.5))]);
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            Some(1000),
+        )
+        .unwrap();
+        let actors = enemies(&[
+            (1, target(0.0, 0.5)),
+            (2, target(0.0, 1.0)),
+            (3, target(0.0, 1.5)),
+        ]);
         let step = strike.advance(1001, &actors, no_wall).unwrap();
         assert!(step.end.is_none());
-        assert_eq!(step.impacts.iter().map(|hit| hit.entity).collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(
+            step.impacts
+                .iter()
+                .map(|hit| hit.entity)
+                .collect::<Vec<_>>(),
+            [1, 2, 3]
+        );
         assert_eq!(step.contacts.len(), 3);
-        assert!(step.contacts.iter().all(|contact| contact.disposition == ContactDisposition::Continue));
+        assert!(
+            step.contacts
+                .iter()
+                .all(|contact| contact.disposition == ContactDisposition::Continue)
+        );
         assert_eq!(strike.contact_history, [1, 2, 3]);
         assert!((strike.position()[2] - 2.0).abs() < 1e-6);
 
@@ -1924,7 +2035,10 @@ mod tests {
         // impact-spawn stage must still terminate on the first body.
         // Parse the raw stages here, even when the empty authored block
         // has no modelled runtime payload, then exercise real flight.
-        for (name, budget, stage) in [("Ashe14FD", 50, "m_E365DB20"), ("Torb16DA", 20, "m_49CBA3BC")] {
+        for (name, budget, stage) in [
+            ("Ashe14FD", 50, "m_E365DB20"),
+            ("Torb16DA", 20, "m_49CBA3BC"),
+        ] {
             let mut fields = serde_json::json!({
                 "m_projectileSpeed":125.0,"m_projectileLifetime":2.0,
                 "m_6396149F":{"m_modifyHealth":{"m_amount":75.0},"m_B4454CD7":budget}
@@ -1933,30 +2047,64 @@ mod tests {
             let node: lucy_script::graph::Node = serde_json::from_value(serde_json::json!({
                 "pos":2,"class":"STUStatescriptStateWeaponVolley","uid":2,"rid":2,
                 "remote":-1,"state":1,"client_only":false,"server_only":false,"fields":fields
-            })).unwrap();
+            }))
+            .unwrap();
             let ballistics = ProjectileBallistics::from_authored(&node, |value| {
                 lucy_script::expr::evaluate(value, &mut lucy_script::expr::EmptyContext)
-            }).unwrap().unwrap();
+            })
+            .unwrap()
+            .unwrap();
             assert_eq!(ballistics.body_continuations, 0, "{name}");
-            let mut flight = ProjectileFlight::new(ballistics, [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], Some(1000)).unwrap();
-            let step = flight.advance(1001, &enemies(&[(1, target(0.0, 1.0)), (2, target(0.0, 1.5))]), no_wall).unwrap();
+            let mut flight =
+                ProjectileFlight::new(ballistics, [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], Some(1000))
+                    .unwrap();
+            let step = flight
+                .advance(
+                    1001,
+                    &enemies(&[(1, target(0.0, 1.0)), (2, target(0.0, 1.5))]),
+                    no_wall,
+                )
+                .unwrap();
             assert!(step.end.is_some(), "{name}");
-            assert_eq!(step.impacts.iter().map(|hit| hit.entity).collect::<Vec<_>>(), [1], "{name}");
+            assert_eq!(
+                step.impacts
+                    .iter()
+                    .map(|hit| hit.entity)
+                    .collect::<Vec<_>>(),
+                [1],
+                "{name}"
+            );
             assert_eq!(step.contacts.len(), 1, "{name}");
-            assert_eq!(step.contacts[0].disposition, ContactDisposition::End, "{name}");
+            assert_eq!(
+                step.contacts[0].disposition,
+                ContactDisposition::End,
+                "{name}"
+            );
         }
 
         let mut flight = ProjectileFlight::new(
             ProjectileBallistics {
-                speed: 125.0, blast: None, body_continuations: 1,
+                speed: 125.0,
+                blast: None,
+                body_continuations: 1,
                 ..helix()
             },
-            [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], Some(1000),
-        ).unwrap();
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            Some(1000),
+        )
+        .unwrap();
         let mut actors = enemies(&[(1, target(0.0, 1.0))]);
         let first = flight.advance(1001, &actors, no_wall).unwrap();
         assert!(first.end.is_none());
-        assert_eq!(first.impacts.iter().map(|hit| hit.entity).collect::<Vec<_>>(), [1]);
+        assert_eq!(
+            first
+                .impacts
+                .iter()
+                .map(|hit| hit.entity)
+                .collect::<Vec<_>>(),
+            [1]
+        );
         assert_eq!(first.contacts.len(), 1);
         assert_eq!(first.contacts[0].disposition, ContactDisposition::Continue);
         assert_eq!(first.contacts[0].centre, [0.0, 1.0, 0.5]);
@@ -1969,7 +2117,14 @@ mod tests {
         actors.extend(enemies(&[(2, target(0.0, 3.0))]));
         let second = flight.advance(1002, &actors, no_wall).unwrap();
         assert!(second.end.is_some());
-        assert_eq!(second.impacts.iter().map(|hit| hit.entity).collect::<Vec<_>>(), [2]);
+        assert_eq!(
+            second
+                .impacts
+                .iter()
+                .map(|hit| hit.entity)
+                .collect::<Vec<_>>(),
+            [2]
+        );
         assert_eq!(second.contacts.len(), 1);
         assert_eq!(second.contacts[0].disposition, ContactDisposition::End);
         assert_eq!(second.contacts[0].centre, [0.0, 1.0, 2.5]);
@@ -1981,21 +2136,40 @@ mod tests {
         // Hip Ana uses the same relation passes as scoped contact: the
         // authored #10601 width expands only allies, not ordinary enemies.
         for width in [0.3_f32, 0.4_f32] {
-            for relation in [crate::hitscan::TargetRelation::Enemy, crate::hitscan::TargetRelation::Ally] {
+            for relation in [
+                crate::hitscan::TargetRelation::Enemy,
+                crate::hitscan::TargetRelation::Ally,
+            ] {
                 let mut flight = ProjectileFlight::new(
                     ProjectileBallistics {
-                        actor_radii: ActorRadii { enemy: 0.0, ally: f64::from(width) },
+                        actor_radii: ActorRadii {
+                            enemy: 0.0,
+                            ally: f64::from(width),
+                        },
                         blast: None,
                         ..helix()
                     },
                     [0.0, 1.0, 0.0],
                     [0.0, 0.0, 1.0],
                     Some(1000),
-                ).unwrap();
-                let target = ActorTarget { entity: 7, pose: target(0.75, 3.0), relation };
-                let step = flight.advance(1004, std::slice::from_ref(&target), no_wall).unwrap();
-                assert_eq!(step.end.is_some(), relation == crate::hitscan::TargetRelation::Ally);
-                assert_eq!(step.contacts.len(), usize::from(relation == crate::hitscan::TargetRelation::Ally));
+                )
+                .unwrap();
+                let target = ActorTarget {
+                    entity: 7,
+                    pose: target(0.75, 3.0),
+                    relation,
+                };
+                let step = flight
+                    .advance(1004, std::slice::from_ref(&target), no_wall)
+                    .unwrap();
+                assert_eq!(
+                    step.end.is_some(),
+                    relation == crate::hitscan::TargetRelation::Ally
+                );
+                assert_eq!(
+                    step.contacts.len(),
+                    usize::from(relation == crate::hitscan::TargetRelation::Ally)
+                );
                 if let Some(contact) = step.contacts.first() {
                     assert!(matches!(contact.kind, ContactKind::Body { entity: 7, .. }));
                 }
@@ -2003,14 +2177,17 @@ mod tests {
         }
         let targets = [(1, target(0.6, 3.0))];
         let rocket = ProjectileBallistics {
-            actor_radii: ActorRadii { enemy: 0.2, ally: 0.0 },
+            actor_radii: ActorRadii {
+                enemy: 0.2,
+                ally: 0.0,
+            },
             ..helix()
         };
         let mut point =
             ProjectileFlight::new(helix(), [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], Some(1000)).unwrap();
         assert!(
             point
-                .advance(1004,&enemies(&targets), no_wall)
+                .advance(1004, &enemies(&targets), no_wall)
                 .unwrap()
                 .impacts
                 .is_empty()
@@ -2018,7 +2195,7 @@ mod tests {
         let mut flight =
             ProjectileFlight::new(rocket.clone(), [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], Some(1000))
                 .unwrap();
-        let step = flight.advance(1004,&enemies(&targets), no_wall).unwrap();
+        let step = flight.advance(1004, &enemies(&targets), no_wall).unwrap();
         let end = step.end.as_ref().unwrap();
         // The centres are 0.7 m apart where they meet: 0.6 across, so
         // sqrt(0.49 - 0.36) along the flight before the body's axis.
@@ -2027,7 +2204,10 @@ mod tests {
         assert!((end.point[2] - expected[2]).abs() < 1e-9, "{:?}", end.point);
         assert_eq!(step.impacts[0].entity, 1);
         assert_eq!(step.contacts.len(), 1);
-        assert!(matches!(step.contacts[0].kind, ContactKind::Body { entity: 1, .. }));
+        assert!(matches!(
+            step.contacts[0].kind,
+            ContactKind::Body { entity: 1, .. }
+        ));
         assert_eq!(step.contacts[0].disposition, ContactDisposition::End);
         assert_eq!(step.impacts[0].damage, 40.0);
 
@@ -2035,7 +2215,7 @@ mod tests {
         let mut walled =
             ProjectileFlight::new(rocket, [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], Some(1000)).unwrap();
         let step = walled
-            .advance(1004,&enemies(&[(1, target(0.0, 2.8))]), cast(&world))
+            .advance(1004, &enemies(&[(1, target(0.0, 2.8))]), cast(&world))
             .unwrap();
         // C85FD1 backs the centre 5 mm off the point hit without
         // changing its witness or collision time.
@@ -2052,7 +2232,7 @@ mod tests {
             ProjectileFlight::new(helix(), [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], Some(1000)).unwrap();
         passing.pass_bodies();
         let step = passing
-            .advance(1006,&enemies(&[(1, target(0.0, 3.0))]), cast(&world))
+            .advance(1006, &enemies(&[(1, target(0.0, 3.0))]), cast(&world))
             .unwrap();
         // CECE40 admits the next frame's tiny positive point hit:
         // after five native f32 steps, z=3.999999761581421. Its
@@ -2072,7 +2252,8 @@ mod tests {
             ProjectileFlight::new(helix(), [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], Some(1000)).unwrap();
         let step = flight
             .advance(
-                1002,&enemies(&[(1, target(0.0, 3.0)), (2, target(1.2, 0.2))]),
+                1002,
+                &enemies(&[(1, target(0.0, 3.0)), (2, target(1.2, 0.2))]),
                 cast(&world),
             )
             .unwrap();
@@ -2093,7 +2274,8 @@ mod tests {
                     .unwrap();
             let step = flight
                 .advance(
-                    1002,&enemies(&[(1, target(0.0, 3.0)), (2, target(1.2, 0.2))]),
+                    1002,
+                    &enemies(&[(1, target(0.0, 3.0)), (2, target(1.2, 0.2))]),
                     cast(&world),
                 )
                 .unwrap();
@@ -2113,7 +2295,7 @@ mod tests {
         let mut flight =
             ProjectileFlight::new(short.clone(), [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], None).unwrap();
         let step = flight
-            .advance(1000,&enemies(&[(1, target(0.0, 1.0))]), no_wall)
+            .advance(1000, &enemies(&[(1, target(0.0, 1.0))]), no_wall)
             .unwrap();
         let end = step.end.as_ref().unwrap();
         // C82C80 clips first; C85500 then fractions the shortened chord.
@@ -2125,7 +2307,7 @@ mod tests {
         let mut flight =
             ProjectileFlight::new(short, [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], None).unwrap();
         let step = flight
-            .advance(1000,&enemies(&[(1, target(1.0, 1.0))]), no_wall)
+            .advance(1000, &enemies(&[(1, target(1.0, 1.0))]), no_wall)
             .unwrap();
         let end = step.end.as_ref().unwrap();
         let (point, partial, _) = lifetime_motion(50.0, 0.026, 1);
@@ -2145,7 +2327,7 @@ mod tests {
             FlightStep::default()
         );
         let step = flight
-            .advance(1001,&enemies(&[(1, target(0.0, 1.0))]), no_wall)
+            .advance(1001, &enemies(&[(1, target(0.0, 1.0))]), no_wall)
             .unwrap();
         let end = step.end.unwrap();
         assert_eq!((end.point, end.travelled), ([0.0, 1.0, 0.0], 0.0));
@@ -2168,7 +2350,10 @@ mod tests {
             definition: Some(0x0400_0000_0000_1e61),
             direct: None,
             blast: None,
-            actor_radii: ActorRadii { enemy: 0.0, ally: 0.0 },
+            actor_radii: ActorRadii {
+                enemy: 0.0,
+                ally: 0.0,
+            },
             body_continuations: 0,
             map_radius: 0.0,
             gravity: 0.0,
@@ -2373,7 +2558,7 @@ mod tests {
             (1001..1100)
                 .map(|tick| {
                     flight
-                        .advance(tick,&enemies(&[(7, short.clone())]), no_wall)
+                        .advance(tick, &enemies(&[(7, short.clone())]), no_wall)
                         .unwrap()
                 })
                 .find(|step| step.end.is_some())
@@ -2416,7 +2601,11 @@ mod tests {
             let mut flight =
                 ProjectileFlight::new(helix(), [0.0, 1.0, z], [1.0, 0.0, 0.0], Some(1000)).unwrap();
             (1001..1200)
-                .map(|tick| flight.advance(tick,&enemies(&[(4, body.clone())]), no_wall).unwrap())
+                .map(|tick| {
+                    flight
+                        .advance(tick, &enemies(&[(4, body.clone())]), no_wall)
+                        .unwrap()
+                })
                 .find(|step| step.end.is_some())
                 .unwrap()
         };
@@ -2444,7 +2633,11 @@ mod tests {
                 ProjectileFlight::new(ballistics, [0.0, y, 0.0], [1.0, 0.0, 0.0], Some(1000))
                     .unwrap();
             let step = (1001..1200)
-                .map(|tick| flight.advance(tick,&enemies(&[(4, body.clone())]), no_wall).unwrap())
+                .map(|tick| {
+                    flight
+                        .advance(tick, &enemies(&[(4, body.clone())]), no_wall)
+                        .unwrap()
+                })
                 .find(|step| step.end.is_some())
                 .unwrap();
             let [impact] = step.impacts[..] else {
@@ -2471,7 +2664,11 @@ mod tests {
         let mut stuck = None;
         for tick in 1000..1100 {
             let step = flight
-                .advance(tick,&enemies(&[(1, bot.clone()), (2, behind.clone())]), no_wall)
+                .advance(
+                    tick,
+                    &enemies(&[(1, bot.clone()), (2, behind.clone())]),
+                    no_wall,
+                )
                 .unwrap();
             assert!(step.end.is_none());
             if !step.impacts.is_empty() {
@@ -2491,7 +2688,8 @@ mod tests {
             let near = target(bot.feet[0] + 3.5, 2.5);
             let step = flight
                 .advance(
-                    tick,&enemies(&[(1, bot.clone()), (2, behind.clone()), (3, near)]),
+                    tick,
+                    &enemies(&[(1, bot.clone()), (2, behind.clone()), (3, near)]),
                     |_, _, _, profile, shape| {
                         // Only its explosion's exact point sight rays.
                         assert_eq!(profile, Some(BLAST_SIGHT_PROFILE));
@@ -2528,48 +2726,85 @@ mod tests {
         ballistics.speed = 125.0;
         ballistics.blast = None;
         ballistics.stick = Some(Stick {
-            surfaces: [false, false, true], body: false,
-            lifetime_cap: 0.0, pause_lifetime: true,
+            surfaces: [false, false, true],
+            body: false,
+            lifetime_cap: 0.0,
+            pause_lifetime: true,
             ..pulse_stick()
         });
-        let mut flight = ProjectileFlight::new(ballistics, [0.0, 1.0, 0.0], [0.0, -1.0, 0.0], Some(1000)).unwrap();
+        let mut flight =
+            ProjectileFlight::new(ballistics, [0.0, 1.0, 0.0], [0.0, -1.0, 0.0], Some(1000))
+                .unwrap();
         let step = flight.advance(1001, &[], cast(&world)).unwrap();
         assert!(step.end.is_some() && step.impacts.is_empty());
         assert_eq!(step.end.as_ref().unwrap().point, [0.0; 3]);
-        let [contact] = step.contacts.as_slice() else { panic!("one accepted floor contact"); };
-        assert_eq!((contact.frame, contact.disposition), (1001, ContactDisposition::Stick));
-        let ContactKind::Map { witness, normal } = contact.kind else { panic!("floor witness"); };
+        let [contact] = step.contacts.as_slice() else {
+            panic!("one accepted floor contact");
+        };
+        assert_eq!(
+            (contact.frame, contact.disposition),
+            (1001, ContactDisposition::Stick)
+        );
+        let ContactKind::Map { witness, normal } = contact.kind else {
+            panic!("floor witness");
+        };
         assert_eq!(witness, [0.0; 3]);
         assert_eq!(normal, [0.0, 1.0, 0.0]);
         assert_eq!(contact.centre, [0.0, f64::from(0.005_f32), 0.0]);
-        assert!(flight.advance(1002, &[], no_wall).unwrap().contacts.is_empty());
+        assert!(
+            flight
+                .advance(1002, &[], no_wall)
+                .unwrap()
+                .contacts
+                .is_empty()
+        );
 
         let mut offset_ballistics = helix();
         offset_ballistics.speed = 125.0;
         offset_ballistics.blast = None;
         offset_ballistics.stick = Some(Stick {
-            surfaces: [false, false, true], body: false,
-            lifetime_cap: 0.0, map_normal_offset: 0.075,
-            direction_offset: 0.025, ..pulse_stick()
+            surfaces: [false, false, true],
+            body: false,
+            lifetime_cap: 0.0,
+            map_normal_offset: 0.075,
+            direction_offset: 0.025,
+            ..pulse_stick()
         });
-        let mut offset_flight = ProjectileFlight::new(offset_ballistics, [0.0, 1.0, 0.0], [0.0, -1.0, 0.0], Some(1000)).unwrap();
+        let mut offset_flight = ProjectileFlight::new(
+            offset_ballistics,
+            [0.0, 1.0, 0.0],
+            [0.0, -1.0, 0.0],
+            Some(1000),
+        )
+        .unwrap();
         let offset = offset_flight.advance(1001, &[], cast(&world)).unwrap();
         assert_eq!(offset.contacts[0].centre, [0.0, f64::from(0.005_f32), 0.0]);
         // C88EDF normal add, followed by C88F86 restored-velocity add.
-        assert_eq!(offset.end.unwrap().point, [0.0, f64::from(0.075_f32 - 0.025_f32), 0.0]);
+        assert_eq!(
+            offset.end.unwrap().point,
+            [0.0, f64::from(0.075_f32 - 0.025_f32), 0.0]
+        );
 
         let mut ballistics = helix();
         ballistics.speed = 125.0;
         ballistics.lifetime = f64::from(2.0 * MOTION_TICK);
         ballistics.blast = None;
         ballistics.stick = Some(Stick {
-            surfaces: [false, false, true], body: false,
-            lifetime_cap: -1.0, pause_lifetime: true,
-            hold: f64::from(4.0 * MOTION_TICK), release_threshold: 999,
+            surfaces: [false, false, true],
+            body: false,
+            lifetime_cap: -1.0,
+            pause_lifetime: true,
+            hold: f64::from(4.0 * MOTION_TICK),
+            release_threshold: 999,
             ..pulse_stick()
         });
-        let mut flight = ProjectileFlight::new(ballistics, [0.0, 1.0, 0.0], [0.0, -1.0, 0.0], Some(1000)).unwrap();
-        assert_eq!(flight.advance(1001, &[], cast(&world)).unwrap().contacts[0].disposition, ContactDisposition::Stick);
+        let mut flight =
+            ProjectileFlight::new(ballistics, [0.0, 1.0, 0.0], [0.0, -1.0, 0.0], Some(1000))
+                .unwrap();
+        assert_eq!(
+            flight.advance(1001, &[], cast(&world)).unwrap().contacts[0].disposition,
+            ContactDisposition::Stick
+        );
         for tick in 1002..1005 {
             let step = flight.advance(tick, &[], no_wall).unwrap();
             assert!(step.contacts.is_empty() && step.end.is_none());
@@ -2596,7 +2831,8 @@ mod tests {
         .unwrap();
         let bot = (1, target(0.0, 3.0));
         let bots = [bot.clone(), (2, target(1.5, 0.0))];
-        let mut steps = (1000..1200).map(|tick| flight.advance(tick,&enemies(&bots), cast(&world)).unwrap());
+        let mut steps =
+            (1000..1200).map(|tick| flight.advance(tick, &enemies(&bots), cast(&world)).unwrap());
         let step = steps
             .find(|step| step.end.is_some() || !step.impacts.is_empty())
             .unwrap();
@@ -2637,7 +2873,7 @@ mod tests {
         let step = (1000..1100)
             .map(|tick| {
                 flight
-                    .advance(tick,&enemies(std::slice::from_ref(&bot)), no_wall)
+                    .advance(tick, &enemies(std::slice::from_ref(&bot)), no_wall)
                     .unwrap()
             })
             .find(|step| step.end.is_some())
@@ -2670,7 +2906,10 @@ mod tests {
                 ..hit(6.0)
             }),
             blast: None,
-            actor_radii: ActorRadii { enemy: 0.0, ally: 0.0 },
+            actor_radii: ActorRadii {
+                enemy: 0.0,
+                ally: 0.0,
+            },
             body_continuations: 0,
             map_radius: 0.0,
             gravity: 0.0,
@@ -2690,7 +2929,7 @@ mod tests {
             .unwrap();
             let body = [(1, target(0.0, ahead))];
             let step = (1000..1100)
-                .map(|tick| flight.advance(tick,&enemies(&body), no_wall).unwrap())
+                .map(|tick| flight.advance(tick, &enemies(&body), no_wall).unwrap())
                 .find(|step| step.end.is_some())
                 .unwrap();
             let [(1, damage)] = damage(&step)[..] else {
@@ -2762,7 +3001,7 @@ mod tests {
                     .unwrap();
             let targets = [(1, target(1.0, 27.5))];
             let step = (1001..1100)
-                .map(|tick| flight.advance(tick,&enemies(&targets), no_wall).unwrap())
+                .map(|tick| flight.advance(tick, &enemies(&targets), no_wall).unwrap())
                 .find(|step| step.end.is_some())
                 .unwrap();
             assert_eq!(damage(&step), [(1, 80.0)]);

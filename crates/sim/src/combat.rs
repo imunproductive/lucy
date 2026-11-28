@@ -38,7 +38,9 @@ use std::{
 use crate::{
     bot_script::SeenRocket,
     bots::{BOT_ENTITY, BOT_RECORD_DELAY, Bot},
-    hitscan::{ActorTarget, HitscanShot, Impact, TargetHistory, TargetPose, TargetRelation, ViewFrame},
+    hitscan::{
+        ActorTarget, HitscanShot, Impact, TargetHistory, TargetPose, TargetRelation, ViewFrame,
+    },
     projectile_flight::{FlightEnd, ProjectileFlight},
     projectiles::{
         FIELD_ENTITY, FieldDeliver, FieldIds, FiredProjectile, ProjectileEvent, SeenIds, ShotKey,
@@ -929,10 +931,17 @@ impl Combat {
             (target.body != shooter.source
                 && (enemy || strikes_ally(allies, target.hurt()))
                 && !target.dead)
-                .then(|| Some(ActorTarget {
-                    entity: target.body, pose: pose(slot)?,
-                    relation: if enemy { TargetRelation::Enemy } else { TargetRelation::Ally },
-                }))
+                .then(|| {
+                    Some(ActorTarget {
+                        entity: target.body,
+                        pose: pose(slot)?,
+                        relation: if enemy {
+                            TargetRelation::Enemy
+                        } else {
+                            TargetRelation::Ally
+                        },
+                    })
+                })
                 .flatten()
         })
     }
@@ -946,7 +955,14 @@ impl Combat {
         visible: impl Fn(u32) -> bool,
     ) -> io::Result<Option<BotHit>> {
         let view = ViewFrame::from_command(&shot.command, context.quanta);
-        let ray = HitscanShot::along(shot.origin, shot.direction, shot.reach, shot.hit, shot.actor_radii, shot.map_radius);
+        let ray = HitscanShot::along(
+            shot.origin,
+            shot.direction,
+            shot.reach,
+            shot.hit,
+            shot.actor_radii,
+            shot.map_radius,
+        );
         self.fire_hitscan(
             scene,
             (&ray, shot.ray_profile),
@@ -1011,9 +1027,11 @@ impl Combat {
             Vec::new()
         };
         if bodies {
-            candidates.extend(self.player_candidates(shooter, free_for_all, allies, |slot| {
-                slot.history.at(view, slot.target.pose.clone())
-            }));
+            candidates.extend(
+                self.player_candidates(shooter, free_for_all, allies, |slot| {
+                    slot.history.at(view, slot.target.pose.clone())
+                }),
+            );
         }
         let bots = scene
             .bots()
@@ -1030,30 +1048,34 @@ impl Combat {
                     .history
                     .at(view, scene.bot_target(bot))
                     .map(|pose| ActorTarget {
-                        entity: bot.entity, pose,
-                        relation: if free_for_all || bot.spawn.team != shooter.team { TargetRelation::Enemy } else { TargetRelation::Ally },
+                        entity: bot.entity,
+                        pose,
+                        relation: if free_for_all || bot.spawn.team != shooter.team {
+                            TargetRelation::Enemy
+                        } else {
+                            TargetRelation::Ally
+                        },
                     })
             });
         candidates.extend(bots);
         let traced = tracing::enabled!(target: "lucy::hits", tracing::Level::DEBUG);
         if traced {
-            trace_shot(
-                shooter,
-                shot_frame,
-                view,
-                ray,
-                &candidates,
-            );
+            trace_shot(shooter, shot_frame, view, ray, &candidates);
         }
         let impact = ray
-            .resolve(
-                &candidates,
-                |origin, direction, reach, radius| {
-                    scene.projectile_wall(origin, direction, reach, ray_profile,
-                        if radius > 0.0 { crate::projectile_flight::MapShape::Sphere(radius) }
-                        else { crate::projectile_flight::MapShape::Ray })
-                },
-            )
+            .resolve(&candidates, |origin, direction, reach, radius| {
+                scene.projectile_wall(
+                    origin,
+                    direction,
+                    reach,
+                    ray_profile,
+                    if radius > 0.0 {
+                        crate::projectile_flight::MapShape::Sphere(radius)
+                    } else {
+                        crate::projectile_flight::MapShape::Ray
+                    },
+                )
+            })
             .map_err(io::Error::other)?;
         if traced {
             tracing::debug!(
@@ -1433,9 +1455,11 @@ impl Combat {
         let free_for_all = scene.map().free_for_all;
         let allies = flight.direct().map_or(AllyHits::None, |hit| hit.allies);
         let mut candidates = Vec::with_capacity(self.players.len() + scene.bots().len());
-        candidates.extend(self.player_candidates(shooter, free_for_all, allies, |slot| {
-            Some(slot.target.pose.clone())
-        }));
+        candidates.extend(
+            self.player_candidates(shooter, free_for_all, allies, |slot| {
+                Some(slot.target.pose.clone())
+            }),
+        );
         let first_bot = candidates.len();
         candidates.extend(
             scene
@@ -1444,8 +1468,13 @@ impl Combat {
                 .zip(&self.targets)
                 .filter(|(bot, target)| eligible_bot(bot, target, shooter, free_for_all, allies))
                 .map(|(bot, _)| ActorTarget {
-                    entity: bot.entity, pose: scene.bot_target(bot),
-                    relation: if free_for_all || bot.spawn.team != shooter.team { TargetRelation::Enemy } else { TargetRelation::Ally },
+                    entity: bot.entity,
+                    pose: scene.bot_target(bot),
+                    relation: if free_for_all || bot.spawn.team != shooter.team {
+                        TargetRelation::Enemy
+                    } else {
+                        TargetRelation::Ally
+                    },
                 }),
         );
         // Its first step is its launch: it keeps its shooter's dealt
