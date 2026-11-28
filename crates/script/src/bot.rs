@@ -690,12 +690,11 @@ impl BotBody {
         }
         // Native construction bootstraps base HP before scripts are available.
         // The body's HealthPool states now own the actual pool records.
-        let health = {
-            let mut vitals = spawn.vitals.lock().expect("bot vitals poisoned");
-            let health = vitals.total();
-            *vitals = crate::vitals::Vitals::empty();
-            health
-        };
+        let previous_vitals = std::mem::replace(
+            &mut *spawn.vitals.lock().expect("bot vitals poisoned"),
+            crate::vitals::Vitals::empty(),
+        );
+        let health = previous_vitals.total();
         let mut world = BotWorld {
             graphs: Arc::clone(&graphs),
             hero: spawn.hero,
@@ -716,6 +715,8 @@ impl BotBody {
             target_tags: TargetTags::default(),
             map_rays: spawn.map_rays.cloned(),
         };
+        // Pool registration commits only after every startup operation succeeds.
+        let initialize = || -> Result<Self, BotError> {
         let mut component = Component::start(
             graphs,
             spawn.entity,
@@ -777,6 +778,12 @@ impl BotBody {
             frame: spawn.frame,
             death_frame: None,
         })
+        };
+        let result = initialize();
+        if result.is_err() {
+            *spawn.vitals.lock().expect("bot vitals poisoned") = previous_vitals;
+        }
+        result
     }
 
     pub fn snapshot(&self) -> Option<&Snapshot> {
@@ -1351,6 +1358,98 @@ mod tests {
             respawned: false,
             map_rays: None,
         }
+    }
+
+    #[test]
+    fn failed_start_restores_the_native_pools_after_partial_graph_registration() {
+        let owner = json!({"$":"STU_B5A0CAF0","m_EE729DCB":0});
+        let pool = |amount: Json, on_begin: Json| {
+            json!({
+                "m_FA3ECC43":owner,
+                "m_amount":amount,
+                "m_BCFDD2E9":null,
+                "m_7BE02F89":null,
+                "m_7E8B666C":0,
+                "m_0E8A5C8E":{"$":"STUConfigVarBool","m_value":0},
+                "m_onBeginPlug":on_begin,
+            })
+        };
+        // The first state registers a real pool before beginning the invalid
+        // second state. A failed VM must not leave that partial pool installed.
+        let failing = graph(
+            WEAPON,
+            vec![
+                node(
+                    0,
+                    "STUStatescriptEntry",
+                    None,
+                    json!({"m_outPlug":plug(1, "m_beginPlug")}),
+                ),
+                node(
+                    1,
+                    "STUStatescriptStateHealthPool",
+                    Some(0),
+                    pool(
+                        json!({"$":"STUConfigVarFloat","m_value":25.0}),
+                        plug(2, "m_beginPlug"),
+                    ),
+                ),
+                node(
+                    2,
+                    "STUStatescriptStateHealthPool",
+                    Some(1),
+                    pool(
+                        json!({"$":"STUConfigVarString","m_value":"invalid capacity"}),
+                        Json::Null,
+                    ),
+                ),
+            ],
+            json!([1, 2]),
+            json!([0]),
+        );
+        let graphs = Arc::new(
+            GraphStore::from_json(
+                &serde_json::to_vec(&json!({
+                    "version":1,
+                    "graphs":[failing],
+                    "bodies":{},
+                    "entities":{
+                        format!("0x{BODY:016X}"):{
+                            "hero":null, "name":"Fixture", "manager":null,
+                            "weapons":[], "ai_weapon_buttons":{},
+                            "graphs":[{"graph":WEAPON,"m_1EB5A024":null,"m_75408640":0}],
+                        },
+                    },
+                    "missing":[],
+                }))
+                .unwrap(),
+            )
+            .unwrap(),
+        );
+        let spawn = spawn(None);
+        let native = Arc::clone(&spawn.vitals);
+        let shield = {
+            let mut vitals = native.lock().unwrap();
+            vitals.damage(
+                20.0,
+                crate::vitals::Death {
+                    time: 0.0,
+                    frame: 1,
+                    killer: ENTITY,
+                },
+            );
+            vitals.add_temporary_pool(PoolKind::Shields, 35.0, 35.0, None)
+        };
+        let Err(error) = BotBody::start(graphs, spawn, Unknowns::Refuse) else {
+            panic!("the second pool's invalid capacity must refuse startup");
+        };
+        assert!(error.to_string().contains("health pool capacity"), "{error}");
+        let vitals = native.lock().unwrap();
+        assert_eq!(vitals.amount(Some(PoolKind::Health), false), 180.0);
+        assert_eq!(vitals.amount(Some(PoolKind::Health), true), 200.0);
+        assert_eq!(vitals.pool_current(shield), Some(35.0));
+        assert_eq!(vitals.total(), 215.0);
+        assert!(vitals.death().is_none());
     }
 
     #[test]
