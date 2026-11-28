@@ -965,7 +965,11 @@ impl MapEntityWorld {
 
     /// Other entities' effective variables, shared by every placed script.
     pub fn set_foreign_variables(&mut self, variables: &Arc<[(u32, Variables)]>) {
-        if Arc::ptr_eq(&self.foreign_variables, variables) {
+        if Arc::ptr_eq(&self.foreign_variables, variables)
+            && self.entities.iter().all(|entity| {
+                entity.component.as_ref().is_none_or(|component| !component.has_pending_projectile_outputs())
+            })
+        {
             return;
         }
         let previous = std::mem::replace(&mut self.foreign_variables, Arc::clone(variables));

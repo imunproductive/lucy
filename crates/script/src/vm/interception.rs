@@ -216,7 +216,7 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
         ] {
             if let Some(target) = self.output_key(key.instance, node, name) { self.write(target, value)?; }
         }
-        self.follow(key.instance, node, "m_160B5DBE", Some(key), 0)
+        self.follow(key.instance, node, "m_160B5DBE", Some(key), 0).map(|_| ())
     }
 }
 

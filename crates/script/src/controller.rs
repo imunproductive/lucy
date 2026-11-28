@@ -806,7 +806,8 @@ impl ControllerScript {
     /// Install the same shared current-entity snapshot as the body and
     /// native actor worlds, then invalidate scalar and existence reads.
     pub fn set_map_variables(&mut self, variables: &Arc<[(u32, Variables)]>) -> Result<(), InitFault> {
-        if self.world.map_variables.as_ref().is_some_and(|old| Arc::ptr_eq(old, variables)) {
+        if self.world.map_variables.as_ref().is_some_and(|old| Arc::ptr_eq(old, variables))
+            && !self.component.has_pending_projectile_outputs() {
             return Ok(());
         }
         let previous = self.world.map_variables.replace(Arc::clone(variables));

@@ -2434,9 +2434,10 @@ mod tests {
             tracker.create_arrived(token, original);
             tracker.create_arrived(token, alias);
             tracker.flight_ended(token, 0, 1000, point);
-            let destroy = |entity, tick: u32, position: Option<Vec3>| ProjectileDelivery::Destroy {
-                token,
-                entity,
+            let destroy = |entity, tick, position: Option<Vec3>| ProjectileDelivery::Destroy {
+                token, entity,
+                // Native normal completion always carries its count,
+                // including zero for quiet completion (006ec273).
                 release: release(tick, u32::from(point.is_some()), position.unwrap_or(HIDDEN)),
             };
             let own = tracker.advance(1000);
@@ -2450,10 +2451,7 @@ mod tests {
             assert_eq!(
                 tracker.take_events(),
                 [ProjectileEvent::Ended {
-                    token,
-                    index: 0,
-                    explode: point.is_some(),
-                    drain: true
+                    token, index: 0, explode: point.is_some(), drain: true,
                 }]
             );
             assert!(tracker.advance(1002).is_empty());
@@ -2484,9 +2482,7 @@ mod tests {
         assert_eq!(
             out,
             [ProjectileDelivery::Destroy {
-                token,
-                entity,
-                release: release(due, 1, HIDDEN)
+                token, entity, release: release(due, 1, HIDDEN),
             }]
         );
         assert_release(&out[0].update().unwrap(), due, 1, HIDDEN);
@@ -2511,20 +2507,13 @@ mod tests {
             }
             assert_eq!(
                 out,
-                [ProjectileDelivery::Destroy {
-                    token,
-                    entity,
-                    release: None
-                }]
+                [ProjectileDelivery::Destroy { token, entity, release: None }]
             );
             assert_eq!(out[0].update().unwrap().ch2, None);
             assert_eq!(
                 tracker.take_events(),
                 [ProjectileEvent::Ended {
-                    token,
-                    index: 0,
-                    explode: false,
-                    drain: false
+                    token, index: 0, explode: false, drain: false,
                 }]
             );
         }

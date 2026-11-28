@@ -2719,23 +2719,35 @@ pub fn deliver_projectiles(
         .flat_map(|world| world.projectile_flights(tick))
         .collect();
     combat.spawned.advance(tick, candidates, opened, &flights);
-    // A first-step terminal projectile still needs its actor admitted before
-    // its contact is delivered. Drain retains this transport queue's capacity.
+    // Admit first-step completed actors before dispatching their real contact.
     combat.spawned.receive_projectile_contacts(tick, combat.projectile_contacts.drain(..));
+    for (key, entity) in combat.spawned.take_projectile_births() {
+        if key.index() != 0 { continue; }
+        for world in worlds.iter_mut().flatten() {
+            match world.queue_projectile_output(key, entity) {
+                Ok(true) => break,
+                Ok(false) => {}
+                Err(error) => {
+                    eprintln!("projectile {key:?} birth output failed: {error}");
+                    break;
+                }
+            }
+        }
+    }
     for shot in combat.spawned.take_ended() {
         for world in worlds.iter_mut().flatten() {
             world.end_field(shot);
         }
     }
     for key in combat.spawned.take_ended_flights() {
-        let mut removed = false;
+        let mut canceled = false;
         for world in worlds.iter_mut().flatten() {
             match world.end_projectile_flight(key) {
-                Ok(active) => removed |= active,
-                Err(error) => eprintln!("projectile {:08X} cleanup failed ({error})", key.source()),
+                Ok(active) => canceled |= active,
+                Err(error) => eprintln!("projectile {key:?} removal failed: {error}"),
             }
         }
-        if removed {
+        if canceled {
             for world in worlds.iter_mut().flatten() {
                 world.finish_server_projectile(key, tick, None, false);
             }

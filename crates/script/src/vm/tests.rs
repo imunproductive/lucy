@@ -5964,6 +5964,60 @@ fn a_modify_health_rate_applies_a_share_each_tick() {
     );
 }
 
+#[test]
+fn projectile_entity_outputs_wait_for_snapshot_install_and_publish_once() {
+    const BODY: u32 = 0x8000_0100;
+    const ACTOR: u32 = 0x8001_0000;
+    const RETIRED: u32 = 0x8001_0001;
+    let graphs = Arc::new(store(vec![graph(42, vec![
+        node(0, "STUStatescriptEntry", None, json!({})),
+        node(1, "STUStatescriptStateWeaponVolley", Some(0),
+             json!({"m_505472EF":var(600,false)})),
+        node(2, "STUStatescriptStateWeaponVolley", Some(1),
+             json!({"m_505472EF":var(601,true)})),
+    ], json!([1,2]), json!([0]))]));
+    let mut world = PlayerWorld::new(Arc::clone(&graphs), 0xa000_0100, BODY, 0x41, 0, 0);
+    let mut component = Component::start(
+        graphs, BODY, Variables::from([(601, Value::Null)]),
+        vec![Root::new(1,42)], 0, &mut world, MAX_INIT_WORK,
+    ).unwrap();
+    let shot = ShotEvent {
+        entity: BODY, instance: 1, graph: 42, raw_state: 0,
+        frame: 0, time_ms: 0, activation: 0, activation_ms: 0,
+        ordinal: 0, spread: None,
+    };
+    assert!(component.queue_projectile_entity_output(shot, ACTOR).unwrap());
+    assert!(component.queue_projectile_entity_output(
+        ShotEvent { raw_state: 1, ..shot }, ACTOR,
+    ).unwrap());
+    assert!(component.has_pending_projectile_outputs());
+    assert_eq!(component.snapshot().unwrap().entity_variables()[&601], Value::Null);
+    let published: Arc<[(u32, Variables)]> = Arc::from([(ACTOR, Variables::new())]);
+    let previous = world.install_foreign_snapshot(&published);
+    component.foreign_snapshot_changed(
+        previous.as_deref().unwrap_or(&[]), &published, &mut world,
+    ).unwrap();
+    assert_eq!(component.snapshot().unwrap().instances[&1].variables[&600], Value::Entity(ACTOR));
+    assert_eq!(component.snapshot().unwrap().entity_variables()[&601], Value::Entity(ACTOR));
+    assert!(!component.has_pending_projectile_outputs());
+
+    // Born and retired within one settle: the next installed snapshot can
+    // be the very same Arc. Publish the real, now-absent handle regardless.
+    assert!(component.queue_projectile_entity_output(shot, RETIRED).unwrap());
+    world.install_foreign_snapshot(&published);
+    component.foreign_snapshot_changed(&published, &published, &mut world).unwrap();
+    assert_eq!(component.snapshot().unwrap().instances[&1].variables[&600], Value::Entity(RETIRED));
+    assert_eq!(world.entity_exists(
+        Site { entity: BODY, instance: 1, graph: 42, node: None }, RETIRED,
+    ), Some(false));
+
+    // The graph owns clearing/reset. Later snapshots must not rebind it.
+    component.set_instance_variable(1, 600, Value::Null, &mut world).unwrap();
+    component.foreign_snapshot_changed(&published, &published, &mut world).unwrap();
+    assert_eq!(component.snapshot().unwrap().instances[&1].variables[&600], Value::Null);
+    assert!(!component.has_pending_projectile_outputs());
+}
+
 /// Cross-entity song/amp-style reads must follow the source, not stay at
 /// the null seen at initialization. Links override stored bases in exports.
 #[test]
