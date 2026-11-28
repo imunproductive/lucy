@@ -255,3 +255,13 @@ fn bones(skeleton: &Skeleton) -> Vec<Value> {
 pub(crate) fn idle_rig(skeleton: &Skeleton, clip: &Animation) -> Value {
     json!({"bones": bones(skeleton), "clip": Clips::keys(clip, skeleton)})
 }
+
+/// The rig of a spawn door (`crate::map_areas`): its skeleton's bones and
+/// the keys of its open and its close clip on them, as [`rig`] writes them.
+pub(crate) fn door_rig(skeleton: &Skeleton, open: &Animation, close: &Animation) -> Value {
+    json!({
+        "bones": bones(skeleton),
+        "open": Clips::keys(open, skeleton),
+        "close": Clips::keys(close, skeleton),
+    })
+}
