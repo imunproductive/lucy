@@ -69,6 +69,7 @@ pub struct MadeView<'a> {
     pub definition: u64,
     pub position: [f64; 3],
     pub frame: Option<&'a PlacedFrame>,
+    pub create: Option<&'a lucy_wire::entity::Create>,
 }
 
 /// Whether `entity` is one the placeables' graphs made.
@@ -327,6 +328,7 @@ impl PlacedScripts {
                 definition: made.definition,
                 position: made.position,
                 frame: self.made_frames.get(&made.entity).map(|(_, frame)| frame),
+                create: None,
             })
     }
 
@@ -367,6 +369,12 @@ impl PlacedScripts {
             .filter(|placed| placed.running())
             .map(|placed| (placed.entity, placed.entity_variables()))
             .collect()
+    }
+
+    pub(crate) fn set_foreign_variables(&mut self, variables: &Arc<[(u32, Variables)]>) {
+        if let Some(world) = &mut self.world {
+            world.set_foreign_variables(variables);
+        }
     }
 
     /// The running scripts' game messages the match hasn't taken yet.

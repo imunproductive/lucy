@@ -312,6 +312,12 @@ pub trait Context {
         None
     }
 
+    /// `STU_A851EEDD`: the movement parent's component 1 +0x1D0
+    /// vector (`0x7FF789C2F7F0`), zero without a parent; None: unknown.
+    fn parent_translation_velocity(&mut self, _entity: u32) -> Option<[f64; 3]> {
+        None
+    }
+
     /// Where a body's model hardpoint (a `0DC` GUID) is in the world; None:
     /// the world doesn't know it.
     fn hardpoint(&mut self, _entity: u32, _hardpoint: u64) -> Option<[f64; 3]> {
@@ -1998,6 +2004,32 @@ impl Evaluator<'_> {
                 result?
             }
             "STU_7757D403" => authored_pairs(self, config, context, nested)?,
+            // GraphWithOverrides (0x7FF789C158D0): a value tree with
+            // graph key 4065 and caller-evaluated schema variables.
+            "STU_9DB46B98" => {
+                let graph = child(config, "m_6525E98B");
+                match resource(child(graph, "m_graph")).filter(|&guid| guid != 0) {
+                    None => Value::Null,
+                    Some(guid) => {
+                        let mut buckets = Vec::new();
+                        identifier_map_insert(&mut buckets, 0x4065, Value::Asset(guid));
+                        for row in array_field(graph, "m_1EB5A024")? {
+                            let key = resource(child(row, "m_0D09D2D9"))
+                                .ok_or(EvalError::MalformedConfig("graph override identifier"))?
+                                as u32;
+                            let value = self.value(child(row, "m_value"), context, nested)?;
+                            identifier_map_insert(&mut buckets, key, value);
+                        }
+                        Value::Map(
+                            buckets
+                                .into_iter()
+                                .flatten()
+                                .map(|(key, value)| (Value::Integer(i64::from(key)), value))
+                                .collect(),
+                        )
+                    }
+                }
+            }
             // An authored identifier map (`STU_7042F028`, 104319 1B78C00;
             // leafall903/ORPHEUS (MIT) `authored_map` in `play.py`): each
             // row's `m_value` (read as an assignment; unset: 0) under its
@@ -2207,18 +2239,23 @@ impl Evaluator<'_> {
             // of that identifier; it also makes the config depend on #9527,
             // the variable the row reads). Every hero body registers it in
             // `0033` st13 (ForCodeSynced, `valueOr(#9527e, 1.0)`); Reinhardt's
-            // `0095` scales his barrier by it. With no row (or an invalid
-            // value) the client asks the entity's owner (component 72),
-            // past a Rose-hidden jump: unanswered here.
+            // `0095` scales his barrier by it. With no valid own row, the
+            // native queries the component-72 owner once, then returns 1.0
+            // (`0x7FF789B2BE56`..`0x7FF789B2BE9D`, `BarrierPools.md`).
             "STU_295F1CDE" if native_shape(config, class, None) => {
-                let unsupported = || EvalError::UnsupportedConfig(class.into());
                 let Value::Entity(entity) = context.owner() else {
-                    return Err(unsupported());
+                    return Err(EvalError::UnsupportedConfig(class.into()));
                 };
-                match context.for_code(entity, 0x0d80_0000_0000_254b) {
-                    Some(Value::Null) | None => return Err(unsupported()),
-                    Some(value) => Value::Float(rounded(to_float(&value))),
-                }
+                let identifier = 0x0d80_0000_0000_254b;
+                let own = context.for_code(entity, identifier);
+                let value = own.filter(|value| !matches!(value, Value::Null)).or_else(|| {
+                    context
+                        .related_entity(EntityRelation::Owner, entity)
+                        .filter(|&owner| valid_entity(owner))
+                        .and_then(|owner| context.for_code(owner, identifier))
+                        .filter(|value| !matches!(value, Value::Null))
+                });
+                Value::Float(value.map_or(1.0, |value| rounded(to_float(&value))))
             }
             // TeamIndex (1B860F0): the authored signed 32-bit team, -1 kept; a
             // literal, not the team of an entity (leafall903/ORPHEUS, commit
@@ -2463,6 +2500,20 @@ impl Evaluator<'_> {
                             .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?,
                     ),
                     _ => Value::Null,
+                }
+            }
+            // The movement parent's cached translation vector, not the
+            // body's own velocity. Eval 0x7FF789BD79D0 -> 0x7FF789C2F7F0
+            // resolves component 28's parent and copies its comp1+0x1D0;
+            // without an entity, comp28 or parent it writes zero.
+            "STU_A851EEDD" if native_shape(config, class, Some("m_entity")) => {
+                match to_entity(&self.config(child(config, "m_entity"), context, nested)?) {
+                    Some(entity) if valid_entity(entity) => Value::Vector(
+                        context
+                            .parent_translation_velocity(entity)
+                            .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?,
+                    ),
+                    _ => Value::Vector([0.0; 3]),
                 }
             }
             // An entity's side axis (`Eval_STU_66F3B89E` 0x7FF789BF8460 →
