@@ -1453,7 +1453,9 @@ fn read_ack(payload: &[u8]) -> u32 {
 
 #[test]
 fn owner_correction_respects_create_budget_and_failed_transport() {
-    owner_correction_for_hero(SOLDIER);
+    for hero in [SOLDIER, PHARAH] {
+        owner_correction_for_hero(hero);
+    }
 }
 
 fn owner_correction_for_hero(hero: u64) {
