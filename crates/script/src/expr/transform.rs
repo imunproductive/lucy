@@ -13,6 +13,14 @@ impl EntityTransform {
         translation: [0.0; 3],
     };
 
+    pub(crate) fn from_position_yaw(translation: [f64; 3], yaw: i32) -> Self {
+        let (sin, cos) = (f64::from(yaw) * (std::f64::consts::TAU / 65_536.0)).sin_cos();
+        Self {
+            rows: [[cos, 0.0, sin], [0.0, 1.0, 0.0], [-sin, 0.0, cos]],
+            translation,
+        }
+    }
+
     pub fn from_srt(rotation: [f64; 4], scale: [f64; 3], translation: [f64; 3]) -> Self {
         let [x, y, z, w] = rotation;
         let basis = [
@@ -118,6 +126,61 @@ mod tests {
             parent.then(&bone).place(point),
             parent.place(bone.place(point))
         );
+    }
+
+    #[test]
+    fn pose_query_defaults_resolve_only_the_known_component_root() {
+        use crate::vm::{Site, World};
+
+        struct Pose;
+        impl World for Pose {
+            fn entity_position(&self, _site: Site, entity: u32) -> Option<[f64; 3]> {
+                (entity == 7).then_some([10.0, 20.0, 30.0])
+            }
+            fn entity_yaw(&self, _site: Site, entity: u32) -> Option<i32> {
+                (entity == 7).then_some(0)
+            }
+        }
+        impl crate::expr::Context for Pose {
+            fn entity_position(&mut self, entity: u32) -> Option<[f64; 3]> {
+                (entity == 7).then_some([10.0, 20.0, 30.0])
+            }
+            fn entity_yaw(&mut self, entity: u32) -> Option<i32> {
+                (entity == 7).then_some(0)
+            }
+        }
+        let site = Site {
+            entity: 7,
+            instance: 1,
+            graph: 42,
+            node: None,
+        };
+        let mut pose = Pose;
+        let expected = Some(EntityTransform {
+            translation: [10.0, 20.0, 30.0],
+            ..EntityTransform::IDENTITY
+        });
+        for bone in [None, Some(0)] {
+            assert_eq!(
+                World::entity_transform(&pose, site, 7, bone, None),
+                expected
+            );
+            assert_eq!(
+                crate::expr::Context::entity_transform(&mut pose, 7, bone, None),
+                expected
+            );
+        }
+        for (entity, bone, hardpoint) in [(8, None, None), (7, Some(1), None), (7, None, Some(42))]
+        {
+            assert_eq!(
+                World::entity_transform(&pose, site, entity, bone, hardpoint),
+                None
+            );
+            assert_eq!(
+                crate::expr::Context::entity_transform(&mut pose, entity, bone, hardpoint),
+                None
+            );
+        }
     }
 }
 

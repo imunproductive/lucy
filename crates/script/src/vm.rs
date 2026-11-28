@@ -890,6 +890,24 @@ pub trait World {
             .map(TargetCandidate::yaw_units)
     }
 
+    /// A component root or a known posed model node/hardpoint.
+    /// Position/yaw alone supply only the root; model-aware worlds override it.
+    fn entity_transform(
+        &self,
+        site: Site,
+        entity: u32,
+        bone: Option<u32>,
+        hardpoint: Option<u64>,
+    ) -> Option<expr::EntityTransform> {
+        if bone.is_some_and(|bone| bone != 0) || hardpoint.is_some() {
+            return None;
+        }
+        Some(expr::EntityTransform::from_position_yaw(
+            self.entity_position(site, entity)?,
+            self.entity_yaw(site, entity)?,
+        ))
+    }
+
     /// The move-speed scale `entity`'s mover keeps (component 31 `+0x4D8`,
     /// the result of mover mod 0 its last move used; `STU_ED807E07`): 1.0
     /// for an entity without a mover. None: unknown here.
