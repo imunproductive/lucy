@@ -104,8 +104,8 @@ impl RoundProp {
     }
 
     fn bounds(self) -> [Vec3; 2] {
-        let [a, b] = [self.a, self.b]
-            .map(|point| point.map(|component| f64::from(component as f32)));
+        let [a, b] =
+            [self.a, self.b].map(|point| point.map(|component| f64::from(component as f32)));
         let radius = f64::from((self.radius as f32).max(SKIN));
         [
             std::array::from_fn(|axis| a[axis].min(b[axis]) - radius),
@@ -232,9 +232,48 @@ impl CollisionScene {
         length: f64,
         category: u16,
     ) -> Result<Option<RayHit>, IndexError> {
-        let mut hit = self
-            .triangles
-            .cast_ray(origin, direction, length, category)?;
+        self.cast_ray_with_start(
+            origin,
+            direction,
+            length,
+            category,
+            SurfaceStart::After(MIN_SURFACE_DISTANCE),
+        )
+    }
+
+    /// First static hit in `0..=length`, including a zero-length origin contact.
+    /// Direction must be unit. Triangles win exact ties, then prop insertion order.
+    pub fn cast_ray_including_origin(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        length: f64,
+        category: u16,
+    ) -> Result<Option<RayHit>, IndexError> {
+        self.cast_ray_with_start(
+            origin,
+            direction,
+            length,
+            category,
+            SurfaceStart::IncludingOrigin,
+        )
+    }
+
+    fn cast_ray_with_start(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        length: f64,
+        category: u16,
+        surface_start: SurfaceStart,
+    ) -> Result<Option<RayHit>, IndexError> {
+        let mut hit = self.triangles.cast_ray_with_start(
+            origin,
+            direction,
+            length,
+            category,
+            surface_start,
+        )?;
         let mut best = hit.map_or(length, |hit| hit.distance);
         for prop in &self.round_props {
             if prop.mask & category == 0 {
@@ -329,7 +368,9 @@ impl CollisionScene {
                 },
             )
             .expect("a round prop and a sphere fit the native support point limit");
-            if let Some(contact) = contact {
+            if let Some(contact) =
+                contact.filter(|contact| hit.is_none() || contact.fraction < best)
+            {
                 best = contact.fraction;
                 hit = Some(SphereHit {
                     fraction: contact.fraction,
@@ -775,7 +816,10 @@ mod tests {
             let scene = CollisionScene::placed_model(&[shape], placement(0, [1.0; 3])).unwrap();
             let start = [0.0; 3];
             let end = [0.0, 0.0, 4.0];
-            let hit = scene.sweep_sphere(start, end, 0.25, TEAM1).unwrap().unwrap();
+            let hit = scene
+                .sweep_sphere(start, end, 0.25, TEAM1)
+                .unwrap()
+                .unwrap();
             assert!((hit.fraction - 1.76 / 4.0).abs() < 0.0005);
             assert!((hit.point[2] - 2.0).abs() < 0.00125);
             assert!(hit.normal[2] < -0.999);
@@ -786,7 +830,10 @@ mod tests {
                 scene.sweep_sphere([f32::INFINITY; 3], end, 0.25, TEAM1),
                 Ok(None)
             );
-            let ray = scene.cast_ray(ORIGIN, FORWARD, 4.0, TEAM1).unwrap().unwrap();
+            let ray = scene
+                .cast_ray(ORIGIN, FORWARD, 4.0, TEAM1)
+                .unwrap()
+                .unwrap();
             assert_eq!((ray.distance, ray.point), (2.0, [0.0, 0.0, 2.0]));
             let gap = 4.0 - f64::from(f32::from_bits(4.0_f32.to_bits() - 1));
             let origin = [0.0, 0.0, 2.0 - gap];

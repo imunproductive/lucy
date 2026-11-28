@@ -62,7 +62,7 @@ pub trait MapRay:
 {
 }
 
-impl<T: FnMut(Vec3, Vec3, f64, Option<u64>, f64) -> Result<Option<WallHit>, IndexError>> MapRay
+impl<T: FnMut(Vec3, Vec3, f64, Option<u64>, MapShape) -> Result<Option<WallHit>, IndexError>> MapRay
     for T
 {
 }
@@ -496,8 +496,7 @@ impl ProjectileFlight {
                 0.0
             };
             let start64 = start.map(f64::from);
-            let line: Vec3 =
-                std::array::from_fn(|axis| f64::from(end[axis]) - start64[axis]);
+            let line: Vec3 = std::array::from_fn(|axis| f64::from(end[axis]) - start64[axis]);
             let reach = dot(line, line).sqrt();
             let along = if reach > 0.0 {
                 line.map(|part| part / reach)
@@ -513,7 +512,17 @@ impl ProjectileFlight {
                     self.ballistics.map_radius,
                     if self.passes_bodies { &[] } else { targets },
                     |origin, direction, reach, radius| {
-                        wall(origin, direction, reach, self.ballistics.ray_profile, radius)
+                        wall(
+                            origin,
+                            direction,
+                            reach,
+                            self.ballistics.ray_profile,
+                            if radius > 0.0 {
+                                MapShape::Sphere(radius)
+                            } else {
+                                MapShape::ProjectilePoint
+                            },
+                        )
                     },
                 )?
             } else {
@@ -523,14 +532,12 @@ impl ProjectileFlight {
                 .as_ref()
                 .map_or(1.0, |(distance, _)| (*distance / reach) as f32)
                 .clamp(0.0, 1.0);
-            let mut centre: [f32; 3] = std::array::from_fn(|axis| {
-                start[axis] + (end[axis] - start[axis]) * fraction
-            });
+            let mut centre: [f32; 3] =
+                std::array::from_fn(|axis| start[axis] + (end[axis] - start[axis]) * fraction);
             if matches!(hit, Some((_, Met::Surface(_, 0.0)))) {
                 // C85FD1..C86033 backs ONLY the centre off by 5 mm.
                 // Contact time retains the original plane-hit fraction.
-                let moved: [f32; 3] =
-                    std::array::from_fn(|axis| centre[axis] - start[axis]);
+                let moved: [f32; 3] = std::array::from_fn(|axis| centre[axis] - start[axis]);
                 let squared = dot32(moved, moved);
                 if squared >= 0.000025 {
                     let length = squared.sqrt();
@@ -592,9 +599,6 @@ impl ProjectileFlight {
         if !bounce.flies_on(bounce.surface(normal.map(f64::from)), self.bounces) {
             return false;
         }
-        let separation: [f32; 3] = std::array::from_fn(|axis| {
-            self.position[axis] as f32 - hit.point[axis] as f32
-        });
         let into = dot32(self.velocity, normal);
         if into < 0.0 || fraction == 0.0 {
             let separation: [f32; 3] =
@@ -613,9 +617,10 @@ impl ProjectileFlight {
                 let tangent = std::array::from_fn(|axis| self.velocity[axis] - into * normal[axis]);
                 let speed = dot32(tangent, tangent).sqrt();
                 let retained = if speed > 0.0 {
-                    let slowed =
-                        (speed - bounce.tangent_deceleration.max(0.0) as f32 * MOTION_TICK)
-                            .max(0.0) / speed;
+                    let slowed = (speed
+                        - bounce.tangent_deceleration.max(0.0) as f32 * MOTION_TICK)
+                        .max(0.0)
+                        / speed;
                     if (tangent_scale - 1.0).abs() > 0.004 {
                         slowed * tangent_scale
                     } else {
@@ -999,8 +1004,8 @@ fn closest(
             }
         }
     }
-    if let Some(hit) = wall(origin, direction, reach, 0.0)?
-        .filter(|hit| (0.0..=reach).contains(&hit.distance))
+    if let Some(hit) =
+        wall(origin, direction, reach, 0.0)?.filter(|hit| (0.0..=reach).contains(&hit.distance))
     {
         if closest.is_none_or(|(best, _)| hit.distance < best) {
             closest = Some((hit.distance, Met::Surface(hit, 0.0)));
@@ -1077,8 +1082,7 @@ mod tests {
             let next: [f32; 3] =
                 std::array::from_fn(|axis| point[axis] + (velocity[axis] * MOTION_TICK) * scale);
             let delta: [f32; 3] = std::array::from_fn(|axis| next[axis] - point[axis]);
-            let length =
-                ((delta[0] * delta[0] + delta[1] * delta[1]) + delta[2] * delta[2]).sqrt();
+            let length = ((delta[0] * delta[0] + delta[1] * delta[1]) + delta[2] * delta[2]).sqrt();
             point = std::array::from_fn(|axis| point[axis] + delta[axis] * fraction);
             seconds += f64::from(MOTION_TICK * fraction);
             distance += length * fraction;
@@ -1162,17 +1166,9 @@ mod tests {
                 normal: [0.0, 0.0, -1.0],
             }))
         };
-        let (distance, met) = closest(
-            [0.0, 1.0, 0.0],
-            [0.0, 0.0, 1.0],
-            2.0,
-            0.0,
-            0.1,
-            &[],
-            query,
-        )
-        .unwrap()
-        .unwrap();
+        let (distance, met) = closest([0.0, 1.0, 0.0], [0.0, 0.0, 1.0], 2.0, 0.0, 0.1, &[], query)
+            .unwrap()
+            .unwrap();
         // C85500: f32(.9 + .1) == f32(1), so the initial point wins.
         assert_eq!(distance, 1.0);
         let Met::Surface(hit, radius) = met else {
@@ -1317,7 +1313,13 @@ mod tests {
             Some(1000),
         )
         .unwrap();
-        assert!(flight.advance(1001, &[], cast(&world)).unwrap().end.is_none());
+        assert!(
+            flight
+                .advance(1001, &[], cast(&world))
+                .unwrap()
+                .end
+                .is_none()
+        );
         // C7FC80 rolls trial velocity back by the hit fraction .5.
         // C87B80 reflects z; the remaining .5 frame applies gravity again.
         let trial_vy = -12.25_f32 * MOTION_TICK;
@@ -1334,7 +1336,11 @@ mod tests {
         assert_eq!(flight.velocity, [0.0, vy, -5.0]);
         assert_eq!(
             flight.position(),
-            [0.0, f64::from(centre_y + vy * half), f64::from(centre_z - 5.0 * half)]
+            [
+                0.0,
+                f64::from(centre_y + vy * half),
+                f64::from(centre_z - 5.0 * half)
+            ]
         );
         assert_eq!(flight.travelled, 2.0 * f64::from(half));
         assert_eq!(flight.bounces, 1);
@@ -1654,7 +1660,11 @@ mod tests {
         shape: MapShape,
     ) -> Result<Option<WallHit>, IndexError> {
         if profile == Some(BLAST_SIGHT_PROFILE) {
-            assert_eq!(radius, 0.0, "explosion sight is always an exact point ray");
+            assert_eq!(
+                shape,
+                MapShape::Ray,
+                "explosion sight is always an exact point ray"
+            );
         }
         Ok(None)
     }
@@ -1708,20 +1718,41 @@ mod tests {
     fn cast_category(world: &TriangleIndex, category: u16) -> impl MapRay + '_ {
         move |origin, direction, reach, profile, shape| {
             if profile == Some(BLAST_SIGHT_PROFILE) {
-                assert_eq!(radius, 0.0, "explosion sight is always an exact point ray");
+                assert_eq!(
+                    shape,
+                    MapShape::Ray,
+                    "explosion sight is always an exact point ray"
+                );
             }
-            if radius == 0.0 {
-                return world.cast_ray(origin, direction, reach, category).map(|hit| {
-                    hit.map(|hit| WallHit {
-                        distance: hit.distance,
-                        point: hit.point,
-                        normal: hit.normal,
+            match shape {
+                MapShape::Ray | MapShape::ProjectilePoint => {
+                    let hit = if shape == MapShape::Ray {
+                        world.cast_ray(origin, direction, reach, category)
+                    } else {
+                        world.cast_ray_including_origin(origin, direction, reach, category)
+                    };
+                    hit.map(|hit| {
+                        hit.map(|hit| WallHit {
+                            distance: hit.distance,
+                            point: hit.point,
+                            normal: hit.normal,
+                        })
                     })
-                });
+                }
+                MapShape::Sphere(radius) => {
+                    let end =
+                        std::array::from_fn(|axis| (origin[axis] + direction[axis] * reach) as f32);
+                    world
+                        .sweep_sphere(origin.map(|part| part as f32), end, radius as f32, category)
+                        .map(|hit| {
+                            hit.map(|hit| WallHit {
+                                distance: reach * f64::from(hit.fraction),
+                                point: hit.point.map(f64::from),
+                                normal: hit.normal.map(f64::from),
+                            })
+                        })
+                }
             }
-            let end = std::array::from_fn(|axis| {
-                (origin[axis] + direction[axis] * reach) as f32
-            });
         }
     }
 
@@ -2552,7 +2583,16 @@ mod tests {
         // C7B1E0 uses anchor31, integer offset612. Frame44 therefore
         // starts at q=625, leaving 9.536743e-7 s, not another full tick.
         // No permanent creation-frame subtraction survives the rebase.
-        let physical = 43.0 * TICK + f64::from(10.0_f32 - 625.0 * MOTION_TICK);
+        // Only frame1 splits at a contact in this fixture. Native
+        // consumed/remainder seconds are rounded separately as f32.
+        let trial_y = 0.1_f32 + (-10.0_f32 - MOTION_TICK * 12.25) * MOTION_TICK;
+        let fraction = ((0.0_f64 - f64::from(0.1_f32)) / f64::from(trial_y - 0.1_f32)) as f32;
+        assert_eq!(fraction.to_bits(), 0x3f1c_ec9f);
+        assert_eq!((MOTION_TICK * fraction).to_bits(), 0x3c20_b0c3);
+        let split_correction =
+            f64::from(MOTION_TICK * fraction) + f64::from(MOTION_TICK * (1.0 - fraction)) - TICK;
+        let final_seconds = MOTION_TICK * ((10.0_f32 - 625.0 * MOTION_TICK) / MOTION_TICK);
+        let physical = 43.0 * TICK + split_correction + f64::from(final_seconds);
         assert!((end.travelled - physical).abs() < 1e-12, "{end:?}");
     }
 
@@ -2633,7 +2673,10 @@ mod tests {
         }
         incoming[1] -= MOTION_TICK * 12.25;
         let trial = std::array::from_fn(|axis| start[axis] + incoming[axis] * MOTION_TICK);
-        let contact = ground.sweep_sphere(start, trial, 0.1, 0x40).unwrap().unwrap();
+        let contact = ground
+            .sweep_sphere(start, trial, 0.1, 0x40)
+            .unwrap()
+            .unwrap();
         let centre_y = start[1] + (trial[1] - start[1]) * contact.fraction;
         assert_eq!(centre_y, 1.099_998_7_f32);
         assert_eq!(contact.point[1], 1.009_998_8_f32);
@@ -2657,10 +2700,30 @@ mod tests {
             })
             .unwrap();
         assert_eq!(replay.landing_anchor, Some(133));
+        assert_eq!(
+            replay.bounces, 4,
+            "sphere, point, then two outward overlaps"
+        );
         assert_eq!((tick, replay.frame_age), (4765, 146));
         assert_eq!((end.point[1] * 10_000.0).round() / 10_000.0, 2.1020);
         // C83CB0 anchors4752; C7B1E0/C82C80 expire13 frames later.
-        let physical = 145.0 * TICK + f64::from(10.0_f32 - 625.0 * MOTION_TICK);
+        // Each nonzero contact splits one tick into separately rounded
+        // seconds. Derive the second fraction from its recorded native
+        // pre-step state and actual floor, not the failed duration output.
+        let second_start = 1.131_474_5_f32;
+        let second_velocity = -12.548_757_f32 - MOTION_TICK * 12.25;
+        let second_end = second_start + second_velocity * MOTION_TICK;
+        let second_fraction = ((f64::from(0.999_998_8_f32) - f64::from(second_start))
+            / f64::from(second_end - second_start)) as f32;
+        assert_eq!(second_fraction.to_bits(), 0x3f25_0e98);
+        let split_correction = |fraction: f32| {
+            f64::from(MOTION_TICK * fraction) + f64::from(MOTION_TICK * (1.0 - fraction)) - TICK
+        };
+        let final_seconds = MOTION_TICK * ((10.0_f32 - 625.0 * MOTION_TICK) / MOTION_TICK);
+        let physical = 145.0 * TICK
+            + split_correction(contact.fraction)
+            + split_correction(second_fraction)
+            + f64::from(final_seconds);
         assert!(
             (end.travelled - physical).abs() < 1e-12,
             "recorded-shot replay: frame={tick} physical={physical:.9} point={:?}",

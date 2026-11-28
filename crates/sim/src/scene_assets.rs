@@ -1478,25 +1478,30 @@ impl PreparedScene {
         let hit = match shape {
             MapShape::Ray => self
                 .placeable_rays
-                .cast_ray(&self.rays, None, origin, direction, reach, mask, false)
-                .map(|hit| {
-                    hit.map(|hit| WallHit {
-                        distance: hit.distance,
-                        point: hit.point,
-                        normal: hit.normal,
-                    })
-                });
-        }
-        let start = origin.map(|component| component as f32);
-        let end = std::array::from_fn(|k| (origin[k] + direction[k] * reach) as f32);
-        self.placeable_rays
-            .sweep_sphere(&self.rays, None, start, end, radius as f32, mask, false)
-            .map(|hit| {
-                hit.map(|hit| WallHit {
-                    distance: f64::from(hit.fraction) * reach,
-                    point: hit.point.map(f64::from),
-                    normal: hit.normal.map(f64::from),
-                })
+                .cast_ray(&self.rays, None, origin, direction, reach, mask, false),
+            MapShape::ProjectilePoint => self
+                .placeable_rays
+                .cast_ray_including_origin(&self.rays, None, origin, direction, reach, mask, false),
+            MapShape::Sphere(radius) => {
+                let start = origin.map(|component| component as f32);
+                let end = std::array::from_fn(|k| (origin[k] + direction[k] * reach) as f32);
+                return self
+                    .placeable_rays
+                    .sweep_sphere(&self.rays, None, start, end, radius as f32, mask, false)
+                    .map(|hit| {
+                        hit.map(|hit| WallHit {
+                            distance: f64::from(hit.fraction) * reach,
+                            point: hit.point.map(f64::from),
+                            normal: hit.normal.map(f64::from),
+                        })
+                    });
+            }
+        };
+        hit.map(|hit| {
+            hit.map(|hit| WallHit {
+                distance: hit.distance,
+                point: hit.point,
+                normal: hit.normal,
             })
         })
     }

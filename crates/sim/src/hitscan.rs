@@ -201,7 +201,44 @@ impl PlaceableRays {
         mask: u16,
         animated: bool,
     ) -> Result<Option<RayHit>, IndexError> {
-        let mut hit = scene.cast_ray(origin, direction, length, mask)?;
+        self.cast_ray_with_policy::<false>(scene, caster, origin, direction, length, mask, animated)
+    }
+
+    /// The native projectile point query, including contacts at its origin
+    /// and arbitrarily close ahead, with the same placeable filtering.
+    #[allow(clippy::too_many_arguments)]
+    pub fn cast_ray_including_origin(
+        &self,
+        scene: &CollisionScene,
+        caster: Option<u32>,
+        origin: Vec3,
+        direction: Vec3,
+        length: f64,
+        mask: u16,
+        animated: bool,
+    ) -> Result<Option<RayHit>, IndexError> {
+        self.cast_ray_with_policy::<true>(scene, caster, origin, direction, length, mask, animated)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn cast_ray_with_policy<const INCLUDING_ORIGIN: bool>(
+        &self,
+        scene: &CollisionScene,
+        caster: Option<u32>,
+        origin: Vec3,
+        direction: Vec3,
+        length: f64,
+        mask: u16,
+        animated: bool,
+    ) -> Result<Option<RayHit>, IndexError> {
+        let cast = |model: &CollisionScene, origin, direction, length| {
+            if INCLUDING_ORIGIN {
+                model.cast_ray_including_origin(origin, direction, length, mask)
+            } else {
+                model.cast_ray(origin, direction, length, mask)
+            }
+        };
+        let mut hit = cast(scene, origin, direction, length)?;
         let Some(contacts) = &self.contacts else {
             return Ok(hit);
         };
@@ -1306,6 +1343,24 @@ mod tests {
         // A placeable's own ray passes its model.
         assert_eq!(distance(Some(0x8000_0001)), 10.0);
         assert!((swept_distance(Some(0x8000_0001)) - 9.75).abs() < 0.0001);
+        for distance in [0.0, near] {
+            let origin = [0.0, 1.0, 5.0 - distance];
+            assert!(point_cast(origin, 1.0, None, false, false).is_none());
+            let hit = point_cast(origin, 1.0, None, false, true).unwrap();
+            assert_eq!((hit.distance, hit.point), (distance, [0.0, 1.0, 5.0]));
+            assert!(point_cast(origin, 1.0, Some(0x8000_0001), false, true).is_none());
+        }
+        let origin = [0.0, 1.0, 5.0 - near];
+        assert_eq!(
+            point_cast(origin, near, None, false, true)
+                .unwrap()
+                .distance,
+            near
+        );
+        assert!(point_cast(origin, near * 0.5, None, false, true).is_none());
+        contacts.switch(0, false);
+        assert!(point_cast(origin, 1.0, None, false, true).is_none());
+        contacts.switch(0, true);
         // A mask the model doesn't stop passes it.
         assert!(cast(None, 0x2000, false).is_none());
         assert!(sweep(None, 0x2000, false).is_none());

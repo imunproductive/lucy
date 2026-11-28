@@ -493,6 +493,10 @@ mod tests {
             assert_eq!(cast(origin, FORWARD, gap), Some(expected));
             assert_eq!(round_hit(origin, FORWARD, gap, a, b, 1.0), None);
             assert_eq!(
+                cast(origin, FORWARD, f64::from_bits(gap.to_bits() - 1)),
+                None
+            );
+            assert_eq!(
                 cast([0.0, y, 4.0], BACK, 1.0),
                 Some(SurfaceHit {
                     distance: 0.0,

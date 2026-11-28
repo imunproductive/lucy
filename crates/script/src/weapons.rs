@@ -1621,7 +1621,10 @@ mod tests {
         let shell = read(Some(json!({"m_57DAE1B5":float(0.2)})));
         assert_eq!((shell.radius, shell.map_radius), (f64::from(0.2f32), 0.0));
         let map_only = read(Some(json!({"m_1FFD8312":float(0.1)})));
-        assert_eq!((map_only.radius, map_only.map_radius), (0.0, f64::from(0.1f32)));
+        assert_eq!(
+            (map_only.radius, map_only.map_radius),
+            (0.0, f64::from(0.1f32))
+        );
         for contact in [None, Some(Json::Null), Some(json!({}))] {
             let plain = read(contact);
             assert_eq!((plain.radius, plain.map_radius), (0.0, 0.0));
@@ -1629,7 +1632,10 @@ mod tests {
         let negative = read(Some(json!({
             "m_57DAE1B5":float(0.2), "m_1FFD8312":float(-0.1)
         })));
-        assert_eq!((negative.radius, negative.map_radius), (f64::from(0.2f32), 0.0));
+        assert_eq!(
+            (negative.radius, negative.map_radius),
+            (f64::from(0.2f32), 0.0)
+        );
         for radius in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let fields = json!({
                 "m_projectileSpeed":float(50.0),

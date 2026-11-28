@@ -673,10 +673,7 @@ mod tests {
         let index = TriangleIndex::new([floor(1.0, 5.0, TEAM0, 7)]).unwrap();
         let start = [0.0, 2.0, 0.0];
         let end = [0.0, 1.05, 0.0];
-        let sphere = index
-            .sweep_sphere(start, end, 0.1, TEAM0)
-            .unwrap()
-            .unwrap();
+        let sphere = index.sweep_sphere(start, end, 0.1, TEAM0).unwrap().unwrap();
         let centre_y = start[1] + sphere.fraction * (end[1] - start[1]);
         assert!((centre_y - 1.1).abs() < 0.0001);
         assert!((sphere.point[1] - 1.01).abs() < 0.0001);
@@ -693,6 +690,23 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!((ray.distance, ray.point), (1.0, [0.0, 1.0, 0.0]));
+    }
+
+    #[test]
+    fn an_initial_sphere_overlap_is_reported_while_moving_away() {
+        let index =
+            TriangleIndex::new([floor(1.0, 5.0, TEAM0, 7), floor(1.0, 5.0, TEAM0, 8)]).unwrap();
+        let hit = index
+            .sweep_sphere([0.0, 1.006, 0.0], [0.0, 1.04, 0.0], 0.1, TEAM0)
+            .unwrap()
+            .unwrap();
+        assert_eq!(hit.fraction, 0.0);
+        assert_eq!(
+            hit.surface, 7,
+            "initial-overlap ties keep the first triangle"
+        );
+        assert!(hit.normal[1] > 0.9999);
+        assert!((hit.point[1] - 1.01).abs() < 0.0001);
     }
 
     #[test]

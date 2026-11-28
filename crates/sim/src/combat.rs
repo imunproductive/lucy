@@ -1577,9 +1577,12 @@ impl Combat {
                 .find(|slot| slot.target.body == shooter.source && !slot.target.dead)
         }) {
             Some(slot) => flight
-                .own_blast(&slot.target.pose, |origin, direction, reach, profile, radius| {
-                    scene.projectile_wall(origin, direction, reach, profile, radius)
-                })
+                .own_blast(
+                    &slot.target.pose,
+                    |origin, direction, reach, profile, shape| {
+                        scene.projectile_wall(origin, direction, reach, profile, shape)
+                    },
+                )
                 .map_err(io::Error::other)?,
             None => None,
         };
