@@ -49,7 +49,7 @@ use crate::{
 };
 use lucy_content::{
     hero_settings::{HeroSetting, HeroSettings, SENT_SETTINGS, SettingDefault, script_settings},
-    heroes::{ANA, DOOMFIST, Hero, SOLDIER, WIDOWMAKER},
+    heroes::{ANA, DOOMFIST, GENJI, Hero, SOLDIER, WIDOWMAKER},
     parameters::{ClientGameMessage, HeroSelectRequest, OPEN_OR_CLOSE, PICK_HERO, ParameterValue},
 };
 use lucy_core::tick::{MAX_LEASE_FRAME, TICK_PERIOD};
@@ -217,11 +217,13 @@ fn clock_flags(lead: i32) -> u8 {
 /// rollback, a corner contact turning a few millimetres into a metre);
 /// Practice Range runs ended 0.7-1.5 m off uncorrected and at 0.000 m
 /// corrected. His Rocket Punch's dash is server-only (`0D06` st42), so his
-/// client follows it from these records. The other heroes stay out until
-/// the server runs all of their movement (`docs/notes/behavior.md`, "Owner
-/// corrections"); they get their body's records only in windows
-/// ([`server_shows_owner_movement`]).
-const CORRECTED_HEROES: [u64; 4] = [SOLDIER, ANA, WIDOWMAKER, DOOMFIST];
+/// client follows it from these records. Genji is corrected now that his
+/// graph-driven jumps, wall/ledge motion and character-collision modifier
+/// run on the server. A zero correction-gate return without an owner record
+/// is not a prediction comparison. Other heroes stay out until the server
+/// runs all of their movement (`docs/notes/behavior.md`, "Owner corrections");
+/// they get their body's records only in windows ([`server_shows_owner_movement`]).
+const CORRECTED_HEROES: [u64; 5] = [SOLDIER, ANA, WIDOWMAKER, DOOMFIST, GENJI];
 
 /// How long an uncorrected hero's owner still gets his body's records after
 /// the movement that needed them (upstream `SERVER_MOTION_TAIL_US`,

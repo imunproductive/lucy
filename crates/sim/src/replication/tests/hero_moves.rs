@@ -6,6 +6,7 @@
 //! release builds do.
 
 use super::*;
+use lucy_content::heroes::GENJI;
 use lucy_script::{
     snapshot::{ProjectedSnapshot, View},
     stream::{BodyStream, ChangeKey, DeltaKind, OWNER_SETTLE_FRAMES},
@@ -21,7 +22,6 @@ use std::collections::BTreeSet;
 const TRACER: u64 = 0x02e0_0000_0000_0003;
 const PHARAH: u64 = 0x02e0_0000_0000_0008;
 const ECHO: u64 = 0x02e0_0000_0000_0206;
-const GENJI: u64 = 0x02e0_0000_0000_0029;
 /// Shift and E on the command (logical buttons 35 and 36).
 const BLINK: u32 = 0x08;
 const RECALL: u32 = 0x10;
@@ -2550,6 +2550,7 @@ fn soldier_jumps_and_walks_off_a_range_platform_as_his_client_did() {
 #[ignore = "needs the Overwatch 1.74 install"]
 fn genjis_double_jump_runs_the_authored_single_pose_velocity_action() {
     let mut genji = Player::spawn(GENJI);
+    assert!(genji.pose_waits(), "Genji receives every owner movement record");
     genji.step(Command {
         buttons: JUMP,
         ..Command::default()
@@ -2589,6 +2590,42 @@ fn genjis_double_jump_runs_the_authored_single_pose_velocity_action() {
     assert_eq!(genji.velocity()[1], 8.719_726_562_5);
     genji.step(Command::default());
     assert_eq!(genji.velocity()[1], 8.439_453_125);
+    // Owner records must not disappear when a short server-motion window
+    // would expire. The history's 250ms tail is 16 poses at16ms; exercise
+    // one pose beyond it, without inventing an ability-specific window.
+    for _ in 0..=RECORD_TAIL_MS.div_ceil(FRAME_MS) {
+        genji.step(Command::default());
+        assert!(genji.pose_waits(), "the owner gets the airborne pose");
+    }
+
+    genji.idle(120, 0);
+    assert_eq!(genji.world.mover.as_ref().unwrap().pose().flags & 0x80000c, 0);
+    assert_eq!(genji.graph_variable(0x0157, 1843), Some(&ScriptValue::Bool(false)));
+
+    // Begin a long ordinary fall above the same map. 0157 must not rearm
+    // its extra jump on a timer: only landing (or its priority gate) does.
+    let [x, _, z] = genji.position();
+    genji.world.mover.as_mut().unwrap().teleport([x, 150.0, z], None);
+    genji.idle(10, 0);
+    genji.press(JUMP, 0);
+    assert_eq!(genji.velocity()[1], 9.0);
+    for _ in 0..200 {
+        genji.step(Command::default());
+        assert_ne!(genji.world.mover.as_ref().unwrap().pose().flags & 0x80000c, 0);
+        assert_eq!(genji.graph_variable(0x0157, 1843), Some(&ScriptValue::Bool(true)));
+        assert!(genji.pose_waits());
+    }
+    // 200*16ms exceeds the reported several-second reset. The installed
+    // gravity17.5 has reached Genji's terminal speed30; another press must
+    // leave that exact velocity unchanged instead of scheduling mod35.
+    assert_eq!(genji.velocity()[1], -30.0);
+    genji.press(JUMP, 0);
+    assert_eq!(genji.velocity()[1], -30.0);
+    assert_eq!(genji.graph_variable(0x0157, 1843), Some(&ScriptValue::Bool(true)));
+    genji.idle(240, 0);
+    assert_eq!(genji.world.mover.as_ref().unwrap().pose().flags & 0x80000c, 0);
+    assert_eq!(genji.graph_variable(0x0157, 1843), Some(&ScriptValue::Bool(false)));
+    assert!(genji.pose_waits());
 }
 
 /// `01DB` rid66 sets character-collision modifier22 to0 while Swift
