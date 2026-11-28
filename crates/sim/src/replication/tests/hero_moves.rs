@@ -535,17 +535,30 @@ fn pull_from_the_spawn(
     let mut poses = Vec::new();
     let mut frame = 0;
     let mut run = |mover: &mut lucy_physics::mover::Mover,
-                   behaviour: Option<(MoveKey, &Behaviour)>| loop {
+                   behaviour: Option<(MoveKey, &Behaviour)>,
+                   mut ending: Option<BehaviourRequest<'_>>| loop {
         frame += 1;
-        let outcome = mover
-            .step_pose_to(rays, command(frame), DT, behaviour)
+        let active = behaviour.map(|(key, params)| BehaviourRequest {
+            key,
+            params,
+            priority: 0.0,
+            start_frame: None,
+            end_frame: None,
+        });
+        mover
+            .step_pose_requests(
+                rays,
+                command(frame),
+                DT,
+                active.into_iter().chain(ending.take()),
+            )
             .unwrap();
         poses.push(mover.pose());
-        if let Some(end) = outcome {
-            break (end, frame);
+        if let Some((_, end)) = mover.move_ends().first() {
+            break (*end, frame);
         }
     };
-    let (end, driven) = run(&mut mover, Some((key(1, 2), &pull)));
+    let (end, driven) = run(&mut mover, Some((key(1, 2), &pull)), None);
     let velocity = mover.pose().velocity;
     let walked = walk.map_or(0, |point| {
         let walk = Behaviour::PathWalk(PathWalk {
@@ -555,9 +568,23 @@ fn pull_from_the_spawn(
         run(&mut mover, Some((key(30, 46), &walk))).1 - driven
     });
     let mut frame = driven + walked;
-    for _ in 0..after {
+    let ending = walk.as_ref().map_or(ended_pull, |walk| BehaviourRequest {
+        key: key(30, 46),
+        params: walk,
+        priority: 0.0,
+        start_frame: Some(driven + 1),
+        end_frame: Some(frame + 1),
+    });
+    for after_frame in 0..after {
         frame += 1;
-        mover.step_pose_to(rays, command(frame), DT, None).unwrap();
+        mover
+            .step_pose_requests(
+                rays,
+                command(frame),
+                DT,
+                (after_frame == 0).then_some(ending).into_iter(),
+            )
+            .unwrap();
         poses.push(mover.pose());
     }
     Pulled {
