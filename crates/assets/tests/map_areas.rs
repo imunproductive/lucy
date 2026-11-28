@@ -33,11 +33,19 @@ fn team_walls_stop_the_team_their_definition_and_script_name() {
                     .any(|binding| binding["graph"] == 0x0FA8)
             });
             let collision = models.get(definition).and_then(|shapes| shapes.as_array());
-            assert_eq!(
-                collision.is_some(),
-                placeable["rotation"].is_array() && placeable["scale"].is_array(),
-                "{key}: {definition}"
-            );
+            // A state-placed model needs its transform even with no
+            // collision (Volskaya's robot and the other component-39
+            // visuals). Each field must have exactly that presence.
+            let needs_transform = collision.is_some() || placeable["state_placed"] == true;
+            assert_eq!(needs_transform, placeable["rotation"].is_array(), "{key}: {definition}");
+            assert_eq!(needs_transform, placeable["scale"].is_array(), "{key}: {definition}");
+            if placeable["posed"] == true {
+                assert_eq!(
+                    placeable["state_placed"] == true,
+                    collision.is_none(),
+                    "{key}: component-39 visual-only placement: {definition}"
+                );
+            }
             if !runs_wall_graph {
                 continue;
             }

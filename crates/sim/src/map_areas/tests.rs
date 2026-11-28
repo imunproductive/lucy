@@ -226,66 +226,21 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
     for (axis, value) in again.translation.iter().enumerate() {
         assert!((value - expected[axis]).abs() < 1e-5, "{again:?}");
     }
-    // The door with component 39 stands where its create puts it: on the
-    // 1/1024 m grid (x 5.0001 → 5), turned a quarter (yaw word 16384),
-    // unscaled (the state carries no scale; the map's 3 is left out).
+    // A component-39 model with mover shapes is outside the visual-only
+    // placement path, including its animated sphere. Keep both shapes
+    // at the client's existing origin placement, unscaled, even when
+    // the input pack marked it state_placed.
     let door = &data.placed_scripts(&map, &listed)[1];
-    assert_eq!(
-        door.state_place,
-        Some(StatePlace {
-            position: [5.0, 0.0, 5.0],
-            yaw: 16384,
-            pitch: 0,
-            roll: 0,
-        })
-    );
+    assert_eq!(door.state_place, None);
     assert!(listed_bodies[1].moving().is_none());
     let shapes = listed_bodies[1].shapes().unwrap();
     assert_eq!(shapes.len(), 2);
-    // The capsule (radius 0.25, 1 m tall) and the sphere (radius 0.5, 1 m
-    // up) at x 5, the margins aside.
     let bounds = shapes[0].fat_bounds().unwrap();
-    assert!((bounds.low[0] - 4.75).abs() < 0.2 && (bounds.high[0] - 5.25).abs() < 0.2);
+    assert!((bounds.low[0] - -0.25).abs() < 0.2 && (bounds.high[0] - 0.25).abs() < 0.2);
     assert!((bounds.low[1] - -0.25).abs() < 0.2 && (bounds.high[1] - 1.25).abs() < 0.2);
     let bounds = shapes[1].fat_bounds().unwrap();
+    assert!((bounds.low[0] - -0.5).abs() < 0.2 && (bounds.high[0] - 0.5).abs() < 0.2);
     assert!((bounds.low[1] - 0.5).abs() < 0.2 && (bounds.high[1] - 1.5).abs() < 0.2);
-    // The animated part's collision follows the door clip, not the bind
-    // pose: shut, half sunk at 1 s, held open, then closed again. The
-    // capsule is not animated and remains fixed at the create's place.
-    use lucy_physics::contact::{mesh::ContactBounds, world::ContactWorld};
-    let door = listed_bodies[1].door().unwrap();
-    assert!(!shapes[0].is_moving() && shapes[1].is_moving());
-    let world = ContactWorld::new(Vec::new())
-        .unwrap()
-        .with_switched(vec![shapes])
-        .unwrap();
-    world.switch(0, true);
-    let upper = |y| ContactBounds {
-        low: [4.95, y - 0.02, 4.95],
-        high: [5.05, y + 0.02, 5.05],
-    };
-    assert_eq!(world.query(upper(1.4)), [1]);
-    for (clip, elapsed, height) in [
-        (DoorClip::Open, 1.0, -5.0),
-        (DoorClip::Open, 5.0, -11.0),
-        (DoorClip::Close, 1.0, -5.0),
-        (DoorClip::Close, 2.0, 1.0),
-    ] {
-        let frames = door.frames(Some(DoorPlay {
-            clip,
-            start: 0.0,
-            elapsed,
-        }));
-        assert_eq!(frames.len(), 1);
-        assert_eq!(frames[0].0, 1);
-        assert_eq!(frames[0].1.translation, [5.0, height - 1.0, 5.0]);
-        world.place(frames).unwrap();
-        assert_eq!(world.query(upper(height + 0.4)), [1]);
-        assert_eq!(
-            world.query(upper(1.4)),
-            if height == 1.0 { vec![1] } else { vec![] }
-        );
-    }
     let shapes = listed_bodies[2].shapes().unwrap();
     assert_eq!(shapes.len(), 1);
     assert_eq!(shapes[0].geometry().mask(), 0x88);

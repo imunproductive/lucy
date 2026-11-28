@@ -1151,9 +1151,9 @@ fn the_server_placeables_follow_the_player_and_the_mode() {
 /// Escort, and in Assault Volskaya's 159 less the 8 whose identifier
 /// `2962` only modes `1D`, `1E`, `59` and `70` list (its four `00F6`
 /// barriers, 1100 among them, and four `0D73` frames). The component-28
-/// creates, including component 39, carry their placement as a movement
-/// state at frame 0. This includes Volskaya's lift 1931 (`3CD8`) and its
-/// shape-less end-screen robot 1474 (`09BF`), not just the doors.
+/// creates without component 39 and collision-less component-39 creates
+/// carry their placement at frame 0: Volskaya's lift 1931 (`3CD8`), its
+/// end-screen robot 1474 (`09BF`) and 437 (`0A9A`), but not spawn doors.
 #[test]
 #[ignore = "requires a derived 104319 pack and the install (Rialto's and Volskaya's collision)"]
 fn rialto_and_volskaya_get_their_server_placeables() {
@@ -1190,11 +1190,9 @@ fn rialto_and_volskaya_get_their_server_placeables() {
             .filter_map(|(entity, movement)| Some((entity, *movement?)))
             .collect();
         let expected: &[u32] = if name == "Assault" {
-            &[437, 565, 574, 848, 1361, 1474, 1931, 1945]
+            &[437, 1474, 1931]
         } else {
-            &[
-                354, 370, 404, 832, 1029, 1279, 1309, 1474, 1547, 1629, 1920, 1924,
-            ]
+            &[]
         };
         assert_eq!(
             placed.iter().map(|(entity, _)| *entity).collect::<Vec<_>>(),

@@ -536,6 +536,10 @@ enum ModelPose {
     /// Nothing but where it stands: the map's place, or a placeable with
     /// component 28's as its create carries it ([`StatePlace`]).
     Placed,
+    /// A component-39 model with mover shapes is not placed by the
+    /// collision-less visual path. Its create still has no transform, so
+    /// keep the existing client-matching origin placement, unscaled.
+    Origin,
     /// Its idle animation (`STUMirroredIdleAnimComponent`,
     /// [`PlacedScript::moving`]): its animated parts follow the animation
     /// ([`MovingBody`]; none without the definition's idle animation), the
@@ -597,6 +601,7 @@ impl ModelPose {
         path: bool,
     ) -> Option<ShapePlace> {
         match self {
+            Self::Origin => Some(ShapePlace::Fixed(ContactFrame::IDENTITY, [1.0; 3])),
             Self::Idle(motion) if shape.category == ANIMATED => motion
                 .as_ref()
                 .and(shape.bone)
@@ -838,7 +843,7 @@ impl PlaceableBody {
             .collect();
         let motion = match &self.pose {
             ModelPose::Idle(motion) => motion.clone(),
-            ModelPose::Placed | ModelPose::Door(_) => None,
+            ModelPose::Placed | ModelPose::Origin | ModelPose::Door(_) => None,
         };
         (!parts.is_empty()).then(|| MovingBody {
             entity: self.entity(),
@@ -1456,7 +1461,12 @@ impl MapAreaData {
                 };
                 let definition = guid("definition", raw.definition)?.unwrap_or_default();
                 let second_identifier = guid("second identifier", raw.second_identifier)?;
-                let state_place = match (raw.state_placed, raw.rotation) {
+                let model = models.get(&definition);
+                // The visual-only placement path must not place doors or
+                // any other model with mover shapes, animated ones included.
+                let state_placed = raw.state_placed
+                    && (!raw.posed || model.is_none_or(|shapes| shapes.is_empty()));
+                let state_place = match (state_placed, raw.rotation) {
                     (false, _) => None,
                     (true, Some(rotation)) => Some(StatePlace::new(raw.position, rotation)),
                     (true, None) => {
@@ -1466,7 +1476,7 @@ impl MapAreaData {
                         )));
                     }
                 };
-                if let Some(model) = models.get(&definition) {
+                if let Some(model) = model {
                     let (Some(rotation), Some(scale)) = (raw.rotation, raw.scale) else {
                         return Err(invalid(format!(
                             "{FILE}: map {key}: placeable {}: shapes without rotation or scale",
@@ -1511,6 +1521,7 @@ impl MapAreaData {
                         model: Arc::clone(model),
                         team_wall,
                         pose: match rigs.get(&definition).filter(|_| raw.moving) {
+                            _ if raw.posed && state_place.is_none() => ModelPose::Origin,
                             Some(rig) => {
                                 let start = raw.idle.as_ref();
                                 ModelPose::Idle(Some(IdleMotion {

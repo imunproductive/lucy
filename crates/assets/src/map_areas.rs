@@ -80,15 +80,12 @@
 //! (category 0x1000, animated). The server's mover takes them
 //! (`lucy_sim` `map_areas::PlaceableBody`).
 //!
-//! A server placeable whose definition gives it component 28 (its
-//! transform from a movement state: `STU_E272A026`, or `STU_6235CCE1`,
-//! component 34, which brings 28) and not component 39 is written with
-//! `state_placed` and its rotation and scale: the client keeps its model at
-//! the world origin until a movement state places it (the create's, or a
-//! movement record), so the server's create carries its place (refs
-//! `MapEntities.md` "MapMisc": the lifts of graph `2ABA`, Volskaya's
-//! `3CD8` among them). Ten placeables on four map records, every one
-//! turned about y alone.
+//! A component-28 placeable without component 39, or a component-39
+//! placeable with no mover shapes, carries its place in its create
+//! (`state_placed` plus rotation and scale). Component-39 models with any
+//! mover shapes, including hulls on animated bones, stay on the existing
+//! origin-placement path; their doors are a separate change. The
+//! collision-less case includes Volskaya's robot `09BF` and `0A9A`.
 //!
 //! The team walls are among them: the server placeables that run graph
 //! `0FA8` (definitions `1C90` and `1C91`: 263 and 264 placeables on 24 map
@@ -251,8 +248,8 @@ whose definition (003) has neither component 0x737C5C41 nor 0xCA1FB0B8 (those ar
 list), with its definition, its first identifier and its second identifier (body +16), and when its \
 definition's model has static physics shapes that stop the team proxies 0x18 (STUModel m_CB4D298D) \
 its rotation x y z w and scale; when its definition has STU_496257B5, posed: true; when its \
-definition has STU_E272A026, STU_6235CCE1 or STU_496257B5, state_placed: true and its rotation \
-x y z w and scale (even without shapes); when its \
+definition has STU_E272A026 or STU_6235CCE1 without STU_496257B5, or STU_496257B5 without any mover shapes, \
+state_placed: true and its rotation x y z w and scale; when its \
 definition has STUMirroredIdleAnimComponent, moving: true, \
 and its STU_5AD3B86B instance data's idle start (s32 +12, 30 fps frames) and rate (f32 +8); when its \
 definition has STU_66A032BC and its instance data STU_0993C1FE names a path (embedded STU_C12A012E), \
@@ -596,19 +593,22 @@ fn server_placeables(
         let found = components.of(entity.definition);
         let moving = found.is_some_and(|found| found.contains(&MIRRORED_IDLE_ANIM));
         let posed = found.is_some_and(|found| found.contains(&POSED));
-        let state_placed = posed
-            || found.is_some_and(|found| STATE_PLACED.iter().any(|class| found.contains(class)));
+        let state_placed = !posed
+            && found.is_some_and(|found| STATE_PLACED.iter().any(|class| found.contains(class)));
         // The idle animation poses the animated parts on their bones,
         // where the path (component 98) puts the model when it has one.
-        if placeable_shapes(
+        let shapes = placeable_shapes(
             install,
             models,
             entity.definition,
             moving,
             posed,
             state_placed,
-        )? || state_placed
-        {
+        )?;
+        // This includes hulls attached to animated bones: a door is not a
+        // collision-less visual just because it has no fixed mesh.
+        let state_placed = state_placed || (posed && !shapes);
+        if shapes || state_placed {
             entry.insert("rotation".into(), json!(entity.rotation.map(short)));
             entry.insert("scale".into(), json!(entity.scale.map(short)));
         }
