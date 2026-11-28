@@ -2264,7 +2264,28 @@ fn doomfists_meteor_strike_flies_over_the_range_and_lands_where_his_client_did()
         13024,
         ScriptValue::Bool(true),
     )]));
-    let scene = assets.prepare(GameMap::practice_range()).unwrap();
+    let mut scene = assets.prepare(GameMap::practice_range()).unwrap();
+    // This replay crosses the spawn doorway. As in the real Range, run
+    // 13C0's startup holds into the placed scripts so 0D32 opens the doors;
+    // a bare PreparedScene otherwise correctly has their closed hulls.
+    scene.advance_placed(0, &[]);
+    let mut mode = crate::mode_script::ModeRunner::start(&scene, 0, Vec::new());
+    mode.advance(1, &Variables::new(), Vec::new());
+    assert!(mode.graph_driven(), "{:?}", mode.gaps());
+    assert!(
+        mode.held()
+            .iter()
+            .any(|message| message.message == 0x0240_0000_0000_0702)
+    );
+    {
+        let (_, placed) = scene.message_recipients(1);
+        crate::messages::deliver_held(
+            mode.held(),
+            &mut crate::messages::HeldReach::default(),
+            &mut [placed],
+        );
+    }
+    scene.advance_placed(FIRST_TICK, &[]);
     let mut doomfist = Player::spawn_on(DOOMFIST, scene, WorldDelivery::new(OWNER).unbuffered());
     let landing = [46.5439453125, 2.0, 12.05859375];
     let body = |entity, team, feet| TargetCandidate {

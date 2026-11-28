@@ -605,6 +605,28 @@ fn a_team_gets_each_roster_hero_once() {
     assert_eq!(pick_heroes(14, &[], &mut random).len(), 14);
 }
 
+/// Hold `0702` {`03C5` true} from the mode entity to every entity, as
+/// `0F4A`'s round does to the attackers' doors, and run the placed scripts
+/// until the doors' open clip has played.
+fn open_the_doors(scene: &mut crate::scene_assets::PreparedScene) {
+    use crate::messages::{HeldReach, deliver_held};
+    use lucy_script::{mode::EVERY_ENTITY, vm::GameMessage, wire::Value as ScriptValue};
+    let mode = crate::mode_script::ModeRunner::start(scene, 0, Vec::new());
+    assert!(mode.holds_rooms(), "{:?}", mode.gaps());
+    let held = [GameMessage {
+        sender: lucy_wire::entity::GAME_MODE_ENTITY,
+        target: EVERY_ENTITY,
+        message: 0x0240_0000_0000_0702,
+        parameters: [(0x03C5, ScriptValue::Bool(true))].into_iter().collect(),
+    }];
+    let mut reach = HeldReach::default();
+    for tick in 1..=ticks(10.0) {
+        let (_, placed) = scene.message_recipients(tick);
+        deliver_held(&held, &mut reach, &mut [placed]);
+        scene.advance_placed(tick, &[]);
+    }
+}
+
 /// An attacker walks from Temple of Anubis' attack spawn to its cell at
 /// point A over the map's navigation and collision: out of the spawn and
 /// down its stairs, and past the block on the way the navigation's cells
@@ -612,7 +634,10 @@ fn a_team_gets_each_roster_hero_once() {
 /// and step aside). Also when its body takes its commands 40 frames apart,
 /// as a server behind on its ticks has it (the frames between are its last
 /// input held): it overshoots its waypoints and walks on rather than
-/// turning back to them.
+/// turning back to them. The spawn's doors (`0D32`) open first, as at the
+/// round's start: `0F4A` st16 holds `0702` {`03C5` true} to them, which
+/// plays their open clip (`crate::door_animation`); shut, they keep the
+/// attacker in.
 #[test]
 #[ignore = "requires an Overwatch 1.74 install (LUCY_GAME_DIR); builds Anubis' collision once"]
 fn an_attacker_walks_from_the_anubis_spawn_to_point_a() {
@@ -630,7 +655,8 @@ fn an_attacker_walks_from_the_anubis_spawn_to_point_a() {
         .next()
         .unwrap()
         .position;
-    let scene = assets.prepare(map).unwrap();
+    let mut scene = assets.prepare(map).unwrap();
+    open_the_doors(&mut scene);
     let body = scene.heroes().get(SOLDIER).unwrap().body;
     let rays = scene.movement_index();
     let dt = f64::from(RETAIL_QUANTA) / 1_000_000.0;
