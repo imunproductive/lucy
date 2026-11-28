@@ -540,6 +540,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             "STU_523EE38D" => self.destroy_entity(id, node, depth),
             "STU_FC3921B1" => self.create_dummy_bot(id, node, depth),
             "STUStatescriptActionCreateEntity" => self.create_entity(id, node, depth),
+            "STU_B6E3C77D" => self.create_native_entity(id, node, depth),
             "STU_C1561031" => self.remove_dummy_bot(id, node, depth),
             "STU_4A4BEDAA" => self.place_on_track(id, node, depth),
             "STU_5E019216" => self.start_game_mode(id, node, depth),
