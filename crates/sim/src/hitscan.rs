@@ -57,6 +57,9 @@ pub const RAY_PROFILES_FILE: &str = "game_ray_profiles_174.json";
 /// Range spawn) lacks that bit, so shots pass it (refs `Grapple.md`).
 pub const DEFAULT_MAP_MASK: u16 = 0x0040;
 
+/// Profile0001's full entity physics-shape categories (not the static0x81 subset).
+pub const DEFAULT_BODY_MASK: u16 = 0x1081;
+
 /// Whether a shot or projectile whose volley names no ray profile meets
 /// the bodies: profile `0001` stores `m_0220680A` 9, so its rays test the
 /// bodies' hit shapes ([`RayProfiles::meets_bodies`]).
@@ -85,6 +88,7 @@ pub struct RayProfiles {
 #[derive(Clone, Copy, Debug, Deserialize)]
 struct RayProfile {
     map: u16,
+    body: u16,
     hit_shapes: bool,
 }
 
@@ -127,6 +131,11 @@ impl RayProfiles {
     pub fn map_mask(&self, profile: Option<u64>) -> u16 {
         self.profile(profile)
             .map_or(DEFAULT_MAP_MASK, |profile| profile.map)
+    }
+
+    /// Native entity-query categories, shared with the map shot-query service.
+    pub fn body_mask(&self, profile: Option<u64>) -> u16 {
+        self.profile(profile).map_or(DEFAULT_BODY_MASK, |profile| profile.body)
     }
 
     /// Whether a ray of a volley's profile meets the living bodies:

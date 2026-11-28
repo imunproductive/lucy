@@ -519,6 +519,7 @@ fn shooters_hit_other_teams_and_everyone_in_a_free_for_all() {
                 .unwrap(),
             ),
             Arc::default(),
+            Arc::default(),
             0,
             0,
             0.0,
@@ -610,6 +611,11 @@ fn target_searches_see_the_players_then_the_bots() {
             tags: None,
             health: None,
             hardpoints: None,
+            transform: Some(lucy_script::expr::EntityTransform {
+                translation: [1.0, 2.0, 3.0],
+                ..lucy_script::expr::EntityTransform::IDENTITY
+            }),
+            model_frames: None,
             spawned: Vec::new(),
             movement_parent: Some(0x8000_0123),
         }

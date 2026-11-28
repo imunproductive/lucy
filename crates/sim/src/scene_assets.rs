@@ -1905,12 +1905,18 @@ type BodyTags = HashMap<u64, Arc<BTreeSet<u64>>>;
 /// The target tags of every body definition the bundles give them for: the
 /// heroes' (hero bundle) and the bots' (bot bundle).
 fn body_tags(graphs: &GraphStore, bots: Option<&GraphStore>) -> BodyTags {
-    let heroes = graphs.bodies().iter();
-    let bots = bots.into_iter().flat_map(|bots| bots.entity_bodies());
-    heroes
-        .chain(bots)
-        .filter_map(|(guid, body)| Some((*guid, Arc::new(body.target_tags.clone()?))))
-        .collect()
+    let mut tags = BodyTags::new();
+    for store in std::iter::once(graphs).chain(bots) {
+        for definitions in [store.bodies(), store.entity_bodies()] {
+            for (&guid, body) in definitions {
+                if let Some(authored) = body.target_tags.as_ref()
+                    && let std::collections::hash_map::Entry::Vacant(entry) = tags.entry(guid) {
+                    entry.insert(Arc::new(authored.clone()));
+                }
+            }
+        }
+    }
+    tags
 }
 
 /// The version of a collision cache file, `None` when it is none

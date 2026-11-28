@@ -180,10 +180,10 @@ mod tests {
                     {"pos":1,"class":"STUStatescriptEntryGameMessage","uid":1,"rid":1,
                      "remote":-1,"state":null,"client_only":false,"server_only":false,"fields":{
                         "m_gameMessage":{"m_gameMessage":"0x0240000000000002"},
-                        "m_outPlug":{"links":[[0,"m_F198FD3A"]]}}},
+                        "m_outPlug":{"$":"Plug","links":[[0,"m_F198FD3A"]]}}},
                     {"pos":2,"class":"STUStatescriptEntry","uid":2,"rid":2,
                      "remote":-1,"state":null,"client_only":false,"server_only":false,"fields":{
-                        "m_outPlug":{"links":[[0,"m_beginPlug"]]}}}
+                        "m_outPlug":{"$":"Plug","links":[[0,"m_beginPlug"]]}}}
                 ]
             }]
         })).unwrap()).unwrap();
@@ -191,6 +191,9 @@ mod tests {
         let mut component = Component::start(Arc::new(graphs), 7,
             Variables::from([(10,Value::Bool(false))]),vec![Root::new(1,42)],0,
             &mut world,MAX_INIT_WORK).unwrap();
+        let snapshot = component.snapshot().unwrap();
+        assert!(snapshot.diagnostics.is_empty(), "{snapshot:#?}");
+        assert!(snapshot.instances[&1].states.get(&0).is_some_and(|state| state.active), "{snapshot:#?}");
         assert!(component.model_query_enabled(&mut world).unwrap());
         component.set_entity_variable(10,Value::Bool(true),&mut world).unwrap();
         assert!(!component.model_query_enabled(&mut world).unwrap());
@@ -226,14 +229,14 @@ mod attachment_tests {
                     {"pos":1,"class":"STUStatescriptEntryGameMessage","uid":1,"rid":1,
                      "remote":-1,"state":null,"client_only":false,"server_only":false,"fields":{
                         "m_gameMessage":{"m_gameMessage":"0x0240000000000002"},
-                        "m_outPlug":{"links":[[0,"m_F198FD3A"]]}}},
+                        "m_outPlug":{"$":"Plug","links":[[0,"m_F198FD3A"]]}}},
                     {"pos":2,"class":"STUStatescriptEntryGameMessage","uid":2,"rid":2,
                      "remote":-1,"state":null,"client_only":false,"server_only":false,"fields":{
                         "m_gameMessage":{"m_gameMessage":"0x0240000000000003"},
-                        "m_outPlug":{"links":[[0,"m_beginPlug"]]}}},
+                        "m_outPlug":{"$":"Plug","links":[[0,"m_beginPlug"]]}}},
                     {"pos":3,"class":"STUStatescriptEntry","uid":3,"rid":3,
                      "remote":-1,"state":null,"client_only":false,"server_only":false,"fields":{
-                        "m_outPlug":{"links":[[0,"m_beginPlug"]]}}}
+                        "m_outPlug":{"$":"Plug","links":[[0,"m_beginPlug"]]}}}
                 ]
             }]
         })).unwrap()).unwrap();
@@ -241,6 +244,9 @@ mod attachment_tests {
         let mut component = Component::start(Arc::new(graphs),7,
             Variables::from([(10,Value::Entity(FIRST))]),vec![Root::new(1,42)],0,
             &mut world,MAX_INIT_WORK).unwrap();
+        let snapshot = component.snapshot().unwrap();
+        assert!(snapshot.diagnostics.is_empty(), "{snapshot:#?}");
+        assert!(snapshot.instances[&1].states.get(&0).is_some_and(|state| state.active), "{snapshot:#?}");
         let initial = *component.native_attachment().unwrap();
         assert_eq!(initial.parent,FIRST);
         assert_eq!(initial.bone,0x8c);

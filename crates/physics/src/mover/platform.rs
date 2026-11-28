@@ -68,6 +68,52 @@ pub trait PlatformClock: Send + Sync {
     fn frame_before(&self, platform: &Platform, back: f32) -> Option<ContactFrame>;
 }
 
+/// Native no-scale parent frame, shared by character and actor attachments.
+/// Construct once per posed parent, then reuse for local/world/facing queries.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AttachmentFrame(pub(super) Matrix);
+
+impl AttachmentFrame {
+    /// `rows` use the shared EntityTransform convention: output rows, not
+    /// native world-axis columns. A zero node is component 1 itself.
+    pub fn new(rows: [Vec3; 3], origin: Vec3, node: u32) -> Self {
+        Self(Matrix::from_rows(rows, origin, node != 0))
+    }
+
+    /// Tick-end live-position quantization (B745E0 -> B746F0 -> B77730).
+    /// Keep the multiply and half-step in float32, including negative ties.
+    pub fn snap(position: Vec3) -> Vec3 {
+        position.map(|part| (part * 1024.0 + 0.5).floor() / 1024.0)
+    }
+
+    pub fn place(&self, local: Vec3) -> Vec3 {
+        self.0.place(local)
+    }
+
+    pub fn local(&self, world: Vec3) -> Vec3 {
+        self.0.inverse().place(world)
+    }
+
+    pub fn turn(&self, direction: Vec3) -> Vec3 {
+        self.0.turn(direction)
+    }
+
+    /// Native slot 7's world-facing yaw/pitch for the authored local yaw.
+    /// The caller chooses the old parent on the first pose, before reparenting.
+    pub fn authored_facing(&self, angle: f32) -> (i32, i16) {
+        let (sin, cos) = angle.sin_cos();
+        direction_facing(self.turn([sin, 0.0, cos]))
+    }
+}
+
+pub(super) fn direction_facing([x, y, z]: Vec3) -> (i32, i16) {
+    let units = 65_536.0 / std::f32::consts::TAU;
+    (
+        (x.atan2(z) * units).round() as i32,
+        ((-y).atan2((x * x + z * z).sqrt()) * units).round() as i16,
+    )
+}
+
 /// A platform's frame as the mover takes it: three rows (the frame's
 /// axes in the world) and its origin.
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -646,20 +646,27 @@ pub(crate) fn derive(install: &Install, out: &Path) -> Result<Vec<Output>> {
     let mut table = BTreeMap::new();
     let mut animated = BTreeMap::new();
     let mut rigs = BTreeMap::new();
-    for record in bodies(out)? {
-        let key = record
-            .get("body")
-            .and_then(serde_json::Value::as_str)
+    let bodies = bodies(out)?;
+    let referenced = crate::heroes::referenced_bodies(out)?;
+    let primary = bodies.iter().map(|record| -> Result<_> {
+        let key = record.get("body").and_then(serde_json::Value::as_str)
             .ok_or_else(|| asset_error(format!("a hero without a body: {record}")))?;
+        Ok((key, record.get("name").cloned().unwrap_or_default()))
+    });
+    let actors = referenced.iter().map(|(key, body)| {
+        Ok((key.as_str(), json!(body.name)))
+    });
+    for record in primary.chain(actors) {
+        let (key, name) = record?;
+        if table.contains_key(key) {
+            continue;
+        }
         let body = parse_guid(key)?;
         let Some(asset) = assets.read(install, body)? else {
             continue;
         };
         let mut entry = Map::new();
-        entry.insert(
-            "name".into(),
-            record.get("name").cloned().unwrap_or_default(),
-        );
+        entry.insert("name".into(), name);
         let mut listed = Vec::new();
         let mut placed = Map::new();
         let mut bone_frames = Map::new();
@@ -722,7 +729,7 @@ pub(crate) fn derive(install: &Install, out: &Path) -> Result<Vec<Output>> {
                     animated.insert(
                         key.to_owned(),
                         json!({
-                            "name": record.get("name").cloned().unwrap_or_default(),
+                            "name": entry.get("name").cloned().unwrap_or_default(),
                             "rig": rig,
                             "shapes": bot_animation::shapes(&parts, &skeleton, &zones)
                                 .map_err(failed)?,
