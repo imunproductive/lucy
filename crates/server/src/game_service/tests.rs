@@ -288,6 +288,8 @@ struct WorldRecord {
     skin: Option<(u32, bool)>,
     script: Option<ReceivedChunk>,
     projectile_release: Option<u32>,
+    /// Zero for a quiet lifecycle release, one for an explosive release.
+    release_impacts: Option<u32>,
     /// The release state's position: where an explosion the client's own
     /// projectile hasn't had yet plays.
     release_position: Option<[f32; 3]>,
@@ -748,6 +750,7 @@ fn world_records(schemas: &Schemas, packet: &Packet) -> Vec<WorldRecord> {
                 skin: None,
                 script: None,
                 projectile_release: None,
+                release_impacts: None,
                 release_position: None,
                 launches: Vec::new(),
                 base_health: None,
@@ -790,7 +793,9 @@ fn world_records(schemas: &Schemas, packet: &Packet) -> Vec<WorldRecord> {
                 assert_eq!(reader.bits(5).unwrap(), 0);
                 assert!(reader.bit().unwrap()); // impact count is present
                 assert!(reader.bit().unwrap()); // short count
-                assert_eq!(reader.bits(4).unwrap(), 1);
+                let impacts = reader.bits(4).unwrap() as u32;
+                assert!(matches!(impacts, 0 | 1));
+                record.release_impacts = Some(impacts);
                 assert_eq!(reader.bits(6).unwrap(), 0);
             }
             assert!(reader.bit().unwrap());
@@ -1634,6 +1639,7 @@ fn exercise_projectile(client: &mut Client, schemas: &Schemas) {
             if let Some(release_frame) = record.projectile_release {
                 assert!(creates.contains(&record.entity));
                 assert_eq!(record.operation, Some(3));
+                assert_eq!(record.release_impacts, Some(1));
                 assert!(release_frame > tick);
                 releases.insert(record.entity);
             }
@@ -3978,6 +3984,7 @@ fn another_client_sees_a_players_helix_rocket() {
         destroy.projectile_release.is_some(),
         "a launched rocket that exploded is released"
     );
+    assert_eq!(destroy.release_impacts, Some(1));
     for (_, records) in &viewer.datagrams {
         assert!(
             records
@@ -4154,6 +4161,7 @@ fn a_pulse_bomb_sticks_to_a_bot_kills_it_after_its_fuse_and_another_client_sees_
                 entity(record.entity)
                     && record.operation == Some(3)
                     && record.projectile_release.is_some()
+                    && record.release_impacts == Some(1)
             })
             .is_some()
     };
@@ -4234,10 +4242,11 @@ fn a_pulse_bomb_sticks_to_a_bot_kills_it_after_its_fuse_and_another_client_sees_
         .unwrap();
     assert!(viewer.ticks[destroyed] >= exploded);
     assert!(
-        viewer.datagrams[destroyed]
-            .1
-            .iter()
-            .any(|record| record.entity == SEEN_FIRST && record.projectile_release.is_some()),
+        viewer.datagrams[destroyed].1.iter().any(|record| {
+            record.entity == SEEN_FIRST
+                && record.projectile_release.is_some()
+                && record.release_impacts == Some(1)
+        }),
         "the bomb that went off is released"
     );
 
@@ -4249,7 +4258,9 @@ fn a_pulse_bomb_sticks_to_a_bot_kills_it_after_its_fuse_and_another_client_sees_
         .expect("the bomb's confirmation");
     let release = tracer
         .find(confirmed, |record| {
-            bomb(record.entity) && record.projectile_release.is_some()
+            bomb(record.entity)
+                && record.projectile_release.is_some()
+                && record.release_impacts == Some(1)
         })
         .unwrap();
     assert!(tracer.ticks[release] >= exploded);
@@ -4395,6 +4406,7 @@ fn the_owners_helix_release_follows_its_impact_with_a_leading_client() {
                     leased(record.entity)
                         && record.operation == Some(3)
                         && record.projectile_release.is_some()
+                        && record.release_impacts == Some(1)
                 })
             });
             if let (Some(impact), Some(confirmed), Some(release)) = (impact, confirmed, release) {

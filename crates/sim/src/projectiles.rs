@@ -389,11 +389,13 @@ pub enum ProjectileEvent {
     },
 }
 
-/// A release: the destroy's projectile state for `frame`, and where an
-/// explosion the client hasn't had yet plays ([`projectile_wire::release`]).
+/// An acknowledged normal completion's count-only state for `frame`.
+/// Zero impacts retires quietly; a count above the client's consumed count
+/// plays an extra explosion at `position` ([`projectile_wire::release`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Explosion {
+pub struct ProjectileRelease {
     pub frame: u32,
+    pub impacts: u32,
     pub position: [f32; 3],
 }
 
@@ -407,7 +409,7 @@ pub enum ProjectileDelivery {
     Destroy {
         token: ProjectileToken,
         entity: u32,
-        explosion: Option<Explosion>,
+        release: Option<ProjectileRelease>,
     },
 }
 
@@ -418,13 +420,13 @@ impl ProjectileDelivery {
                 entity, definition, ..
             } => Ok(projectile_wire::confirmation(entity, definition)),
             Self::Destroy {
-                entity, explosion, ..
+                entity, release, ..
             } => Ok(EntityUpdate {
                 entity,
                 operation: Some(Operation::Destroy),
-                ch2: explosion
-                    .map(|explosion| {
-                        projectile_wire::release(explosion.frame, 1, explosion.position)
+                ch2: release
+                    .map(|release| {
+                        projectile_wire::release(release.frame, release.impacts, release.position)
                     })
                     .transpose()?,
                 ..EntityUpdate::default()
@@ -704,12 +706,12 @@ impl OwnerProjectiles {
                 return true;
             }
             confirm(leases, occupied, pending, tick, &mut out);
-            // Each id's destroy goes with an explosion release only when
-            // its flight exploded and its create arrived; a quiet end must
-            // not become a hidden-position explosion. Unflown legacy shots
-            // keep their bound-based release. Python ended the shot only
-            // once every create arrived, so its own id waited for an alias's
-            // create (beyond Python).
+            // Each acknowledged, non-spawning id completes with count-only
+            // state: zero for a quiet flight, one for an explosion. Native
+            // A42960 adds an explosion only above the consumed count, so zero
+            // cannot turn quiet completion into a hidden-position explosion.
+            // Unflown legacy shots keep their bound-based one-impact release.
+            // Each id retires independently of an alias's create arrival.
             let token = pending.token;
             let explode = pending.flown.is_none_or(|(_, point)| point.is_some());
             let mut retired = false;
@@ -727,11 +729,10 @@ impl OwnerProjectiles {
                 out.push(ProjectileDelivery::Destroy {
                     token,
                     entity,
-                    explosion: (create.arrived && !pending.spawning && explode).then(|| {
-                        Explosion {
-                            frame: tick.saturating_add(RELEASE_AHEAD),
-                            position: pending.explosion_at(&create),
-                        }
+                    release: (create.arrived && !pending.spawning).then(|| ProjectileRelease {
+                        frame: tick.saturating_add(RELEASE_AHEAD),
+                        impacts: u32::from(explode),
+                        position: pending.explosion_at(&create),
                     }),
                 });
                 retired = true;
@@ -866,7 +867,7 @@ fn retire(
         out.push(ProjectileDelivery::Destroy {
             token: pending.token,
             entity,
-            explosion: None,
+            release: None,
         });
     }
 }
@@ -1186,7 +1187,7 @@ pub enum ObservedOut {
     Launch(EntityUpdate),
     /// Withdraw the queued, unacknowledged launch (`cancel_entity_record`).
     CancelLaunch,
-    /// The projectile entity's destroy, with the release when it exploded.
+    /// The projectile entity's destroy, with count-only normal completion.
     Destroy(EntityUpdate),
     /// Drop this delivery.
     Done,
@@ -1220,7 +1221,9 @@ pub struct ObservedProjectile {
     creation_arrived: bool,
     launch_arrived: bool,
     finished: bool,
-    explode: bool,
+    /// Normal completion's count: zero quiet, one explosive; no state for
+    /// unfinished flight or cancellation.
+    release_impacts: Option<u32>,
     /// Where the release plays an explosion the client's copy hasn't had
     /// yet: out of sight, or where a server projectile's flight exploded
     /// ([`Self::finish_at`]).
@@ -1302,7 +1305,7 @@ impl ObservedProjectile {
             creation_arrived: false,
             launch_arrived: false,
             finished: false,
-            explode: false,
+            release_impacts: None,
             release_at: projectile_wire::HIDDEN_POSITION,
             held: None,
             script: None,
@@ -1396,7 +1399,7 @@ impl ObservedProjectile {
     pub fn finish(&mut self, tick: u32, explode: bool, drain: bool) {
         self.finished = true;
         self.ended = Some(tick);
-        self.explode = explode;
+        self.release_impacts = (explode || drain).then_some(u32::from(explode));
         let grace = if explode || drain { DELIVERY_GRACE } else { 0 };
         self.deadline = self.deadline.min(tick.saturating_add(grace));
     }
@@ -1505,10 +1508,17 @@ impl ObservedProjectile {
                 out.push(ObservedOut::CancelLaunch);
             }
             if !self.pending_create {
-                let ch2 = (source_live && self.explode && launched).then(|| {
-                    projectile_wire::release(tick.wrapping_add(RELEASE_AHEAD), 1, self.release_at)
-                        .expect("a one-impact release fits its fields")
-                });
+                let ch2 = self
+                    .release_impacts
+                    .filter(|_| source_live && launched)
+                    .map(|impacts| {
+                        projectile_wire::release(
+                            tick.wrapping_add(RELEASE_AHEAD),
+                            impacts,
+                            self.release_at,
+                        )
+                        .expect("a zero- or one-impact release fits its fields")
+                    });
                 out.push(ObservedOut::Destroy(EntityUpdate {
                     entity: self.entity,
                     operation: Some(Operation::Destroy),
@@ -1770,7 +1780,7 @@ impl ServerCopies {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lucy_core::bits::BitWriter;
+    use lucy_core::bits::{BitReader, BitWriter};
     use lucy_script::vm::{
         Component, EmptyWorld, MAX_INIT_WORK, player_entity_variables, player_roots,
     };
@@ -1784,13 +1794,31 @@ mod tests {
     const LANDED: Vec3 = [4.0, 0.5, -2.25];
     const HIDDEN: Vec3 = [0.0, -1000.0, 0.0];
 
-    /// The release at `tick`, playing an explosion the client hasn't had yet
-    /// at `position`.
-    fn explosion(tick: u32, position: Vec3) -> Option<Explosion> {
-        Some(Explosion {
+    /// The normal completion at `tick`, with the native impact count.
+    fn release(tick: u32, impacts: u32, position: Vec3) -> Option<ProjectileRelease> {
+        Some(ProjectileRelease {
             frame: tick + RELEASE_AHEAD,
+            impacts,
             position: position.map(|value| value as f32),
         })
+    }
+
+    fn assert_release(update: &EntityUpdate, tick: u32, impacts: u32, position: Vec3) {
+        let state = update.ch2.as_ref().expect("normal completion state");
+        let mut bits = BitReader::with_range(state.as_bytes(), 0, state.bit_len()).unwrap();
+        assert!(!bits.bit().unwrap(), "no shot events");
+        assert!(bits.bit().unwrap(), "projectile state");
+        assert_eq!(bits.var_b().unwrap(), u32::MAX, "blank baseline");
+        assert_eq!(bits.var_b().unwrap(), tick + RELEASE_AHEAD + 1);
+        assert_eq!(bits.bits(2).unwrap(), 0, "alive, no optional field");
+        let actual_position: [f32; 3] = std::array::from_fn(|_| bits.f32().unwrap());
+        assert_eq!(actual_position, position.map(|value| value as f32));
+        assert_eq!(bits.bits(5).unwrap(), 0);
+        assert!(bits.bit().unwrap(), "impact count present");
+        assert!(bits.bit().unwrap(), "short impact count");
+        assert_eq!(bits.bits(4).unwrap(), u64::from(impacts));
+        assert_eq!(bits.bits(6).unwrap(), 0);
+        assert_eq!(bits.left(), 0);
     }
 
     fn shot(frame: u32) -> ShotEvent {
@@ -1973,7 +2001,7 @@ mod tests {
         let destroy = |entity, tick: u32| ProjectileDelivery::Destroy {
             token,
             entity,
-            explosion: explosion(tick, if entity == original { LANDED } else { HIDDEN }),
+            release: release(tick, 1, if entity == original { LANDED } else { HIDDEN }),
         };
         assert_eq!(tracker.advance(frame + 6), [destroy(original, frame + 6)]);
         assert_eq!(
@@ -2034,7 +2062,7 @@ mod tests {
         let destroy = |entity, tick: u32| ProjectileDelivery::Destroy {
             token,
             entity,
-            explosion: explosion(tick, LANDED),
+            release: release(tick, 1, LANDED),
         };
         // Due when the flight ended: they were all leased at the shot's frame.
         let due = frame + 4;
@@ -2090,12 +2118,31 @@ mod tests {
             [ProjectileDelivery::Destroy {
                 token,
                 entity,
-                explosion: None
+                release: None
             }]
         );
         tracker.create_arrived(token, entity);
         assert!(!tracker.confirmation_current(token, entity));
         assert!(tracker.retire().is_empty());
+
+        // A normally completed quiet flight still needs an acknowledged
+        // create before it can send even count-zero lifecycle state.
+        let leases = ProjectileLeases::new(0, frame, [(HELIX, 1)]).unwrap();
+        let mut quiet = OwnerProjectiles::new(BODY, leases);
+        let token = quiet.admit(shot, HELIX, 20).unwrap();
+        assert_eq!(quiet.advance(frame).len(), 1);
+        quiet.flight_ended(token, frame + 2, None);
+        assert!(quiet.advance(grace - 1).is_empty());
+        let out = quiet.advance(grace);
+        assert_eq!(
+            out,
+            [ProjectileDelivery::Destroy {
+                token,
+                entity,
+                release: None
+            }]
+        );
+        assert_eq!(out[0].update().unwrap().ch2, None);
     }
 
     /// projectiles.py `fired` with a spawn other than the field (Torbjörn's
@@ -2136,7 +2183,7 @@ mod tests {
             [ProjectileDelivery::Destroy {
                 token,
                 entity,
-                explosion: None
+                release: None
             }]
         );
         assert_eq!(
@@ -2186,7 +2233,7 @@ mod tests {
             [ProjectileDelivery::Destroy {
                 token,
                 entity,
-                explosion: explosion(1000, LANDED)
+                release: release(1000, 1, LANDED)
             }]
         );
     }
@@ -2220,9 +2267,16 @@ mod tests {
             let destroy = |entity, tick: u32, position: Option<Vec3>| ProjectileDelivery::Destroy {
                 token,
                 entity,
-                explosion: position.and_then(|position| explosion(tick, position)),
+                release: release(tick, u32::from(point.is_some()), position.unwrap_or(HIDDEN)),
             };
-            assert_eq!(tracker.advance(1000), [destroy(original, 1000, point)]);
+            let own = tracker.advance(1000);
+            assert_eq!(own, [destroy(original, 1000, point)]);
+            assert_release(
+                &own[0].update().unwrap(),
+                1000,
+                u32::from(point.is_some()),
+                point.unwrap_or(HIDDEN),
+            );
             assert_eq!(
                 tracker.take_events(),
                 [ProjectileEvent::Ended {
@@ -2232,11 +2286,75 @@ mod tests {
                 }]
             );
             assert!(tracker.advance(1002).is_empty());
-            assert_eq!(
-                tracker.advance(1003),
-                [destroy(alias, 1003, point.map(|_| HIDDEN))]
+            let aliased = tracker.advance(1003);
+            assert_eq!(aliased, [destroy(alias, 1003, point.map(|_| HIDDEN))]);
+            assert_release(
+                &aliased[0].update().unwrap(),
+                1003,
+                u32::from(point.is_some()),
+                HIDDEN,
             );
             assert!(tracker.take_events().is_empty());
+        }
+    }
+
+    #[test]
+    fn an_unflown_projectile_keeps_its_bound_based_explosive_release() {
+        let frame = 1000;
+        let leases = ProjectileLeases::new(0, frame, [(HELIX, 1)]).unwrap();
+        let entity = leases.entity(HELIX, frame, 0).unwrap();
+        let mut tracker = OwnerProjectiles::new(BODY, leases);
+        let token = tracker.admit(shot(frame), HELIX, 20).unwrap();
+        assert_eq!(tracker.advance(frame).len(), 1);
+        tracker.create_arrived(token, entity);
+        let due = frame + 20 + RELEASE_MARGIN;
+        assert!(tracker.advance(due - 1).is_empty());
+        let out = tracker.advance(due);
+        assert_eq!(
+            out,
+            [ProjectileDelivery::Destroy {
+                token,
+                entity,
+                release: release(due, 1, HIDDEN)
+            }]
+        );
+        assert_release(&out[0].update().unwrap(), due, 1, HIDDEN);
+    }
+
+    #[test]
+    fn canceling_or_retiring_a_quiet_projectile_sends_no_release() {
+        for cancel in [true, false] {
+            let frame = 1000;
+            let leases = ProjectileLeases::new(0, frame, [(HELIX, 1)]).unwrap();
+            let entity = leases.entity(HELIX, frame, 0).unwrap();
+            let mut tracker = OwnerProjectiles::new(BODY, leases);
+            let token = tracker.admit(shot(frame), HELIX, 20).unwrap();
+            assert_eq!(tracker.advance(frame).len(), 1);
+            tracker.create_arrived(token, entity);
+            tracker.flight_ended(token, frame + 2, None);
+            let mut out = Vec::new();
+            if cancel {
+                tracker.cancel(token, &mut out);
+            } else {
+                out = tracker.retire();
+            }
+            assert_eq!(
+                out,
+                [ProjectileDelivery::Destroy {
+                    token,
+                    entity,
+                    release: None
+                }]
+            );
+            assert_eq!(out[0].update().unwrap().ch2, None);
+            assert_eq!(
+                tracker.take_events(),
+                [ProjectileEvent::Ended {
+                    token,
+                    explode: false,
+                    drain: false
+                }]
+            );
         }
     }
 
@@ -2329,6 +2447,7 @@ mod tests {
                 .unwrap()
                 .as_bytes()
         );
+        assert_release(destroy(&out[0]), 1015, 1, HIDDEN);
         assert_eq!(out[1], ObservedOut::Done);
         let mut quiet = observed(2000);
         assert!(quiet.open(true).is_some());
@@ -2343,13 +2462,16 @@ mod tests {
         assert!(quiet.advance(1014, true, true, true).is_empty());
         let out = quiet.advance(1015, true, true, true);
         assert_eq!(out.len(), 2);
-        assert_eq!(destroy(&out[0]).ch2, None);
+        // Native A42960 cannot add an explosion for received count zero.
+        // Keep the canonical count-only hidden position; it is not a
+        // fabricated collision point, and the delayed flight still drains.
+        assert_release(destroy(&out[0]), 1015, 0, HIDDEN);
         assert_eq!(out[1], ObservedOut::Done);
     }
 
     /// A server projectile's copy (Biotic Grenade, `ServerCopies`) plays
     /// the explosion its client hasn't had yet where the server's flight
-    /// exploded, not out of sight; one that ran out releases nothing.
+    /// exploded, not out of sight; one that ran out completes with count zero.
     #[test]
     fn a_server_projectile_copy_explodes_where_the_servers_flight_did() {
         let landed = [4.0, 0.5, -2.25];
@@ -2369,6 +2491,7 @@ mod tests {
                 .unwrap()
                 .as_bytes()
         );
+        assert_release(destroy(&out[0]), 1011, 1, LANDED);
         assert_eq!(out[1], ObservedOut::Done);
 
         let mut seen = observed(2000);
@@ -2379,7 +2502,9 @@ mod tests {
         seen.finish_at(1010, None, true);
         assert!(seen.advance(1010, true, true, true).is_empty());
         let out = seen.advance(1011, true, true, true);
-        assert_eq!(destroy(&out[0]).ch2, None);
+        assert_eq!(out.len(), 2);
+        assert_release(destroy(&out[0]), 1011, 0, HIDDEN);
+        assert_eq!(out[1], ObservedOut::Done);
         // An error or explicit script removal does not drain that last
         // tick of a delayed flight.
         let mut canceled = observed(2000);
@@ -2442,6 +2567,41 @@ mod tests {
         assert_eq!(out.len(), 3);
         assert_eq!(out[0], ObservedOut::CancelLaunch);
         assert_eq!(destroy(&out[1]).ch2, None);
+        assert_eq!(out[2], ObservedOut::Done);
+
+        // Quiet normal completion must likewise send no state when its
+        // launch is unacknowledged or its source has become invalid.
+        for launched in [false, true] {
+            let mut quiet = observed(2000);
+            assert!(quiet.open(true).is_some());
+            quiet.creation_arrived();
+            quiet.advance(1001, true, true, true);
+            if launched {
+                quiet.launch_arrived();
+            }
+            quiet.finish(1005, false, true);
+            let out = quiet.advance(1006, !launched, true, true);
+            let index = usize::from(!launched);
+            if !launched {
+                assert_eq!(out[0], ObservedOut::CancelLaunch);
+            }
+            assert_eq!(out.len(), index + 2);
+            assert_eq!(destroy(&out[index]).ch2, None);
+            assert_eq!(out[index + 1], ObservedOut::Done);
+        }
+
+        // Explicit cancellation of an acknowledged launch is not normal
+        // quiet completion and retires immediately without count-zero state.
+        let mut canceled = observed(2000);
+        assert!(canceled.open(true).is_some());
+        canceled.creation_arrived();
+        canceled.advance(1001, true, true, true);
+        canceled.launch_arrived();
+        canceled.finish(1005, false, false);
+        let out = canceled.advance(1005, true, true, true);
+        assert_eq!(out.len(), 2);
+        assert_eq!(destroy(&out[0]).ch2, None);
+        assert_eq!(out[1], ObservedOut::Done);
 
         // Nothing reached the client.
         let mut seen = observed(1050);
@@ -2500,7 +2660,7 @@ mod tests {
             [ProjectileDelivery::Destroy {
                 token,
                 entity: canister,
-                explosion: None,
+                release: None,
             }]
         );
         assert!(tracker.take_events().is_empty());
