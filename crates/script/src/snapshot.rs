@@ -1341,11 +1341,19 @@ impl<'a> SnapshotEncoder<'a> {
                     continue;
                 }
                 let codec = self.codecs.node_codec(node);
-                if !state.active && !(state.activation != 0 && codec.is_some_and(Codec::stec)) {
+                if !state.active && codec.is_none_or(|codec| !codec.projected()) {
                     continue;
                 }
                 let Some(payload) = codec.filter(|codec| codec.projected()).and_then(|codec| {
-                    state_payload(state, codec, snapshot.now_ms, &mut instance_fresh_ms)
+                    // The owner may already be running a predicted state
+                    // which began and ended between server snapshots.
+                    // Omitting it means unchanged (native 91C620), not off.
+                    // Plain off entries have no payload; StEC still needs it.
+                    if !state.active && !codec.stec() {
+                        Some(StatePayload::new())
+                    } else {
+                        state_payload(state, codec, snapshot.now_ms, &mut instance_fresh_ms)
+                    }
                 }) else {
                     if self.unknowns == Unknowns::Tolerate {
                         log_left_out(&node.class, codec, state.kind);
