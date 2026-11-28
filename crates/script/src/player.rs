@@ -133,6 +133,10 @@ pub struct PlayerWorld {
     /// tick (the capture point's owner #99e that its area aura's `0F00`
     /// reads); none: unknown.
     pub map_variables: Option<Arc<[(u32, Variables)]>>,
+    /// Native component1+0x1D0 vectors, at this command's frame, keyed by
+    /// source entity. `STU_A851EEDD` reads the movement parent's vector;
+    /// a known parent absent from this table stays unknown.
+    pub entity_translation_velocities: Option<Arc<[(u32, [f64; 3])]>>,
     /// How the body treats graph content the VM doesn't implement; by
     /// default as every script does ([`Unknowns::for_build`]).
     pub unknowns: Unknowns,
@@ -849,6 +853,21 @@ impl World for PlayerWorld {
             .map(|_| self.controller_on_fire)
     }
 
+    fn parent_translation_velocity(&self, _site: Site, entity: u32) -> Option<[f64; 3]> {
+        let parent = if entity == self.entity {
+            self.movement.parent.map_or(0, |parent| parent.entity)
+        } else {
+            self.listed(entity).and_then(|body| body.movement_parent).unwrap_or(0)
+        };
+        if !valid_entity(parent) {
+            return Some([0.0; 3]);
+        }
+        self.entity_translation_velocities
+            .as_deref()?
+            .iter()
+            .find_map(|(source, velocity)| (*source == parent).then_some(*velocity))
+    }
+
     fn related_entity(&mut self, site: Site, relation: EntityRelation, entity: u32) -> Option<u32> {
         if relation == EntityRelation::MovementParent {
             return if entity == self.entity {
@@ -1036,6 +1055,7 @@ impl PlayerWorld {
             map_tags: None,
             volumes: None,
             map_variables: None,
+            entity_translation_velocities: None,
             controller_on_fire: false,
             targets: None,
             seen: None,
@@ -1256,11 +1276,25 @@ mod tests {
             graph: 42,
             node: None,
         };
+        assert_eq!(world.parent_translation_velocity(site, BODY), Some([0.0; 3]));
         world.movement.parent = Some(lucy_wire::entity::MovementParent {
             entity: 0x8000_0011,
             node: 0,
         });
         world.targets.as_mut().unwrap()[1].movement_parent = Some(0x8000_0022);
+        assert_eq!(world.parent_translation_velocity(site, BODY), None);
+        world.entity_translation_velocities = Some(Arc::from([
+            (0x8000_0011, [1.0, 2.0, 3.0]),
+            (0x8000_0022, [-4.0, 0.0, 6.0]),
+        ]));
+        for (entity, velocity) in [
+            (BODY, [1.0, 2.0, 3.0]),
+            (0xa000_0102, [-4.0, 0.0, 6.0]),
+            (0xa000_0103, [0.0; 3]),
+            (CONTROLLER, [0.0; 3]),
+        ] {
+            assert_eq!(world.parent_translation_velocity(site, entity), Some(velocity));
+        }
         for (entity, parent) in [
             (BODY, 0x8000_0011),
             (0xa000_0102, 0x8000_0022),

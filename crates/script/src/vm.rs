@@ -829,6 +829,13 @@ pub trait World {
             .map(|body| body.feet)
     }
 
+    /// `STU_A851EEDD`: the movement parent's component 1 +0x1D0
+    /// vector, not the body's own velocity or angular contact-point carry.
+    /// None means the source is unknown, not a stationary parent.
+    fn parent_translation_velocity(&self, _site: Site, _entity: u32) -> Option<[f64; 3]> {
+        None
+    }
+
     /// Where `entity`'s model hardpoint `hardpoint` is (`STU_FC99C77E`):
     /// a listed body's hardpoint, turned by its yaw about its feet, where
     /// the searcher's player saw it when the world rewinds
