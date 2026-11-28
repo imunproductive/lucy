@@ -303,18 +303,30 @@ fn a_receivers_sender_change_reenters_only_when_declared() {
         let receiver = graph(
             43,
             vec![
-                node(0, "STUStatescriptEntry", None,
-                    json!({"m_outPlug":plug(&[(1,"m_beginPlug")],&[])})),
-                node(1, "STUStatescriptStateGameMessageEntry", Some(0),
+                node(
+                    0,
+                    "STUStatescriptEntry",
+                    None,
+                    json!({"m_outPlug":plug(&[(1,"m_beginPlug")],&[])}),
+                ),
+                node(
+                    1,
+                    "STUStatescriptStateGameMessageEntry",
+                    Some(0),
                     json!({
                         "m_gameMessage":{"m_gameMessage":"0x0240000000000724"},
                         "m_params":[{"m_B5051BCE":"0x0A40000000000473","m_out_Var":var(7,false)}],
                         "m_B60ABDA4":var(9,false),
                         "m_586B4905":u8::from(reenter),
                         "m_452862E6":plug(&[(2,"m_inPlug")],&[])
-                    })),
-                node(2, "STUStatescriptActionSetVar", None,
-                    json!({"m_out_Var":var(8,false),"m_value":var(7,false)})),
+                    }),
+                ),
+                node(
+                    2,
+                    "STUStatescriptActionSetVar",
+                    None,
+                    json!({"m_out_Var":var(8,false),"m_value":var(7,false)}),
+                ),
             ],
             json!([1]),
             json!([0]),
@@ -327,24 +339,35 @@ fn a_receivers_sender_change_reenters_only_when_declared() {
             100,
             &mut EmptyWorld,
             MAX_INIT_WORK,
-        ).unwrap();
+        )
+        .unwrap();
         for (sender, value) in [(FIRST, 10), (SECOND, 20)] {
-            component.receive_message(
-                sender, MESSAGE,
-                Variables::from([(0x0473, Value::Integer(value))]),
-                &mut EmptyWorld,
-            ).unwrap();
+            component
+                .receive_message(
+                    sender,
+                    MESSAGE,
+                    Variables::from([(0x0473, Value::Integer(value))]),
+                    &mut EmptyWorld,
+                )
+                .unwrap();
         }
         let values = &component.snapshot().unwrap().instances[&1].variables;
         assert_eq!(values.get(&7), Some(&Value::Integer(10)));
         assert_eq!(values.get(&8), Some(&Value::Integer(10)));
         assert_eq!(values.get(&9), Some(&Value::Entity(FIRST)));
-        component.end_message(FIRST, MESSAGE, &mut EmptyWorld).unwrap();
+        component
+            .end_message(FIRST, MESSAGE, &mut EmptyWorld)
+            .unwrap();
         let values = &component.snapshot().unwrap().instances[&1].variables;
         assert_eq!(values.get(&7), Some(&Value::Integer(20)));
-        assert_eq!(values.get(&8), Some(&Value::Integer(if reenter { 20 } else { 10 })));
+        assert_eq!(
+            values.get(&8),
+            Some(&Value::Integer(if reenter { 20 } else { 10 }))
+        );
         assert_eq!(values.get(&9), Some(&Value::Entity(SECOND)));
-        component.end_message(SECOND, MESSAGE, &mut EmptyWorld).unwrap();
+        component
+            .end_message(SECOND, MESSAGE, &mut EmptyWorld)
+            .unwrap();
         let values = &component.snapshot().unwrap().instances[&1].variables;
         assert_eq!(values.get(&7), Some(&Value::Null));
         assert_eq!(values.get(&9), Some(&Value::Entity(0)));

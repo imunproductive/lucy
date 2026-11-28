@@ -2598,13 +2598,14 @@ fn message_receivers_project_their_held_sender_and_clear_it_on_release() {
         since_ms: 0,
     });
     receiver.message_sender = Some(0xa000_0100);
+    let mut fresh_until_ms = u64::MAX;
     assert_eq!(
         state_payload(
             receiver,
             codecs.codec("STUStatescriptStateGameMessageEntry").unwrap(),
             View::Observer,
             0,
-            &mut u64::MAX,
+            &mut fresh_until_ms,
         ),
         Some(StatePayload::new()),
         "observer payloads do not gain an unused sender field"

@@ -1574,7 +1574,7 @@ mod tests {
                             out.bits(u64::from(present), 1).unwrap();
                             if present {
                                 out.bits(u64::from(sender == 0xa000_0100), 1).unwrap();
-                                out.var_b(sender & 0x1fff_ffff).unwrap();
+                                out.var_b(sender & 0x1fff_ffff);
                             }
                         }
                         out.bits(u64::from(stacked), 1).unwrap();
