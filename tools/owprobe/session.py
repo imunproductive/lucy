@@ -308,12 +308,17 @@ class Session:
             except OSError:
                 pass
             self.probe = None
+        left = []
         if self.proc is not None or self.pid:
             pids = set(_pids_of(self.game.name)) - getattr(self, "_earlier", set())
             if self.pid:
                 pids.add(self.pid)
             started = time.monotonic()
             left = _terminate(pids, wait=30.0)
+            for _ in range(2):
+                if not left:
+                    break
+                left = _terminate(left, wait=30.0)
             if pids:
                 self.log(f"[owprobe] game {sorted(pids)} stopped in {time.monotonic() - started:.1f} s"
                          + (f"; still running: {left}" if left else ""))
@@ -333,6 +338,12 @@ class Session:
                 self.log(f"[owprobe] state kept: {self.state}")
             else:
                 shutil.rmtree(self.state, ignore_errors=True)
+        if left:
+            # Releasing now would let the next session launch beside this game (2026-11-29: Effects' game
+            # outlived its session and blocked StatusEffects'). The held lock frees itself once this process
+            # has exited and the game is gone (tools/gamelock.py's dead-holder recovery).
+            self.log(f"[owprobe] game {left} still running after 90 s: keeping the game locks")
+            return
         self._lock.release()
         self._release_team_lock()
 
