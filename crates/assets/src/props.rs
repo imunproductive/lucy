@@ -378,8 +378,14 @@ pub(crate) fn definition_query_shapes(
     let Some((model, look)) = first_model(&asset, true) else {
         return Ok(None);
     };
-    let read = read_model_parts(install, &install.raw(model)?, mask, look_override.unwrap_or(look), false)
-        .map_err(|reason| asset_error(format!("{}: {reason}", guid_name(model))))?;
+    let read = read_model_parts(
+        install,
+        &install.raw(model)?,
+        mask,
+        look_override.unwrap_or(look),
+        false,
+    )
+    .map_err(|reason| asset_error(format!("{}: {reason}", guid_name(model))))?;
     let parts = read
         .categories
         .into_iter()

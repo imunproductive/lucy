@@ -24,6 +24,11 @@
 //! [`ContactWorld::switch`]. A switched-off shape is out of every query;
 //! a body drops its pairs with it at its next pair update.
 //!
+//! Individual shapes ([`ContactWorld::set_shape_enabled`]) can also leave
+//! every query without changing their geometry, masks, ids or poses. A
+//! shape participates only while both it and its switched group are on.
+//! Re-enabling it is independent of switching its group.
+//!
 //! Moving shapes ([`StaticShape::moving`], [`ContactWorld::place`]): the
 //! parts of an idle-animated server placeable's model that its animation
 //! moves (Hanamura's cars `03B6`/`03B7`, whose bodies bob on their
@@ -117,6 +122,11 @@ impl StaticGeometry {
             Self::Round { mask, .. } => *mask,
         }
     }
+
+    /// Canonical native bounds for a query part at its current rigid pose.
+    pub fn bounds(&self, frame: Option<ContactFrame>) -> Option<ContactBounds> {
+        shape_bounds(self, frame, frame.map(Into::into))
+    }
 }
 
 pub struct StaticShape {
@@ -126,6 +136,8 @@ pub struct StaticShape {
     /// A moving shape's place now ([`ContactWorld::place`]); `placed` is
     /// where it started.
     moving: Option<RwLock<Placed>>,
+    /// Independent eligibility; switched groups never change this bit.
+    enabled: AtomicBool,
     /// The group that switches it ([`ContactWorld::with_switched`]).
     switch: Option<usize>,
     /// The platform a mover standing on it rides ([`Platform`]).
@@ -222,6 +234,7 @@ impl StaticShape {
             placed,
             surface_flags,
             moving: None,
+            enabled: AtomicBool::new(true),
             switch: None,
             platform: None,
             ground: None,
@@ -433,7 +446,7 @@ pub struct ContactWorld {
     switches: Box<[AtomicBool]>,
     /// Each switched group's shapes.
     groups: Box<[Range<u32>]>,
-    /// Moved on by every switch change and every move of a moving shape,
+    /// Moved on by every group or individual enable change and every move,
     /// so bodies redo their pairs.
     epoch: AtomicU64,
 }
@@ -549,21 +562,42 @@ impl ContactWorld {
         changed
     }
 
+    /// Enable or disable one shape independently of its switched group;
+    /// whether its individual enabled state changed. All shapes start enabled.
+    /// A disabled shape keeps its id, geometry and current pose, and moving
+    /// shapes can still be placed while disabled. Group switches do not
+    /// overwrite this state.
+    ///
+    /// Returns [`ContactWorldError::InvalidGeometry`] for an unknown shape id.
+    pub fn set_shape_enabled(&self, shape: u32, on: bool) -> Result<bool, ContactWorldError> {
+        let shape = self
+            .shapes
+            .get(shape as usize)
+            .ok_or(ContactWorldError::InvalidGeometry)?;
+        let changed = shape.enabled.swap(on, Ordering::AcqRel) != on;
+        if changed {
+            self.epoch.fetch_add(1, Ordering::AcqRel);
+        }
+        Ok(changed)
+    }
+
     /// Whether a switched group is on.
     pub fn is_on(&self, group: usize) -> bool {
         self.switches[group].load(Ordering::Acquire)
     }
 
-    /// Counts the switch changes and the moves of moving shapes.
+    /// Counts group and individual enable changes and moving-shape moves.
     pub(crate) fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::Acquire)
     }
 
-    /// Whether a shape is in the world now: not switched, or switched on.
-    pub(crate) fn shape_on(&self, id: u32) -> bool {
-        self.shapes[id as usize]
-            .switch
-            .is_none_or(|group| self.is_on(group))
+    /// Whether both the shape and its optional switched group are enabled.
+    ///
+    /// # Panics
+    /// Panics if `shape` is not an id in this world.
+    pub fn shape_enabled(&self, shape: u32) -> bool {
+        let shape = &self.shapes[shape as usize];
+        shape.enabled.load(Ordering::Acquire) && shape.switch.is_none_or(|group| self.is_on(group))
     }
 
     /// The highest of its shapes' ground triangles ([`StaticShape::with_ground`],
@@ -583,7 +617,7 @@ impl ContactWorld {
         let mut best: Option<(GroundHit, u32)> = None;
         for &id in &self.grounded {
             let shape = &self.shapes[id as usize];
-            let Some(ground) = shape.ground.as_ref().filter(|_| self.shape_on(id)) else {
+            let Some(ground) = shape.ground.as_ref().filter(|_| self.shape_enabled(id)) else {
                 continue;
             };
             let index = Arc::clone(&ground.placed.read().unwrap_or_else(PoisonError::into_inner));
@@ -667,14 +701,13 @@ impl ContactWorld {
         };
         let mut found = Vec::new();
         let mut seen = FastSet::default();
-        let on = |shape: &StaticShape| shape.switch.is_none_or(|group| self.is_on(group));
         self.grid.visit(range.expanded(1), |id| {
             let shape = &self.shapes[id as usize];
-            if shape
-                .placed
-                .fat
-                .is_some_and(|bounds| overlaps(low, high, bounds))
-                && on(shape)
+            if self.shape_enabled(id)
+                && shape
+                    .placed
+                    .fat
+                    .is_some_and(|bounds| overlaps(low, high, bounds))
                 && seen.insert(id)
             {
                 found.push(id);
@@ -682,10 +715,10 @@ impl ContactWorld {
         });
         for &id in &self.moving {
             let shape = &self.shapes[id as usize];
-            if shape
-                .fat_bounds()
-                .is_some_and(|bounds| overlaps(low, high, bounds))
-                && on(shape)
+            if self.shape_enabled(id)
+                && shape
+                    .fat_bounds()
+                    .is_some_and(|bounds| overlaps(low, high, bounds))
             {
                 found.push(id);
             }
@@ -826,7 +859,7 @@ impl ContactWorld {
     /// The standing shape of a platform (`entity`, `node`), if any.
     pub fn platform_shape(&self, entity: u32, node: u32) -> Option<u32> {
         (0..self.shapes.len() as u32).find(|&id| {
-            self.shape_on(id)
+            self.shape_enabled(id)
                 && self.shapes[id as usize]
                     .platform
                     .is_some_and(|platform| platform.entity == entity && platform.node == node)
@@ -1149,6 +1182,7 @@ mod tests {
 
     #[test]
     fn a_moving_shape_is_found_where_it_was_last_placed() {
+        use crate::contact::{body::CharacterBody, cache::CapsulePose};
         let world = ContactWorld::new(vec![
             StaticShape::new(sphere([0.0; 3], 0.5, 1), None, 0).unwrap(),
         ])
@@ -1157,6 +1191,7 @@ mod tests {
             StaticShape::new(sphere([0.0; 3], 0.5, 1), Some(ContactFrame::IDENTITY), 0)
                 .unwrap()
                 .moving(),
+            StaticShape::new(sphere([0.0; 3], 0.5, 1), None, 0).unwrap(),
         ]])
         .unwrap();
         world.switch(0, true);
@@ -1164,8 +1199,71 @@ mod tests {
             low: [x - 0.1, -0.1, -0.1],
             high: [x + 0.1, 0.1, 0.1],
         };
-        assert_eq!(world.group_shapes(0), 1..2);
-        assert_eq!(world.query(at(0.0)), [0, 1]);
+        // All query families share eligibility, including the selector's
+        // native sweep and overlap (which take their own category callback).
+        let assert_at = |x, expected: &[u32]| {
+            assert_eq!(world.query(at(x)), expected);
+            let start = [x, 2.0, 0.0];
+            let end = [x, -2.0, 0.0];
+            let first = expected.first().copied();
+            assert_eq!(
+                world
+                    .scene_sweep(MeshProbe {
+                        points: &DISC,
+                        radius: 0.015,
+                        start,
+                        end,
+                        category: 1,
+                    })
+                    .unwrap()
+                    .map(|hit| hit.shape),
+                first
+            );
+            for radius in [0.0, 0.1] {
+                assert_eq!(
+                    world
+                        .scene_cast(SceneCast {
+                            start,
+                            end,
+                            radius,
+                            category: 1,
+                            hit_initial_overlap: false,
+                        })
+                        .unwrap()
+                        .map(|hit| hit.shape),
+                    first
+                );
+            }
+            assert_eq!(
+                world
+                    .placement_sweep(start, end, 0.1, |_| 1)
+                    .unwrap()
+                    .map(|hit| hit.shape),
+                first
+            );
+            assert_eq!(
+                world.placement_overlap(start, end, 0.1, |_| 1).unwrap(),
+                first
+            );
+        };
+        assert_eq!(world.group_shapes(0), 1..3);
+        assert_at(0.0, &[0, 1, 2]);
+        assert!((0..3).all(|id| world.shape_enabled(id)));
+        let epoch = world.epoch();
+        assert!(matches!(
+            world.set_shape_enabled(3, false),
+            Err(ContactWorldError::InvalidGeometry)
+        ));
+        assert_eq!(world.epoch(), epoch);
+        // Static and moving shapes can each be removed, leaving siblings.
+        assert!(world.set_shape_enabled(0, false).unwrap());
+        assert!(world.set_shape_enabled(1, false).unwrap());
+        assert_at(0.0, &[2]);
+        assert!(!world.shape_enabled(0) && !world.shape_enabled(1));
+        assert!(world.shape_enabled(2));
+        assert_eq!(world.epoch(), epoch + 2);
+        assert!(!world.set_shape_enabled(1, false).unwrap());
+        assert_eq!(world.epoch(), epoch + 2);
         let epoch = world.epoch();
         let frame = ContactFrame {
             translation: [30.0, 0.0, 0.0],
@@ -1173,12 +1271,48 @@ mod tests {
         };
         assert!(world.place([(1, frame)]).unwrap());
         assert_eq!(world.epoch(), epoch + 1);
-        assert_eq!(world.query(at(0.0)), [0]);
-        assert_eq!(world.query(at(30.0)), [1]);
+        assert_eq!(world.shapes()[1].frame(), Some(frame));
+        assert_eq!(world.shapes()[1].geometry().mask(), 1);
+        assert_at(0.0, &[2]);
+        assert_at(30.0, &[]);
         // The same place again moves nothing; a fixed shape can't be moved.
         assert!(!world.place([(1, frame)]).unwrap());
         assert_eq!(world.epoch(), epoch + 1);
         assert!(world.place([(0, frame)]).is_err());
+        // A group cycle cannot resurrect explicitly disabled members.
+        assert!(world.switch(0, false));
+        assert_at(0.0, &[]);
+        assert!(!world.shape_enabled(2));
+        assert!(world.switch(0, true));
+        assert_at(0.0, &[2]);
+        assert_at(30.0, &[]);
+        // Individual re-enable also cannot override a disabled group.
+        assert!(world.switch(0, false));
+        assert!(world.set_shape_enabled(1, true).unwrap());
+        assert_at(30.0, &[]);
+        assert!(!world.shape_enabled(1));
+        assert!(world.switch(0, true));
+        assert_at(30.0, &[1]);
+        assert_at(0.0, &[2]);
+        assert!(world.set_shape_enabled(0, true).unwrap());
+        assert_at(0.0, &[0, 2]);
+
+        // A body already stopped against a moving shape must discard its
+        // blocking cached pair at the next pair update.
+        let world = Arc::new(world);
+        let mut body = CharacterBody::new(
+            Arc::clone(&world),
+            CapsulePose {
+                position: [28.0, -0.5, 0.0],
+                radius: 0.2,
+                top: 0.5,
+            },
+            1,
+        );
+        let stopped = body.move_fixed([4.0, 0.0, 0.0], 20).unwrap()[0];
+        assert!(stopped > 28.0 && stopped < 30.0, "stopped at {stopped}");
+        assert!(world.set_shape_enabled(1, false).unwrap());
+        assert!(body.move_fixed([0.5, 0.0, 0.0], 20).unwrap()[0] > stopped + 0.4);
     }
 
     #[test]
@@ -1243,6 +1377,19 @@ mod tests {
         world.switch(0, false);
         world.switch(1, true);
         assert_eq!(world.ground(x, z, 5.0, -5.0, 0x08), Some((hit, 1)));
+        assert!(world.set_shape_enabled(0, false).unwrap());
+        world.switch(0, true);
+        assert_eq!(world.ground(x, z, 5.0, -5.0, 0x08), Some((hit, 1)));
+        world.switch(1, false);
+        assert_eq!(world.ground(x, z, 5.0, -5.0, 0x08), None);
+        world.switch(0, false);
+        world.switch(0, true);
+        assert_eq!(world.ground(x, z, 5.0, -5.0, 0x08), None);
+        assert!(world.set_shape_enabled(0, true).unwrap());
+        assert_eq!(world.ground(x, z, 5.0, -5.0, 0x08), Some((hit, 0)));
+        world.switch(0, false);
+        world.switch(1, true);
+        assert!(world.set_shape_enabled(1, false).unwrap());
         let moved = ContactFrame {
             translation: [15.0, 1.0, 3.0],
             ..frame
@@ -1264,6 +1411,8 @@ mod tests {
             .triangles()
             .ground(x + 10.0, z, 5.0, -5.0, 0x08)
             .unwrap();
+        assert_eq!(world.ground(x + 10.0, z, 5.0, -5.0, 0x08), None);
+        assert!(world.set_shape_enabled(1, true).unwrap());
         assert_eq!(world.ground(x + 10.0, z, 5.0, -5.0, 0x08), Some((hit, 1)));
     }
 

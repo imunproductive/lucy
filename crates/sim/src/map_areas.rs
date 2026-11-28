@@ -571,11 +571,11 @@ enum ModelPose {
 /// on (when the model has one), and its model node with that node's place
 /// in the model (0 and the identity without one).
 #[derive(Debug)]
-struct ModelShape {
-    category: u16,
+pub(crate) struct ModelShape {
+    pub(crate) category: u16,
     bone: Option<usize>,
-    node: u32,
-    node_place: ContactFrame,
+    pub(crate) node: u32,
+    pub(crate) node_place: ContactFrame,
     geometry: ModelGeometry,
 }
 
@@ -718,7 +718,14 @@ impl MovingBody {
             translation,
             rotation,
         };
-        BodyPose::new(base, self.scale, moves, &self.parts, &self.queries, &self.nodes)
+        BodyPose::new(
+            base,
+            self.scale,
+            moves,
+            &self.parts,
+            &self.queries,
+            &self.nodes,
+        )
     }
 }
 
@@ -750,7 +757,14 @@ impl DoorBody {
         } else {
             self.frame
         };
-        BodyPose::new(frame, [1.0; 3], moves, &self.parts, &self.queries, &self.nodes)
+        BodyPose::new(
+            frame,
+            [1.0; 3],
+            moves,
+            &self.parts,
+            &self.queries,
+            &self.nodes,
+        )
     }
 }
 
@@ -784,21 +798,33 @@ impl<'a> BodyPose<'a> {
         let rotation = frame.rotation.map(f64::from);
         let translation = frame.translation.map(f64::from);
         let root = EntityTransform::from_srt(rotation, scale.map(f64::from), translation);
-        let bones = moves.unwrap_or_default().into_iter().map(|moved| {
-            let scaled = std::array::from_fn(|k| moved.translation[k] * f64::from(scale[k]));
-            let turned = rotate(rotation, scaled);
-            let frame = ContactFrame {
-                translation: std::array::from_fn(|k| (translation[k] + turned[k]) as f32),
-                rotation: multiply(rotation, moved.rotation).map(|v| v as f32),
-            };
-            let delta = EntityTransform::from_srt(moved.rotation, [1.0; 3], moved.translation);
-            (frame, root.then(&delta))
-        }).collect();
-        Self { frame, scale, bones, physical, queries, nodes }
+        let bones = moves
+            .unwrap_or_default()
+            .into_iter()
+            .map(|moved| {
+                let scaled = std::array::from_fn(|k| moved.translation[k] * f64::from(scale[k]));
+                let turned = rotate(rotation, scaled);
+                let frame = ContactFrame {
+                    translation: std::array::from_fn(|k| (translation[k] + turned[k]) as f32),
+                    rotation: multiply(rotation, moved.rotation).map(|v| v as f32),
+                };
+                let delta = EntityTransform::from_srt(moved.rotation, [1.0; 3], moved.translation);
+                (frame, root.then(&delta))
+            })
+            .collect();
+        Self {
+            frame,
+            scale,
+            bones,
+            physical,
+            queries,
+            nodes,
+        }
     }
 
     fn part_frame(&self, bone: Option<usize>) -> ContactFrame {
-        bone.and_then(|bone| self.bones.get(bone)).map_or(self.frame, |&(frame, _)| frame)
+        bone.and_then(|bone| self.bones.get(bone))
+            .map_or(self.frame, |&(frame, _)| frame)
     }
 
     fn transform(&self, frame: ContactFrame) -> EntityTransform {
@@ -814,22 +840,29 @@ impl<'a> BodyPose<'a> {
     }
 
     pub(crate) fn physical(&self) -> impl Iterator<Item = (u32, ContactFrame)> + '_ {
-        self.physical.iter().map(|part| (part.index, self.part_frame(part.bone)))
+        self.physical
+            .iter()
+            .map(|part| (part.index, self.part_frame(part.bone)))
     }
 
     pub(crate) fn queries(&self) -> impl Iterator<Item = (u32, ContactFrame)> + '_ {
         self.queries.iter().enumerate().map(|(index, shape)| {
-            let bone = shape.bone.filter(|_| shape.category == 0 || shape.category == ANIMATED);
+            let bone = shape
+                .bone
+                .filter(|_| shape.category == 0 || shape.category == ANIMATED);
             (index as u32, self.part_frame(bone))
         })
     }
 
     pub(crate) fn nodes(&self) -> impl Iterator<Item = (u32, EntityTransform)> + '_ {
         self.nodes.iter().map(|&(node, bone, rest)| {
-            let posed = bone.and_then(|bone| self.bones.get(bone))
+            let posed = bone
+                .and_then(|bone| self.bones.get(bone))
                 .map_or_else(|| self.root(), |&(_, frame)| frame);
             let rest = EntityTransform::from_srt(
-                rest.rotation.map(f64::from), [1.0; 3], rest.translation.map(f64::from),
+                rest.rotation.map(f64::from),
+                [1.0; 3],
+                rest.translation.map(f64::from),
             );
             (node, posed.then(&rest))
         })
@@ -909,10 +942,7 @@ impl PlatformClock for MovingBodies {
             .iter()
             .map(|(_, body)| body)
             .find(|body| body.entity == platform.entity)?;
-        let part = body
-            .parts
-            .iter()
-            .find(|part| part.node == platform.node)?;
+        let part = body.parts.iter().find(|part| part.node == platform.node)?;
         let pose = body.pose(idle - back, path - f64::from(back));
         Some(compose(pose.part_frame(part.bone), platform.node_place))
     }
@@ -1003,7 +1033,11 @@ impl PlaceableBody {
             .placed()
             .zip(0..)
             .filter_map(|((shape, place), index)| match place {
-                ShapePlace::Moving(bone) => Some(BodyPart { index, bone, node: shape.node }),
+                ShapePlace::Moving(bone) => Some(BodyPart {
+                    index,
+                    bone,
+                    node: shape.node,
+                }),
                 ShapePlace::Fixed(..) | ShapePlace::Door(_) => None,
             })
             .collect();
@@ -1011,7 +1045,9 @@ impl PlaceableBody {
             ModelPose::Idle(motion) => motion.clone(),
             ModelPose::Placed | ModelPose::Door(_) => None,
         };
-        (!parts.is_empty() || (self.path.is_some() || self.track || motion.is_some()) && !self.queries.is_empty()).then(|| MovingBody {
+        (!parts.is_empty()
+            || (self.path.is_some() || self.track || motion.is_some()) && !self.queries.is_empty())
+        .then(|| MovingBody {
             entity: self.entity(),
             frame: self.frame,
             scale: self.scale,
@@ -1037,13 +1073,20 @@ impl PlaceableBody {
             .placed()
             .zip(0..)
             .filter_map(|((shape, place), index)| match place {
-                ShapePlace::Door(bone) => Some(BodyPart { index, bone, node: shape.node }),
+                ShapePlace::Door(bone) => Some(BodyPart {
+                    index,
+                    bone,
+                    node: shape.node,
+                }),
                 _ => None,
             })
             .collect();
         let rig = rig
             .as_ref()
-            .filter(|_| parts.iter().any(|part| part.bone.is_some()) || self.queries.iter().any(|shape| shape.bone.is_some()))
+            .filter(|_| {
+                parts.iter().any(|part| part.bone.is_some())
+                    || self.queries.iter().any(|shape| shape.bone.is_some())
+            })
             .cloned();
         (!parts.is_empty() || !self.queries.is_empty()).then_some(DoorBody {
             frame: self.frame,
@@ -1117,26 +1160,53 @@ impl PlaceableBody {
 
     /// The native model-query pieces, preserving their untriangulated
     /// geometry for placement/ground queries as well as the legacy ray index.
-    pub(crate) fn query_parts(&self, group: usize) -> io::Result<Vec<crate::hitscan::ModelQueryPart>> {
+    pub(crate) fn query_parts(
+        &self,
+        group: usize,
+    ) -> io::Result<Vec<crate::hitscan::ModelQueryPart>> {
         if self.team_wall {
             return Ok(Vec::new());
         }
-        self.queries.iter().enumerate().map(|(index, shape)| {
-            let native = Arc::new(shape.native(self.scale).map_err(invalid)?);
-            let scene = CollisionScene::placed_model(&[shape.cache_shape()], CachePlacement {
-                model: 0, group: 0, translation: [0.0; 3], scale: self.scale,
-                rotation: ContactFrame::IDENTITY.rotation,
-            }).map_err(invalid)?;
-            Ok(crate::hitscan::ModelQueryPart {
-                group, entity: self.entity(), part: index as u32, node: shape.node,
-                category: shape.category, frame: self.frame, scene, native,
-                surface_flags: shape.surface_flags(),
+        self.queries
+            .iter()
+            .enumerate()
+            .map(|(index, shape)| {
+                let native = Arc::new(shape.native(self.scale).map_err(invalid)?);
+                let scene = CollisionScene::placed_model(
+                    &[shape.cache_shape()],
+                    CachePlacement {
+                        model: 0,
+                        group: 0,
+                        translation: [0.0; 3],
+                        scale: self.scale,
+                        rotation: ContactFrame::IDENTITY.rotation,
+                    },
+                )
+                .map_err(invalid)?;
+                Ok(crate::hitscan::ModelQueryPart {
+                    group,
+                    entity: self.entity(),
+                    part: index as u32,
+                    node: shape.node,
+                    category: shape.category,
+                    frame: self.frame,
+                    scene,
+                    native,
+                    surface_flags: shape.surface_flags(),
+                })
             })
-        }).collect()
+            .collect()
     }
 
     pub(crate) fn root_pose(&self) -> BodyPose<'_> {
-        BodyPose::new(self.frame, self.scale, None, &[], &self.queries, &self.nodes)
+        BodyPose::new(
+            self.frame,
+            self.scale,
+            None,
+            &[],
+            &self.queries,
+            &self.nodes,
+        )
     }
 
     pub(crate) fn part_nodes(&self) -> impl Iterator<Item = u32> + '_ {
@@ -1145,24 +1215,40 @@ impl PlaceableBody {
 }
 
 impl ModelShape {
-    fn surface_flags(&self) -> Option<u16> {
+    pub(crate) fn from_native(
+        category: u16,
+        node: u32,
+        node_place: ContactFrame,
+        shape: RawShape,
+    ) -> Result<Self, &'static str> {
+        Ok(Self {
+            category,
+            bone: None,
+            node,
+            node_place,
+            geometry: shape.read()?,
+        })
+    }
+
+    pub(crate) fn surface_flags(&self) -> Option<u16> {
         match &self.geometry {
             ModelGeometry::Mesh(..) => None,
             ModelGeometry::Solid(solid) => solid.surface_flags(),
         }
     }
 
-    fn native(&self, scale: [f32; 3]) -> Result<StaticGeometry, ContactWorldError> {
+    pub(crate) fn native(&self, scale: [f32; 3]) -> Result<StaticGeometry, ContactWorldError> {
         match &self.geometry {
             ModelGeometry::Mesh(mask, mesh) => Ok(StaticGeometry::Mesh(Arc::new(
                 ContactMesh::new(Arc::clone(mesh), scale, *mask)?,
             ))),
-            ModelGeometry::Solid(solid) => scaled_solid(solid, scale)
-                .ok_or(ContactWorldError::InvalidGeometry),
+            ModelGeometry::Solid(solid) => {
+                scaled_solid(solid, scale).ok_or(ContactWorldError::InvalidGeometry)
+            }
         }
     }
     /// Its geometry as the collision cache keeps a prop's.
-    fn cache_shape(&self) -> Shape {
+    pub(crate) fn cache_shape(&self) -> Shape {
         match &self.geometry {
             ModelGeometry::Mesh(mask, mesh) => Shape::Mesh {
                 mask: *mask,
@@ -1522,9 +1608,19 @@ impl RawShape {
                     half_edges,
                 })
             }
-            Self::Capsule { mask, surface_flags, a, b, radius } => {
-                Shape::Capsule { mask, surface_flags, a, b, radius }
-            }
+            Self::Capsule {
+                mask,
+                surface_flags,
+                a,
+                b,
+                radius,
+            } => Shape::Capsule {
+                mask,
+                surface_flags,
+                a,
+                b,
+                radius,
+            },
             Self::Sphere {
                 mask,
                 surface_flags,
@@ -1618,43 +1714,46 @@ impl MapAreaData {
         let mut models = HashMap::new();
         let mut query_models = HashMap::new();
         for (query, table) in [(false, file.models), (true, file.query_models)] {
-        for (key, shapes) in table {
-            let (definition, look) = match key.split_once('/') {
-                Some((definition, look)) => (
-                    definition_of(definition, "model")?,
-                    Some(definition_of(look, "model look")?),
-                ),
-                None => (definition_of(&key, "model")?, None),
-            };
-            let bones = rigs
-                .get(&definition)
-                .map(|rig| rig.bones())
-                .or_else(|| doors.get(&definition).map(|rig| rig.bones()))
-                .unwrap_or(0);
-            let shapes = shapes
-                .into_iter()
-                .map(|raw| {
-                    if raw.bone.is_some_and(|bone| bone >= bones) {
-                        return Err("a shape on a bone its rig hasn't");
-                    }
-                    Ok(ModelShape {
-                        category: raw.category,
-                        bone: raw.bone,
-                        node: raw.node.unwrap_or(0),
-                        node_place: raw.node_place.map_or(ContactFrame::IDENTITY, |place| {
-                            ContactFrame {
-                                translation: place.translation,
-                                rotation: place.rotation,
-                            }
-                        }),
-                        geometry: raw.shape.read()?,
+            for (key, shapes) in table {
+                let (definition, look) = match key.split_once('/') {
+                    Some((definition, look)) => (
+                        definition_of(definition, "model")?,
+                        Some(definition_of(look, "model look")?),
+                    ),
+                    None => (definition_of(&key, "model")?, None),
+                };
+                let bones = rigs
+                    .get(&definition)
+                    .map(|rig| rig.bones())
+                    .or_else(|| doors.get(&definition).map(|rig| rig.bones()))
+                    .unwrap_or(0);
+                let shapes = shapes
+                    .into_iter()
+                    .map(|raw| {
+                        if raw.bone.is_some_and(|bone| bone >= bones) {
+                            return Err("a shape on a bone its rig hasn't");
+                        }
+                        let mut shape = ModelShape::from_native(
+                            raw.category,
+                            raw.node.unwrap_or(0),
+                            raw.node_place
+                                .map_or(ContactFrame::IDENTITY, |place| ContactFrame {
+                                    translation: place.translation,
+                                    rotation: place.rotation,
+                                }),
+                            raw.shape,
+                        )?;
+                        shape.bone = raw.bone;
+                        Ok(shape)
                     })
-                })
-                .collect::<Result<Arc<[ModelShape]>, &str>>()
-                .map_err(|error| invalid(format!("{FILE}: model {key}: {error}")))?;
-            if query { query_models.insert((definition, look), shapes); }
-            else { models.insert((definition, look), shapes); }
-        }
+                    .collect::<Result<Arc<[ModelShape]>, &str>>()
+                    .map_err(|error| invalid(format!("{FILE}: model {key}: {error}")))?;
+                if query {
+                    query_models.insert((definition, look), shapes);
+                } else {
+                    models.insert((definition, look), shapes);
+                }
+            }
         }
         let empty_model: Arc<[ModelShape]> = Arc::from([]);
         let mut maps = HashMap::new();
@@ -1779,13 +1878,19 @@ impl MapAreaData {
                                 placeable.placeable
                             ))
                         })?;
-                    let queries = query_models.get(&(definition, look)).unwrap_or(&empty_model);
+                    let queries = query_models
+                        .get(&(definition, look))
+                        .unwrap_or(&empty_model);
                     let mut nodes = BTreeMap::new();
                     for shape in queries.iter().filter(|shape| shape.node != 0) {
-                        nodes.entry(shape.node).or_insert((shape.bone, shape.node_place));
+                        nodes
+                            .entry(shape.node)
+                            .or_insert((shape.bone, shape.node_place));
                     }
-                    let nodes: Arc<[_]> = nodes.into_iter()
-                        .map(|(node, (bone, rest))| (node, bone, rest)).collect();
+                    let nodes: Arc<[_]> = nodes
+                        .into_iter()
+                        .map(|(node, (bone, rest))| (node, bone, rest))
+                        .collect();
                     bodies.push(PlaceableBody {
                         placeable,
                         frame: state_place.map_or(

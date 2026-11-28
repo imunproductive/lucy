@@ -75,16 +75,31 @@ impl Component {
     /// their boxes or allocating a per-frame request list. Ended states and
     /// halted components expose no registrations.
     pub fn visit_interception_volumes(&self, mut visit: impl FnMut(InterceptionVolume<'_>)) {
-        let Some(snapshot) = self.snapshot() else { return };
+        let Some(snapshot) = self.snapshot() else {
+            return;
+        };
         for (&id, instance) in &snapshot.instances {
-            let Some(graph) = self.graphs.graph(instance.graph) else { continue };
+            let Some(graph) = self.graphs.graph(instance.graph) else {
+                continue;
+            };
             for (&raw, state) in &instance.states {
-                if !state.active { continue; }
-                let Some(registration) = &state.interception else { continue };
-                let Some(node) = graph.state(usize::from(raw)) else { continue };
+                if !state.active {
+                    continue;
+                }
+                let Some(registration) = &state.interception else {
+                    continue;
+                };
+                let Some(node) = graph.state(usize::from(raw)) else {
+                    continue;
+                };
                 visit(InterceptionVolume {
                     token: InterceptionToken {
-                        site: Site { entity: snapshot.entity, instance: id, graph: instance.graph, node: Some(node.pos) },
+                        site: Site {
+                            entity: snapshot.entity,
+                            instance: id,
+                            graph: instance.graph,
+                            node: Some(node.pos),
+                        },
                         raw_state: raw,
                         activation: state.activation,
                         start_ms: state.start_ms,
@@ -112,10 +127,20 @@ impl Component {
         if !self.interception_active(token) {
             return Err(EvalError::MalformedConfig("interception activation"));
         }
-        self.evaluate_in_state(token.site.instance, token.raw_state, None, erase(world), |node, context| {
-            let config = field(&node.fields, name);
-            if config.is_null() { Ok(Value::Null) } else { expr::evaluate_in(config, node.configs(), context) }
-        })
+        self.evaluate_in_state(
+            token.site.instance,
+            token.raw_state,
+            None,
+            erase(world),
+            |node, context| {
+                let config = field(&node.fields, name);
+                if config.is_null() {
+                    Ok(Value::Null)
+                } else {
+                    expr::evaluate_in(config, node.configs(), context)
+                }
+            },
+        )
     }
 
     /// Apply the authored projectile filter to the supplied candidate.
@@ -127,11 +152,23 @@ impl Component {
         candidate: u32,
         world: &mut impl World,
     ) -> Result<bool, EvalError> {
-        if !self.interception_active(token) { return Ok(false); }
+        if !self.interception_active(token) {
+            return Ok(false);
+        }
         let bound = Value::Entity(candidate);
-        self.evaluate_in_state(token.site.instance, token.raw_state, Some(&bound), erase(world), |node, context| {
-            expr::passes_filter_as_candidate(field(&node.fields, "m_filter"), candidate, context)
-        })
+        self.evaluate_in_state(
+            token.site.instance,
+            token.raw_state,
+            Some(&bound),
+            erase(world),
+            |node, context| {
+                expr::passes_filter_as_candidate(
+                    field(&node.fields, "m_filter"),
+                    candidate,
+                    context,
+                )
+            },
+        )
     }
 
     /// Queue the native delay-zero result event. Call `run_now` after the
@@ -144,13 +181,26 @@ impl Component {
         mut result: InterceptionResult,
         world: &mut impl World,
     ) -> Result<bool, InitFault> {
-        if self.halted { return Err(InitFault::Halted); }
-        if !self.interception_active(token) { return Ok(false); }
+        if self.halted {
+            return Err(InitFault::Halted);
+        }
+        if !self.interception_active(token) {
+            return Ok(false);
+        }
         result.amount = f64::from(result.amount as f32);
         result.position = result.position.map(|n| f64::from(n as f32));
-        let key = StateKey { instance: token.site.instance, raw: token.raw_state };
+        let key = StateKey {
+            instance: token.site.instance,
+            raw: token.raw_state,
+        };
         self.run(erase(world), |vm| {
-            let pending = &mut vm.state_mut(key).expect("active interception").interception.as_mut().expect("interception registration").pending;
+            let pending = &mut vm
+                .state_mut(key)
+                .expect("active interception")
+                .interception
+                .as_mut()
+                .expect("interception registration")
+                .pending;
             if pending.len() == MAX_REPORTS {
                 let last = pending.back_mut().expect("full interception queue");
                 last.amount = f64::from(last.amount as f32 + result.amount as f32);
@@ -164,15 +214,25 @@ impl Component {
     }
 
     fn interception_active(&self, token: InterceptionToken) -> bool {
-        let Some(snapshot) = self.snapshot() else { return false };
-        if snapshot.entity != token.site.entity { return false; }
-        snapshot.instances.get(&token.site.instance).is_some_and(|instance| {
-            instance.graph == token.site.graph && instance.states.get(&token.raw_state).is_some_and(|state| {
-                state.active && state.kind == StateKind::Interception
-                    && state.activation == token.activation && state.start_ms == token.start_ms
-                    && state.interception.is_some()
+        let Some(snapshot) = self.snapshot() else {
+            return false;
+        };
+        if snapshot.entity != token.site.entity {
+            return false;
+        }
+        snapshot
+            .instances
+            .get(&token.site.instance)
+            .is_some_and(|instance| {
+                instance.graph == token.site.graph
+                    && instance.states.get(&token.raw_state).is_some_and(|state| {
+                        state.active
+                            && state.kind == StateKind::Interception
+                            && state.activation == token.activation
+                            && state.start_ms == token.start_ms
+                            && state.interception.is_some()
+                    })
             })
-        })
     }
 }
 
@@ -193,30 +253,53 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
                 max: std::array::from_fn(|axis| a[axis].max(b[axis])),
             });
         }
-        let reference_entity = self.evaluate_quietly(key.instance, node, field(&node.fields, "m_63A0EC6C"))
+        let reference_entity = self
+            .evaluate_quietly(key.instance, node, field(&node.fields, "m_63A0EC6C"))
             .and_then(|value| expr::to_entity(&value));
         let scalars = ["m_546DFAFF", "m_92BDFE3F", "m_66EBD486"].map(|name| {
             self.evaluate_quietly(key.instance, node, field(&node.fields, name))
                 .map_or(0.0, |value| f64::from(expr::to_float(&value) as f32))
         });
-        self.state_mut(key).expect("active interception").interception = Some(InterceptionState {
-            boxes, reference_entity, scalars, pending: VecDeque::new(),
+        self.state_mut(key)
+            .expect("active interception")
+            .interception = Some(InterceptionState {
+            boxes,
+            reference_entity,
+            scalars,
+            pending: VecDeque::new(),
         });
     }
 
     pub(super) fn deliver_interception(&mut self, key: StateKey) -> Result<(), InitFault> {
-        let Some(state) = self.state_mut(key).filter(|state| state.active) else { return Ok(()) };
-        let Some(result) = state.interception.as_mut().and_then(|registration| registration.pending.pop_front()) else { return Ok(()) };
-        let node = self.graph(key.instance).state(usize::from(key.raw)).expect("interception node");
+        let Some(state) = self.state_mut(key).filter(|state| state.active) else {
+            return Ok(());
+        };
+        let Some(result) = state
+            .interception
+            .as_mut()
+            .and_then(|registration| registration.pending.pop_front())
+        else {
+            return Ok(());
+        };
+        let node = self
+            .graph(key.instance)
+            .state(usize::from(key.raw))
+            .expect("interception node");
         for (name, value) in [
             ("m_F6CDC81C", Value::Float(result.amount)),
-            ("m_B3FB6575", Value::Array(result.tags.into_iter().map(Value::Asset).collect())),
+            (
+                "m_B3FB6575",
+                Value::Array(result.tags.into_iter().map(Value::Asset).collect()),
+            ),
             ("m_0A2CABA3", Value::Entity(result.source)),
             ("m_8CBA8876", Value::Vector(result.position)),
         ] {
-            if let Some(target) = self.output_key(key.instance, node, name) { self.write(target, value)?; }
+            if let Some(target) = self.output_key(key.instance, node, name) {
+                self.write(target, value)?;
+            }
         }
         self.follow(key.instance, node, "m_160B5DBE", Some(key), 0)
+            .map(|_| ())
     }
 }
 
@@ -297,19 +380,28 @@ mod tests {
                     "m_targets":{"$":"STU_B5A0CAF0"}
                 }}
         ]);
-        let store = GraphStore::from_json(&serde_json::to_vec(&json!({
-            "version":1,"graphs":[{"index":42,"items":2,"nodes":nodes,"states":[0],
-                "entries":[],"remote":[],"sync_vars":[],"containers":{},"unknown_nodes":[],
-                "fields":{},"header":{"m_nodesBitCount":2,"m_statesBitCount":1,
-                    "m_remoteSyncNodesBitCount":1,"m_syncVarsBitCount":1}}],
-            "bodies":{},"missing":[]
-        })).unwrap()).unwrap();
+        let store = GraphStore::from_json(
+            &serde_json::to_vec(&json!({
+                "version":1,"graphs":[{"index":42,"items":2,"nodes":nodes,"states":[0],
+                    "entries":[],"remote":[],"sync_vars":[],"containers":{},"unknown_nodes":[],
+                    "fields":{},"header":{"m_nodesBitCount":2,"m_statesBitCount":1,
+                        "m_remoteSyncNodesBitCount":1,"m_syncVarsBitCount":1}}],
+                "bodies":{},"missing":[]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
         let mut component = Component::start(
-            Arc::new(store), 7,
+            Arc::new(store),
+            7,
             Variables::from([(10, Value::Vector([1.0, -1.5, 1.0]))]),
-            vec![Root::new(1,42)], 0, world, MAX_INIT_WORK,
-        ).unwrap();
-        assert!(component.begin_state(1,0,world).unwrap());
+            vec![Root::new(1, 42)],
+            0,
+            world,
+            MAX_INIT_WORK,
+        )
+        .unwrap();
+        assert!(component.begin_state(1, 0, world).unwrap());
         component
     }
 
@@ -321,7 +413,10 @@ mod tests {
 
     fn result(amount: f64, source: u32) -> InterceptionResult {
         InterceptionResult {
-            amount, tags: vec![0x0d60_0000_0000_0145], source, position: [1.0,2.0,3.0],
+            amount,
+            tags: vec![0x0d60_0000_0000_0145],
+            source,
+            position: [1.0, 2.0, 3.0],
         }
     }
 
@@ -329,11 +424,17 @@ mod tests {
     fn interception_boxes_are_sorted_and_frozen_at_begin() {
         let mut world = Reports::default();
         let mut component = fixture(false, &mut world);
-        component.set_entity_variable(10, Value::Vector([9.0;3]), &mut world).unwrap();
+        component
+            .set_entity_variable(10, Value::Vector([9.0; 3]), &mut world)
+            .unwrap();
         component.visit_interception_volumes(|volume| {
-            assert_eq!(volume.boxes, &[InterceptionBox {
-                min: [-1.0,-1.5,-0.5], max: [1.0,2.0,1.0],
-            }]);
+            assert_eq!(
+                volume.boxes,
+                &[InterceptionBox {
+                    min: [-1.0, -1.5, -0.5],
+                    max: [1.0, 2.0, 1.0],
+                }]
+            );
             assert_eq!(volume.reference_entity, Some(7));
             assert!(!volume.absorb);
         });
@@ -344,16 +445,23 @@ mod tests {
         let mut world = Reports::default();
         let mut component = fixture(false, &mut world);
         let token = token(&component);
-        component.queue_interception(token, result(20.0, 8), &mut world).unwrap();
-        component.queue_interception(token, result(30.0, 9), &mut world).unwrap();
+        component
+            .queue_interception(token, result(20.0, 8), &mut world)
+            .unwrap();
+        component
+            .queue_interception(token, result(30.0, 9), &mut world)
+            .unwrap();
         assert!(world.0.is_empty());
         component.run_now(&mut world).unwrap();
-        assert_eq!(world.0, [20.0,30.0]);
+        assert_eq!(world.0, [20.0, 30.0]);
         let instance = &component.snapshot().unwrap().instances[&1];
         assert_eq!(instance.variables[&6584], Value::Float(30.0));
-        assert_eq!(instance.variables[&10581], Value::Array(vec![Value::Asset(0x0d60_0000_0000_0145)]));
+        assert_eq!(
+            instance.variables[&10581],
+            Value::Array(vec![Value::Asset(0x0d60_0000_0000_0145)])
+        );
         assert_eq!(instance.variables[&41], Value::Entity(9));
-        assert_eq!(instance.variables[&42], Value::Vector([1.0,2.0,3.0]));
+        assert_eq!(instance.variables[&42], Value::Vector([1.0, 2.0, 3.0]));
         assert!(instance.states[&0].active);
     }
 
@@ -363,16 +471,27 @@ mod tests {
         let mut component = fixture(true, &mut world);
         let old = token(&component);
         for source in 1..=33 {
-            component.queue_interception(old, result(1.0, source), &mut world).unwrap();
+            component
+                .queue_interception(old, result(1.0, source), &mut world)
+                .unwrap();
         }
         component.run_now(&mut world).unwrap();
         assert_eq!(world.0.len(), 32);
         assert_eq!(world.0[31], 2.0);
-        assert_eq!(component.snapshot().unwrap().instances[&1].variables[&41], Value::Entity(32));
-        component.queue_interception(old, result(50.0, 99), &mut world).unwrap();
-        component.end_state(1,0,false,&mut world).unwrap();
-        component.begin_state(1,0,&mut world).unwrap();
-        assert!(!component.queue_interception(old, result(70.0, 99), &mut world).unwrap());
+        assert_eq!(
+            component.snapshot().unwrap().instances[&1].variables[&41],
+            Value::Entity(32)
+        );
+        component
+            .queue_interception(old, result(50.0, 99), &mut world)
+            .unwrap();
+        component.end_state(1, 0, false, &mut world).unwrap();
+        component.begin_state(1, 0, &mut world).unwrap();
+        assert!(
+            !component
+                .queue_interception(old, result(70.0, 99), &mut world)
+                .unwrap()
+        );
         component.run_now(&mut world).unwrap();
         assert_eq!(world.0.len(), 32);
     }
@@ -382,9 +501,21 @@ mod tests {
         let mut world = Reports::default();
         let genji = fixture(false, &mut world);
         let sigma = fixture(true, &mut world);
-        let forward = [0.0,0.0,1.0];
-        assert!(genji.interception_direction_passes(token(&genji), [0.0,0.0,-1.0], forward, &mut world).unwrap());
-        assert!(!genji.interception_direction_passes(token(&genji), forward, forward, &mut world).unwrap());
-        assert!(sigma.interception_direction_passes(token(&sigma), forward, forward, &mut world).unwrap());
+        let forward = [0.0, 0.0, 1.0];
+        assert!(
+            genji
+                .interception_direction_passes(token(&genji), [0.0, 0.0, -1.0], forward, &mut world)
+                .unwrap()
+        );
+        assert!(
+            !genji
+                .interception_direction_passes(token(&genji), forward, forward, &mut world)
+                .unwrap()
+        );
+        assert!(
+            sigma
+                .interception_direction_passes(token(&sigma), forward, forward, &mut world)
+                .unwrap()
+        );
     }
 }

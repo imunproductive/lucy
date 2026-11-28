@@ -599,8 +599,11 @@ impl SceneAssets {
         ));
         for (group, body) in bodies.iter().enumerate() {
             let first = contacts.group_shapes(group).start;
-            placeable_rays.set_part_nodes(body.part_nodes().enumerate()
-                .map(|(index, node)| (first + index as u32, node)));
+            placeable_rays.set_part_nodes(
+                body.part_nodes()
+                    .enumerate()
+                    .map(|(index, node)| (first + index as u32, node)),
+            );
             let pose = body.root_pose();
             placeable_rays.pose_frame(body.entity(), None, pose.root());
             for (node, frame) in pose.nodes() {
@@ -1174,6 +1177,7 @@ impl PreparedScene {
         self.server_placeables = kept;
         for placed in gone {
             self.placed_scripts.remove(placed.entity());
+            self.placeable_rays.remove_entity_frames(placed.entity());
             self.removed_placeables.push(placed.entity());
         }
         self.switch_placeable_bodies();
@@ -1208,6 +1212,9 @@ impl PreparedScene {
         if !removed.is_empty() {
             self.server_placeables
                 .retain(|placed| !removed.contains(&placed.entity()));
+            for &entity in &removed {
+                self.placeable_rays.remove_entity_frames(entity);
+            }
             self.removed_placeables.extend(removed);
         }
         self.switch_placeable_bodies();
@@ -1300,9 +1307,11 @@ impl PreparedScene {
     }
 
     fn publish_model_pose(&self, group: usize, entity: u32, pose: &map_areas::BodyPose<'_>) {
-        self.placeable_rays.pose_models(
-            pose.queries().map(|(part, frame)| (group, part, frame)),
-        );
+        if self.removed_placeables.contains(&entity) {
+            return;
+        }
+        self.placeable_rays
+            .pose_models(pose.queries().map(|(part, frame)| (group, part, frame)));
         self.placeable_rays.pose_frame(entity, None, pose.root());
         for (node, frame) in pose.nodes() {
             self.placeable_rays.pose_frame(entity, Some(node), frame);
@@ -1580,9 +1589,9 @@ impl PreparedScene {
         let body_mask = self.ray_profiles.body_mask(profile);
         let hit_shapes = self.ray_profiles.meets_bodies(profile);
         let hit = match shape {
-            MapShape::Ray => self
-                .placeable_rays
-                .cast_ray(&self.rays, None, origin, direction, reach, mask, body_mask, hit_shapes),
+            MapShape::Ray => self.placeable_rays.cast_ray(
+                &self.rays, None, origin, direction, reach, mask, body_mask, hit_shapes,
+            ),
             MapShape::ProjectilePoint => self.placeable_rays.cast_ray_including_origin(
                 &self.rays, None, origin, direction, reach, mask, body_mask, hit_shapes,
             ),
@@ -1591,7 +1600,16 @@ impl PreparedScene {
                 let end = std::array::from_fn(|k| (origin[k] + direction[k] * reach) as f32);
                 return self
                     .placeable_rays
-                    .sweep_sphere(&self.rays, None, start, end, radius as f32, mask, body_mask, hit_shapes)
+                    .sweep_sphere(
+                        &self.rays,
+                        None,
+                        start,
+                        end,
+                        radius as f32,
+                        mask,
+                        body_mask,
+                        hit_shapes,
+                    )
                     .map(|hit| {
                         hit.map(|hit| WallHit {
                             distance: f64::from(hit.fraction) * reach,

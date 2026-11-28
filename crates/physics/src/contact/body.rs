@@ -368,7 +368,7 @@ impl CharacterBody {
             self.epoch = epoch;
             let (world, pairs, category) = (&self.world, &mut self.pairs, self.category);
             self.contacts.retain_mut(|(id, contact)| {
-                if !world.shape_on(*id) {
+                if !world.shape_enabled(*id) {
                     pairs.remove(id);
                     return false;
                 }
