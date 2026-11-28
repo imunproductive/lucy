@@ -405,7 +405,7 @@ fn blended_up(from: Vec3, to: Vec3, share: f32, forward: Vec3) -> Option<Vec3> {
 
 /// `0x7FF78A75BA40` and `0x7FF78A75BAA0`: the rotation whose rows are
 /// `up × forward`, `up` and `forward`, made unit (`0x7FF789503AA0`).
-fn from_axes(forward: Vec3, up: Vec3) -> Quat {
+pub(crate) fn from_axes(forward: Vec3, up: Vec3) -> Quat {
     let side = cross(up, forward);
     let (r00, r11, r22) = (side[0], up[1], forward[2]);
     let trace = ((r11 + r00) + r22) + 1.0;

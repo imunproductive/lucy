@@ -418,9 +418,11 @@ fn lift(
         definition: None,
         direct: None,
         blast: None,
-        radius: 0.0,
+        actor_radii: lucy_script::weapons::ActorRadii::default(),
+        body_continuations: 0,
+        map_radius: 0.0,
         gravity: 0.0,
-        fuse: None,
+        stick: None,
         bounce: None,
         landing: None,
         unmodelled: Vec::new(),
@@ -435,7 +437,7 @@ fn lift(
         .push((None, flight));
     let floor = world.mover.as_ref().unwrap().pose().position[1];
     world
-        .advance_projectiles(*tick, |_, _| {
+        .advance_projectiles(*tick, |_, _, _| {
             Ok(Some(FlightEnd {
                 point: [0.0; 3],
                 exploded: true,
@@ -524,9 +526,11 @@ fn blasted(
                 upward_rings: vec![(0.5, 1.0), (3.0, 0.25)],
             }),
         }),
-        radius: 0.0,
+        actor_radii: lucy_script::weapons::ActorRadii::default(),
+        body_continuations: 0,
+        map_radius: 0.0,
         gravity: 0.0,
-        fuse: None,
+        stick: None,
         bounce: None,
         landing: None,
         unmodelled: Vec::new(),
@@ -549,7 +553,7 @@ fn blasted(
         now: Duration::ZERO,
     };
     let end = combat
-        .step_projectile(scene, enemy, &mut flight, context, &mut Vec::new())
+        .step_projectile(scene, enemy, None, &mut flight, context, &mut Vec::new())
         .unwrap();
     assert!(
         end.is_some_and(|end| end.exploded),

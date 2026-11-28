@@ -170,8 +170,8 @@ impl RoomState {
                 break;
             }
         }
-        for projectiles in fired {
-            self.show_fired(&projectiles, tick);
+        for mut projectiles in fired {
+            self.show_fired(&mut projectiles, tick);
         }
         for (shooter, hits) in struck {
             self.deliver_bot_hits(shooter, hits);
@@ -201,7 +201,7 @@ impl RoomState {
 
     /// projectiles.py `_show_others`: the other clients of the room see the
     /// projectiles a player fired.
-    fn show_fired(&mut self, projectiles: &[FiredProjectile], tick: u32) {
+    fn show_fired(&mut self, projectiles: &mut [FiredProjectile], tick: u32) {
         let Room { players, world, .. } = &mut self.room;
         let Some(world) = world.as_mut() else {
             return;
@@ -502,7 +502,7 @@ impl RoomState {
             return;
         }
         let bot_hits = {
-            let Room { players, world, .. } = &mut self.room;
+            let Room { players, world, mode, .. } = &mut self.room;
             let world = world.as_mut().expect("room with a world");
             let targets: Vec<_> = room_peers(&mut self.peers, &self.seats, players.len())
                 .into_iter()
@@ -522,11 +522,27 @@ impl RoomState {
             let candidates = combat.target_candidates(&world.scene);
             world.scene.set_bot_target_candidates(&candidates);
             world.scene.set_placed_target_candidates(&candidates);
-            // The health packs the bodies' searches find (`0033` st11),
-            // and the placeables' entity variables their graphs read.
+            // One coherent snapshot: linked values override stored bases,
+            // and every script sees bodies, controllers and spawned actors.
             let pickups = world.scene.pickups();
-            let map_variables: Arc<[(u32, lucy_script::wire::Variables)]> =
-                world.scene.placed_scripts().entity_variables().into();
+            let mut variables = world.scene.entity_variables();
+            variables.extend(combat.spawned_entity_variables());
+            variables.extend(
+                self.peers
+                    .values()
+                    .flat_map(|peer| peer.world.entity_variables()),
+            );
+            if let Some(ModeRunner::Graph { script, .. }) = mode.as_ref()
+                && let Some(snapshot) = script.snapshot()
+            {
+                variables.push((snapshot.entity, snapshot.entity_variables()));
+            }
+            let map_variables: Arc<[(u32, lucy_script::wire::Variables)]> = variables.into();
+            world.scene.set_foreign_variables(&map_variables);
+            combat.set_foreign_variables(&map_variables);
+            if let Some(mode) = mode.as_mut() {
+                mode.set_map_variables(&map_variables);
+            }
             for peer in self.peers.values_mut() {
                 peer.world.set_target_candidates(&candidates);
                 peer.world.set_pickups(&pickups);
@@ -574,6 +590,8 @@ impl RoomState {
                         direction,
                         reach,
                         hit,
+                        actor_radii,
+                        map_radius,
                         ray_profile,
                         ..
                     } => {
@@ -589,6 +607,8 @@ impl RoomState {
                             direction,
                             reach,
                             hit,
+                            actor_radii,
+                            map_radius,
                             ray_profile,
                             context,
                         ) {
@@ -615,7 +635,7 @@ impl RoomState {
             };
             let world = room.world.as_mut().expect("room with a world");
             let mut hits = Vec::new();
-            let _ = peer.world.advance_projectiles(tick, |source, flight| {
+            let _ = peer.world.advance_projectiles(tick, |source, actor, flight| {
                 let combat = world
                     .combat
                     .get_or_insert_with(|| Combat::new(&world.scene));
@@ -624,7 +644,7 @@ impl RoomState {
                     team,
                     bot: false,
                 };
-                combat.step_projectile(&mut world.scene, shooter, flight, context, &mut hits)
+                combat.step_projectile(&mut world.scene, shooter, actor, flight, context, &mut hits)
             });
             struck.push((connection, hits));
         }

@@ -7,7 +7,7 @@ use serde_json::Value as Json;
 
 use crate::{
     expr::{Context, EvalError, evaluate, to_float, truthy},
-    graph::{Node, asset_guid},
+    graph::{Node, asset_guid, field_at},
     vitals::{HealthScope, PoolKind},
     wire::Value,
 };
@@ -307,17 +307,124 @@ const RING_EPSILON: f64 = 1e-9;
 /// `1C36`, set the field, and they stick at their first hit, so it is 0
 /// for their whole flight).
 const GRAVITY_MOTION: &str = "STU_E1A5B579";
-/// Seconds a projectile that sticks waits before it explodes. No asset
-/// names it (assumption): the volleys that stick (Tracer's Pulse Bomb,
-/// graph `0034` state 0, and Echo's Sticky Bombs, `1C36` state 0) give no
-/// delay, and neither does the Pulse Bomb's entity (`0045.003`: a visual,
-/// model, target tag and statescript component). One second is the public
-/// rule for the Pulse Bomb and what ow1-preservation's server used (run 392,
-/// `HANDOFF.md:1770`). The explosion's `m_2FE97560` is 1.0 on the Pulse
-/// Bomb too, but also on explosives that go off where they hit (Soldier:
-/// 76's Helix Rockets, `0254`; Pharah's rocket has 1.875), so it isn't read
-/// as the fuse.
-pub const STICK_FUSE: f64 = 1.0;
+/// Authoritative contact widths (`C97AF0` contact +28/+30): enemy
+/// `m_57DAE1B5` and ally `m_61CD1F5B`. The alternate enemy width
+/// `m_71A4B759` (+2C) is selected for nonlocal shooters by `A33D50`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ActorRadii {
+    pub enemy: f64,
+    pub ally: f64,
+}
+
+impl ActorRadii {
+    pub fn from_authored(
+        contact: &Json,
+        mut evaluate: impl FnMut(&Json) -> Result<Value, EvalError>,
+    ) -> Result<Self, EvalError> {
+        let mut radius = |field| -> Result<f64, EvalError> {
+            let value = authored_number(contact.get(field), 0.0, &mut evaluate)?;
+            Ok(if value.is_finite() {
+                value.max(0.0)
+            } else {
+                0.0
+            })
+        };
+        Ok(Self {
+            enemy: radius("m_57DAE1B5")?,
+            ally: radius("m_61CD1F5B")?,
+        })
+    }
+}
+
+/// The independent map sphere width, copied to native contact +34.
+pub fn contact_map_radius(
+    contact: &Json,
+    mut evaluate: impl FnMut(&Json) -> Result<Value, EvalError>,
+) -> Result<f64, EvalError> {
+    let radius = authored_number(contact.get("m_1FFD8312"), 0.0, &mut evaluate)?;
+    Ok(if radius.is_finite() {
+        radius.max(0.0)
+    } else {
+        0.0
+    })
+}
+
+/// Native sticky contact policy (`m_55E8761C`, setup +98;
+/// C88B50/C8EEB0). Dead-target release is not an explosion fuse.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stick {
+    pub surfaces: [bool; 3],
+    pub body: bool,
+    pub max_attachments: u32,
+    pub release_threshold: u32,
+    pub pause_lifetime: bool,
+    pub lifetime_cap: f64,
+    pub hold: f64,
+    pub map_normal_offset: f64,
+    pub direction_offset: f64,
+    pub release_on_dead: bool,
+    pub align_normal: bool,
+    pub ceiling_normal: f64,
+    pub floor_normal: f64,
+}
+
+impl Stick {
+    fn from_authored(
+        fields: &Json,
+        mut evaluate: impl FnMut(&Json) -> Result<Value, EvalError>,
+        unmodelled: &mut Vec<String>,
+    ) -> Result<Option<Self>, EvalError> {
+        let Some(config) = fields.get("m_55E8761C").filter(|value| value.is_object()) else {
+            return Ok(None);
+        };
+        // These attachment modifiers require native bone/model witnesses or
+        // response flags the current body kernels do not expose. Keep them
+        // visible rather than inventing their semantics.
+        for name in [
+            "m_C176AA10",
+            "m_5A05F629",
+            "m_EBCED433",
+            "m_2829D9BF",
+            "m_12654E6E",
+        ] {
+            if authored_number(config.get(name), 0.0, &mut evaluate)? != 0.0 {
+                unmodelled.push(name.to_owned());
+            }
+        }
+        Ok(Some(Self {
+            surfaces: [
+                authored_number(config.get("m_FAEB0057"), 0.0, &mut evaluate)? != 0.0,
+                authored_number(config.get("m_BE271EB6"), 0.0, &mut evaluate)? != 0.0,
+                authored_number(config.get("m_1A15C84F"), 0.0, &mut evaluate)? != 0.0,
+            ],
+            body: authored_number(config.get("m_283B8D7D"), 0.0, &mut evaluate)? != 0.0,
+            max_attachments: authored_number(config.get("m_E02616D1"), 1.0, &mut evaluate)?.max(0.0)
+                as u32,
+            release_threshold: authored_number(config.get("m_89D71A4D"), 0.0, &mut evaluate)?
+                .max(0.0) as u32,
+            pause_lifetime: authored_number(config.get("m_24EAC676"), 1.0, &mut evaluate)? != 0.0,
+            lifetime_cap: authored_number(config.get("m_F969FA7A"), 0.0, &mut evaluate)?,
+            hold: authored_number(config.get("m_BCC78F70"), 0.0, &mut evaluate)?,
+            map_normal_offset: authored_number(config.get("m_C01C5D2E"), 0.0, &mut evaluate)?,
+            direction_offset: authored_number(config.get("m_BF8E828A"), 0.0, &mut evaluate)?,
+            release_on_dead: authored_number(config.get("m_47999E82"), 0.0, &mut evaluate)? != 0.0,
+            align_normal: authored_number(config.get("m_147777B3"), 0.0, &mut evaluate)? != 0.0,
+            ceiling_normal: authored_number(fields.get("m_7E3AEA51"), -SURFACE_COS, &mut evaluate)?,
+            floor_normal: authored_number(fields.get("m_B752FBAE"), SURFACE_COS, &mut evaluate)?,
+        }))
+    }
+
+    pub fn meets_surface(self, normal: [f64; 3]) -> bool {
+        let kind = if normal[1] <= self.ceiling_normal {
+            0
+        } else if normal[1] >= self.floor_normal {
+            2
+        } else {
+            1
+        };
+        self.surfaces[kind]
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProjectileBallistics {
@@ -337,24 +444,30 @@ pub struct ProjectileBallistics {
     pub definition: Option<u64>,
     pub direct: Option<HitDefinition>,
     pub blast: Option<Blast>,
-    /// The radius in metres of the sphere the projectile sweeps against
-    /// bodies: its direct hit's `m_57DAE1B5` (`STU_00D9C7E1`), 0 when not
-    /// set. The field is the one `STUStatescriptStateTrackRay` reads as its
-    /// ray's radius (leafall903/ORPHEUS (MIT) `script/nodes.py`), and its
-    /// 104319 values are projectile sizes: Helix Rockets (`0254`) and
-    /// Pharah's rockets (`0023`) 0.2, Junkrat's grenades (`022B`) 0.2,
-    /// Hanzo's arrows (`00B9`) and Genji's shuriken (`0304`) 0.1, Mercy's
-    /// blaster (`02B8`) 0.25, as the community lists them for Junkrat,
-    /// Hanzo, Genji and Mercy; Ana's darts (`0B94`) 0, where the community
-    /// says 0.2 (a later patch, assumption). Hitscan volleys don't set it.
-    pub radius: f64,
+    /// Relation-specific actor widths, evaluated at launch.
+    pub actor_radii: ActorRadii,
+    /// SERVER-POLICY INFERENCE: apply the authored body continuation budget
+    /// (`m_6396149F.m_B4454CD7`) only to straight volleys without authored
+    /// bounce, stick or impact-spawn stages. Retail confirms piercing for
+    /// Fire Strike, Dragonstrike and Mei/Moira sprays; complex stages need
+    /// actor-graph response before further travel. C89F00 ends when actual
+    /// count > budget, so zero ends on the first body. This is unrelated
+    /// to `m_66D29548`, which is physical impact severity, not piercing.
+    pub body_continuations: u32,
+    /// The radius in metres swept against map surfaces, independently of
+    /// [`Self::actor_radii`]: the contact block's `m_1FFD8312`
+    /// (`m_6396149F`, `STU_00D9C7E1`), 0 when unset. Native setup
+    /// `0x7FF789C97AF0` copies it to contact runtime +0x34, which
+    /// `0x7FF789C85500` uses for the map sphere query. Junkrat's grenades
+    /// (`022B` rid29) and Sigma's Hyperspheres (`187F`) set 0.1;
+    /// Roadhog's Scrap Gun shell (`01C6`) leaves it unset.
+    pub map_radius: f64,
     /// The arc's downward acceleration in m/s²: the sum of the volley's
     /// gravity motions (`m_projectileMotions`) that pull in flight
     /// ([`GRAVITY_MOTION`]); 0 flies straight.
     pub gravity: f64,
-    /// A projectile that sticks to the first body or surface it hits and
-    /// explodes this many seconds later; None ends where it hits.
-    pub fuse: Option<f64>,
+    /// Authored body/surface attachment and remaining-lifetime policy.
+    pub stick: Option<Stick>,
     /// How it bounces off the map's surfaces (`m_E365DB20`); none ends it
     /// at the first surface it hits.
     pub bounce: Option<Bounce>,
@@ -364,9 +477,85 @@ pub struct ProjectileBallistics {
     /// as if they weren't there (Pharah's `STU_7A5DFFF8`), and the bounce
     /// fields it ignores ([`Bounce::from_authored`]).
     pub unmodelled: Vec<String>,
-    /// The volley's ray profile ([`ray_profile`]), whose map mask its sweep
+    /// The volley's ray profile ([`ray_profile`]), or
+    /// [`DEFAULT_PROJECTILE_PROFILE`] when unset, whose map mask its sweep
     /// meets the map with.
     pub ray_profile: Option<u64>,
+}
+
+/// A native child volley emitted at projectile expiry (`STU_DB5FDC79`,
+/// `m_747ECB51.m_756187FA`). The client evaluates it when the parent is
+/// fired (`0x7FF789C97AF0`), not when it expires (`0x7FF789C84EC0` ->
+/// `0x7FF789C89250`). Surface-triggered uses of this block are separate.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExpiryVolley {
+    pub ballistics: ProjectileBallistics,
+    pub count: u8,
+    pub rings: Option<PelletRings>,
+    pub fan: Option<(f32, f32)>,
+    pub lift: f64,
+    /// The child's additional shot cone, radians (block `+0x54`).
+    pub cone: f32,
+    /// Uniform ranges of the parent's forward, right, up and world-up
+    /// contributions to the child's aim (block `+0x34..+0x50`).
+    pub aim: [[f32; 2]; 4],
+    /// Uniform range of the parent's velocity added to each child's
+    /// launch velocity (block `+0x2C..+0x30`).
+    pub inherit_velocity: [f32; 2],
+}
+
+impl ExpiryVolley {
+    pub fn from_authored(
+        node: &Node,
+        mut evaluate: impl FnMut(&Json) -> Result<Value, EvalError>,
+    ) -> Result<Option<Box<Self>>, EvalError> {
+        let Some(config) = node.field("m_747ECB51").filter(|config| config.is_object()) else {
+            return Ok(None);
+        };
+        if authored_number(config.get("m_756187FA"), 0.0, &mut evaluate)? == 0.0 {
+            return Ok(None);
+        }
+        let Some(child) = config.get("m_volley").filter(|child| child.is_object()) else {
+            return Ok(None);
+        };
+        let Some(ballistics) = ProjectileBallistics::from_fields(child, &mut evaluate)? else {
+            return Ok(None);
+        };
+        let count = authored_number(child.get("m_numProjectilesPerShot"), 1.0, &mut evaluate)?
+            .clamp(0.0, MAX_PELLETS) as u8;
+        let rings = pellet_rings_fields(child, &mut evaluate)?;
+        let fan = pellet_fan_fields(child, &mut evaluate)?;
+        let lift = authored_number(field_at(child, "m_5EC1EB38.m_22CE7F30"), 0.0, &mut evaluate)?;
+        let cone = authored_number(config.get("m_spread"), 0.0, &mut evaluate)? as f32
+            * RADIANS_PER_DEGREE;
+        let mut aim = [[0.0; 2]; 4];
+        // The setup copier maps these pairs to the native burst block's
+        // +0x34, +0x3C, +0x44 and +0x4C. Unset floats default to zero.
+        for (range, names) in aim.iter_mut().zip([
+            ["m_0E10C877", "m_774BACB7"],
+            ["m_A1F5B528", "m_6F8895DC"],
+            ["m_F8BCDB0D", "m_4ADF90EA"],
+            ["m_9BD8268A", "m_51DC4874"],
+        ]) {
+            for (bound, name) in range.iter_mut().zip(names) {
+                *bound = authored_number(config.get(name), 0.0, &mut evaluate)? as f32;
+            }
+        }
+        let inherit_velocity = [
+            authored_number(config.get("m_0C1511C3"), 0.0, &mut evaluate)? as f32,
+            authored_number(config.get("m_FE864313"), 0.0, &mut evaluate)? as f32,
+        ];
+        Ok(Some(Box::new(Self {
+            ballistics,
+            count,
+            rings,
+            fan,
+            lift,
+            cone,
+            aim,
+            inherit_velocity,
+        })))
+    }
 }
 
 /// What the side of a surface a projectile hits is, by the up part of the
@@ -453,11 +642,11 @@ impl Bounce {
     /// The volley `node`'s bounces, if it names a bounce block; each field
     /// it sets that the server ignores goes to `unmodelled`.
     fn from_authored(
-        node: &Node,
+        node: &Json,
         evaluate: &mut impl FnMut(&Json) -> Result<Value, EvalError>,
         unmodelled: &mut Vec<String>,
     ) -> Result<Option<Self>, EvalError> {
-        let Some(block) = node.field("m_E365DB20").filter(|block| block.is_object()) else {
+        let Some(block) = node.get("m_E365DB20").filter(|block| block.is_object()) else {
             return Ok(None);
         };
         let mut flags = [false; 6];
@@ -474,8 +663,8 @@ impl Bounce {
         let restitution = authored_number(block.get("m_0D20DAFD"), 1.0, evaluate)?;
         let tangent_deceleration = authored_number(block.get("m_CE33458D"), 0.0, evaluate)?;
         let tangent_scale = authored_number(block.get("m_C29D35E8"), 1.0, evaluate)?;
-        let ceiling = authored_number(node.field("m_7E3AEA51"), -SURFACE_COS, evaluate)?;
-        let floor = authored_number(node.field("m_B752FBAE"), SURFACE_COS, evaluate)?;
+        let ceiling = authored_number(node.get("m_7E3AEA51"), -SURFACE_COS, evaluate)?;
+        let floor = authored_number(node.get("m_B752FBAE"), SURFACE_COS, evaluate)?;
         if ![
             count,
             restitution,
@@ -524,7 +713,7 @@ impl Bounce {
 
 /// cos 45°, the client's default bounds of a floor's and a ceiling's
 /// normal (`0x3F3504F2`).
-const SURFACE_COS: f64 = std::f64::consts::FRAC_1_SQRT_2;
+const SURFACE_COS: f64 = f32::from_bits(0x3F35_04F2) as f64;
 /// The client's tolerance for a bounce scale that is 1 (`0.004`).
 const BOUNCE_EPSILON: f64 = 0.004;
 
@@ -574,6 +763,10 @@ fn profile_reference(
     };
     guid.filter(|guid| *guid != 0)
 }
+
+/// The ray profile a projectile sweeps with when `m_C1903771` names none
+/// (`002.097`, the fallback at `0x7FF789C9CC09`).
+pub const DEFAULT_PROJECTILE_PROFILE: u64 = 0x0690_0000_0000_0002;
 
 /// The ray profile an explosion's sight test casts with when its
 /// `m_8DA39175` names none (`019.097`, the default `0x7FF789C97AF0` writes).
@@ -713,24 +906,32 @@ impl ProjectileBallistics {
         node: &Node,
         mut evaluate: impl FnMut(&Json) -> Result<Value, EvalError>,
     ) -> Result<Option<Self>, EvalError> {
-        let speed = authored_number(node.field("m_projectileSpeed"), 0.0, &mut evaluate)?;
+        Self::from_fields(&node.fields, &mut evaluate)
+    }
+
+    fn from_fields(
+        fields: &Json,
+        mut evaluate: impl FnMut(&Json) -> Result<Value, EvalError>,
+    ) -> Result<Option<Self>, EvalError> {
+        let field = |path| field_at(fields, path);
+        let speed = authored_number(field("m_projectileSpeed"), 0.0, &mut evaluate)?;
         if !speed.is_finite() || speed <= 0.0 {
             return Ok(None);
         }
         let mut lifetime = authored_number(
-            node.field("m_projectileLifetime"),
+            field("m_projectileLifetime"),
             DEFAULT_LIFETIME,
             &mut evaluate,
         )?;
         if lifetime == 0.0 {
             lifetime = DEFAULT_LIFETIME;
         }
-        let range = authored_number(node.field("m_FEC435C6"), 0.0, &mut evaluate)?;
+        let range = authored_number(field("m_FEC435C6"), 0.0, &mut evaluate)?;
         if !lifetime.is_finite() || lifetime <= 0.0 || !range.is_finite() || range < 0.0 {
             return Ok(None);
         }
         let range = (range > 0.0).then_some(range);
-        let definition = match node.field("m_projectileEntity.m_entityDef") {
+        let definition = match field("m_projectileEntity.m_entityDef") {
             Some(config) => match evaluate(config)? {
                 Value::Asset(definition) => Some(definition),
                 _ => None,
@@ -738,16 +939,25 @@ impl ProjectileBallistics {
             None => None,
         };
         let direct = HitDefinition::from_authored(
-            node.field("m_6396149F").unwrap_or(&Json::Null),
+            field("m_6396149F").unwrap_or(&Json::Null),
             &mut evaluate,
         )?;
-        let radius = authored_number(node.field("m_6396149F.m_57DAE1B5"), 0.0, &mut evaluate)?;
-        let radius = if radius.is_finite() {
-            radius.max(0.0)
+        let actor_radii =
+            ActorRadii::from_authored(field("m_6396149F").unwrap_or(&Json::Null), &mut evaluate)?;
+        let simple_contact = ["m_E365DB20", "m_55E8761C", "m_49CBA3BC"]
+            .into_iter()
+            .all(|name| field(name).is_none_or(Json::is_null))
+            && field("m_projectileMotions").is_none_or(|motions| {
+                motions.is_null() || motions.as_array().is_some_and(Vec::is_empty)
+            });
+        let body_continuations = if simple_contact {
+            authored_number(field("m_6396149F.m_B4454CD7"), 0.0, &mut evaluate)?.max(0.0) as u32
         } else {
-            0.0
+            0
         };
-        let config = node.field("m_D2D11CE9").unwrap_or(&Json::Null);
+        let map_radius =
+            contact_map_radius(field("m_6396149F").unwrap_or(&Json::Null), &mut evaluate)?;
+        let config = field("m_D2D11CE9").unwrap_or(&Json::Null);
         let blast = if let Some(hit) = HitDefinition::from_authored(config, &mut evaluate)? {
             let rings = authored_rings(config.get("m_0D30E40C"), "m_B399CACB", 0.0, &mut evaluate)?;
             let self_damage = authored_number(config.get("m_8A3E3883"), 0.0, &mut evaluate)?;
@@ -792,7 +1002,7 @@ impl ProjectileBallistics {
         // whether it sticks.
         let mut gravity = 0.0;
         let mut unmodelled = Vec::new();
-        if let Some(motions) = node.field("m_projectileMotions").and_then(Json::as_array) {
+        if let Some(motions) = field("m_projectileMotions").and_then(Json::as_array) {
             for motion in motions.iter().filter(|motion| motion.is_object()) {
                 match motion.get("$").and_then(Json::as_str) {
                     Some(GRAVITY_MOTION) => {
@@ -808,32 +1018,23 @@ impl ProjectileBallistics {
         if !gravity.is_finite() {
             return Ok(None);
         }
-        // The collision config's `m_47999E82` is set on the volleys that
-        // stick to what they hit and on no other (assumption: its meaning
-        // is read from those two, the Pulse Bomb and Echo's Sticky Bombs).
-        let sticks =
-            authored_number(node.field("m_55E8761C.m_47999E82"), 0.0, &mut evaluate)? != 0.0;
-        // A projectile that sticks doesn't bounce (no volley has both).
-        let bounce = if sticks {
-            None
+        let stick = Stick::from_authored(fields, &mut evaluate, &mut unmodelled)?;
+        let bounce = Bounce::from_authored(fields, &mut evaluate, &mut unmodelled)?;
+        let landing = if let Some(config) = field("m_8236947A").filter(|config| config.is_object())
+        {
+            Some(Landing {
+                surfaces: [
+                    flag(config.get("m_C5B4A50A")),
+                    flag(config.get("m_C29C25F2")),
+                    flag(config.get("m_8E31802B")),
+                ],
+                speed: authored_number(config.get("m_B3F821A8"), 0.0, &mut evaluate)?,
+                lifetime: authored_number(config.get("m_9655ED90"), 0.0, &mut evaluate)?,
+                minimum_age: authored_number(config.get("m_BECDD49B"), 0.0, &mut evaluate)?,
+            })
         } else {
-            Bounce::from_authored(node, &mut evaluate, &mut unmodelled)?
+            None
         };
-        let landing =
-            if let Some(config) = node.field("m_8236947A").filter(|config| config.is_object()) {
-                Some(Landing {
-                    surfaces: [
-                        flag(config.get("m_C5B4A50A")),
-                        flag(config.get("m_C29C25F2")),
-                        flag(config.get("m_8E31802B")),
-                    ],
-                    speed: authored_number(config.get("m_B3F821A8"), 0.0, &mut evaluate)?,
-                    lifetime: authored_number(config.get("m_9655ED90"), 0.0, &mut evaluate)?,
-                    minimum_age: authored_number(config.get("m_BECDD49B"), 0.0, &mut evaluate)?,
-                })
-            } else {
-                None
-            };
         Ok(Some(Self {
             speed,
             lifetime,
@@ -841,19 +1042,28 @@ impl ProjectileBallistics {
             definition,
             direct,
             blast,
-            radius,
+            actor_radii,
+            body_continuations,
+            map_radius,
             gravity,
-            fuse: sticks.then_some(STICK_FUSE),
+            stick,
             bounce,
             landing,
             unmodelled,
-            ray_profile: ray_profile(node, &mut evaluate),
+            ray_profile: Some(
+                profile_reference(field("m_C1903771"), &mut evaluate)
+                    .unwrap_or(DEFAULT_PROJECTILE_PROFILE),
+            ),
         }))
     }
 
-    /// The seconds the projectile lives at most: its flight, then its fuse.
+    /// Lifetime bound, including a hold that pauses the original clock.
     pub fn bound(&self) -> f64 {
-        self.lifetime + self.fuse.unwrap_or(0.0)
+        self.lifetime
+            + self
+                .stick
+                .filter(|stick| stick.pause_lifetime)
+                .map_or(0.0, |stick| stick.hold.max(0.0))
     }
 }
 
@@ -1061,11 +1271,18 @@ pub fn pellet_rings(
     node: &Node,
     mut evaluate: impl FnMut(&Json) -> Result<Value, EvalError>,
 ) -> Result<Option<PelletRings>, EvalError> {
-    let launch = match node.field("m_5EC1EB38") {
+    pellet_rings_fields(&node.fields, &mut evaluate)
+}
+
+fn pellet_rings_fields(
+    node: &Json,
+    mut evaluate: impl FnMut(&Json) -> Result<Value, EvalError>,
+) -> Result<Option<PelletRings>, EvalError> {
+    let launch = match node.get("m_5EC1EB38") {
         Some(launch) if launch.get("$").and_then(Json::as_str) == Some(RING_LAUNCH) => launch,
         _ => return Ok(None),
     };
-    let count = authored_number(node.field("m_numProjectilesPerShot"), 1.0, &mut evaluate)?;
+    let count = authored_number(node.get("m_numProjectilesPerShot"), 1.0, &mut evaluate)?;
     if !(2.0..=MAX_PELLETS).contains(&count) {
         return Ok(None);
     }
@@ -1122,7 +1339,14 @@ pub fn pellet_fan(
     node: &Node,
     mut evaluate: impl FnMut(&Json) -> Result<Value, EvalError>,
 ) -> Result<Option<(f32, f32)>, EvalError> {
-    let launch = match node.field("m_5EC1EB38") {
+    pellet_fan_fields(&node.fields, &mut evaluate)
+}
+
+fn pellet_fan_fields(
+    node: &Json,
+    mut evaluate: impl FnMut(&Json) -> Result<Value, EvalError>,
+) -> Result<Option<(f32, f32)>, EvalError> {
+    let launch = match node.get("m_5EC1EB38") {
         Some(launch) if launch.get("$").and_then(Json::as_str) == Some(FAN_LAUNCH) => launch,
         _ => return Ok(None),
     };
@@ -1200,6 +1424,98 @@ mod tests {
     use super::*;
     use crate::expr::{EmptyContext, evaluate};
     use serde_json::json;
+
+    #[test]
+    fn expiry_volley_captures_the_nested_shot_config() {
+        let float = |value| json!({"$":"STUConfigVarFloat", "m_value":value});
+        let fields = json!({
+            "m_747ECB51": {
+                "$":"STU_DB5FDC79",
+                "m_756187FA":{"$":"STUConfigVarBool","m_value":true},
+                "m_0E10C877":float(180.0), "m_774BACB7":float(180.0),
+                "m_volley": {
+                    "m_projectileEntity":{"m_entityDef":{
+                        "$":"STU_8556841E","m_entityDef":"0x040000000000029A"
+                    }},
+                    "m_projectileSpeed":float(80.0), "m_projectileLifetime":float(5.0),
+                    "m_FEC435C6":float(100.0),
+                    "m_numProjectilesPerShot":{"$":"STUConfigVarInt","m_value":25},
+                    "m_6396149F":{
+                        "m_EAD7F104":float(15.0), "m_157E5BC5":float(30.0),
+                        "m_72A81154":float(0.3),
+                        "m_modifyHealth":{
+                            "m_amount":{"$":"STUConfigVarDynamic","m_identifier":476},
+                            "m_loadout":{"$":"STUConfigVarLoadout","m_loadout":"0x0B9000000000007B"},
+                            "m_148F3152":[
+                                {"m_EE3055BD":{"$":"STUConfigVarIdentifier","m_identifier":"0x0D800000000009A2"}},
+                                {"m_EE3055BD":{"$":"STUConfigVarIdentifier","m_identifier":"0x0D80000000002D57"}}
+                            ]
+                        }
+                    },
+                    "m_5EC1EB38":{
+                        "$":"STU_613BDDB0", "m_spread":float(5.0),
+                        "m_92308789":float(0.6), "m_391F15AF":float(0.0),
+                        "m_0D30E40C":[
+                            {"m_6425FFB9":float(0.0),"m_B19BD35D":float(1.0)},
+                            {"m_6425FFB9":float(0.3),"m_B19BD35D":float(5.0)},
+                            {"m_6425FFB9":float(0.6),"m_B19BD35D":float(10.0)},
+                            {"m_6425FFB9":float(1.0),"m_B19BD35D":float(9.0)}
+                        ]
+                    }
+                }
+            }
+        });
+        let read = |config: &Json| {
+            if config.get("m_identifier").and_then(Json::as_u64) == Some(476) {
+                Ok(Value::Float(6.6))
+            } else {
+                evaluate(config, &mut EmptyContext)
+            }
+        };
+        let burst = ExpiryVolley::from_authored(&volley(fields.clone()), read)
+            .unwrap()
+            .unwrap();
+        assert_eq!(burst.count, 25);
+        assert_eq!(
+            (burst.ballistics.speed, burst.ballistics.lifetime),
+            (80.0, 5.0)
+        );
+        assert_eq!(burst.ballistics.definition, Some(0x0400_0000_0000_029a));
+        assert_eq!(burst.ballistics.direct.unwrap().amount, 6.6);
+        let direct = burst.ballistics.direct.unwrap();
+        assert_eq!(
+            direct.falloff,
+            Some(DamageFalloff {
+                start: 15.0,
+                end: 30.0,
+                // STUConfigVarFloat evaluates through IEEE-754 f32.
+                floor: f64::from(0.3_f32)
+            })
+        );
+        assert_eq!(direct.loadout, Some(0x0b90_0000_0000_007b));
+        assert_eq!(direct.critical, 2.0);
+        assert_eq!(
+            direct.tags.iter().collect::<Vec<_>>(),
+            [0x0d80_0000_0000_09a2, 0x0d80_0000_0000_2d57]
+        );
+        assert_eq!(burst.ballistics.range, Some(100.0));
+        assert_eq!(burst.aim, [[180.0, 180.0], [0.0; 2], [0.0; 2], [0.0; 2]]);
+        assert_eq!(burst.inherit_velocity, [0.0; 2]);
+        assert_eq!((burst.cone, burst.lift), (0.0, 0.0));
+        let rings = burst.rings.as_ref().unwrap();
+        assert_eq!(rings.rows, [(0.0, 1), (0.3, 5), (0.6, 10), (1.0, 9)]);
+        assert_eq!(
+            (rings.spread, rings.jitter, rings.roll),
+            (5.0, 0.6, Some(0.0))
+        );
+        let mut disabled = fields;
+        disabled["m_747ECB51"]["m_756187FA"] = float(0.0);
+        assert!(
+            ExpiryVolley::from_authored(&volley(disabled), read)
+                .unwrap()
+                .is_none()
+        );
+    }
 
     #[test]
     fn evaluates_authored_hit_config_with_the_shared_expression_engine() {
@@ -1393,6 +1709,160 @@ mod tests {
         assert_eq!(multipliers(0x0b94), [(7, 1.0), (88, 1.0)]);
     }
 
+    #[test]
+    fn only_simple_straight_contacts_use_authored_continuation_budget() {
+        let read = |fields: &Json| {
+            ProjectileBallistics::from_fields(fields, |value| evaluate(value, &mut EmptyContext))
+                .unwrap()
+                .unwrap()
+        };
+        let simple = json!({"m_projectileSpeed":125.0,
+            "m_6396149F":{"m_modifyHealth":{"m_amount":100.0},
+                "m_B4454CD7":{"$":"STUConfigVarInt","m_value":999}}});
+        assert_eq!(read(&simple).body_continuations, 999);
+        for name in ["m_E365DB20", "m_55E8761C", "m_49CBA3BC"] {
+            let mut fields = simple.clone();
+            // Even an authored block our current parser cannot model must
+            // not turn a complex collision stage into a simple piercer.
+            fields[name] = json!({});
+            assert_eq!(read(&fields).body_continuations, 0, "{name}");
+            fields[name] = Json::Null;
+            assert_eq!(read(&fields).body_continuations, 999);
+        }
+        let mut motion = simple.clone();
+        motion["m_projectileMotions"] = json!([{"$":"STU_E1A5B579","m_599AB8D7":9.8}]);
+        assert_eq!(read(&motion).body_continuations, 0);
+        motion["m_projectileMotions"] = json!([]);
+        assert_eq!(read(&motion).body_continuations, 999);
+    }
+
+    #[test]
+    fn projectile_actor_and_map_radii_are_independent() {
+        let float = |value: f64| json!({"$":"STUConfigVarFloat","m_value":value});
+        let read = |contact: Option<Json>| {
+            let mut fields = json!({"m_projectileSpeed":float(50.0)});
+            if let Some(contact) = contact {
+                fields["m_6396149F"] = contact;
+            }
+            ProjectileBallistics::from_fields(&fields, |value| evaluate(value, &mut EmptyContext))
+                .unwrap()
+                .unwrap()
+        };
+        // Dynamic ally widths are evaluated independently of the alternate enemy width.
+        for width in [0.3_f32, 0.4_f32] {
+            let contact = json!({
+                "m_57DAE1B5":float(0.0),
+                "m_71A4B759":float(9.0),
+                "m_61CD1F5B":{"$":"STUConfigVarDynamic", "m_identifier":10601}
+            });
+            let radii = ActorRadii::from_authored(&contact, |value| {
+                if value.get("m_identifier").and_then(Json::as_u64) == Some(10601) {
+                    Ok(Value::Float(f64::from(width)))
+                } else {
+                    evaluate(value, &mut EmptyContext)
+                }
+            })
+            .unwrap();
+            assert_eq!(
+                radii,
+                ActorRadii {
+                    enemy: 0.0,
+                    ally: f64::from(width)
+                }
+            );
+        }
+        let count = read(Some(json!({"m_B4454CD7":{
+            "$":"STUConfigVarInt", "m_value":999
+        }})));
+        assert_eq!(count.body_continuations, 999);
+        let grenade = read(Some(json!({
+            "m_57DAE1B5":float(0.2), "m_1FFD8312":float(0.1)
+        })));
+        assert_eq!(
+            (grenade.actor_radii.enemy, grenade.map_radius),
+            (f64::from(0.2f32), f64::from(0.1f32))
+        );
+        // Roadhog's shell has no authored map radius; there is no global 0.1.
+        let shell = read(Some(json!({"m_57DAE1B5":float(0.2)})));
+        assert_eq!(
+            (shell.actor_radii.enemy, shell.map_radius),
+            (f64::from(0.2f32), 0.0)
+        );
+        let map_only = read(Some(json!({"m_1FFD8312":float(0.1)})));
+        assert_eq!(
+            (map_only.actor_radii.enemy, map_only.map_radius),
+            (0.0, f64::from(0.1f32))
+        );
+        for contact in [None, Some(Json::Null), Some(json!({}))] {
+            let plain = read(contact);
+            assert_eq!((plain.actor_radii.enemy, plain.map_radius), (0.0, 0.0));
+        }
+        let negative = read(Some(json!({
+            "m_57DAE1B5":float(0.2), "m_1FFD8312":float(-0.1)
+        })));
+        assert_eq!(
+            (negative.actor_radii.enemy, negative.map_radius),
+            (f64::from(0.2f32), 0.0)
+        );
+        for radius in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let fields = json!({
+                "m_projectileSpeed":float(50.0),
+                "m_6396149F":{
+                    "m_57DAE1B5":float(0.2),
+                    "m_1FFD8312":{"$":"STUConfigVarDynamic","m_identifier":1}
+                }
+            });
+            let parsed = ProjectileBallistics::from_fields(&fields, |value| {
+                if value.get("m_identifier").and_then(Json::as_u64) == Some(1) {
+                    Ok(Value::Float(radius))
+                } else {
+                    evaluate(value, &mut EmptyContext)
+                }
+            })
+            .unwrap()
+            .unwrap();
+            assert_eq!(
+                (parsed.actor_radii.enemy, parsed.map_radius),
+                (f64::from(0.2f32), 0.0)
+            );
+        }
+    }
+
+    #[test]
+    fn projectile_profiles_default_without_changing_generic_ray_profiles() {
+        let read = |profile: Option<Json>| {
+            let mut fields = json!({
+                "m_projectileSpeed":{"$":"STUConfigVarFloat","m_value":50.0}
+            });
+            if let Some(profile) = profile {
+                fields["m_C1903771"] = profile;
+            }
+            let node = volley(fields);
+            let parsed = ProjectileBallistics::from_authored(&node, |value| {
+                evaluate(value, &mut EmptyContext)
+            })
+            .unwrap()
+            .unwrap();
+            let generic = ray_profile(&node, |value| evaluate(value, &mut EmptyContext));
+            (parsed.ray_profile, generic)
+        };
+        for profile in [
+            None,
+            Some(Json::Null),
+            Some(json!({"$":RAY_PROFILE_REFERENCE})),
+            Some(json!({"$":RAY_PROFILE_REFERENCE,"m_C1903771":"0x0000000000000000"})),
+        ] {
+            assert_eq!(read(profile), (Some(0x0690_0000_0000_0002), None));
+        }
+        let explicit = Some(json!({
+            "$":RAY_PROFILE_REFERENCE, "m_C1903771":"0x0690000000000001"
+        }));
+        assert_eq!(
+            read(explicit),
+            (Some(0x0690_0000_0000_0001), Some(0x0690_0000_0000_0001))
+        );
+    }
+
     /// A projectile's radius is its direct hit's `m_57DAE1B5`: Pharah's
     /// rocket (`0023`) and the Helix Rocket (`0254` node 38) 0.2, Mercy's
     /// blaster (`02B8`) 0.25, Genji's shuriken (`0304`) 0.1, Doomfist's
@@ -1413,7 +1883,7 @@ mod tests {
                         Ok(evaluate(value, &mut EmptyContext).unwrap_or(Value::Null))
                     })
                     .unwrap()?;
-                    Some((node.pos, ballistics.radius))
+                    Some((node.pos, ballistics.actor_radii.enemy))
                 })
                 .collect();
             found.sort_by_key(|&(pos, _)| pos);
@@ -1426,6 +1896,39 @@ mod tests {
         assert_eq!(radii(0x02b8), [(10, size(0.25))]);
         assert_eq!(radii(0x0304), [(6, size(0.1)), (29, size(0.1))]);
         assert_eq!(radii(0x0d0a), [(5, 0.0)]);
+        for (graph, position, budget) in [(0x00e2, 3, 999), (0x14fd, 18, 0), (0x16da, 36, 0)] {
+            let graph = graphs.graph(graph).unwrap();
+            let node = graph
+                .nodes
+                .iter()
+                .find(|node| node.pos == position)
+                .unwrap();
+            let ballistics = ProjectileBallistics::from_authored(node, |value| {
+                // Fire Strike and Molten Core initialize instance #6368
+                // before firing. EmptyContext alone leaves their speed null.
+                let value = if value.get("$").and_then(Json::as_str) == Some("STUConfigVarDynamic")
+                {
+                    graph
+                        .nodes
+                        .iter()
+                        .find(|node| {
+                            node.class == "STUStatescriptActionSetVar"
+                                && node.field("m_out_Var") == Some(value)
+                        })
+                        .and_then(|node| node.field("m_value"))
+                        .unwrap_or(value)
+                } else {
+                    value
+                };
+                Ok(evaluate(value, &mut EmptyContext).unwrap_or(Value::Null))
+            })
+            .unwrap()
+            .unwrap();
+            assert_eq!(
+                ballistics.body_continuations, budget,
+                "volley pos{position}"
+            );
+        }
     }
 
     /// Graph `0034` node 51's `STU_082FA44E` reads its tunable's value from
@@ -1588,6 +2091,12 @@ mod tests {
             .unwrap()
             .unwrap()
         };
+        // 0164 st14/st18 have no explosion config. An authored harmless
+        // explosion is still present; positive damage is not its kind.
+        let absent = read(json!({"m_D2D11CE9":null}), json!({}));
+        assert!(absent.blast.is_none());
+        let harmless = read(json!({}), json!({"m_modifyHealth":null}));
+        assert_eq!(harmless.blast.as_ref().unwrap().hit.amount, 0.0);
         let plain = read(json!({}), json!({}));
         let blast = plain.blast.as_ref().unwrap();
         assert_eq!(

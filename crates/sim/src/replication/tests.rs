@@ -34,6 +34,73 @@ fn forward(frame: u32) -> Command {
 }
 
 #[test]
+fn actor_movement_waits_for_create_ack_and_uses_only_the_latest_live_pose() {
+    use crate::egress::PacketDelivery;
+    use lucy_wire::entity::{Create, MovementParent, NO_INPUT};
+
+    const ACTOR: u32 = 0x8f00_0042;
+    let mut world = WorldDelivery::new(OWNER);
+    world.started = Some(FIRST_TICK);
+    let mut create = Create::new(1, vec![]);
+    let parented = Movement {
+        position: [1.0, 2.0, 3.0],
+        yaw: -100,
+        pitch: 200,
+        euler_pitch: -400,
+        euler_roll: 300,
+        parent: Some(MovementParent { entity: 0x8000_0010, node: 7 }),
+        input_frame: Some(NO_INPUT),
+        ..Movement::default()
+    };
+    create.movement = Some(parented);
+    let update = |world: &mut WorldDelivery, create: &Create| {
+        world.update_made(MadeBy::Spawned, &[MadeView {
+            entity: ACTOR,
+            definition: 1,
+            position: [0.0; 3],
+            frame: None,
+            create: Some(create),
+        }]);
+    };
+    update(&mut world, &create);
+    assert!(world.actor_movements().next().is_none());
+    let ready = &world.ready()[0];
+    let record = ready.tracked();
+    let index = ready.index;
+    world.sent(&[index]);
+    assert!(world.actor_movements().next().is_none());
+    world.acknowledge(DeliveryReport {
+        requeued_reliable: 0,
+        packets: vec![PacketDelivery {
+            sequence: 0,
+            arrived: true,
+            records: vec![record],
+        }],
+    }, Duration::ZERO);
+    assert_eq!(world.actor_movements().collect::<Vec<_>>(), [EntityUpdate {
+        entity: ACTOR, movement: Some(parented), ..EntityUpdate::default()
+    }]);
+    assert!(world.ready().is_empty(), "movement must not enter reliable queues");
+
+    let moved = Movement {
+        position: [4.0, 5.0, 6.0],
+        parent: None,
+        ..parented
+    };
+    create.movement = Some(moved);
+    update(&mut world, &create);
+    assert_eq!(world.actor_movements().collect::<Vec<_>>(), [EntityUpdate {
+        entity: ACTOR, movement: Some(moved), ..EntityUpdate::default()
+    }]);
+    assert!(world.ready().is_empty(), "a pose change must not repeat the create");
+
+    world.update_made(MadeBy::Spawned, &[]);
+    assert!(world.actor_movements().next().is_none());
+    assert!(world.spawned_movement.is_empty());
+    assert!(world.ready().iter().all(|ready| ready.record.update.movement.is_none()));
+}
+
+#[test]
 fn bot_health_replaces_stale_packets_and_respawn_keeps_creation_order() {
     use crate::{bots::BOT_ENTITY, egress::PacketDelivery};
     use lucy_script::vitals::health;
@@ -1032,7 +1099,7 @@ fn activate_script(world: &mut WorldDelivery, id: BodyId, hero: u64, failed: Arc
         .insert(id.entity, (id.generation, Lifetime::Live));
     world.created.remove(&id.entity);
     let runtime = Box::new(synthetic_owner(id.entity, 100, failed));
-    world.body_script = Some(BodyScript::new(body, 100, runtime).unwrap());
+    world.body_script = Some(BodyScript::new(body, 100, runtime, world.owner, 0).unwrap());
 }
 
 fn transmit(
@@ -1108,6 +1175,17 @@ fn projectile_retirement_retries_destroys_and_ignores_stale_confirmations() {
     world.sent(&[0]);
 
     world.cancel_body_script();
+    assert_eq!(
+        world.projectile_events,
+        [(
+            id,
+            ProjectileEvent::Ended {
+                token,
+                explode: false,
+                drain: false
+            }
+        )]
+    );
     activate_script(&mut world, avatar(2, 2), SOLDIER, Arc::default());
     world.acknowledge(outcome(old, false), Duration::ZERO);
     let destroy = Arc::clone(&world.queued[0]);
@@ -1122,6 +1200,268 @@ fn projectile_retirement_retries_destroys_and_ignores_stale_confirmations() {
     world.acknowledge(outcome(destroy, true), Duration::ZERO);
     assert!(world.queued.is_empty());
     assert!(world.projectile_destroys.is_empty());
+}
+
+#[test]
+fn expiry_children_outlive_parent_aliases_without_duplicating_the_shot() {
+    use lucy_script::vm::ShotEvent;
+    use lucy_script::weapons::{ExpiryVolley, ProjectileBallistics};
+
+    const DEFINITION: u64 = 0x0400_0000_0000_0295;
+    let id = avatar(1, 1);
+    let mut world = WorldDelivery::new(OWNER);
+    world.started = Some(100);
+    activate_script(&mut world, id, SOLDIER, Arc::default());
+    let leases = ProjectileLeases::new(0, 100, [(DEFINITION, 1)]).unwrap();
+    let canonical = leases.entity(DEFINITION, 101, 0).unwrap();
+    let alias = leases.entity(DEFINITION, 102, 0).unwrap();
+    let shell = ProjectileBallistics {
+        speed: 60.0,
+        lifetime: 0.15,
+        range: Some(100.0),
+        definition: Some(DEFINITION),
+        direct: None,
+        blast: None,
+        actor_radii: lucy_script::weapons::ActorRadii::default(),
+        body_continuations: 0,
+        map_radius: 0.0,
+        gravity: 0.0,
+        stick: None,
+        bounce: None,
+        landing: None,
+        unmodelled: Vec::new(),
+        ray_profile: None,
+    };
+    let child = ProjectileBallistics {
+        speed: 80.0,
+        lifetime: 5.0,
+        definition: Some(0x0400_0000_0000_029a),
+        ..shell.clone()
+    };
+    let shot = ShotEvent {
+        entity: id.entity,
+        instance: 1,
+        graph: 42,
+        raw_state: 0,
+        frame: 101,
+        time_ms: 101 * FRAME_MS,
+        activation: 1,
+        activation_ms: 101 * FRAME_MS,
+        ordinal: 0,
+        spread: None,
+    };
+    let projectile = || PosedProjectile {
+        shot,
+        ballistics: shell.clone(),
+        origin: [0.0, 1.0, 0.0],
+        direction: [0.0, 0.0, 1.0],
+        leased: true,
+        server_shown: false,
+        spawn: None,
+        field: false,
+        feet: [0.0; 3],
+        volleys: 1,
+        projectiles: 1,
+        pellets: vec![[0.0, 0.0, 1.0]],
+        lift: 0.0,
+        expiry_volley: Some((
+            canonical,
+            Box::new(ExpiryVolley {
+                ballistics: child.clone(),
+                count: 25,
+                rings: None,
+                fan: None,
+                lift: 0.0,
+                cone: 0.0,
+                aim: [[180.0; 2], [0.0; 2], [0.0; 2], [0.0; 2]],
+                inherit_velocity: [0.0; 2],
+            }),
+        )),
+    };
+    let script = world.body_script.as_mut().unwrap();
+    script.projectiles = Some(OwnerProjectiles::new(id.entity, leases));
+    script.launch_projectile(projectile());
+    script.launch_projectile(projectile());
+    assert_eq!(
+        script.flights.len(),
+        1,
+        "the same predicted shot is admitted once"
+    );
+    let token = script.flights[0].token.unwrap();
+    let projectiles = script.projectiles.as_mut().unwrap();
+    projectiles.owner_sent(
+        1,
+        102,
+        |_, _| Some((shot.activation, shot.activation_ms)),
+        |_, _| true,
+    );
+    projectiles.owner_arrival(1, true);
+    for tick in 101..=111 {
+        world
+            .advance_projectiles(tick, |body, _, flight| {
+                assert_eq!(body, id.entity);
+                flight
+                    .advance(tick, &[], |_, _, _, _, _| Ok(None))
+                    .map(|step| step.end)
+                    .map_err(io::Error::other)
+            })
+            .unwrap();
+        if tick == 101 {
+            // A release can destroy an alias only after its confirmation
+            // arrived. Acknowledge both creates, not merely the owner frame.
+            let projectiles = world
+                .body_script
+                .as_mut()
+                .unwrap()
+                .projectiles
+                .as_mut()
+                .unwrap();
+            projectiles.create_arrived(token, canonical);
+            projectiles.create_arrived(token, alias);
+        }
+        // Native creation consumes a deadline frame: expiry109, then the
+        // one-frame-later alias110. Neither alias owns the child flights.
+        if tick < 109 {
+            assert!(!world.projectile_destroys.contains_key(&canonical));
+        } else {
+            assert!(world.projectile_destroys.contains_key(&canonical));
+        }
+        if tick < 110 {
+            assert!(!world.projectile_destroys.contains_key(&alias));
+        } else {
+            assert!(world.projectile_destroys.contains_key(&alias));
+        }
+    }
+    let script = world.body_script.as_ref().unwrap();
+    assert_eq!(
+        script.flights.len(),
+        25,
+        "the two aliases do not emit two bursts"
+    );
+    assert!(script.flights.iter().all(|physical| {
+        physical.token.is_none()
+            && physical.flight.definition() == Some(0x0400_0000_0000_029a)
+    }));
+    // The canonical shell ends at109 (native birth-frame deadline), its
+    // +1-frame alias at110. All25 children still fly after both.
+    assert!(world.projectile_destroys.contains_key(&canonical));
+    assert!(world.projectile_destroys.contains_key(&alias));
+}
+
+#[test]
+fn tracked_pellets_each_keep_their_explosion_without_duplicating_damage_or_auras() {
+    use crate::hitscan::TargetPose;
+    use lucy_script::vm::ShotEvent;
+    use lucy_script::weapons::{
+        AllyHits, Blast, DamageTags, HitDefinition, Knockback, ProjectileBallistics,
+    };
+
+    let id = avatar(1, 1);
+    let mut world = WorldDelivery::new(OWNER);
+    activate_script(&mut world, id, SOLDIER, Arc::default());
+    let script = world.body_script.as_mut().unwrap();
+    let hit = |amount| HitDefinition {
+        amount,
+        loadout: None,
+        critical: 1.0,
+        falloff: None,
+        tags: DamageTags::NONE,
+        allies: AllyHits::None,
+    };
+    script.launch_projectile(PosedProjectile {
+        shot: ShotEvent {
+            entity: id.entity,
+            instance: 1,
+            graph: 42,
+            raw_state: 0,
+            frame: 1000,
+            time_ms: 1000 * FRAME_MS,
+            activation: 1,
+            activation_ms: 1000 * FRAME_MS,
+            ordinal: 0,
+            spread: None,
+        },
+        ballistics: ProjectileBallistics {
+            speed: 50.0,
+            lifetime: 2.0,
+            range: None,
+            definition: Some(0x0400_0000_0000_072c),
+            direct: Some(hit(40.0)),
+            blast: Some(Blast {
+                hit: hit(80.0),
+                on_expiry: false,
+                rings: vec![(3.0, 1.0)],
+                self_damage: 0.5,
+                aura: Some(0x0530_0000_0000_0001),
+                sight: None,
+                self_knockback: 1.0,
+                knockback: Some(Knockback {
+                    away: 4.0,
+                    upward: 6.0,
+                    lift: 0.0,
+                    away_rings: vec![(3.0, 1.0)],
+                    upward_rings: vec![(3.0, 1.0)],
+                }),
+            }),
+            actor_radii: lucy_script::weapons::ActorRadii::default(),
+            body_continuations: 0,
+            map_radius: 0.0,
+            gravity: 0.0,
+            stick: None,
+            bounce: None,
+            landing: None,
+            unmodelled: Vec::new(),
+            ray_profile: None,
+        },
+        origin: [0.0, 1.0, 0.0],
+        direction: [0.0, 0.0, 1.0],
+        leased: false,
+        server_shown: true,
+        spawn: None,
+        field: false,
+        feet: [0.0; 3],
+        volleys: 1,
+        projectiles: 2,
+        pellets: vec![[0.0, 0.0, 1.0]; 2],
+        lift: 0.0,
+        expiry_volley: None,
+    });
+    // Two real tracked flights replace two anonymous pellets and an aim proxy.
+    assert_eq!(script.flights.len(), 2);
+    let target = TargetPose {
+        feet: [0.0, 0.0, 1.0],
+        height: 2.0,
+        radius: 0.5,
+        eye: 1.55,
+        yaw: 0.0,
+        shapes: None,
+    };
+    let targets = [crate::hitscan::ActorTarget {
+        entity: OWNER | 2,
+        pose: target,
+        relation: crate::hitscan::TargetRelation::Enemy,
+    }];
+    let no_wall = |_, _, _, _, _| Ok(None);
+    let mut tracked = 0;
+    let mut damage = 0.0;
+    for (index, physical) in script.flights.iter_mut().enumerate() {
+        assert!(physical.token.is_some());
+        assert_eq!(physical.index, index as u8);
+        tracked += 1;
+        let flight = &mut physical.flight;
+        let step = flight.advance(1000, &targets, no_wall).unwrap();
+        assert!(step.end.as_ref().unwrap().exploded);
+        assert_eq!(step.impacts.len(), 1);
+        assert_eq!(step.impacts[0].damage, 40.0);
+        damage += step.impacts[0].damage;
+        assert_eq!(
+            flight.blast_aura(&targets[0].pose, no_wall).unwrap(),
+            Some(0x0530_0000_0000_0001)
+        );
+        assert!(flight.blast_push(&targets[0].pose, no_wall).unwrap().is_some());
+    }
+    assert_eq!(tracked, 2);
+    assert_eq!(damage, 80.0);
 }
 
 /// A controller frame too big for a datagram (a Workshop match's, with
@@ -1285,7 +1625,7 @@ fn owner_health_waits_for_creation_and_discards_superseded_lifetimes() {
         .insert(id.entity, (id.generation, Lifetime::Live));
     let runtime = synthetic_owner(id.entity, 100, Arc::default());
     let pending = Arc::clone(&runtime.health_update);
-    world.body_script = Some(BodyScript::new(body(id), 100, Box::new(runtime)).unwrap());
+    world.body_script = Some(BodyScript::new(body(id), 100, Box::new(runtime), world.owner, 0).unwrap());
     world.push(record(id.entity, Delivery::CreateBody(id)));
 
     let mut egress = GameEgress::default();
@@ -1894,8 +2234,138 @@ fn scripted_world(owner: u32, id: BodyId, runtime: Box<dyn OwnerBodyRuntime>) ->
     let mut world = WorldDelivery::new(owner);
     world.started = Some(100);
     world.body = Some(body(id));
-    world.body_script = Some(BodyScript::new(body(id), 100, runtime).unwrap());
+    world.body_script = Some(BodyScript::new(body(id), 100, runtime, owner, 0).unwrap());
     world
+}
+
+#[test]
+fn every_physical_index_keeps_its_damage_and_frozen_canonical_identity() {
+    use crate::hitscan::TargetPose;
+    use lucy_script::{
+        vm::ShotEvent,
+        weapons::{AllyHits, HitDefinition, ProjectileBallistics},
+    };
+
+    const DEFINITION: u64 = 0x0400_0000_0000_072c;
+    let id = avatar(1, 1);
+    let leases = ProjectileLeases::new(0, 100, [(DEFINITION, 6)]).unwrap();
+    let entities: Vec<_> = (0..6).map(|index| leases.entity(DEFINITION, 100, index).unwrap()).collect();
+    let runtime = Box::new(synthetic_owner(id.entity, 100, Arc::default()));
+    let mut world = scripted_world(OWNER, id, runtime);
+    let script = world.body_script.as_mut().unwrap();
+    script.projectiles = Some(OwnerProjectiles::new(id.entity, leases));
+    script.launch_projectile(PosedProjectile {
+        shot: ShotEvent {
+            entity: id.entity, instance: 1, graph: 42, raw_state: 0,
+            frame: 100, time_ms: 1600, activation: 1, activation_ms: 1600,
+            ordinal: 0, spread: None,
+        },
+        ballistics: ProjectileBallistics {
+            speed: 50.0, lifetime: 2.0, range: None, definition: Some(DEFINITION),
+            direct: Some(HitDefinition {
+                amount: 40.0, loadout: None, critical: 1.0, falloff: None,
+                tags: Default::default(), allies: AllyHits::None,
+            }),
+            blast: None, actor_radii: Default::default(), body_continuations: 0,
+            map_radius: 0.0, gravity: 0.0, stick: None,
+            bounce: None, landing: None, unmodelled: Vec::new(), ray_profile: None,
+        },
+        origin: [0.0, 1.0, 0.0], direction: [0.0, 0.0, 1.0],
+        leased: true, server_shown: false, spawn: None, field: false,
+        feet: [0.0; 3], volleys: 1, projectiles: 6,
+        pellets: [
+            [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0],
+            [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0],
+        ].to_vec(),
+        lift: 0.0,
+        expiry_volley: None,
+    });
+    // Six real damaging flights, not six anonymous pellets plus an aim proxy.
+    assert_eq!(script.flights.len(), 6);
+    assert_eq!(script.fired.len(), 1);
+    assert_eq!(script.fired[0].entities, entities);
+    assert_eq!(script.fired[0].projectiles, 6);
+
+    // No owner ACK has arrived, and source-body lookup is now unavailable.
+    world.body = None;
+    let actors: Vec<_> = world.projectile_flights(100).collect();
+    assert_eq!(actors.len(), 6);
+    for (index, actor) in actors.iter().enumerate() {
+        assert_eq!(actor.key, ProjectileActorKey { shot: (id, actors[0].key.token()), index: index as u8 });
+        assert_eq!(actor.entity, entities[index]);
+        assert_eq!((actor.hero, actor.owner, actor.team), (7, OWNER, 0));
+        assert_eq!(world.projectile_shot(actor.key).unwrap().frame, 100);
+    }
+    let token = actors[0].key.token();
+    let owner = world.body_script.as_mut().unwrap().projectiles.as_mut().unwrap();
+    assert_eq!(owner.advance(100).len(), 6);
+    owner.owner_sent(7, 100, |_, _| Some((1, 1600)), |_, _| false);
+    owner.owner_arrival(7, true);
+    for &entity in &entities {
+        owner.create_arrived(token, entity);
+    }
+    let targets: Vec<_> = [
+        (2, [0.0, 0.0, 0.5]), (3, [0.5, 0.0, 0.0]), (4, [0.0, 0.0, -0.5]),
+    ].into_iter().map(|(entity, feet)| crate::hitscan::ActorTarget {
+        entity,
+        pose: TargetPose {
+            feet, height: 2.0, radius: 0.1, eye: 1.55, yaw: 0.0, shapes: None,
+        },
+        relation: crate::hitscan::TargetRelation::Enemy,
+    }).collect();
+    let mut impacts = Vec::new();
+    let mut contacts = Vec::new();
+    for tick in 101..=104 {
+        let before = impacts.len();
+        world.advance_projectiles(tick, |source, actor, flight| {
+            assert_eq!(source, id.entity);
+            let (key, entity) = actor.expect("every real leased index retains its actor identity");
+            let step = flight.advance(tick, &targets, |_, _, _, _, _| Ok(None))
+                .map_err(io::Error::other)?;
+            contacts.extend(step.contacts.iter().copied().map(|contact| {
+                crate::projectile_flight::ProjectileActorContact { key, entity, contact }
+            }));
+            impacts.extend(step.impacts);
+            Ok(step.end)
+        }).unwrap();
+        if impacts.len() != before {
+            // Even an immediately finished flight is admitted this tick.
+            let completed: Vec<_> = world.projectile_flights(tick).collect();
+            assert_eq!(completed.len(), 6);
+            assert!(world.body_script.as_ref().unwrap().projectiles.as_ref().unwrap()
+                .canonical_entity(token, 0).is_none());
+            for actor in completed {
+                // The pending network group is gone: context comes from the
+                // physical terminal record, not a surviving ACK/id lookup.
+                assert_eq!(world.projectile_shot(actor.key).unwrap().frame, 100);
+                assert_eq!(actor.entity, entities[usize::from(actor.key.index())]);
+                // Later graph retirement cannot convert this normal physical
+                // completion into immediate cancellation or another end.
+                assert!(!world.end_projectile_flight(actor.key).unwrap());
+            }
+            world.advance_projectiles(tick, |_, _, _| {
+                panic!("a completed physical flight cannot step twice")
+            }).unwrap();
+            assert_eq!(world.projectile_flights(tick).count(), 6);
+        }
+    }
+    assert_eq!(impacts.len(), 6);
+    assert_eq!(contacts.len(), 6);
+    for (index, contact) in contacts.iter().enumerate() {
+        assert_eq!(contact.key, actors[index].key);
+        assert_eq!(contact.entity, entities[index]);
+        assert_eq!(contact.contact.disposition, crate::projectile_flight::ContactDisposition::End);
+        assert!(matches!(
+            contact.contact.kind,
+            crate::projectile_flight::ContactKind::Body { entity, .. }
+                if entity == [2, 3, 4][index % 3]
+        ));
+    }
+    for entity in [2, 3, 4] {
+        let damage: Vec<_> = impacts.iter().filter(|hit| hit.entity == entity).map(|hit| hit.damage).collect();
+        assert_eq!(damage, [40.0, 40.0]);
+    }
+    assert!(world.projectile_flights(105).next().is_none());
 }
 
 /// match.py `deliver_body_messages`: a message one body's script sends

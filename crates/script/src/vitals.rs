@@ -344,7 +344,11 @@ impl Vitals {
         self.death
     }
 
-    pub fn damage(&mut self, amount: f64, source: Death) -> Damage {
+    /// Damage the pools without declaring the entity dead. Persistent barriers
+    /// can reach zero and later regenerate on their graph; their world decides
+    /// whether exhaustion should instead produce a native death transition.
+    /// The returned `killed` flag is always false.
+    pub fn damage_pools(&mut self, amount: f64) -> Damage {
         if self.death.is_some() || !amount.is_finite() || amount <= 0.0 {
             return Damage::default();
         }
@@ -380,8 +384,16 @@ impl Vitals {
                 }
             }
         }
-        let killed = dealt > 0.0 && self.amount(Some(PoolKind::Health), false) <= DEATH_EPSILON;
-        if killed {
+        Damage {
+            dealt,
+            killed: false,
+            drained,
+        }
+    }
+
+    pub fn damage(&mut self, amount: f64, source: Death) -> Damage {
+        let mut damage = self.damage_pools(amount);
+        if damage.dealt > 0.0 && self.amount(Some(PoolKind::Health), false) <= DEATH_EPSILON {
             for pool in self
                 .pools
                 .iter_mut()
@@ -393,12 +405,9 @@ impl Vitals {
                 }
             }
             self.death = Some(source);
+            damage.killed = true;
         }
-        Damage {
-            dealt,
-            killed,
-            drained,
-        }
+        damage
     }
 
     /// The native revive restores the body's permanent pools without replacing
@@ -824,5 +833,28 @@ mod tests {
         assert_eq!(vitals.pool_current(1), Some(200.0));
         assert_eq!(vitals.pool_current(2), Some(0.0));
         assert_eq!(vitals.pool_current(3), Some(0.0));
+    }
+
+    #[test]
+    fn outputless_barrier_pools_can_empty_and_regenerate_without_body_death() {
+        let mut vitals = Vitals::empty();
+        let id = vitals.add_pool(PoolKind::Health, 200.0, 175.0).unwrap();
+        assert_eq!(id, 1);
+        let damage = vitals.damage_pools(250.0);
+        assert_eq!(damage.dealt, 175.0);
+        assert!(!damage.killed);
+        assert_eq!(vitals.death(), None);
+        assert_eq!(vitals.pool_current(id), Some(0.0));
+        assert_eq!(vitals.heal(40.0), 40.0);
+        assert_eq!(vitals.pool_current(id), Some(40.0));
+        assert_eq!(
+            vitals.changed_component().unwrap().fields[0],
+            Some(ComponentValue::Blob20(pool(id, 0, 200.0, 40.0)))
+        );
+        // A world that declares this entity killable still uses the same
+        // damage path with a native death transition and attribution.
+        assert!(vitals.damage(40.0, HIT).killed);
+        assert_eq!(vitals.death(), Some(HIT));
+        assert_eq!(vitals.heal(40.0), 0.0);
     }
 }

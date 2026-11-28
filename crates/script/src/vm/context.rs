@@ -283,6 +283,9 @@ impl<W: World + ?Sized> Context for InstanceContext<'_, W> {
 
     fn entity_exists(&mut self, entity: u32) -> Option<bool> {
         self.read_native = true;
+        if !self.natives.iter().any(|class| class == "STU_E72F6348") {
+            self.natives.push("STU_E72F6348".to_owned());
+        }
         // The script's own entity exists.
         if entity == self.site.entity {
             return Some(true);
@@ -293,6 +296,11 @@ impl<W: World + ?Sized> Context for InstanceContext<'_, W> {
     fn entity_position(&mut self, entity: u32) -> Option<[f64; 3]> {
         self.read_native = true;
         self.world.entity_position(self.site, entity)
+    }
+
+    fn parent_translation_velocity(&mut self, entity: u32) -> Option<[f64; 3]> {
+        self.read_native = true;
+        self.world.parent_translation_velocity(self.site, entity)
     }
 
     fn hardpoint(&mut self, entity: u32, hardpoint: u64) -> Option<[f64; 3]> {

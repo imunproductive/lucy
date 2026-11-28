@@ -291,3 +291,216 @@ fn set_environment_credit_player_names_the_credit_and_goes_on() {
         [EnvironmentCredit { body, by: None }]
     );
 }
+
+#[derive(Default)]
+struct NativeCreates {
+    requests: Vec<(Site, EntityCreation)>,
+    refuse: bool,
+}
+
+impl World for NativeCreates {
+    fn position(&mut self, entity: u32) -> [f64; 3] {
+        assert_eq!(entity, 42);
+        [4.0, 5.0, 6.0]
+    }
+
+    fn create_entity(&mut self, site: Site, creation: EntityCreation) -> Option<u32> {
+        self.requests.push((site, creation));
+        (!self.refuse).then_some(0x8000_1234)
+    }
+}
+
+fn native_create(fields: Json, world: &mut NativeCreates) -> Component {
+    let mut action = node(1, "STU_B6E3C77D", None, fields);
+    action["fields"]["m_ADEB6E05"] = json!(1);
+    action["fields"]["m_outPlug"] = plug(&[(2, "m_inPlug")], &[]);
+    Component::start(
+        Arc::new(store(vec![graph(
+            42,
+            vec![
+                node(
+                    0,
+                    "STUStatescriptEntry",
+                    None,
+                    json!({"m_outPlug":plug(&[(1, "m_inPlug")], &[])}),
+                ),
+                action,
+                node(
+                    2,
+                    "STUStatescriptActionSetVar",
+                    None,
+                    json!({"m_out_Var":var(12, false), "m_value":true}),
+                ),
+            ],
+            json!([]),
+            json!([0]),
+        )])),
+        42,
+        Variables::from([(40, Value::Entity(84))]),
+        vec![Root::new(1, 42)],
+        0,
+        world,
+        MAX_INIT_WORK,
+    )
+    .unwrap()
+}
+
+#[test]
+fn native_creation_preserves_controller_source_axes_and_output_scope() {
+    for entity_output in [false, true] {
+        let mut world = NativeCreates::default();
+        let component = native_create(
+            json!({
+                "m_entityDefinition":{"$":"STU_8556841E","m_entityDef":"0x0400000000000932"},
+                "m_D749D7D8":{"$":"STU_B5A0CAF0"},
+                "m_AA26E7DD":var(40, false),
+                "m_position":{"$":"STU_B5A0CAF0"},
+                "m_552BADA4":{"$":"STUConfigVarVec3","m_value":{"X":0.0,"Y":1.0,"Z":0.0}},
+                "m_AD8E614B":{"$":"STUConfigVarVec3","m_value":{"X":1.0,"Y":0.0,"Z":0.0}},
+                "m_B3019338":var(38, entity_output),
+            }),
+            &mut world,
+        );
+        assert_eq!(world.requests.len(), 1);
+        assert_eq!(world.requests[0].0.entity, 42);
+        assert_eq!(
+            world.requests[0].1,
+            EntityCreation {
+                definition: 0x0400_0000_0000_0932,
+                position: Some([4.0, 5.0, 6.0]),
+                possessor: Some(42),
+                owner: Some(84),
+                up: Some([0.0, 1.0, 0.0]),
+                forward: Some([1.0, 0.0, 0.0]),
+                native_fields: BTreeMap::new(),
+            }
+        );
+        let snapshot = component.snapshot().unwrap();
+        let output = if entity_output {
+            &snapshot.variables[&38]
+        } else {
+            &snapshot.instances[&1].variables[&38]
+        };
+        assert_eq!(*output, Value::Entity(0x8000_1234));
+        assert_eq!(variable(&component, 12), Value::Bool(true));
+        assert!(snapshot.initialization_complete());
+    }
+}
+
+#[test]
+fn native_creation_keeps_unknown_options_visible_and_does_not_continue_on_refusal() {
+    let fields = json!({
+        "m_entityDefinition":{"$":"STU_8556841E","m_entityDef":"0x04000000000025C3"},
+        "m_CA734729":true,
+        "m_B36D0FDD":true,
+        "m_B3019338":var(512, true),
+    });
+    for refuse in [false, true] {
+        let mut world = NativeCreates {
+            refuse,
+            ..Default::default()
+        };
+        let component = native_create(fields.clone(), &mut world);
+        assert_eq!(
+            world.requests[0].1.native_fields,
+            BTreeMap::from([
+                (0xca73_4729, Value::Bool(true)),
+                (0xb36d_0fdd, Value::Bool(true)),
+            ])
+        );
+        let snapshot = component.snapshot().unwrap();
+        for name in ["m_CA734729", "m_B36D0FDD"] {
+            assert!(snapshot.diagnostics.iter().any(
+                |diagnostic| matches!(diagnostic.issue, Issue::UnsupportedField(field) if field == name)
+            ));
+        }
+        assert_eq!(
+            variable(&component, 12),
+            if refuse { Value::Null } else { Value::Bool(true) }
+        );
+        assert_eq!(
+            snapshot.variables.get(&512),
+            (!refuse).then_some(&Value::Entity(0x8000_1234))
+        );
+    }
+}
+
+/// The pet's creation result is available to its on-begin graph, and the
+/// same state removes that exact entity when its owning scope ends.
+#[test]
+fn a_pet_lives_for_its_graph_state_and_publishes_before_on_begin() {
+    const PET: u32 = 0xe000_0042;
+    #[derive(Default)]
+    struct PetWorld {
+        created: Vec<EntityCreation>,
+        removed: Vec<u32>,
+    }
+    impl World for PetWorld {
+        fn create_entity(&mut self, _: Site, creation: EntityCreation) -> Option<u32> {
+            self.created.push(creation);
+            Some(PET)
+        }
+        fn destroy_entity(&mut self, _: Site, entity: u32) -> bool {
+            self.removed.push(entity);
+            true
+        }
+    }
+    let graphs = store(vec![graph(
+        42,
+        vec![
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({"m_outPlug":plug(&[(1,"m_beginPlug")],&[])}),
+            ),
+            node(
+                1,
+                "STUStatescriptStatePet",
+                Some(0),
+                json!({
+                    "m_entityDefinition":{"$":"STU_8556841E",
+                        "m_entityDef":"0x040000000000011A"},
+                    "m_B3019338":var(38,false),
+                    "m_onBeginPlug":plug(&[(2,"m_inPlug")],&[]),
+                }),
+            ),
+            node(
+                2,
+                "STUStatescriptActionSetVar",
+                None,
+                json!({"m_out_Var":var(100,false), "m_value":var(38,false)}),
+            ),
+            node(
+                3,
+                "STUStatescriptEntryGameMessage",
+                None,
+                json!({
+                    "m_gameMessage":{"m_gameMessage":"0x0240000000000002"},
+                    "m_outPlug":plug(&[(1,ABORT_PLUG)],&[]),
+                }),
+            ),
+        ],
+        json!([1]),
+        json!([0,3]),
+    )]);
+    let mut world = PetWorld::default();
+    let mut component = Component::start(
+        Arc::new(graphs),
+        42,
+        Variables::new(),
+        vec![Root::new(1,42)],
+        0,
+        &mut world,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    assert_eq!(world.created.len(),1);
+    assert_eq!(world.created[0].definition,0x0400_0000_0000_011a);
+    assert_eq!(variable(&component,100),Value::Entity(PET));
+    assert!(world.removed.is_empty());
+    component.queue_message(1,0x0240_0000_0000_0002,Variables::new()).unwrap();
+    component.run_now(&mut world).unwrap();
+    assert_eq!(world.removed,[PET]);
+    assert!(!component.snapshot().unwrap().instances[&1].states[&0].active);
+}
