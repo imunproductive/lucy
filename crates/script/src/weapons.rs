@@ -342,6 +342,14 @@ pub struct ProjectileBallistics {
     /// Hanzo, Genji and Mercy; Ana's darts (`0B94`) 0, where the community
     /// says 0.2 (a later patch, assumption). Hitscan volleys don't set it.
     pub radius: f64,
+    /// The radius in metres swept against map surfaces, independently of
+    /// [`Self::radius`]: the contact block's `m_1FFD8312`
+    /// (`m_6396149F`, `STU_00D9C7E1`), 0 when unset. Native setup
+    /// `0x7FF789C97AF0` copies it to contact runtime +0x34, which
+    /// `0x7FF789C85500` uses for the map sphere query. Junkrat's grenades
+    /// (`022B` rid29) and Sigma's Hyperspheres (`187F`) set 0.1;
+    /// Roadhog's Scrap Gun shell (`01C6`) leaves it unset.
+    pub map_radius: f64,
     /// The arc's downward acceleration in m/s²: the sum of the volley's
     /// gravity motions (`m_projectileMotions`) that pull in flight
     /// ([`GRAVITY_MOTION`]); 0 flies straight.
@@ -358,7 +366,8 @@ pub struct ProjectileBallistics {
     /// as if they weren't there (Pharah's `STU_7A5DFFF8`), and the bounce
     /// fields it ignores ([`Bounce::from_authored`]).
     pub unmodelled: Vec<String>,
-    /// The volley's ray profile ([`ray_profile`]), whose map mask its sweep
+    /// The volley's ray profile ([`ray_profile`]), or
+    /// [`DEFAULT_PROJECTILE_PROFILE`] when unset, whose map mask its sweep
     /// meets the map with.
     pub ray_profile: Option<u64>,
 }
@@ -644,6 +653,10 @@ fn profile_reference(
     guid.filter(|guid| *guid != 0)
 }
 
+/// The ray profile a projectile sweeps with when `m_C1903771` names none
+/// (`002.097`, the fallback at `0x7FF789C9CC09`).
+pub const DEFAULT_PROJECTILE_PROFILE: u64 = 0x0690_0000_0000_0002;
+
 /// The ray profile an explosion's sight test casts with when its
 /// `m_8DA39175` names none (`019.097`, the default `0x7FF789C97AF0` writes).
 pub const BLAST_SIGHT_PROFILE: u64 = 0x0690_0000_0000_0019;
@@ -824,6 +837,12 @@ impl ProjectileBallistics {
         } else {
             0.0
         };
+        let map_radius = authored_number(field("m_6396149F.m_1FFD8312"), 0.0, &mut evaluate)?;
+        let map_radius = if map_radius.is_finite() {
+            map_radius.max(0.0)
+        } else {
+            0.0
+        };
         let config = field("m_D2D11CE9").unwrap_or(&Json::Null);
         let blast = if let Some(hit) = HitDefinition::from_authored(config, &mut evaluate)? {
             let rings = authored_rings(config.get("m_0D30E40C"), "m_B399CACB", 0.0, &mut evaluate)?;
@@ -918,12 +937,16 @@ impl ProjectileBallistics {
             direct,
             blast,
             radius,
+            map_radius,
             gravity,
             fuse: sticks.then_some(STICK_FUSE),
             bounce,
             landing,
             unmodelled,
-            ray_profile: profile_reference(field("m_C1903771"), &mut evaluate),
+            ray_profile: Some(
+                profile_reference(field("m_C1903771"), &mut evaluate)
+                    .unwrap_or(DEFAULT_PROJECTILE_PROFILE),
+            ),
         }))
     }
 
@@ -1573,6 +1596,94 @@ mod tests {
         assert_eq!(multipliers(0x0023), [(8, 1.0)]);
         assert_eq!(multipliers(0x0254), [(25, 2.0), (38, 1.0)]);
         assert_eq!(multipliers(0x0b94), [(7, 1.0), (88, 1.0)]);
+    }
+
+    #[test]
+    fn projectile_actor_and_map_radii_are_independent() {
+        let float = |value: f64| json!({"$":"STUConfigVarFloat","m_value":value});
+        let read = |contact: Option<Json>| {
+            let mut fields = json!({"m_projectileSpeed":float(50.0)});
+            if let Some(contact) = contact {
+                fields["m_6396149F"] = contact;
+            }
+            ProjectileBallistics::from_fields(&fields, |value| evaluate(value, &mut EmptyContext))
+                .unwrap()
+                .unwrap()
+        };
+        let grenade = read(Some(json!({
+            "m_57DAE1B5":float(0.2), "m_1FFD8312":float(0.1)
+        })));
+        assert_eq!(
+            (grenade.radius, grenade.map_radius),
+            (f64::from(0.2f32), f64::from(0.1f32))
+        );
+        // Roadhog's shell has no authored map radius; there is no global 0.1.
+        let shell = read(Some(json!({"m_57DAE1B5":float(0.2)})));
+        assert_eq!((shell.radius, shell.map_radius), (f64::from(0.2f32), 0.0));
+        let map_only = read(Some(json!({"m_1FFD8312":float(0.1)})));
+        assert_eq!((map_only.radius, map_only.map_radius), (0.0, f64::from(0.1f32)));
+        for contact in [None, Some(Json::Null), Some(json!({}))] {
+            let plain = read(contact);
+            assert_eq!((plain.radius, plain.map_radius), (0.0, 0.0));
+        }
+        let negative = read(Some(json!({
+            "m_57DAE1B5":float(0.2), "m_1FFD8312":float(-0.1)
+        })));
+        assert_eq!((negative.radius, negative.map_radius), (f64::from(0.2f32), 0.0));
+        for radius in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let fields = json!({
+                "m_projectileSpeed":float(50.0),
+                "m_6396149F":{
+                    "m_57DAE1B5":float(0.2),
+                    "m_1FFD8312":{"$":"STUConfigVarDynamic","m_identifier":1}
+                }
+            });
+            let parsed = ProjectileBallistics::from_fields(&fields, |value| {
+                if value.get("m_identifier").and_then(Json::as_u64) == Some(1) {
+                    Ok(Value::Float(radius))
+                } else {
+                    evaluate(value, &mut EmptyContext)
+                }
+            })
+            .unwrap()
+            .unwrap();
+            assert_eq!((parsed.radius, parsed.map_radius), (f64::from(0.2f32), 0.0));
+        }
+    }
+
+    #[test]
+    fn projectile_profiles_default_without_changing_generic_ray_profiles() {
+        let read = |profile: Option<Json>| {
+            let mut fields = json!({
+                "m_projectileSpeed":{"$":"STUConfigVarFloat","m_value":50.0}
+            });
+            if let Some(profile) = profile {
+                fields["m_C1903771"] = profile;
+            }
+            let node = volley(fields);
+            let parsed = ProjectileBallistics::from_authored(&node, |value| {
+                evaluate(value, &mut EmptyContext)
+            })
+            .unwrap()
+            .unwrap();
+            let generic = ray_profile(&node, |value| evaluate(value, &mut EmptyContext));
+            (parsed.ray_profile, generic)
+        };
+        for profile in [
+            None,
+            Some(Json::Null),
+            Some(json!({"$":RAY_PROFILE_REFERENCE})),
+            Some(json!({"$":RAY_PROFILE_REFERENCE,"m_C1903771":"0x0000000000000000"})),
+        ] {
+            assert_eq!(read(profile), (Some(0x0690_0000_0000_0002), None));
+        }
+        let explicit = Some(json!({
+            "$":RAY_PROFILE_REFERENCE, "m_C1903771":"0x0690000000000001"
+        }));
+        assert_eq!(
+            read(explicit),
+            (Some(0x0690_0000_0000_0001), Some(0x0690_0000_0000_0001))
+        );
     }
 
     /// A projectile's radius is its direct hit's `m_57DAE1B5`: Pharah's

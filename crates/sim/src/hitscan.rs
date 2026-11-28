@@ -25,10 +25,10 @@ use std::{
 use lucy_core::guid::parse_guid;
 use lucy_physics::{
     collision::{
-        index::{IndexError, RayHit},
+        index::{IndexError, RayHit, SphereHit},
         scene::CollisionScene,
     },
-    contact::world::ContactWorld,
+    contact::{math::rotate as rotate_contact, world::ContactWorld},
     static_ray::{Vec3, capsule_entry_distance, segment_distance},
 };
 use lucy_script::{
@@ -49,15 +49,12 @@ const ANGLE_STEP: f64 = std::f64::consts::TAU / 65536.0;
 /// `lucy-assets` derivation `game_ray_profiles`).
 pub const RAY_PROFILES_FILE: &str = "game_ray_profiles_174.json";
 
-/// The map mask of a shot or projectile whose volley names no ray profile,
-/// which is nearly every hitscan weapon's (Soldier: 76's rifle, Tracer's
-/// pistols, Cassidy's Peacekeeper, Widowmaker's rifle): the client's query
-/// then takes profile `0001` (`0x7FF789AFEEB0`), which stores no
-/// `m_category` and so loads the profile's default, `m_E552CFAA` alone
-/// (`lucy_assets` `ray_profiles`; measured for `0002`, `0017` and
-/// `0018`, which store none either). A player clip (mask `0x1B9F`, like
-/// the one above the Range spawn) lacks that bit: shots pass it (refs
-/// report `Grapple.md` "DayGrapple3").
+/// The map mask of an unprofiled hitscan shot: the client's generic query
+/// takes profile `0001` (`0x7FF789AFEEB0`), whose default category is
+/// `m_E552CFAA` alone (`lucy_assets` `ray_profiles`). Projectile setup
+/// instead supplies `0002` (`weapons::DEFAULT_PROJECTILE_PROFILE`), with
+/// the same map mask. A player clip (mask `0x1B9F`, like the one above the
+/// Range spawn) lacks that bit, so shots pass it (refs `Grapple.md`).
 pub const DEFAULT_MAP_MASK: u16 = 0x0040;
 
 /// Whether a shot or projectile whose volley names no ray profile meets
@@ -246,6 +243,69 @@ impl PlaceableRays {
                 hit = Some(RayHit {
                     point: std::array::from_fn(|k| point[k] + f64::from(frame.translation[k])),
                     normal: rotate(turn, found.normal),
+                    ..found
+                });
+            }
+        }
+        Ok(hit)
+    }
+
+    /// The first sphere contact with the map or an enabled placeable, using
+    /// the same model geometry, categories and caster exclusion as a ray.
+    /// Every model keeps the full segment so fractions remain comparable.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sweep_sphere(
+        &self,
+        scene: &CollisionScene,
+        caster: Option<u32>,
+        start: [f32; 3],
+        end: [f32; 3],
+        radius: f32,
+        mask: u16,
+        animated: bool,
+    ) -> Result<Option<SphereHit>, IndexError> {
+        let mut hit = scene.sweep_sphere(start, end, radius, mask)?;
+        let Some(contacts) = &self.contacts else {
+            return Ok(hit);
+        };
+        for (group, entity, model) in &self.scenes {
+            if !contacts.is_on(*group) || caster == Some(*entity) {
+                continue;
+            }
+            let fraction = hit.map_or(1.0, |hit| hit.fraction);
+            if let Some(found) = model
+                .sweep_sphere(start, end, radius, mask)?
+                .filter(|found| found.fraction < fraction)
+            {
+                hit = Some(found);
+            }
+        }
+        let categories = if animated {
+            SHOT_CATEGORIES | ANIMATED_CATEGORY
+        } else {
+            SHOT_CATEGORIES
+        };
+        let moving = self
+            .moving
+            .iter()
+            .filter(|(.., category, _)| category & categories != 0);
+        for (group, entity, shape, _, part) in moving {
+            if !contacts.is_on(*group) || caster == Some(*entity) {
+                continue;
+            }
+            let Some(frame) = contacts.shapes()[*shape as usize].frame() else {
+                continue;
+            };
+            let start = frame.local(start);
+            let end = frame.local(end);
+            let fraction = hit.map_or(1.0, |hit| hit.fraction);
+            if let Some(found) = part
+                .sweep_sphere(start, end, radius, mask)?
+                .filter(|found| found.fraction < fraction)
+            {
+                hit = Some(SphereHit {
+                    point: frame.place(found.point),
+                    normal: rotate_contact(frame.rotation, found.normal),
                     ..found
                 });
             }
@@ -1193,16 +1253,34 @@ mod tests {
             )
             .unwrap()
         };
+        let sweep = |caster: Option<u32>, mask, animated| {
+            rays.sweep_sphere(
+                &map,
+                caster,
+                [0.0, 1.0, 0.0],
+                [0.0, 1.0, 50.0],
+                0.25,
+                mask,
+                animated,
+            )
+            .unwrap()
+        };
+        let swept_distance = |caster| sweep(caster, 0x1FDF, false).unwrap().fraction * 50.0;
         let distance = |caster: Option<u32>| cast(caster, 0x1FDF, false).unwrap().distance;
         assert_eq!(distance(None), 10.0);
+        assert!((swept_distance(None) - 9.75).abs() < 0.0001);
         contacts.switch(1, true);
         assert_eq!(distance(None), 10.0);
+        assert!((swept_distance(None) - 9.75).abs() < 0.0001);
         contacts.switch(0, true);
         assert_eq!(distance(None), 5.0);
+        assert!((swept_distance(None) - 4.75).abs() < 0.0001);
         // A placeable's own ray passes its model.
         assert_eq!(distance(Some(0x8000_0001)), 10.0);
+        assert!((swept_distance(Some(0x8000_0001)) - 9.75).abs() < 0.0001);
         // A mask the model doesn't stop passes it.
         assert!(cast(None, 0x2000, false).is_none());
+        assert!(sweep(None, 0x2000, false).is_none());
         // The animated part, moved 3 m along z, meets a script's ray where
         // it stands now, and a shot's not at all.
         contacts.switch(0, false);
@@ -1215,5 +1293,73 @@ mod tests {
         let hit = cast(None, 0x1FDF, true).unwrap();
         assert_eq!((hit.distance, hit.point), (3.0, [0.0, 1.0, 3.0]));
         assert_eq!(distance(None), 10.0);
+        let sphere = sweep(None, 0x1FDF, true).unwrap();
+        assert!((sphere.fraction * 50.0 - 2.75).abs() < 0.0001);
+        assert!((sphere.point[2] - 2.99).abs() < 0.0001);
+        assert!(sphere.normal[2] < -0.9999);
+        assert_eq!(sphere.mask, 0x1FDF);
+        assert!((swept_distance(None) - 9.75).abs() < 0.0001);
+        let own = sweep(Some(0x8000_0003), 0x1FDF, true).unwrap();
+        assert!((own.fraction * 50.0 - 9.75).abs() < 0.0001);
+        assert!(sweep(None, 0x2000, true).is_none());
+
+        // Turn the local wall into a floor. The sphere reaches it while
+        // its centre ray still ends above it; the witness stays on the
+        // padded obstacle, not at the moving sphere's centre.
+        let half_turn = std::f32::consts::FRAC_1_SQRT_2;
+        contacts
+            .place([(
+                0,
+                ContactFrame {
+                    translation: [0.0, 3.0, 0.0],
+                    rotation: [half_turn, 0.0, 0.0, half_turn],
+                },
+            )])
+            .unwrap();
+        let floor = rays
+            .sweep_sphere(
+                &map,
+                None,
+                [0.0, 4.0, 1.0],
+                [0.0, 3.1, 1.0],
+                0.25,
+                0x1FDF,
+                true,
+            )
+            .unwrap()
+            .unwrap();
+        let centre_y = 4.0 - 0.9 * floor.fraction;
+        assert!((centre_y - 3.25).abs() < 0.0001);
+        assert!((floor.point[1] - 3.01).abs() < 0.0001);
+        assert!((floor.point[2] - 1.0).abs() < 0.0001);
+        assert!(floor.normal[1] > 0.9999);
+        assert_eq!(floor.mask, 0x1FDF);
+        assert!(
+            rays.cast_ray(
+                &map,
+                None,
+                [0.0, 4.0, 1.0],
+                [0.0, -1.0, 0.0],
+                0.9,
+                0x1FDF,
+                true,
+            )
+            .unwrap()
+            .is_none()
+        );
+        contacts.switch(2, false);
+        assert!(
+            rays.sweep_sphere(
+                &map,
+                None,
+                [0.0, 4.0, 1.0],
+                [0.0, 3.1, 1.0],
+                0.25,
+                0x1FDF,
+                true,
+            )
+            .unwrap()
+            .is_none()
+        );
     }
 }

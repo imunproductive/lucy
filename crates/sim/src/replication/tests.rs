@@ -1156,6 +1156,7 @@ fn expiry_children_outlive_parent_aliases_without_duplicating_the_shot() {
         direct: None,
         blast: None,
         radius: 0.0,
+        map_radius: 0.0,
         gravity: 0.0,
         fuse: None,
         bounce: None,
@@ -1232,7 +1233,7 @@ fn expiry_children_outlive_parent_aliases_without_duplicating_the_shot() {
             .advance_projectiles(tick, |body, flight| {
                 assert_eq!(body, id.entity);
                 flight
-                    .advance(tick, &[], |_, _, _, _| Ok(None))
+                    .advance(tick, &[], |_, _, _, _, _| Ok(None))
                     .map(|step| step.end)
                     .map_err(io::Error::other)
             })
@@ -1334,6 +1335,7 @@ fn a_tracked_pellet_flight_keeps_its_explosion_without_duplicating_damage_or_aur
                 }),
             }),
             radius: 0.0,
+            map_radius: 0.0,
             gravity: 0.0,
             fuse: None,
             bounce: None,
@@ -1352,6 +1354,7 @@ fn a_tracked_pellet_flight_keeps_its_explosion_without_duplicating_damage_or_aur
         projectiles: 2,
         pellets: vec![[0.0, 0.0, 1.0]; 2],
         lift: 0.0,
+        expiry_volley: None,
     });
     assert_eq!(script.flights.len(), 3);
     let target = TargetPose {
@@ -1363,7 +1366,7 @@ fn a_tracked_pellet_flight_keeps_its_explosion_without_duplicating_damage_or_aur
         shapes: None,
     };
     let targets = [(OWNER | 2, target)];
-    let no_wall = |_, _, _, _| Ok(None);
+    let no_wall = |_, _, _, _, _| Ok(None);
     let mut tracked = 0;
     for (token, flight) in &mut script.flights {
         let step = flight.advance(1000, &targets, no_wall).unwrap();

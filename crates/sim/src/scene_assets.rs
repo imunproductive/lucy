@@ -1456,33 +1456,42 @@ impl PreparedScene {
         reach: f64,
         profile: Option<u64>,
     ) -> Result<Option<f64>, lucy_physics::collision::index::IndexError> {
-        self.projectile_wall(origin, direction, reach, profile)
+        self.projectile_wall(origin, direction, reach, profile, 0.0)
             .map(|hit| hit.map(|hit| hit.distance))
     }
 
-    /// [`Self::hitscan_wall`] with the normal of the surface it meets, which
-    /// a bouncing projectile leaves by (`crate::projectile_flight`).
+    /// [`Self::hitscan_wall`] with the obstacle witness and normal, using
+    /// the native sphere sweep for a positive authored map radius.
     pub(crate) fn projectile_wall(
         &self,
         origin: [f64; 3],
         direction: [f64; 3],
         reach: f64,
         profile: Option<u64>,
+        radius: f64,
     ) -> Result<Option<WallHit>, lucy_physics::collision::index::IndexError> {
+        let mask = self.ray_profiles.map_mask(profile);
+        if radius == 0.0 {
+            return self
+                .placeable_rays
+                .cast_ray(&self.rays, None, origin, direction, reach, mask, false)
+                .map(|hit| {
+                    hit.map(|hit| WallHit {
+                        distance: hit.distance,
+                        point: hit.point,
+                        normal: hit.normal,
+                    })
+                });
+        }
+        let start = origin.map(|component| component as f32);
+        let end = std::array::from_fn(|k| (origin[k] + direction[k] * reach) as f32);
         self.placeable_rays
-            .cast_ray(
-                &self.rays,
-                None,
-                origin,
-                direction,
-                reach,
-                self.ray_profiles.map_mask(profile),
-                false,
-            )
+            .sweep_sphere(&self.rays, None, start, end, radius as f32, mask, false)
             .map(|hit| {
                 hit.map(|hit| WallHit {
-                    distance: hit.distance,
-                    normal: hit.normal,
+                    distance: f64::from(hit.fraction) * reach,
+                    point: hit.point.map(f64::from),
+                    normal: hit.normal.map(f64::from),
                 })
             })
     }

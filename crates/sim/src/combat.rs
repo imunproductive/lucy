@@ -1449,8 +1449,8 @@ impl Combat {
             .advance(
                 context.tick,
                 &candidates,
-                |origin, direction, reach, profile| {
-                    scene.projectile_wall(origin, direction, reach, profile)
+                |origin, direction, reach, profile, radius| {
+                    scene.projectile_wall(origin, direction, reach, profile, radius)
                 },
             )
             .map_err(io::Error::other)?;
@@ -1507,8 +1507,8 @@ impl Combat {
                     continue;
                 }
                 let push = flight
-                    .blast_push(pose, |origin, direction, reach, profile| {
-                        scene.projectile_wall(origin, direction, reach, profile)
+                    .blast_push(pose, |origin, direction, reach, profile, radius| {
+                        scene.projectile_wall(origin, direction, reach, profile, radius)
                     })
                     .map_err(io::Error::other)?;
                 if let Some(push) = push {
@@ -1525,8 +1525,8 @@ impl Combat {
                     continue;
                 }
                 let push = flight
-                    .blast_push(pose, |origin, direction, reach, profile| {
-                        scene.projectile_wall(origin, direction, reach, profile)
+                    .blast_push(pose, |origin, direction, reach, profile, radius| {
+                        scene.projectile_wall(origin, direction, reach, profile, radius)
                     })
                     .map_err(io::Error::other)?;
                 if let Some(push) = push {
@@ -1549,8 +1549,8 @@ impl Combat {
             let mut reached = Vec::new();
             for (body, pose) in living_players.chain(living_bots) {
                 let aura = flight
-                    .blast_aura(&pose, |origin, direction, reach, profile| {
-                        scene.projectile_wall(origin, direction, reach, profile)
+                    .blast_aura(&pose, |origin, direction, reach, profile, radius| {
+                        scene.projectile_wall(origin, direction, reach, profile, radius)
                     })
                     .map_err(io::Error::other)?;
                 if let Some(aura) = aura {
@@ -1573,8 +1573,8 @@ impl Combat {
                 .find(|slot| slot.target.body == shooter.source && !slot.target.dead)
         }) {
             Some(slot) => flight
-                .own_blast(&slot.target.pose, |origin, direction, reach, profile| {
-                    scene.projectile_wall(origin, direction, reach, profile)
+                .own_blast(&slot.target.pose, |origin, direction, reach, profile, radius| {
+                    scene.projectile_wall(origin, direction, reach, profile, radius)
                 })
                 .map_err(io::Error::other)?,
             None => None,
