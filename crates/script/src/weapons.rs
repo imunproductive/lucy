@@ -301,9 +301,9 @@ const RING_EPSILON: f64 = 1e-9;
 /// `1C36`, set the field, and they stick at their first hit, so it is 0
 /// for their whole flight).
 const GRAVITY_MOTION: &str = "STU_E1A5B579";
-/// Authoritative contact widths (`C97AF0` contact +28/+30). The alternate
-/// enemy width `m_61CD1F5B` (+2C) belongs only to remote/nonlocal shooter
-/// queries (`A33D50`), never the authoritative owner shot.
+/// Authoritative contact widths (`C97AF0` contact +28/+30): enemy
+/// `m_57DAE1B5` and ally `m_61CD1F5B`. The alternate enemy width
+/// `m_71A4B759` (+2C) is selected for nonlocal shooters by `A33D50`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ActorRadii {
     pub enemy: f64,
@@ -325,7 +325,7 @@ impl ActorRadii {
         };
         Ok(Self {
             enemy: radius("m_57DAE1B5")?,
-            ally: radius("m_71A4B759")?,
+            ally: radius("m_61CD1F5B")?,
         })
     }
 }
@@ -1742,12 +1742,12 @@ mod tests {
                 .unwrap()
                 .unwrap()
         };
-        // Ana's #10601 is evaluated, not replaced by a hero-specific width.
+        // Dynamic ally widths are evaluated independently of the alternate enemy width.
         for width in [0.3_f32, 0.4_f32] {
             let contact = json!({
                 "m_57DAE1B5":float(0.0),
-                "m_61CD1F5B":float(9.0),
-                "m_71A4B759":{"$":"STUConfigVarDynamic", "m_identifier":10601}
+                "m_71A4B759":float(9.0),
+                "m_61CD1F5B":{"$":"STUConfigVarDynamic", "m_identifier":10601}
             });
             let radii = ActorRadii::from_authored(&contact, |value| {
                 if value.get("m_identifier").and_then(Json::as_u64) == Some(10601) {
@@ -1898,6 +1898,22 @@ mod tests {
                 .find(|node| node.pos == position)
                 .unwrap();
             let ballistics = ProjectileBallistics::from_authored(node, |value| {
+                // Fire Strike and Molten Core initialize instance #6368
+                // before firing. EmptyContext alone leaves their speed null.
+                let value = if value.get("$").and_then(Json::as_str) == Some("STUConfigVarDynamic")
+                {
+                    graph
+                        .nodes
+                        .iter()
+                        .find(|node| {
+                            node.class == "STUStatescriptActionSetVar"
+                                && node.field("m_out_Var") == Some(value)
+                        })
+                        .and_then(|node| node.field("m_value"))
+                        .unwrap_or(value)
+                } else {
+                    value
+                };
                 Ok(evaluate(value, &mut EmptyContext).unwrap_or(Value::Null))
             })
             .unwrap()

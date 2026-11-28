@@ -566,13 +566,14 @@ fn verified_body_starts_fresh_instances_and_advances_only_its_own_retail_clock()
 
 #[test]
 fn posed_volley_keeps_the_authored_shot_frame_and_drains_unposed_reports() {
+    // Factory variables are entity-scoped; the dynamic ally width must be too.
     let mut factory = fixture_volley_factory(
         20,
         false,
         serde_json::json!({
             "m_A17BE89B":2, "m_numShotsPerSecond":9, "m_FEC435C6":180,
             "m_6396149F": {"m_modifyHealth":{"m_amount":20.0}, "m_A872C70E":2, "m_57DAE1B5":0,
-                "m_71A4B759":{"$":"STUConfigVarDynamic","m_identifier":10601}}
+                "m_61CD1F5B":{"$":"STUConfigVarDynamic","m_identifier":10601,"m_60DB8F99":true}}
         }),
     );
     factory
@@ -644,8 +645,9 @@ fn posed_volley_keeps_the_authored_shot_frame_and_drains_unposed_reports() {
 #[test]
 fn secondary_volley_uses_authored_projectile_and_owner_lease() {
     let mut fields = fixture_projectile_fields(40.0);
-    fields["m_6396149F"]["m_71A4B759"] =
-        serde_json::json!({"$":"STUConfigVarDynamic","m_identifier":10601});
+    // Factory variables are entity-scoped; the dynamic ally width must be too.
+    fields["m_6396149F"]["m_61CD1F5B"] =
+        serde_json::json!({"$":"STUConfigVarDynamic","m_identifier":10601,"m_60DB8F99":true});
     let mut factory = fixture_volley_factory(29, true, fields);
     factory
         .variables

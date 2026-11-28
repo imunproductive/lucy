@@ -1380,7 +1380,12 @@ fn a_tracked_pellet_flight_keeps_its_explosion_without_duplicating_damage_or_aur
         if token.is_some() {
             tracked += 1;
             assert!(step.impacts.is_empty());
-            assert!(flight.own_blast(&targets[0].pose, no_wall).unwrap().is_none());
+            assert!(
+                flight
+                    .own_blast(&targets[0].pose, no_wall)
+                    .unwrap()
+                    .is_none()
+            );
             assert_eq!(flight.blast_aura(&targets[0].pose, no_wall).unwrap(), None);
             assert_eq!(flight.blast_push(&targets[0].pose, no_wall).unwrap(), None);
         } else {
@@ -1390,7 +1395,12 @@ fn a_tracked_pellet_flight_keeps_its_explosion_without_duplicating_damage_or_aur
                 flight.blast_aura(&targets[0].pose, no_wall).unwrap(),
                 Some(0x0530_0000_0000_0001)
             );
-            assert!(flight.blast_push(&targets[0].pose, no_wall).unwrap().is_some());
+            assert!(
+                flight
+                    .blast_push(&targets[0].pose, no_wall)
+                    .unwrap()
+                    .is_some()
+            );
         }
     }
     assert_eq!(tracked, 1);
