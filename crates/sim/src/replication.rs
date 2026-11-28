@@ -71,7 +71,7 @@ use lucy_script::{
     mode::EVERY_ENTITY,
     placed::{DummyChange, NextDummy},
     snapshot::{ProjectedSnapshot, ProjectionCache, SnapshotEncoder, View},
-    stream::{BodyStream, ChangeKey, DeltaKind, ScriptChunk, Stream},
+    stream::{BodyStream, ChangeKey, DeltaKind, ScriptChunk},
     vitals::{Death, Vitals},
     vm::{
         AssistLink, AuraChange, BodyEffects, DAMAGE_DEALT, DAMAGE_TAKEN, EnvironmentCredit,
@@ -1231,7 +1231,6 @@ enum Delivery {
     Script {
         last: u32,
         close: bool,
-        resend: bool,
     },
     /// A chunk of the game mode entity's frames (`mode_view.rs`).
     Mode {
@@ -1325,7 +1324,6 @@ impl Record {
             Delivery::Script {
                 last: chunk.last,
                 close,
-                resend: chunk.resend,
             },
         )
     }
@@ -1975,7 +1973,7 @@ pub struct WorldDelivery {
     bot_tags: HashMap<u32, u64>,
     started: Option<u32>,
     pub presentation_due: bool,
-    controller: Stream,
+    controller: BodyStream<ProjectedSnapshot>,
     mode: ModeView,
     /// What the last controller frame showed of hero select; a change sends
     /// the next ([`Self::send_hero_select`]).
@@ -2267,7 +2265,13 @@ impl WorldDelivery {
             bot_tags: HashMap::new(),
             started: None,
             presentation_due: false,
-            controller: Stream::new(owner),
+            controller: {
+                let mut stream = BodyStream::new(owner);
+                // Controller queueing already follows the player's create;
+                // it does not wait for a separate body create.
+                stream.create_arrived();
+                stream
+            },
             mode: ModeView::new(),
             select_shown: None,
             controller_sent: None,
@@ -2702,6 +2706,9 @@ impl WorldDelivery {
     /// picker is open) has to reach it: until then each rollback ended the
     /// client's own st33. Projected only when the snapshot's revision moved.
     fn controller_changed(&mut self, scene: &PreparedScene) -> bool {
+        if self.controller.resend_due() {
+            return true;
+        }
         let Some(sent) = &self.controller_sent else {
             return false;
         };
@@ -2726,7 +2733,7 @@ impl WorldDelivery {
     }
 
     /// An owner chunk with only the command frame the server has of the
-    /// player (`Stream::owner_ack`), every 100 ms once the controller's data
+    /// player (`BodyStream::owner_ack`), every 100 ms once the controller's data
     /// has arrived, body or not. Without one the client's controller host
     /// keeps each prediction it journals for 40 frames, then rolls back and
     /// replays by itself (`0x7FF78991B200`); that rollback undid the begin
@@ -3358,7 +3365,7 @@ impl WorldDelivery {
         let entity = record.update.entity;
         match record.delivery {
             Delivery::Baseline => !self.removed_placed.contains(&entity),
-            Delivery::Script { close: false, .. } => true,
+            Delivery::Script { last, close: false } => self.controller.queued(last),
             Delivery::BotCreate { .. } => self.bots.get(&entity) == Some(&BotLifetime::Live),
             Delivery::BotLink { body } => self.bots.get(&body) == Some(&BotLifetime::Live),
             Delivery::BotDestroy => self.bots.get(&entity) == Some(&BotLifetime::Retiring),
@@ -3369,9 +3376,9 @@ impl WorldDelivery {
             Delivery::Filter { revision } => {
                 self.shield.1 == revision && self.body.is_some_and(|body| body.id.entity == entity)
             }
-            Delivery::Script {
-                last, close: true, ..
-            } => last == self.controller.latest_data(),
+            Delivery::Script { last, close: true } => {
+                self.controller.queued(last) && last == self.controller.latest_data()
+            }
             Delivery::Mode { last, .. } => self.mode.current(last),
             Delivery::CreateBody(id) => {
                 self.bodies.get(&id.entity) == Some(&(id.generation, Lifetime::Live))
@@ -3488,7 +3495,11 @@ impl WorldDelivery {
                             retry.push(record);
                         }
                     }
-                    (false, Delivery::Script { resend: false, .. }) => {}
+                    (false, Delivery::Script { last, .. }) => {
+                        if self.controller.lost(last).retry {
+                            retry.push(record);
+                        }
+                    }
                     (false, _) => retry.push(record),
                     (true, Delivery::Baseline) => {
                         // A server placeable's create (`Operation::Placeable`)
@@ -3578,7 +3589,12 @@ impl WorldDelivery {
                         self.mode_entity_destroys.remove(&record.update.entity);
                     }
                     (true, Delivery::Script { last, .. }) => {
-                        self.controller.arrived(last);
+                        let baseline_pending = self.controller.base().is_none();
+                        if self.controller.arrived(last).advanced && baseline_pending {
+                            // Recheck changes that accumulated while the first
+                            // full frame awaited its acknowledged baseline.
+                            self.controller_seen = None;
+                        }
                     }
                 }
                 // A lost part that won't go again: nor will its record.
@@ -4068,6 +4084,7 @@ impl WorldDelivery {
             }
         }
         self.started = Some(tick);
+        self.controller.reset_owner();
         // The player's controller graph runs from the world's start: hero
         // select, the multikills.
         self.controller_script = scene
@@ -6945,6 +6962,9 @@ impl WorldDelivery {
         let Some((shown, input)) = self.select_input(scene.controller().practice()) else {
             return Ok(());
         };
+        if self.controller.data_in_flight() && self.controller.base().is_none() {
+            return Ok(());
+        }
         let command_frame = self.command_ack(tick);
         let Some(script) = &self.controller_script else {
             return Ok(());
@@ -6970,14 +6990,18 @@ impl WorldDelivery {
                 Ok((plain, noticed))
             });
         let chunk = projections.and_then(|(plain, noticed)| {
-            let chunk = self.controller.full_owner(command_frame, |cmfd| {
-                controller.encode_controller(script, noticed.as_ref().unwrap_or(&plain), cmfd)
-            })?;
+            let chunk = controller.queue_controller(
+                script,
+                noticed.as_ref().unwrap_or(&plain),
+                &mut self.controller,
+                command_frame,
+            )?;
             self.controller_sent = Some(plain);
             Ok(chunk)
         });
         let chunk = match chunk {
-            Ok(chunk) => chunk,
+            Ok(Some(chunk)) => chunk,
+            Ok(None) => return Ok(()),
             Err(error) => {
                 eprintln!("controller frame of {:08X} not sent ({error})", self.owner);
                 return Ok(());

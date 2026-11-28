@@ -854,7 +854,7 @@ fn ability_cooldown_and_push_binding_match_python_bytes() {
     );
     // The owner's full frame head: the pushed value and its Stack link,
     // not volatile (the client's push `0x7FF789BA6D40` links it so).
-    let head = crate::wire::read_full_head(
+    let mut head = crate::wire::read_full_head(
         encoder.owner_full(&owner, 1001, 16).unwrap().as_bytes(),
         |graph| {
             graphs
@@ -881,6 +881,55 @@ fn ability_cooldown_and_push_binding_match_python_bytes() {
         links(&owner),
         std::collections::BTreeMap::from([(7, vec![(1, 0, false)])])
     );
+
+    // The same head follows sparse owner changes without clearing omitted
+    // watched values or bindings, and an explicit unbind replaces the link.
+    let delta = |frame, variables: Variables| {
+        let mut body = BitWriter::new();
+        body.w_u16(0);
+        wire::bound_variable_list(
+            &mut body,
+            &variables,
+            wire::ValueEncoding::Compact,
+            0,
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        body.bit(false); // no instance events
+        let mut out = BitWriter::new();
+        out.bits(6, 3).unwrap();
+        out.w_var(frame);
+        out.w_var(body.bit_len() as u32);
+        out.append(&body);
+        out.bit(false); // no more owner sections
+        out.bits(0, 2).unwrap(); // no frame events
+        out
+    };
+    let states_bits = |graph| {
+        graphs
+            .graph(u32::from(graph))
+            .map(|graph| graph.header.states_bits)
+    };
+    head.apply_delta(
+        delta(1002, Variables::from([(9, Value::Integer(42))])).as_bytes(),
+        states_bits,
+    )
+    .unwrap();
+    assert_eq!(head.command_frame, Some(1002));
+    assert_eq!(head.variables.get(&7), Some(&Value::Bool(true)));
+    assert_eq!(head.links[&7], [(1, 0, false)]);
+    head.apply_delta(
+        delta(1003, Variables::from([(7, Value::Null)])).as_bytes(),
+        states_bits,
+    )
+    .unwrap();
+    assert!(head.links.is_empty());
+    let expected = Variables::from([(7, Value::Null), (9, Value::Integer(42))]);
+    assert_eq!(head.variables, expected);
+    head.apply_delta(wire::owner_ack(1004).unwrap().as_bytes(), states_bits)
+        .unwrap();
+    assert_eq!(head.command_frame, Some(1004));
+    assert_eq!(head.variables, expected);
 
     // A cooldown's link (slot 0) goes to the owner with the variable's own
     // value, the one the cooldown falls from: the owner's client works the
@@ -1125,6 +1174,89 @@ fn initial_owner_and_corrections_match_python_bytes_in_both_views() {
         delta.update.chunk.as_ref().unwrap(),
         140,
         "04000080864004ddfc00081913f20f003601",
+    );
+
+    // A controller's bootstrap already contains its plain owner states.
+    // Later UI changes must not replace the whole entity-variable list and
+    // transiently clear an unchanged watched hero (2931's #13161e).
+    let mut watched = encoder.project(&snapshot, View::Owner).unwrap();
+    watched.set_entity_variables([
+        (13161, Some(Value::Asset(0x02e0_0000_0000_006e))),
+        (7, Some(Value::Bool(true))),
+    ]);
+    let mut controller = BodyStream::new(ENTITY);
+    controller.create_arrived();
+    let full = encoder
+        .queue_owner_full(&mut controller, &watched, 1000, 16)
+        .unwrap();
+    assert!(controller.arrived(full.last).advanced);
+    assert!(
+        encoder
+            .queue_delta(&mut controller, &watched, DeltaKind::Correction(1001), 16)
+            .unwrap()
+            .is_none()
+    );
+    watched.set_entity_variable(7, None);
+    let remove = encoder
+        .queue_delta(&mut controller, &watched, DeltaKind::Correction(1001), 16)
+        .unwrap()
+        .unwrap();
+    let keys = controller
+        .pending()
+        .find(|(last, _, _)| *last == remove.last)
+        .unwrap()
+        .2;
+    assert_eq!(keys, &BTreeSet::from([ChangeKey::Variable(0, 7)]));
+    // Return to the acknowledged value while the removal is unacknowledged:
+    // a cumulative delta must explicitly undo that in-flight removal.
+    watched.set_entity_variable(7, Some(Value::Bool(true)));
+    let restore = encoder
+        .queue_delta(&mut controller, &watched, DeltaKind::Correction(1002), 16)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        controller
+            .pending()
+            .find(|(last, _, _)| *last == restore.last)
+            .unwrap()
+            .2,
+        &BTreeSet::from([ChangeKey::Variable(0, 7)])
+    );
+    assert!(controller.arrived(restore.last).advanced);
+    assert_eq!(
+        controller.base().unwrap().1.variables.variables.values[&13161],
+        Value::Asset(0x02e0_0000_0000_006e)
+    );
+
+    // Full owner readers omit StEC states. Retaining one as acknowledged
+    // would prevent the first sparse update from ever starting it.
+    let mut raw: Json = serde_json::from_str(CODECS).unwrap();
+    raw["classes"]["12340002"]["stec"] = json!(true);
+    let stec = CodecTable::from_json(&raw.to_string()).unwrap();
+    let encoder = SnapshotEncoder::new(&graphs, &stec).with_unknowns(crate::vm::Unknowns::Tolerate);
+    let owner = encoder.project(&snapshot, View::Owner).unwrap();
+    let mut controller = BodyStream::new(ENTITY);
+    controller.create_arrived();
+    let full = encoder
+        .queue_owner_full(&mut controller, &owner, 2000, 16)
+        .unwrap();
+    controller.arrived(full.last);
+    assert!(
+        !controller.base().unwrap().1.instances[&1]
+            .states
+            .contains_key(&0)
+    );
+    let start = encoder
+        .queue_delta(&mut controller, &owner, DeltaKind::Correction(2001), 16)
+        .unwrap()
+        .unwrap();
+    assert!(
+        controller
+            .pending()
+            .find(|(last, _, _)| *last == start.last)
+            .unwrap()
+            .2
+            .contains(&ChangeKey::State(1, 0))
     );
 }
 

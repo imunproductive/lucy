@@ -681,10 +681,11 @@ fn full_frame(
     Ok(out)
 }
 
-/// The head of a full frame as the client reads it: the owner frame's
-/// CmFD (none for an observer's), the instances (id, graph, parent instance
-/// and raw state), the entity's variables and their links (instance, raw
-/// state, volatile: [`bound_variable`]'s form, which names the state in its
+/// The head of a full frame as the client reads it, which can then be
+/// advanced by [`FullHead::apply_delta`]: the owner frame's CmFD (none for
+/// an observer's), the instances (id, graph, parent instance and raw
+/// state), the entity's variables and their links (instance, raw state,
+/// volatile: [`bound_variable`]'s form, which names the state in its
 /// graph's `m_statesBitCount` bits), and the bit where the instances'
 /// sections begin. For tests and logs: a value [`read_value`] can't read,
 /// or a link with a path, priority form or per-frame cache the writer never
@@ -695,8 +696,73 @@ pub struct FullHead {
     pub instances: Vec<ListedInstance>,
     pub variables: Variables,
     pub links: BTreeMap<u32, Vec<(u16, u16, bool)>>,
-    /// The bit after the variables: the first instance's presence slots.
+    /// The bit after the entity variables, before per-instance payload.
     pub end: usize,
+}
+
+impl FullHead {
+    /// Advance a full baseline by an owner or observer delta. Omitted
+    /// variables and links are retained; listed links replace the old ones.
+    /// On error the head may be partially updated and must be discarded.
+    pub fn apply_delta(
+        &mut self,
+        bytes: &[u8],
+        states_bits: impl Fn(u16) -> Option<u8>,
+    ) -> Result<(), WireError> {
+        let mut bits = BitReader::new(bytes);
+        if bits.bit()? {
+            return Err(WireError::InvalidValue);
+        }
+        let command_frame = if bits.bit()? {
+            bits.bit()?; // correction
+            let frame = bits.w_var()?;
+            bits.w_var()?; // body width; per-instance payload is not decoded
+            Some(frame)
+        } else {
+            None
+        };
+        let mut id = 0_u16;
+        loop {
+            let step = bits.w_u16()?;
+            if step == 0 {
+                break;
+            }
+            id = id.checked_add(step).ok_or(WireError::InstanceId)?;
+            let position = self.instances.binary_search_by_key(&id, |&(id, ..)| id);
+            if bits.bit()? {
+                if let Ok(index) = position {
+                    self.instances.remove(index);
+                }
+            } else if bits.bit()? {
+                let instance = read_descriptor(&mut bits, id)?;
+                match position {
+                    Ok(index) => self.instances[index] = instance,
+                    Err(index) => self.instances.insert(index, instance),
+                }
+            } else if position.is_err() {
+                return Err(WireError::InstanceId);
+            }
+        }
+        if bits.bit()? {
+            loop {
+                let variable = bits.w_var()?;
+                if variable == 0 {
+                    break;
+                }
+                let value = read_value(&mut bits)?;
+                let bound = read_links(&mut bits, &self.instances, &states_bits)?;
+                if bound.is_empty() {
+                    self.links.remove(&variable);
+                } else {
+                    self.links.insert(variable, bound);
+                }
+                self.variables.insert(variable, value);
+            }
+        }
+        self.command_frame = command_frame;
+        self.end = bits.position();
+        Ok(())
+    }
 }
 
 /// An instance a full frame lists: id, graph, creator (none: the frame's

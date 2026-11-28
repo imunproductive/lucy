@@ -22,13 +22,14 @@ fn check_chunk(chunk: &ScriptChunk, last: u32, resend: bool, bits: usize, hex: &
 
 #[test]
 fn controller_data_precedes_ack_only_chunks_and_ranges_match_python() {
-    let mut stream = Stream::new(CONTROLLER);
+    let mut stream = BodyStream::new(CONTROLLER);
+    stream.create_arrived();
     let at = Duration::from_millis;
     assert!(stream.owner_ack(at(0), Some(100)).unwrap().is_none());
     let first = stream
         .full_owner::<StreamError>(100, |cmfd| {
             assert_eq!(cmfd, 100);
-            Ok(payload())
+            Ok((payload(), 1))
         })
         .unwrap();
     check_chunk(&first, 1, true, 41, "000004505001");
@@ -36,14 +37,14 @@ fn controller_data_precedes_ack_only_chunks_and_ranges_match_python() {
     let second = stream
         .full_owner::<StreamError>(100, |cmfd| {
             assert_eq!(cmfd, 101);
-            Ok(payload())
+            Ok((payload(), 2))
         })
         .unwrap();
     check_chunk(&second, 2, true, 41, "000008505001");
-    assert!(stream.arrived(first.last));
+    assert!(stream.arrived(first.last).advanced);
     assert!(stream.data_in_flight());
     assert!(stream.owner_ack(at(0), Some(104)).unwrap().is_none());
-    assert!(stream.arrived(second.last));
+    assert!(stream.arrived(second.last).advanced);
     assert!(!stream.data_in_flight());
     assert!(stream.owner_ack(at(99), Some(105)).unwrap().is_none());
     let ack = stream.owner_ack(at(100), Some(105)).unwrap().unwrap();
@@ -51,27 +52,46 @@ fn controller_data_precedes_ack_only_chunks_and_ranges_match_python() {
     assert!(stream.owner_ack(at(199), Some(107)).unwrap().is_none());
     let cumulative = stream.owner_ack(at(200), Some(107)).unwrap().unwrap();
     check_chunk(&cumulative, 4, false, 67, "060004f0216b0e0000");
-    assert!(stream.arrived(cumulative.last));
-    assert!(!stream.arrived(ack.last));
-    assert!(!stream.arrived(9));
+    assert!(stream.arrived(cumulative.last).advanced);
+    assert!(!stream.arrived(ack.last).advanced);
+    assert!(!stream.arrived(9).advanced);
     assert_eq!(stream.delivered(), 4);
     let later = stream.owner_ack(at(300), Some(108)).unwrap().unwrap();
     check_chunk(&later, 5, false, 67, "0a0000f0216c0e0000");
+    assert!(stream.arrived(later.last).advanced);
+    assert_eq!(stream.base(), Some((5, &2)));
+    // The owner-full already began its states: a controller correction at
+    // frame 109 needs neither a second initial-owner frame nor a 16-frame wait.
+    let keys = BTreeSet::from([ChangeKey::Variable(0, 7)]);
+    let delta = stream
+        .delta(&payload(), 3, keys.clone(), DeltaKind::Correction(109))
+        .unwrap();
+    check_chunk(&delta, 6, false, 41, "0c0000505001");
+    assert!(!stream.lost(delta.last).retry);
+    assert!(stream.resend_due());
+    assert_eq!(stream.touched(), keys);
+    let replacement = stream
+        .delta(&payload(), 4, keys, DeltaKind::Correction(110))
+        .unwrap();
+    assert!(stream.arrived(replacement.last).advanced);
+    assert_eq!(stream.base(), Some((7, &4)));
+    assert!(stream.touched().is_empty());
 }
 
 #[test]
 fn writers_and_lease_boundaries_leave_the_existing_stream_usable() {
-    let mut stream = Stream::new(CONTROLLER);
+    let mut stream = BodyStream::new(CONTROLLER);
+    stream.create_arrived();
     assert_eq!(
         stream.full_owner(42, |_| Err(StreamError::Wire(WireError::InvalidValue))),
         Err(StreamError::Wire(WireError::InvalidValue))
     );
     assert_eq!(stream.command_frame(), 0);
     let full = stream
-        .full_owner::<StreamError>(MAX_LEASE_FRAME, |_| Ok(payload()))
+        .full_owner::<StreamError>(MAX_LEASE_FRAME, |_| Ok((payload(), 1)))
         .unwrap();
     assert_eq!(full.last, 1);
-    assert!(stream.arrived(full.last));
+    assert!(stream.arrived(full.last).advanced);
     assert_eq!(
         stream.owner_ack(Duration::ZERO, Some(MAX_LEASE_FRAME + 1)),
         Err(StreamError::CommandLimit(MAX_LEASE_FRAME + 1))
@@ -89,9 +109,9 @@ fn writers_and_lease_boundaries_leave_the_existing_stream_usable() {
     );
     assert_eq!(stream.command_frame(), MAX_LEASE_FRAME);
     assert_eq!(stream.delivered(), 1);
-    assert_eq!(stream.full(&payload()).unwrap().last, 2);
+    assert_eq!(stream.full(&payload(), 2).unwrap().last, 2);
     stream.last = u32::MAX;
-    assert_eq!(stream.full(&payload()), Err(StreamError::ChunkExhausted));
+    assert_eq!(stream.full(&payload(), 3), Err(StreamError::ChunkExhausted));
 
     let data = payload();
     let mut body = BodyStream::new(BODY);
