@@ -722,6 +722,25 @@ fn project(
             fields.insert("child", Value::Integer(vm.integer("child", 0)?).into());
         }
         Family::Message => {
+            // Write_STU_9D6CF8AC (0x7FF789C5D3F0): an owner gets the
+            // selected sender's entity, not the receiver's host. The last
+            // bit is the separate parameter-stack flag (+0x23C), not
+            // whether a sender is present.
+            if owner {
+                let sender = vm.entity("sender")?;
+                let present = sender & 0x8000_0000 != 0 && crate::expr::valid_entity(sender);
+                fields.insert("has_sender", Value::Bool(present).into());
+                if present {
+                    fields.insert(
+                        "sender_kind",
+                        Value::Bool(sender & 0xa000_0000 == 0xa000_0000).into(),
+                    );
+                    fields.insert(
+                        "sender",
+                        Value::Integer(i64::from(sender & 0x1fff_ffff)).into(),
+                    );
+                }
+            }
             fields.insert("stacked", Value::Bool(vm.flag("stacked")).into());
         }
         Family::Hits => project_hits(&mut fields, &vm)?,
@@ -1538,6 +1557,36 @@ mod tests {
         let mut out = BitWriter::new();
         write(&mut out);
         out
+    }
+
+    /// The native message receiver's writer sends only negative, non-null
+    /// entity IDs to the owner: one kind bit and var_b of the low 29 bits.
+    /// The parameter-stack bit is independent, including for no sender.
+    #[test]
+    fn receiving_messages_write_the_sender_separately_from_parameter_stacks() {
+        for sender in [0, 0x20, 0x8000_0882_u32, 0xa000_0100, 0xffff_ffff] {
+            for stacked in [false, true] {
+                let payload = json!({"sender":sender,"stacked":stacked});
+                for mode in [OWNER, OWNER_FULL, REMOTE] {
+                    let expected = written(|out| {
+                        if mode != REMOTE {
+                            let present = matches!(sender, 0x8000_0882 | 0xa000_0100);
+                            out.bits(u64::from(present), 1).unwrap();
+                            if present {
+                                out.bits(u64::from(sender == 0xa000_0100), 1).unwrap();
+                                out.var_b(sender & 0x1fff_ffff).unwrap();
+                            }
+                        }
+                        out.bits(u64::from(stacked), 1).unwrap();
+                    });
+                    assert_eq!(
+                        encode("STUStatescriptStateGameMessageEntry", payload.clone(), mode),
+                        expected,
+                        "sender {sender:08X}, stacked {stacked}, mode {mode:?}"
+                    );
+                }
+            }
+        }
     }
 
     /// Recall's rewind: its end (the block's s64), then the frames of
