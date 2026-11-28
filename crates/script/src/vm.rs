@@ -1335,6 +1335,10 @@ pub trait World {
 pub struct PlayRequest {
     pub target: u32,
     pub graph: u32,
+    /// Caller-evaluated schema overrides, separate from entry parameters.
+    pub variables: Variables,
+    /// The played instance's creator (#27).
+    pub creator: u32,
     pub parameters: Vec<(u64, Value)>,
     pub policy: i64,
     /// The entity that played it (the start entries' caller).

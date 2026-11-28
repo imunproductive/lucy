@@ -2004,6 +2004,32 @@ impl Evaluator<'_> {
                 result?
             }
             "STU_7757D403" => authored_pairs(self, config, context, nested)?,
+            // GraphWithOverrides (0x7FF789C158D0): a value tree with
+            // graph key 4065 and caller-evaluated schema variables.
+            "STU_9DB46B98" => {
+                let graph = child(config, "m_6525E98B");
+                match resource(child(graph, "m_graph")).filter(|&guid| guid != 0) {
+                    None => Value::Null,
+                    Some(guid) => {
+                        let mut buckets = Vec::new();
+                        identifier_map_insert(&mut buckets, 0x4065, Value::Asset(guid));
+                        for row in array_field(graph, "m_1EB5A024")? {
+                            let key = resource(child(row, "m_0D09D2D9"))
+                                .ok_or(EvalError::MalformedConfig("graph override identifier"))?
+                                as u32;
+                            let value = self.value(child(row, "m_value"), context, nested)?;
+                            identifier_map_insert(&mut buckets, key, value);
+                        }
+                        Value::Map(
+                            buckets
+                                .into_iter()
+                                .flatten()
+                                .map(|(key, value)| (Value::Integer(i64::from(key)), value))
+                                .collect(),
+                        )
+                    }
+                }
+            }
             // An authored identifier map (`STU_7042F028`, 104319 1B78C00;
             // leafall903/ORPHEUS (MIT) `authored_map` in `play.py`): each
             // row's `m_value` (read as an assignment; unset: 0) under its

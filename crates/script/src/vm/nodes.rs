@@ -363,42 +363,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 Ok(true)
             }
             "STUStatescriptActionPlayScript" => {
-                let graph = self.graph(id).index;
-                let played = || {
-                    node.field("m_script.m_graph")
-                        .and_then(asset_guid)
-                        .filter(|&played| played >> 48 == 0x0580)
-                        .and_then(|played| u32::try_from(played & 0xFFFF_FFFF_FFFF).ok())
-                };
-                if let Some(played) = wheel::played_graph(graph, node.pos)
-                    .or_else(|| play::server_played_graph(graph, node.pos))
-                {
-                    self.play_script(id, node, played, play::Plays::Everywhere)?;
-                } else if self.graphs.is_aura_graph(graph)
-                    || self.graphs.is_workshop_action(graph)
-                    || play::HEALTH_PACKS.contains(&graph)
-                    || graph == play::BEST_DEFENSE
-                {
-                    // An aura's graph plays its effect on the body
-                    // (`vm/auras.rs`: `0C71` plays `0B99` or `0C72`); a
-                    // Workshop action its helper on its targets (Chase
-                    // Player Variable At Rate `1CCC` plays `1CCF` on each
-                    // player's controller, `vm/workshop.rs`); a health
-                    // pack `0046` on itself and `0046` its visual's `0EB9`
-                    // ([`play::HEALTH_PACKS`]); Doomfist's passive its
-                    // shield grant ([`play::BEST_DEFENSE`]).
-                    if let Some(played) = played() {
-                        self.play_script(id, node, played, play::Plays::Everywhere)?;
-                    }
-                } else if self.graphs.ability_button(graph).is_some()
-                    && let Some(played) = played()
-                {
-                    // A hero ability's graph plays its victim's graph on
-                    // the bodies it struck (Rocket Punch `0D06` plays
-                    // `0D07`, Soundwave `0776` plays `0ECA`): on other
-                    // entities only ([`play::Plays::Others`]).
-                    self.play_script(id, node, played, play::Plays::Others)?;
-                }
+                self.play_script(id, node)?;
                 self.follow(id, node, "m_outPlug", None, depth)?;
                 Ok(true)
             }
