@@ -760,7 +760,7 @@ fn model_query_parts_share_door_poses_but_publish_actual_affine_node_frames() {
                  "position": [11, 12, 13], "rotation": [0, 0, 0, 1], "scale": [2, 3, 4]}
             ]}
         }, "models": {
-            "0x0400000000001307": [{"kind": "sphere", "category": 4096, "mask": 152,
+            "0x0400000000001307": [{"kind": "sphere", "category": 4096, "mask": 152, "surface_flags": 65,
                 "center": [2, 1, 0], "radius": 0.25, "bone": 1, "node": 17}],
             "0x0400000000001308": []
         }, "query_models": {
