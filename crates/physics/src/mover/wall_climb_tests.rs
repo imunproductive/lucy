@@ -154,7 +154,10 @@ fn grounded_wall_friction_preserves_normal_momentum_and_airborne_skips_it() {
     let world = wall();
     let mut body = frame(100);
     let mut run = Run::start(params());
-    let mut record = WallClimbRecord { phase: 1, ..Default::default() };
+    let mut record = WallClimbRecord {
+        phase: 1,
+        ..Default::default()
+    };
     assert!(run.acquire(&mut record, &world, body).unwrap());
     // Isolate the native wall-plane operations from the fan's normal rounding.
     run.hit.as_mut().unwrap().normal = [0.0, 0.0, -1.0];
