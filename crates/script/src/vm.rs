@@ -1072,16 +1072,13 @@ pub trait World {
         None
     }
 
-    /// The scalar an `Anim` state playing `alias` writes to its output
-    /// (`World.animation_scalar`, the same source); none when the data
-    /// can't tell.
-    fn animation_scalar(
+    /// A native Anim output sampled from its compiled model row.
+    fn animation_output(
         &self,
         _site: Site,
         _trees: &[u64],
-        _alias: u64,
-        _category: u64,
-    ) -> Option<f64> {
+        _query: AnimationQuery,
+    ) -> Option<Value> {
         None
     }
 
@@ -3190,6 +3187,16 @@ struct StateKey {
     raw: u16,
 }
 
+/// One of the native Anim state's five built-in or eight named outputs.
+#[derive(Clone, Copy)]
+pub struct AnimationQuery {
+    pub alias: u64,
+    pub category: u64,
+    pub time: f32,
+    pub slot: u8,
+    pub identifier: u64,
+}
+
 enum LinkValue {
     Fixed(Value),
     Volley(u8),
@@ -3370,6 +3377,7 @@ struct Machine {
     ticking: BTreeMap<u16, IndexMap<u16, u64>>,
     links: BTreeMap<VarKey, Vec<VariableLink>>,
     volleys: BTreeMap<StateKey, Volley>,
+    animations: BTreeMap<StateKey, timers::AnimationPlayback>,
     shots: Vec<ShotEvent>,
     ability_presses: BTreeMap<StateKey, Vec<AbilityPress>>,
     /// Each instance's pending join inputs, in arrival order.
