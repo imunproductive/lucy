@@ -2867,6 +2867,58 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "requires the derived game data's bot graph bundle"]
+    fn hack_and_emp_start_the_authored_hacked_body_flag() {
+        const APPLIER: u32 = 0xa000_0101;
+        let (graphs, targets) = status_fixture();
+        for (emp, graph, node) in [(false, 0x0b1b, 141), (true, 0x0b32, 6)] {
+            let mut bot = BotBody::start(graphs.clone(), spawn(None), Unknowns::Tolerate).unwrap();
+            bot.set_target_candidates(&targets);
+            // 0B1B pos141 and 0B32 pos6 play the same target graph with
+            // 000A=attacker and 006D=false/true for Hack/EMP respectively.
+            let request = PlayRequest {
+                target: ENTITY,
+                graph: 0x0b1f,
+                variables: Default::default(),
+                creator: APPLIER,
+                parameters: vec![
+                    (0x0a40_0000_0000_000a, Value::Entity(APPLIER)),
+                    (0x0a40_0000_0000_006d, Value::Bool(emp)),
+                ],
+                policy: 1,
+                caller: APPLIER,
+                site: Site {
+                    entity: APPLIER,
+                    instance: 1,
+                    graph,
+                    node: Some(node),
+                },
+            };
+            assert!(bot.play_script(130, &request).unwrap());
+            bot.advance_live(130, None).unwrap();
+            let snapshot = bot.snapshot().unwrap();
+            assert!(
+                snapshot.diagnostics.is_empty(),
+                "{:?}",
+                snapshot.diagnostics
+            );
+            let hacked = snapshot
+                .instances
+                .values()
+                .find(|instance| instance.graph == 0x0b1f)
+                .expect("the authored hacked-body graph must run on the recipient");
+            assert_eq!(hacked.variables.get(&41), Some(&Value::Entity(APPLIER)));
+            assert_eq!(hacked.variables.get(&10409), Some(&Value::Bool(emp)));
+            // 0B1F pos121/st61 stacks entity #8912=true for this body.
+            assert!(hacked.states.get(&61).is_some_and(|state| state.active));
+            assert_eq!(
+                snapshot.entity_variables().get(&8912),
+                Some(&Value::Bool(true))
+            );
+        }
+    }
+
     fn encoder_full(graphs: &GraphStore, codecs: &CodecTable, bot: &BotBody) {
         let encoder = bot.encoder(graphs, codecs);
         let projected = encoder
