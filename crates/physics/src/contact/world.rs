@@ -52,7 +52,7 @@ use crate::contact::round::{RoundObstacle, RoundShape};
 use crate::contact::triangle::SKIN;
 use crate::nav::FastSet;
 
-mod cast;
+pub(crate) mod cast;
 
 const STATIC_COLUMN_WIDTH: f64 = 4.0;
 const HUGE_PROXY_COLUMNS: u64 = 1024;

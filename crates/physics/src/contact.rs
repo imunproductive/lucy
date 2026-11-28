@@ -19,6 +19,7 @@ pub mod hull;
 pub mod manifolds;
 pub mod math;
 pub mod mesh;
+pub mod placement;
 pub mod round;
 pub mod solver;
 pub mod triangle;

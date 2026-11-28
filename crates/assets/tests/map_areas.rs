@@ -32,7 +32,12 @@ fn team_walls_stop_the_team_their_definition_and_script_name() {
                     .flatten()
                     .any(|binding| binding["graph"] == 0x0FA8)
             });
-            let collision = models.get(definition).and_then(|shapes| shapes.as_array());
+            let variant = placeable["model_look"]
+                .as_str()
+                .map(|look| format!("{definition}/{look}"));
+            let collision = models
+                .get(variant.as_deref().unwrap_or(definition))
+                .and_then(|shapes| shapes.as_array());
             // State-placed definitions need their transform even without
             // mover shapes (component 39's shape-less robot, for example).
             assert_eq!(

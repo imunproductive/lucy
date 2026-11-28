@@ -526,6 +526,9 @@ pub struct PlaceableBody {
     frame: ContactFrame,
     scale: [f32; 3],
     model: Arc<[ModelShape]>,
+    /// The definition's `STURayCastReceiverComponent.m_raycastReceiver`
+    /// GUID; zero without the component or its receiver reference.
+    raycast_receiver: u64,
     /// A team wall (graph `0FA8`): its script turns it on
     /// ([`team_wall_on`]); any other body stands while its placeable does.
     pub team_wall: bool,
@@ -864,6 +867,17 @@ impl PlaceableBody {
     /// The entity the client makes of it ([`PlacedScript::entity`]).
     pub fn entity(&self) -> u32 {
         0x8000_0000 | self.placeable.placeable
+    }
+
+    /// The definition's receiver GUID, or zero when it has none.
+    pub(crate) fn raycast_receiver(&self) -> u64 {
+        self.raycast_receiver
+    }
+
+    /// Categories in exactly the order of [`Self::shapes`], excluding
+    /// model shapes the client does not place.
+    pub(crate) fn shape_categories(&self) -> impl Iterator<Item = u16> + '_ {
+        self.placed().map(|(shape, _)| shape.category)
     }
 
     /// Each of its shapes the client places, with where.
@@ -1215,6 +1229,8 @@ struct RawServerPlaceable {
     #[serde(default)]
     definition: Option<String>,
     model_look: Option<String>,
+    #[serde(default)]
+    raycast_receiver: Option<String>,
     #[serde(default)]
     position: [f64; 3],
     #[serde(default)]
@@ -1594,6 +1610,8 @@ impl MapAreaData {
                 };
                 let definition = guid("definition", raw.definition)?.unwrap_or_default();
                 let second_identifier = guid("second identifier", raw.second_identifier)?;
+                let raycast_receiver =
+                    guid("raycast receiver", raw.raycast_receiver)?.unwrap_or_default();
                 let state_place = match (raw.state_placed, raw.rotation) {
                     (false, _) => None,
                     (true, Some(rotation)) => Some(StatePlace::new(raw.position, rotation)),
@@ -1682,6 +1700,7 @@ impl MapAreaData {
                             scale
                         },
                         model: Arc::clone(model),
+                        raycast_receiver,
                         team_wall,
                         mode_door,
                         pose: match rigs.get(&definition).filter(|_| raw.moving) {

@@ -8,11 +8,13 @@ use serde_json::json;
 const SOLDIER_BODY: u64 = 0x0400_0000_0000_03cf;
 
 mod auras;
+mod blink;
 mod death_cam;
 mod entities;
 mod flow;
 mod messages;
 mod motions;
+mod placement;
 mod rays;
 mod track;
 

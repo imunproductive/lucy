@@ -1580,15 +1580,18 @@ impl<'a> SnapshotEncoder<'a> {
                 // Python sent the stacked value (driver.py `_add_var`:
                 // `var.value()`); it still goes where a binding stays on the
                 // server or is an Ability's stack (slot 1). A RayCast's
-                // bindings (slots 0-3) leave the own value alone too: its
-                // begin binds them without writing it (`vm/rays.rs`).
+                // bindings (slots 0-3) and a placement selector's (slots
+                // 0-6) leave the own value alone too: their begins bind
+                // outputs without writing it (`vm/rays.rs`, `vm/placement.rs`).
                 let own = |binding: &StackBinding| {
                     binding.slot == 0
                         || snapshot
                             .instances
                             .get(&binding.instance)
                             .and_then(|instance| instance.states.get(&binding.raw_state))
-                            .is_some_and(|state| state.kind == StateKind::Ray)
+                            .is_some_and(|state| {
+                                matches!(state.kind, StateKind::Ray | StateKind::Placement { .. })
+                            })
                 };
                 if projected_links.len() == bindings.len() && bindings.iter().all(own) {
                     value = base;
@@ -1653,8 +1656,9 @@ impl<'a> SnapshotEncoder<'a> {
             // Volatile as the client's own link of each is: a chase's
             // (begin `0x7FF78AAAF430` → `0x7FF78AA82F90`/`0x7FF78AA83570`,
             // 1), a cooldown's (restart `0x7FF789BBB110` → `0x7FF78AA849B0`,
-            // 1), a RayCast's (`0x7FF789B940E0`, 1) and a GrappleCast's
-            // outputs (`0x7FF789BA1AA0`, 1); an ability's stack push
+            // 1), a RayCast's (`0x7FF789B940E0`, 1), a placement selector's
+            // (`0x7FF78980EA60`, 1) and a GrappleCast's outputs
+            // (`0x7FF789BA1AA0`, 1); an ability's stack push
             // (`0x7FF789BA6D40`, 0). A Stack's is volatile when its value
             // read something volatile (`0x7FF78AA822B0`), which the VM
             // doesn't track: never here. A frame's binding replaces the
@@ -1666,7 +1670,8 @@ impl<'a> SnapshotEncoder<'a> {
                     (StateKind::Stack { .. }, 0) | (StateKind::Ability { .. }, 1) => false,
                     (StateKind::ChaseVar | StateKind::Ability { .. }, 0)
                     | (StateKind::GrappleCast, 0 | 1)
-                    | (StateKind::Ray, 0..=3) => true,
+                    | (StateKind::Ray, 0..=3)
+                    | (StateKind::Placement { .. }, 0..=6) => true,
                     _ => return Err(invalid()),
                 },
                 _ => return Err(invalid()),
@@ -3096,6 +3101,9 @@ fn state_payload(
         (StateKind::Landing, Some("none+u8")) => {
             StatePayload::from([("value".into(), Value::Integer(0))])
         }
+        (StateKind::Placement { frozen, .. }, Some("none+u8")) => {
+            StatePayload::from([("value".into(), Value::Integer(i64::from(frozen)))])
+        }
         // Shockwave (`STU_01D67FA0`, Doomfist's slam `0B27` st44,
         // `vm/shockwave.rs`): its block's list (8-byte records,
         // `Read_STU_01D67FA0` 0x7FF789BA11B0 replaces the client's with it)
@@ -3104,6 +3112,10 @@ fn state_payload(
         // Left out, the owner's client ended the shockwave it predicted at
         // its next rollback.
         (StateKind::Shockwave, Some("shockwave")) => StatePayload::new(),
+        (StateKind::Blink { frame }, Some("blink")) => StatePayload::from([(
+            "id".into(),
+            Value::Integer(i64::from(frame)),
+        )]),
         // The view limits (`STU_9935FBC8`, `vm/view_limits.rs`): only the
         // owner's full frames carry the block (no entity, the six angles,
         // the entity's yaw 0); deltas the absent link. Left out, the

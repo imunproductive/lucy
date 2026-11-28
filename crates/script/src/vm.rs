@@ -10,6 +10,7 @@ mod abilities;
 mod actions;
 mod arrays;
 mod auras;
+mod blink;
 mod buttons;
 mod climb;
 mod context;
@@ -25,6 +26,7 @@ mod links;
 mod machine;
 mod nodes;
 mod pickups;
+pub mod placement;
 mod play;
 mod presenter;
 mod rays;
@@ -582,6 +584,26 @@ pub trait MapRays: fmt::Debug + Send + Sync {
     /// The map's collision categories a cast of ray profile `profile` (none:
     /// the default profile) meets.
     fn map_mask(&self, profile: Option<u64>) -> u16;
+
+    /// Native selector casts retain the hit entity and scene flags and
+    /// accept an exact radius and exclusion list. None means unavailable.
+    fn placement_cast(
+        &self,
+        _query: &placement::PlacementCast<'_>,
+    ) -> Option<Option<placement::PlacementHit>> {
+        None
+    }
+
+    /// Native selector clearance: first overlapping entity (0 for the
+    /// static map); Some(None) means clear, None means unavailable.
+    fn placement_overlap(&self, _query: &placement::PlacementOverlap<'_>) -> Option<Option<u32>> {
+        None
+    }
+
+    /// Whether the native BA6670 receiver exclusion applies to this entity.
+    fn placement_overlap_ignored(&self, _entity: u32) -> Option<bool> {
+        None
+    }
 }
 
 /// External authored queries for this initialization. The caller owns mode,
@@ -664,6 +686,12 @@ pub trait World {
     /// The implicit owner's movement sample, if the world knows all its bits.
     fn movement_sample(&self, _site: Site) -> Option<u16> {
         None
+    }
+
+    /// The implicit owner's current movement-record frame (component 28
+    /// state +8), captured by BlinkEffect's input before its dash moves.
+    fn movement_frame(&self, site: Site) -> Option<u32> {
+        self.owner_movement(site)?.frame
     }
 
     /// The owner's native movement record, borrowed for movement-state
@@ -943,6 +971,24 @@ pub trait World {
         _profile: Option<u64>,
     ) -> Option<Option<[f64; 3]>> {
         None
+    }
+
+    /// Native BC45C0 target endpoint: authored hardpoint when present,
+    /// otherwise the model's eye (a mover) or model position plus normal.
+    fn placement_sight_target(
+        &self,
+        _site: Site,
+        _target: u32,
+        _hardpoint: Option<u64>,
+        _normal: [f32; 3],
+    ) -> Option<[f32; 3]> {
+        None
+    }
+
+    /// Receiver exclusion in native BA6670. Authored tag exclusions are
+    /// evaluated separately by the VM.
+    fn placement_overlap_ignored(&self, _site: Site, entity: u32) -> Option<bool> {
+        self.map_rays()?.placement_overlap_ignored(entity)
     }
 
     /// Whether the ground walk of a shockwave on `site` reaches a body, its
@@ -1622,6 +1668,11 @@ pub enum StateKind {
     /// A placement selector's landing search (`STU_4C96470A`,
     /// `vm/landing.rs`): it searches each tick while its gate holds.
     Landing,
+    /// Native `STU_43DB06B1` selector: frozen byte and retained outputs.
+    Placement {
+        frozen: u8,
+        result: placement::PlacementResult,
+    },
     /// The view limits around a facing (`STU_9935FBC8`,
     /// `vm/view_limits.rs`): the f32 bits of its yaw, pitch, least yaw,
     /// least pitch, greatest yaw and greatest pitch, in radians.
@@ -1632,6 +1683,11 @@ pub enum StateKind {
     /// each update its wave grows and sends its hits; it finishes once the
     /// wave reaches its radius.
     Shockwave,
+    /// BlinkEffect's last input movement stamp (`STU_99B885B8`); observers
+    /// use its predecessor's movement history for the pre-blink effect.
+    Blink {
+        frame: u32,
+    },
     /// A health change (`vm/health.rs`): a rate keeps when it last applied
     /// its share.
     ModifyHealth {

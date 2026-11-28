@@ -16,7 +16,7 @@ use crate::contact::math::{
 use crate::contact::round::{Capsule, RoundShape, Sphere};
 use crate::contact::triangle::{SKIN, TOUCH};
 
-pub(super) fn cast_shape(
+pub(crate) fn cast_shape(
     geometry: &StaticGeometry,
     frame: Option<ContactFrame>,
     query: SceneCast,
