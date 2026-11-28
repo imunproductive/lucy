@@ -167,9 +167,8 @@ impl Rows {
             let present = requests.clone().any(|request| {
                 same_native_identity(request.key, row.key) && request.params.kind() == row.kind()
             });
-            let held = present
-                && frame >= row.start_frame
-                && frame < row.end_frame.unwrap_or(u32::MAX);
+            let held =
+                present && frame >= row.start_frame && frame < row.end_frame.unwrap_or(u32::MAX);
             if held {
                 match &mut row.run {
                     Run::MoveTo(run) if !self.move_to_present && run.flag() != 0 => {
@@ -413,7 +412,10 @@ mod activation_tests {
         // retired registration delivered after a gap must run slot5 even
         // when it never began and its start is still in the future.
         let never_began = Request {
-            key: MoveKey { activation: 2, ..again.key },
+            key: MoveKey {
+                activation: 2,
+                ..again.key
+            },
             start_frame: Some(100),
             end_frame: Some(4),
             ..again
@@ -507,19 +509,29 @@ mod activation_tests {
         let mut mover = Mover::new(MoverSettings::default(), world, [0.0; 3], 0, 0x18).unwrap();
         let params = Behaviour::WallClimb(wall_climb::WallClimb::default());
         let request = Request {
-            key: MoveKey { instance: 1, raw_state: 3, node_rid: 9, activation: 0 },
+            key: MoveKey {
+                instance: 1,
+                raw_state: 3,
+                node_rid: 9,
+                activation: 0,
+            },
             priority: 2.0,
             start_frame: Some(u32::MAX - 10),
             end_frame: None,
             params: &params,
         };
         let mut rows = Rows::default();
-        rows.sync(&mut mover, [request].into_iter(), u32::MAX - 1).unwrap();
+        rows.sync(&mut mover, [request].into_iter(), u32::MAX - 1)
+            .unwrap();
         rows.wall.phase = 6;
         // C40B30's wrapping MAX+1 produces stop0. The literal unsigned
         // native current>=stop comparison ends it immediately atMAX.
-        let wrapped = Request { end_frame: Some(0), ..request };
-        rows.sync(&mut mover, [wrapped].into_iter(), u32::MAX).unwrap();
+        let wrapped = Request {
+            end_frame: Some(0),
+            ..request
+        };
+        rows.sync(&mut mover, [wrapped].into_iter(), u32::MAX)
+            .unwrap();
         assert!(rows.rows.is_empty());
         rows.publish(&mut mover.pose);
         assert_eq!(mover.pose.flags & 0x80, 0);
