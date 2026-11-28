@@ -1275,7 +1275,9 @@ fn a_timed_chase_keeps_its_begin_payload_and_binding_until_it_arrives() {
     let arrived = encoder
         .project(component.snapshot().unwrap(), View::Owner)
         .unwrap();
-    assert!(arrived.state(1, 0).is_none());
+    // An activated chase now remains as an explicit plain0, not an omission.
+    assert!(!arrived.state(1, 0).unwrap().active);
+    assert_eq!(arrived.state(1, 0).unwrap().payload, StatePayload::new());
     assert_eq!(arrived.instance_variable(1, 100), Some(&Value::Float(3.0)));
     let listed = send(&arrived, DeltaKind::Correction(1007 + OWNER_SETTLE_FRAMES));
     assert!(listed.contains(&timed) && listed.contains(&variable));
