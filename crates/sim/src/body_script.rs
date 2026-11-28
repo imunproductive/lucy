@@ -55,7 +55,7 @@ use lucy_script::{
 };
 use lucy_wire::{
     commands::Command,
-    entity::{Component as EntityComponent, GAME_MODE_ENTITY, Movement},
+    entity::{Component as EntityComponent, GAME_MODE_ENTITY, Movement, MovementParent},
 };
 
 /// The owner's health for the graphs, and the HUD panel's current and
@@ -462,7 +462,7 @@ impl PlayerBodyRuntime {
         }
     }
 
-    fn positioned(&mut self, pose: Movement, fresh: bool) {
+    fn positioned(&mut self, pose: Movement, parent: Option<MovementParent>, fresh: bool) {
         self.world.position = pose.position;
         // Its own body, as the target searches see it, stands where it moved.
         let entity = self.world.entity;
@@ -474,16 +474,16 @@ impl PlayerBodyRuntime {
             .find(|candidate| candidate.entity == entity)
         {
             own.feet = pose.position;
-            own.movement_parent = pose.parent.map(|parent| parent.entity);
+            own.movement_parent = parent.map(|parent| parent.entity);
         }
         // Command gaps and timer advances retain the last movement record.
         self.world.movement_fresh = fresh;
         if fresh {
             self.world.movement = pose;
         }
-        // The native relationship is current even when a timer-only
-        // advance retains the previous movement sample.
-        self.world.movement.parent = pose.parent;
+        // The native relationship is the mover's current parent even
+        // when a timer-only advance retains the previous movement sample.
+        self.world.movement.parent = parent;
     }
 }
 
@@ -502,7 +502,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
     }
 
     fn placed(&mut self, pose: Movement) {
-        self.positioned(pose, true);
+        self.positioned(pose, pose.parent, true);
     }
 
     fn take_target_tags_update(&mut self) -> Option<EntityComponent> {
@@ -527,9 +527,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                 "the owner VM frame is outside the command sequence",
             ));
         }
-        let mut pose = mover.pose();
-        pose.parent = mover.record().parent;
-        self.positioned(pose, step == BodyStep::Posed);
+        self.positioned(mover.pose(), mover.record().parent, step == BodyStep::Posed);
         let speed_scale = Some(mover.speed_scale());
         let speed_changed = self.world.speed_scale != speed_scale;
         self.world.speed_scale = speed_scale;
