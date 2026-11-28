@@ -2938,6 +2938,42 @@ impl Evaluator<'_> {
                     _ => return Err(EvalError::UnsupportedConfig(class.into())),
                 }
             }
+            // BEF960: unset m_1FDD7084 inverts the matrix (C1B730);
+            // only m_AEE599AA adds translation. Hook uses a direction.
+            "STU_588FF314" if native_fields(config, &[
+                "m_1FDD7084", "m_64E06CA4", "m_entity", "m_hardPoint", "m_AEE599AA",
+            ]) => {
+                let unsupported = || EvalError::UnsupportedConfig(class.into());
+                let entity = to_entity(&self.config(child(config, "m_entity"), context, nested)?)
+                    .filter(|&entity| valid_entity(entity)).ok_or_else(unsupported)?;
+                let bone = child(config, "m_hardPoint");
+                let bone = if bone.is_null() { 0 } else {
+                    match self.config(bone, context, nested)? {
+                        Value::Asset(bone) => bone,
+                        value => to_int(&value, 0) as u64,
+                    }
+                };
+                let mut transform = context.entity_transform(entity, None, (bone != 0).then_some(bone))
+                    .or_else(|| context.entity_transform(entity, None, None))
+                    .ok_or_else(unsupported)?;
+                let vector = child(config, "m_64E06CA4");
+                let vector = if vector.is_null() { [0.0, 0.0, 1.0] } else {
+                    match self.config(vector, context, nested)? {
+                        Value::Vector(vector) => vector,
+                        _ => return Err(unsupported()),
+                    }
+                };
+                let forward = child(config, "m_1FDD7084");
+                let forward = !forward.is_null() && truthy(&self.config(forward, context, nested)?);
+                let point = child(config, "m_AEE599AA").as_u64().unwrap_or(0) != 0;
+                if !point { transform.translation = [0.0; 3]; }
+                let result = if forward {
+                    transform.place(vector)
+                } else {
+                    transform.inverse_point(vector).ok_or_else(unsupported)?
+                };
+                Value::Vector(result.map(rounded))
+            }
             // Where a body looks: 2200A66D along its aim, 021D01CD along the
             // ground, C8C4C20D its heading in degrees, atan2(x, z) of the
             // ground direction (`BodyWorld.native` in leafall903/ORPHEUS,

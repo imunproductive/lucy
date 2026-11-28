@@ -16,6 +16,7 @@ mod health;
 mod health_pools;
 mod messages;
 mod motions;
+mod move_to;
 mod placement;
 mod rays;
 mod track;
@@ -4492,7 +4493,7 @@ fn wait_with_a_live_timeout_rechecks_it_every_tick() {
 }
 
 #[test]
-fn move_to_exposes_only_a_fixed_target_through_its_scheduled_native_end() {
+fn move_to_preserves_fixed_point_blocks_for_both_authority_modes() {
     let fixture = |mode: Json| {
         Arc::new(store(vec![graph(
             42,
@@ -4515,6 +4516,7 @@ fn move_to_exposes_only_a_fixed_target_through_its_scheduled_native_end() {
         )]))
     };
     let mut component = start(fixture(json!(0)), 100, &mut EmptyWorld);
+    assert!(component.has_move_requests());
     // The block: the destination and the speed; every unset number is 0 but
     // the exit limits, 10000 (the client's block filler `0x7FF789C43A60`).
     // Native C407D0 samples the owner's frame100 and schedules101,
@@ -4544,10 +4546,12 @@ fn move_to_exposes_only_a_fixed_target_through_its_scheduled_native_end() {
                 exit_total: 10_000.0,
                 exit_on_end: false,
                 abort_past: false,
+                refresh: false,
             }),
         }]
     );
     message(&mut component, 1, &mut EmptyWorld);
+    assert!(!component.has_move_requests());
     let retired = component.take_move_requests(100);
     assert_eq!(retired.len(), 1);
     assert_eq!(retired[0].end_frame, Some(101));
@@ -4556,9 +4560,16 @@ fn move_to_exposes_only_a_fixed_target_through_its_scheduled_native_end() {
     assert!(component.take_move_requests(101).is_empty());
     component.advance_frame(102, &mut EmptyWorld).unwrap();
     assert!(component.take_move_requests(102).is_empty());
+    // C41BC0 gates client authority, not point/entity addressing. An unset
+    // byte defaults to 0. The old active-no-op expectation was not native.
     for mode in [json!(1), Json::Null] {
         let mut component = start(fixture(mode), 100, &mut EmptyWorld);
-        assert!(component.take_move_requests(100).is_empty());
+        let requests = component.take_move_requests(100);
+        assert_eq!(requests.len(), 1);
+        let Behaviour::MoveTo(block) = requests[0].params else {
+            panic!("kind1")
+        };
+        assert_eq!(block.destination, [1.0, 2.0, -3.0]);
         assert_eq!(active(component.snapshot().unwrap(), 1), [0]);
     }
 }
@@ -5578,6 +5589,8 @@ fn body(entity: u32, team: u8, feet: [f64; 3]) -> TargetCandidate {
     TargetCandidate {
         published_hero: None,
         entity,
+        velocity: None,
+        eye_height: None,
         team: Some(team),
         dead: false,
         filter: (0x80_0000 << team) | 0x1_0041,

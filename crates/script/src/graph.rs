@@ -246,6 +246,10 @@ pub struct Graph {
     /// (`m_24E351A4`), in node order.
     #[serde(skip)]
     volley_ammo: Vec<(u16, Variable)>,
+    /// Whether an authored state can draw the owner's camera from kept
+    /// movement records (`STU_4773DA56`).
+    #[serde(skip)]
+    movement_camera: bool,
 }
 
 impl Graph {
@@ -253,6 +257,10 @@ impl Graph {
         for node in &mut self.nodes {
             node.info = NodeInfo::of(node);
         }
+        self.movement_camera = self
+            .nodes
+            .iter()
+            .any(|node| node.class == "STU_4773DA56");
         self.by_pos = vec![None; usize::from(self.items)];
         if let Some(max) = self.nodes.iter().map(|node| node.rid).max() {
             self.by_rid = vec![None; usize::from(max) + 1];
@@ -328,6 +336,12 @@ impl Graph {
     /// ammunition goes to (`m_24E351A4`), in node order.
     pub fn volley_ammo(&self) -> &[(u16, Variable)] {
         &self.volley_ammo
+    }
+
+    /// An authored state can select the body's kept-movement camera.
+    /// Ability wind-ups need fresh records before that state begins.
+    pub fn has_movement_camera(&self) -> bool {
+        self.movement_camera
     }
 
     /// The state of the pulser whose client-only plug posts a kill feed line
