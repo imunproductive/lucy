@@ -148,7 +148,9 @@ impl Root {
     }
 }
 
-/// Initial body bindings use their asset order. Entries run after all roots exist.
+/// Initial body bindings use their asset order. Entries run after all roots
+/// exist. A hero body's roots then take their graphs' public schema
+/// defaults under the bindings ([`body_defaults`]).
 pub fn body_roots(body: &Body) -> Result<Vec<Root>, InitFault> {
     let mut roots = Vec::new();
     for (offset, binding) in body.graphs.iter().enumerate() {
@@ -189,9 +191,39 @@ pub fn bind_values<'a>(
     Ok(())
 }
 
+/// Write the graph's public schema defaults (`m_publicSchema.m_entries`)
+/// into the root for the variables no binding set: a binding names only
+/// what it changes. Hero bodies: `004B` declares the emote camera's
+/// distance #2286 3.0, height #2287 0.25 and bone #2296 `0003`, which
+/// Soldier: 76's binding leaves out (EmoteWalk, refs `Emotes.md`).
+pub fn bind_defaults(root: &mut Root, graph: &Graph) -> Result<(), InitFault> {
+    let entries = graph
+        .fields
+        .get("m_publicSchema")
+        .and_then(|schema| schema.get("m_entries"))
+        .and_then(Json::as_array);
+    let mut defaults = Root::new(root.id, root.graph);
+    bind_values(&mut defaults, entries.into_iter().flatten())?;
+    for (key, value) in defaults.variables {
+        root.variables.entry(key).or_insert(value);
+    }
+    Ok(())
+}
+
+/// [`bind_defaults`] for each of a body's roots whose graph is known.
+pub fn body_defaults(roots: &mut [Root], graphs: &GraphStore) -> Result<(), InitFault> {
+    for root in roots {
+        if let Some(graph) = graphs.graph(root.graph) {
+            bind_defaults(root, graph)?;
+        }
+    }
+    Ok(())
+}
+
 /// Initial body bindings, then the manager and equipped weapon slots in asset order.
 pub fn player_roots(body: &Body, graphs: &GraphStore) -> Result<Vec<Root>, InitFault> {
     let mut roots = body_roots(body)?;
+    body_defaults(&mut roots, graphs)?;
     let mut id = roots.last().map_or(0, |root| root.id);
     let mut append = |graph, slot: Option<usize>| {
         id = id.checked_add(1).ok_or(InitFault::InstanceIdExhausted)?;
@@ -1832,7 +1864,9 @@ impl ChasePayload {
             let share = f64::from((elapsed as f64 / remaining as f64) as f32);
             return chase_lerp(self.current.clone(), timed.destination.clone(), share);
         }
-        let seconds = (f64::from(elapsed as f32) * 0.001) as f32;
+        // `0x7FF78AAAFD57` / `0x7FF78AAAFD5C`: cvtsi2ss, then mulss
+        // by the f32 0.001 at `0x7FF78B4F1868`, not an f64 intermediate.
+        let seconds = elapsed as f32 * 0.001;
         let step = f64::from(seconds * timed.rate as f32);
         if chase_distance(&self.current, &timed.destination) > step + expr::EPSILON {
             chase_step(self.current.clone(), timed.destination.clone(), step).0
