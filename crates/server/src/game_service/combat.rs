@@ -502,7 +502,7 @@ impl RoomState {
             return;
         }
         let bot_hits = {
-            let Room { players, world, .. } = &mut self.room;
+            let Room { players, world, mode, .. } = &mut self.room;
             let world = world.as_mut().expect("room with a world");
             let targets: Vec<_> = room_peers(&mut self.peers, &self.seats, players.len())
                 .into_iter()
@@ -532,7 +532,7 @@ impl RoomState {
                     .values()
                     .flat_map(|peer| peer.world.entity_variables()),
             );
-            if let Some(ModeRunner::Graph { script, .. }) = self.room.mode.as_ref()
+            if let Some(ModeRunner::Graph { script, .. }) = mode.as_ref()
                 && let Some(snapshot) = script.snapshot()
             {
                 variables.push((snapshot.entity, snapshot.entity_variables()));
