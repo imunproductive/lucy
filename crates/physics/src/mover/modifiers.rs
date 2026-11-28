@@ -39,12 +39,13 @@
 //!   and before the move (0x7FF789B41870;
 //!   [`ActiveModifiers::limit_velocity`]).
 //! - 20 jump, 21 crouch, 36 landing limit: intents.
+//! - 26 scales queued knockback (mover +0x4DC, `0x7FF789B42420`).
 //! - 27 scales displacement time, clamped to 0..100 (mover +0x4E0,
 //!   `0x7FF789B4DFF6`); it leaves the velocity and spring updates alone.
 //! - Not traced to a field, applied as the Python reference has them or not
 //!   at all: 4, 5, 6 and 8 (the decel_ground_* and decel_air_base scales
 //!   below), 12 (a runtime value at +0x4D4), 23 (runtime bytes +0x4D0 and
-//!   +0x4D1), 24, 25 (byte +0x14DB), 26 (+0x4DC) and 37.
+//!   +0x4D1), 24, 25 (byte +0x14DB) and 37.
 //! - Vector channels retain their full values in [`VectorModifierTimeline`].
 
 use std::{cmp::Ordering, collections::BTreeMap};
