@@ -395,29 +395,28 @@ mod tests {
             ..baked
         };
         assert_eq!(component.take_move_requests(5970), [retired]);
-        component.advance_frame(5971, &mut world).unwrap();
-        assert_eq!(component.take_move_requests(5971), [retired]);
         assert!(component.begin_state(1, 0, &mut world).unwrap());
-        let requests = component.take_move_requests(5971);
+        let requests = component.take_move_requests(5970);
         assert_eq!(requests.len(), 2);
         assert_eq!(requests[0].activation, baked.activation.wrapping_add(1));
-        assert_eq!(requests[0].start_frame, 5972);
+        assert_eq!(requests[0].start_frame, 5971);
         assert_eq!(requests[0].end_frame, None);
         assert_eq!(
             requests[1], retired,
             "reentry must not rewrite the old key/block"
         );
-        component.advance_frame(5972, &mut world).unwrap();
-        assert_eq!(component.take_move_requests(5972), requests);
-        assert_eq!(component.take_move_requests(5972), [requests[0]]);
+        component.advance_frame(5971, &mut world).unwrap();
+        assert_eq!(component.take_move_requests(5971), requests);
+        assert_eq!(component.take_move_requests(5971), [requests[0]]);
         component.end_state(1, 0, false, &mut world).unwrap();
         component.advance_frame(5974, &mut world).unwrap();
         let expired = component.take_move_requests(5974);
         assert_eq!(expired.len(), 1);
-        assert_eq!(expired[0].end_frame, Some(5973));
+        assert_eq!(expired[0].end_frame, Some(5972));
         assert!(component.take_move_requests(5974).is_empty());
 
         // Both counters wrap: activation65535 -> 0 and ownerMAX+1 -> 0.
+        // Native unsigned bounds treat stop0 as already expired atMAX.
         component.machine.frame = u32::MAX;
         component.machine.now_ms = 5;
         component
@@ -434,31 +433,22 @@ mod tests {
         let wrapped = component.take_move_requests(u32::MAX)[0];
         assert_eq!((wrapped.start_frame, wrapped.activation), (0, 0));
         component.end_state(1, 0, false, &mut world).unwrap();
-        component.advance_frame(0, &mut world).unwrap();
         assert_eq!(
-            component.take_move_requests(0),
+            component.take_move_requests(u32::MAX),
             [MoveRequest {
                 end_frame: Some(0),
                 ..wrapped
             }]
         );
-        component.advance_frame(1, &mut world).unwrap();
-        let expired = component.take_move_requests(1);
-        assert_eq!(
-            expired,
-            [MoveRequest {
-                end_frame: Some(0),
-                ..wrapped
-            }]
-        );
-        assert!(component.take_move_requests(1).is_empty());
+        // Delivery bounds do not rewind the VM's absolute timer clock
+        // (advance_frame(0) after now_ms5 would correctly reject FrameOrder).
+        assert!(component.take_move_requests(0).is_empty());
         // Event7/instance destruction removes even already-retired rows now.
         component.begin_state(1, 0, &mut world).unwrap();
         component.end_state(1, 0, true, &mut world).unwrap();
         component.begin_state(1, 0, &mut world).unwrap();
-        assert_eq!(component.take_move_requests(1).len(), 2);
         component.run(&mut world, |vm| vm.destroy(1)).unwrap();
-        assert!(component.take_move_requests(1).is_empty());
+        assert!(component.take_move_requests(u32::MAX).is_empty());
         assert!(!component.snapshot().unwrap().instances.contains_key(&1));
     }
 
@@ -581,8 +571,8 @@ mod tests {
         component.advance_frame(3, &mut world).unwrap();
         assert_eq!(component.take_move_requests(3), [retired]);
         assert_eq!(outputs(&component), last_outputs);
+        assert!(component.take_move_requests(3).is_empty());
         component.advance_frame(4, &mut world).unwrap();
-        assert_eq!(component.take_move_requests(4), [retired]);
         assert!(component.take_move_requests(4).is_empty());
         assert_eq!(outputs(&component), last_outputs);
         assert!(component.snapshot().unwrap().diagnostics.is_empty());
@@ -857,8 +847,8 @@ mod tests {
         assert!(retired.iter().all(|r| r.end_frame == Some(1)));
         component.advance_frame(1, &mut world).unwrap();
         assert_eq!(component.take_move_requests(1), retired);
+        assert!(component.take_move_requests(1).is_empty());
         component.advance_frame(2, &mut world).unwrap();
-        assert_eq!(component.take_move_requests(2), retired);
         assert!(component.take_move_requests(2).is_empty());
     }
 }

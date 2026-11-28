@@ -4092,8 +4092,8 @@ fn move_to_exposes_only_a_fixed_target_through_its_scheduled_native_end() {
     assert_eq!(retired[0].end_frame, Some(101));
     component.advance_frame(101, &mut EmptyWorld).unwrap();
     assert_eq!(component.take_move_requests(101), retired);
+    assert!(component.take_move_requests(101).is_empty());
     component.advance_frame(102, &mut EmptyWorld).unwrap();
-    assert_eq!(component.take_move_requests(102), retired);
     assert!(component.take_move_requests(102).is_empty());
     for mode in [json!(1), Json::Null] {
         let mut component = start(fixture(mode), 100, &mut EmptyWorld);
@@ -4231,8 +4231,8 @@ fn finished_movement_ends_the_move_to_state_at_the_next_advance() {
         assert_eq!(retired[0].end_frame, Some(102));
         component.advance_frame(102, &mut EmptyWorld).unwrap();
         assert_eq!(component.take_move_requests(102), retired);
+        assert!(component.take_move_requests(102).is_empty());
         component.advance_frame(103, &mut EmptyWorld).unwrap();
-        assert_eq!(component.take_move_requests(103), retired);
         assert!(component.take_move_requests(103).is_empty());
     }
     // A missing instance takes no request.

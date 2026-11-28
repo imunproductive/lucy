@@ -243,7 +243,7 @@ fn held_wall_moves_use_native_grounded_phase_and_drop_the_record_on_end() {
                 key: KEY,
                 priority: 0.0,
                 start_frame: None,
-                end_frame: Some(3),
+                end_frame: Some(4),
                 params: &behaviour,
             }]
             .into_iter(),

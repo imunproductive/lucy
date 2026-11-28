@@ -108,7 +108,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 if let Some(mut request) = self.machine.movements.remove(&key) {
                     // C40B30 uses the owner frame counter even when the end
                     // was dispatched from an older timer window. B45560 only
-                    // stamps the end; B4C9D0 calls native end after that frame.
+                    // stamps the exclusive stop; B4C9D0 ends at that frame.
                     request.end_frame = Some(self.machine.frame.wrapping_add(1));
                     self.machine.retired_movements.push(request);
                 }

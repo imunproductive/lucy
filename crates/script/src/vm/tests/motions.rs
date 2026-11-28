@@ -247,14 +247,8 @@ fn hover_blocks_distinguish_absent_damping_from_an_empty_value() {
                 ..baked
             }]
         );
+        assert!(component.take_move_requests(3).is_empty());
         component.advance_frame(4, &mut EmptyWorld).unwrap();
-        assert_eq!(
-            component.take_move_requests(4),
-            [MoveRequest {
-                end_frame: Some(3),
-                ..baked
-            }]
-        );
         assert!(component.take_move_requests(4).is_empty());
     }
 }

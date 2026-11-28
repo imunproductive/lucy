@@ -933,7 +933,7 @@ mod tests {
     }
 
     /// A key the mover hasn't seen begins a new move; a scheduled end lets
-    /// the move go after its inclusive frame and the pose runs as usual.
+    /// the move go at its exclusive stop frame and the pose runs as usual.
     #[test]
     fn a_new_key_begins_a_move_and_its_scheduled_end_lets_it_go() {
         let rays = TriangleIndex::new([]).unwrap();
@@ -952,7 +952,7 @@ mod tests {
                     key: MOVE,
                     priority: 0.0,
                     start_frame: None,
-                    end_frame: Some(1),
+                    end_frame: Some(2),
                     params: &params,
                 }]
                 .into_iter(),

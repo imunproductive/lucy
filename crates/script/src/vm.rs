@@ -1466,7 +1466,7 @@ pub struct MessageEnd {
 }
 
 /// A native mover state row: its stable activation identity, ordering and
-/// baked block. Ordinary state ends retain the row through owner frame+1;
+/// baked block. Ordinary state ends stop the row at owner frame+1 (exclusive);
 /// instance destruction removes it immediately. One-shot actions are not
 /// state rows and do not acquire this scheduled lifetime.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1478,7 +1478,7 @@ pub struct MoveRequest {
     pub priority: f32,
     /// C407D0 stamps the first participating native frame as script frame+1.
     pub start_frame: u32,
-    /// C40B30 schedules ordinary ends at owner frame+1, inclusive.
+    /// C40B30 schedules the exclusive stop at owner frame+1.
     /// None is a running state; destruction removes its request immediately.
     pub end_frame: Option<u32>,
     pub params: Behaviour,
@@ -2975,9 +2975,9 @@ impl Component {
 
     /// Hand native rows to the mover for a committed posed `frame`, not an
     /// inspection or a skipped script-only tick. Active blocks remain reusable;
-    /// retired blocks remain reusable through their inclusive end frame and
-    /// are delivered once more after it so the mover can run native end even
-    /// across a script-frame gap. Only that expired delivery consumes a row.
+    /// retired blocks remain reusable before their exclusive stop and are
+    /// delivered once at/after it so the mover can run native end even across
+    /// a script-frame gap. Only that expired delivery consumes a row.
     pub fn take_move_requests(&mut self, frame: u32) -> Vec<MoveRequest> {
         let mut requests =
             Vec::with_capacity(self.machine.movements.len() + self.machine.retired_movements.len());
@@ -2986,7 +2986,7 @@ impl Component {
             requests.push(*request);
             request
                 .end_frame
-                .is_some_and(|end| (frame.wrapping_sub(end) as i32) <= 0)
+                .is_some_and(|end| frame < end)
         });
         requests
     }
@@ -3412,7 +3412,7 @@ struct Machine {
     /// Baked native rows, including their activation identity, so request
     /// delivery never reconstructs metadata from a reused or deleted state.
     movements: BTreeMap<StateKey, MoveRequest>,
-    /// C40B30/B45560: ordinary state ends keep the row through owner frame+1.
+    /// C40B30/B45560: ordinary state ends stop the row at owner frame+1.
     retired_movements: Vec<MoveRequest>,
     /// The running Grappling Hook casts (`STU_4BBC5D09`, `vm/grapple.rs`).
     grapples: BTreeMap<StateKey, grapple::Cast>,
