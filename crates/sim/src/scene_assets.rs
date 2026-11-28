@@ -176,7 +176,6 @@ pub struct SceneAssets {
     /// The initial graphs of the entities the game spawns during the match
     /// (`crate::spawned`); an entity without any doesn't run.
     spawn_graphs: Arc<SpawnGraphs>,
-    spawn_geometry: Arc<crate::spawn_geometry::SpawnGeometry>,
     stats: Arc<StatsCatalog>,
     /// The stats the server counts (the Tab board's player list).
     board: BoardStats,
@@ -278,7 +277,6 @@ pub struct PreparedScene {
     /// The spawned entities' initial graphs (`03DC.003`, the Biotic Field,
     /// starts `0258`; `1E60.003`, the healing Biotic Orb, `10FF`).
     spawn_graphs: Arc<SpawnGraphs>,
-    spawn_geometry: Arc<crate::spawn_geometry::SpawnGeometry>,
     /// The mode posts hero switches in the chat (notices.py).
     switch_notices: bool,
     /// The map's AI navigation, when the data has it (Practice vs AI).
@@ -391,9 +389,6 @@ impl SceneAssets {
                 mode_props: read_mode_props(&data.join("collision_props_174.json"))?,
                 scripts: OnceLock::new(),
                 spawn_graphs: Arc::new(spawn_graphs),
-                spawn_geometry: Arc::new(crate::spawn_geometry::SpawnGeometry::load(
-                    data.join(crate::spawn_geometry::FILE),
-                )?),
                 codecs,
                 owner_bodies: Mutex::default(),
                 bot_unknowns: Unknowns::for_build(),
@@ -748,7 +743,6 @@ impl SceneAssets {
             board: self.board,
             owner_body_factory: None,
             spawn_graphs: Arc::clone(&self.spawn_graphs),
-            spawn_geometry: Arc::clone(&self.spawn_geometry),
             switch_notices: switch_notices(self.modes.get(map_mode)),
             navigation,
             paths: PathBudget::default(),
@@ -1499,9 +1493,6 @@ impl PreparedScene {
         &self.spawn_graphs
     }
 
-    pub(crate) fn spawn_geometry(&self) -> &crate::spawn_geometry::SpawnGeometry {
-        &self.spawn_geometry
-    }
 
     pub(crate) fn ray_body_mask(&self, profile: Option<u64>) -> u16 {
         self.ray_profiles.body_mask(profile)
@@ -1586,7 +1577,7 @@ impl PreparedScene {
         shape: MapShape,
     ) -> Result<Option<WallHit>, lucy_physics::collision::index::IndexError> {
         let mask = self.ray_profiles.map_mask(profile);
-        let body_mask = self.ray_profiles.body_mask(profile);
+        let body_mask = self.ray_body_mask(profile);
         let hit_shapes = self.ray_profiles.meets_bodies(profile);
         let hit = match shape {
             MapShape::Ray => self.placeable_rays.cast_ray(

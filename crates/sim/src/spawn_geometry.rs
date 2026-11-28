@@ -228,6 +228,15 @@ fn dot(a:Vec3,b:Vec3)->f64 { a[0]*b[0]+a[1]*b[1]+a[2]*b[2] }
 fn cross(a:Vec3,b:Vec3)->Vec3 { [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]] }
 fn invalid(error: impl ToString) -> io::Error { io::Error::new(io::ErrorKind::InvalidData,error.to_string()) }
 
+fn read_profiles<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Vec<u64>, D::Error> {
+    let values = Vec::<String>::deserialize(decoder)?;
+    values
+        .into_iter()
+        .map(|value| {
+            parse_guid(&value).ok_or_else(|| serde::de::Error::custom("bad receiver profile GUID"))
+        })
+        .collect()
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,8 +277,3 @@ mod tests {
     }
 }
 
-fn read_profiles<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Vec<u64>, D::Error> {
-    let values = Vec::<String>::deserialize(decoder)?;
-    values.into_iter().map(|value| parse_guid(&value)
-        .ok_or_else(|| serde::de::Error::custom("bad receiver profile GUID"))).collect()
-}
