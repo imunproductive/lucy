@@ -43,9 +43,5 @@ mod tests {
                 expected.to_bits()
             );
         }
-        eprintln!(
-            "rsqrt probe 0.0784 -> {:08x}",
-            reciprocal_sqrt_estimate(0.0784).to_bits()
-        );
     }
 }
