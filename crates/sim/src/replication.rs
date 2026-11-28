@@ -6230,7 +6230,9 @@ impl WorldDelivery {
     pub fn advance_projectiles(
         &mut self,
         tick: u32,
-        mut step: impl FnMut(u32, &mut ProjectileFlight) -> io::Result<Option<FlightEnd>>,
+        mut step: impl FnMut(
+            u32, Option<(ProjectileActorKey, u32)>, &mut ProjectileFlight,
+        ) -> io::Result<Option<FlightEnd>>,
     ) -> io::Result<()> {
         let pushable = self.can_be_damaged();
         let Some(script) = &mut self.body_script else {
@@ -6245,8 +6247,11 @@ impl WorldDelivery {
         let mover = &mut self.mover;
         let knocks = &mut self.knocks;
         let id = script.id;
-        let mut advance = |flight: &mut ProjectileFlight| {
-            let result = step(id.entity, flight);
+        let mut advance = |physical: &mut PhysicalProjectile| {
+            let identity = physical.token.zip(physical.entity).map(|(token, entity)| {
+                (ProjectileActorKey { shot: (id, token), index: physical.index }, entity)
+            });
+            let result = step(id.entity, identity, &mut physical.flight);
             if let (
                 Ok(Some(FlightEnd { knockback: Some(knockback), .. })),
                 Some(mover),
@@ -6261,7 +6266,7 @@ impl WorldDelivery {
         let events = &mut self.projectile_events;
         let mut children = Vec::new();
         script.flights.retain_mut(|physical| {
-            let result = advance(&mut physical.flight);
+            let result = advance(physical);
             let shot = physical.shot;
             children.extend(physical.flight.take_expiry_children().enumerate().map(
                 move |(index, flight)| PhysicalProjectile {
@@ -6307,7 +6312,7 @@ impl WorldDelivery {
         // advances through the remaining command frames; one born now waits.
         children.retain_mut(|physical| {
             !physical.flight.needs_advance(tick)
-                || matches!(advance(&mut physical.flight), Ok(None))
+                || matches!(advance(physical), Ok(None))
         });
         script.flights.extend(children);
         let Some(projectiles) = &mut script.projectiles else {
@@ -6410,7 +6415,8 @@ impl WorldDelivery {
         script.runtime.queue_projectile_output(shot, entity)
     }
 
-    /// Only this physical actor's flight ends when its graph removes it.
+    /// Explicit graph removal cancels only a still-active physical index.
+    /// An already completed flight keeps its first terminal outcome.
     pub(crate) fn end_projectile_flight(&mut self, key: ProjectileActorKey) -> io::Result<bool> {
         let Some(script) = self.body_script.as_mut().filter(|script| script.id == key.shot.0) else {
             return Ok(false);

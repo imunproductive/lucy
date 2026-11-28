@@ -48,8 +48,8 @@ use lucy_script::{
         TargetCandidate, TrackedStat, Unknowns, VoiceRequest, World,
     },
     weapons::{
-        DamageTags, ExpiryVolley, HitDefinition, ProjectileBallistics, launch_direction,
-        launch_lift, pellet_fan, pellet_rings, ray_profile,
+        ActorRadii, DamageTags, ExpiryVolley, HitDefinition, ProjectileBallistics,
+        contact_map_radius, launch_direction, launch_lift, pellet_fan, pellet_rings, ray_profile,
     },
     wire::{Value, Variables},
 };
@@ -1072,6 +1072,10 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                 if hit.amount <= 0.0 {
                     return None;
                 }
+                let actor_radii =
+                    ActorRadii::from_authored(node.field("m_6396149F")?, &mut evaluate).ok()?;
+                let map_radius =
+                    contact_map_radius(node.field("m_6396149F")?, &mut evaluate).ok()?;
                 let reach = node.field("m_FEC435C6").unwrap_or(&Json::Null);
                 let reach = if reach.is_null() {
                     0.0
@@ -1104,6 +1108,8 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                                 shot_frame: shot.frame,
                                 reach,
                                 hit,
+                                actor_radii,
+                                map_radius,
                                 ray_profile,
                             })
                         })
