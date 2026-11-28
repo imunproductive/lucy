@@ -469,6 +469,12 @@ pub struct Movement {
     pub position: [f64; 3],
     pub yaw: i32,
     pub pitch: i32,
+    /// The entity's own turn after the yaw, `Ry(yaw) · Rx(euler_pitch) ·
+    /// Rz(euler_roll)`, 16-bit angles (positive pitch: nose down; the
+    /// reader `0x7FF789B6FF00` → `0x7FF7895AE980`, refs `Payloads.md`
+    /// "ModeGraph5 payload position" §2). `pitch` is the view's.
+    pub euler_pitch: i32,
+    pub euler_roll: i32,
     pub velocity: [f64; 3],
     pub flags: u32,
     /// Right, then forward.
@@ -869,7 +875,14 @@ pub fn write_movement(
     } else {
         out.bit(false);
     }
-    out.bits(0, 2)?; // No Euler pitch or roll.
+    for angle in [state.euler_pitch, state.euler_roll] {
+        let angle = angle as u16;
+        if angle != 0 {
+            selector(out, i64::from(angle), 2, 16)?;
+        } else {
+            out.bit(false);
+        }
+    }
     for axis in position {
         selector(out, axis, 2, MOVEMENT_AXIS_BITS)?;
     }

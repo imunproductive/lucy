@@ -11,7 +11,10 @@ use std::{
     fs::{self, File},
     io::{self, BufReader, Read},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -313,6 +316,12 @@ pub struct PreparedScene {
     /// The moving shapes of the ones that follow a path or play an idle
     /// animation, by switched group ([`Self::pose_moving_bodies`]).
     moving_bodies: Arc<map_areas::MovingBodies>,
+    /// All parts of mode-controlled doors and other doors' animated parts,
+    /// by switched group, with each door's entity ([`Self::pose_door_bodies`]).
+    door_bodies: Vec<(usize, u32, map_areas::DoorBody)>,
+    /// The selected runner runs its own mode graph, so collision-bearing
+    /// `0D32` doors receive their map placement in both creates and physics.
+    mode_doors_placed: AtomicBool,
     /// Their scripts (`placed_script`).
     placed_scripts: PlacedScripts,
     /// Where a falling body dies on a map with neither damage areas nor
@@ -527,6 +536,11 @@ impl SceneAssets {
             .iter()
             .enumerate()
             .filter_map(|(group, body)| Some((group, body.moving()?)))
+            .collect();
+        let door_bodies: Vec<(usize, u32, map_areas::DoorBody)> = bodies
+            .iter()
+            .enumerate()
+            .filter_map(|(group, body)| Some((group, body.entity(), body.door()?)))
             .collect();
         let body_shapes = bodies
             .iter()
@@ -754,9 +768,12 @@ impl SceneAssets {
             body_tags: Arc::clone(&scripts.body_tags),
             placeable_bodies,
             moving_bodies: Arc::new(map_areas::MovingBodies::new(moving_bodies)),
+            door_bodies,
+            mode_doors_placed: AtomicBool::new(false),
         };
         scene.switch_placeable_bodies();
         scene.pose_moving_bodies(0);
+        scene.pose_door_bodies();
         let mut factories = self
             .owner_bodies
             .lock()
@@ -1196,6 +1213,35 @@ impl PreparedScene {
         }
         self.switch_placeable_bodies();
         self.pose_moving_bodies(tick);
+        self.pose_door_bodies();
+    }
+
+    /// Finalize the selected runner's door placement before any creates go.
+    /// The shared contact/ray worlds remain the same objects.
+    pub(crate) fn set_mode_door_placement(&self, place_doors: bool) {
+        self.mode_doors_placed.store(place_doors, Ordering::Relaxed);
+        self.pose_door_bodies();
+    }
+
+    /// Put each door's parts at their root and, where animated, on the
+    /// clip its script plays ([`map_areas::door_play`]).
+    fn pose_door_bodies(&self) {
+        let Some(contacts) = &self.contacts else {
+            return;
+        };
+        let world = self.placed_scripts.world();
+        let place_doors = self.mode_doors_placed.load(Ordering::Relaxed);
+        for (group, entity, body) in &self.door_bodies {
+            let play = map_areas::door_play(world.and_then(|world| world.entity(*entity)));
+            let first = contacts.group_shapes(*group).start;
+            let moves = body
+                .frames(play, place_doors)
+                .into_iter()
+                .map(|(index, frame)| (first + index, frame));
+            contacts
+                .place(moves)
+                .expect("a door's parts are moving shapes at finite frames");
+        }
     }
 
     /// Turn each server placeable's model on in the movers' world while
@@ -1756,6 +1802,7 @@ impl PreparedScene {
             }
         }
         // After the placeables, the player and the mode, before the bots.
+        let place_doors = self.mode_doors_placed.load(Ordering::Relaxed);
         let at = self.map.placeables.len() + 2;
         updates.splice(
             at..at,
@@ -1764,7 +1811,7 @@ impl PreparedScene {
                 operation: Some(Operation::Placeable(
                     placed.placeable,
                     placeable_components(placed),
-                    placeable_movement(placed),
+                    placeable_movement(placed, place_doors),
                 )),
                 ..EntityUpdate::default()
             }),

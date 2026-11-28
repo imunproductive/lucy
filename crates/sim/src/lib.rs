@@ -11,6 +11,7 @@ pub mod bot_script;
 pub mod bots;
 pub mod combat;
 pub mod controller;
+pub mod door_animation;
 pub mod egress;
 pub mod hitboxes;
 pub mod hitscan;
