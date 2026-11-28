@@ -170,8 +170,8 @@ impl RoomState {
                 break;
             }
         }
-        for projectiles in fired {
-            self.show_fired(&projectiles, tick);
+        for mut projectiles in fired {
+            self.show_fired(&mut projectiles, tick);
         }
         for (shooter, hits) in struck {
             self.deliver_bot_hits(shooter, hits);
@@ -201,7 +201,7 @@ impl RoomState {
 
     /// projectiles.py `_show_others`: the other clients of the room see the
     /// projectiles a player fired.
-    fn show_fired(&mut self, projectiles: &[FiredProjectile], tick: u32) {
+    fn show_fired(&mut self, projectiles: &mut [FiredProjectile], tick: u32) {
         let Room { players, world, .. } = &mut self.room;
         let Some(world) = world.as_mut() else {
             return;

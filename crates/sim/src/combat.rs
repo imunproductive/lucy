@@ -41,12 +41,12 @@ use crate::{
     hitscan::{HitscanShot, Impact, TargetHistory, TargetPose, ViewFrame},
     projectile_flight::{FlightEnd, ProjectileFlight},
     projectiles::{
-        FieldDeliver, FieldIds, FiredProjectile, ProjectileEvent, SeenIds, ShotKey,
+        FieldDeliver, FieldIds, FiredProjectile, ProjectileActorKey, ProjectileEvent, SeenIds, ShotKey,
     },
     replication::WorldDelivery,
     scene::{bot_controller_entity, bot_controller_link, bot_create, bot_filter},
     scene_assets::PreparedScene,
-    spawned::{ServerFlight, SpawnedEntities},
+    spawned::{ProjectileActorFlight, SpawnedEntities},
 };
 use lucy_content::{heroes::Eyes, stats::PlayerStats};
 use lucy_core::guid::parse_guid;
@@ -344,10 +344,10 @@ pub struct PosedProjectile {
     /// `_shoot`: a `Rocket` without a shot).
     pub leased: bool,
     /// A networked volley the owner's client doesn't shoot itself
-    /// (`m_45271E8C` 0: Biotic Grenade `0B97` st0), of one projectile that
-    /// leaves nothing: the server flies it and shows it to every client,
-    /// its shooter's included (`projectiles::ServerCopies`). A bot's never
-    /// is; its rockets go to the clients on their own path.
+    /// (`m_45271E8C` 0: Biotic Grenade `0B97` st0) that leaves nothing:
+    /// the server flies every physical index and sends one complete volley
+    /// to every client, its shooter's included (`projectiles::ServerCopies`).
+    /// A bot's rockets use their own delivery path.
     pub server_shown: bool,
     /// The entity it leaves where it lands (projectiles.py `fired`: the
     /// Biotic Field 03DC, Torbjörn's turret), if any.
@@ -364,12 +364,9 @@ pub struct PosedProjectile {
     /// a leased one's owner client shot each under its own id, and each is
     /// confirmed and released.
     pub projectiles: u8,
-    /// The directions the server flies the shot's projectiles in for their
-    /// damage: one per projectile when the volley lays them out in rings
-    /// (`STU_613BDDB0`, `weapon_spread::ring_directions`) or a fan
-    /// (`STU_1145C42E`, `weapon_spread::fan_directions`), else `direction`
-    /// alone (combat.py `_shoot` flew one whatever the count). A bot's
-    /// flies along `direction` alone (combat.py's NPC path).
+    /// One real direction per authored projectile index: a ring/fan layout
+    /// when present, otherwise the volley's already-evaluated spread cone.
+    /// A bot's legacy NPC path still flies along `direction` alone.
     pub pellets: Vec<[f64; 3]>,
     /// The launch's lift (`lucy_script::weapons::launch_lift`): the server's
     /// flights leave along `direction` and `pellets` lifted by it
@@ -2537,19 +2534,25 @@ fn credit_healing(
     }
 }
 
-/// projectiles.py `_show_others` for the projectiles a player fired: every
-/// other client of the room that has his body's statescript gets its own
-/// copy, numbered from the room's `next_seen`, in slot order. `worlds` are
-/// the room's, by slot.
+/// Allocate native projectile identities once per physical volley and fan
+/// the same ordered canonical list out to every viewer. Leased ids already
+/// name the owner's original f/index entities.
 pub fn show_fired(
     combat: &mut Combat,
-    fired: &[FiredProjectile],
+    fired: &mut [FiredProjectile],
     worlds: &mut [Option<&mut WorldDelivery>],
     tick: u32,
 ) {
     for projectile in fired {
+        if projectile.token.is_server() {
+            projectile.entities.extend(
+                (0..projectile.projectiles).map(|_| combat.seen_ids.next())
+            );
+        }
+        let shot = (projectile.body, projectile.token);
         for world in worlds.iter_mut().flatten() {
-            world.show_projectile(projectile, tick, || combat.seen_ids.next());
+            world.set_projectile_entities(shot, &projectile.entities);
+            world.show_projectile(projectile, tick);
         }
     }
 }
@@ -2627,22 +2630,16 @@ pub fn deliver_projectiles(
     let mut delivers = Vec::new();
     for (owner, caster, body, event) in events {
         match event {
-            ProjectileEvent::Ended {
-                token,
-                explode,
-                drain,
-            } => {
+            ProjectileEvent::Ended { token, index, explode, drain } => {
+                let key = ProjectileActorKey { shot: (body, token), index };
                 for world in worlds.iter_mut().flatten() {
-                    world.finish_projectile(body, token, tick, explode, drain);
+                    world.finish_projectile(key, tick, explode, drain);
                 }
             }
-            ProjectileEvent::ServerEnded {
-                token,
-                exploded,
-                drain,
-            } => {
+            ProjectileEvent::ServerEnded { token, index, exploded, drain } => {
+                let key = ProjectileActorKey { shot: (body, token), index };
                 for world in worlds.iter_mut().flatten() {
-                    world.finish_server_projectile(body, token, tick, exploded, drain);
+                    world.finish_server_projectile(key, tick, exploded, drain);
                 }
             }
             ProjectileEvent::FieldOpened { token, feet } => {
@@ -2656,36 +2653,52 @@ pub fn deliver_projectiles(
         }
     }
     let candidates = combat.target_candidates(scene);
-    let flights: Vec<ServerFlight> = worlds
+    let flights: Vec<ProjectileActorFlight> = worlds
         .iter()
         .flatten()
-        .flat_map(|world| world.server_flights())
+        .flat_map(|world| world.projectile_flights(tick))
         .collect();
-    let seen_ids = &mut combat.seen_ids;
-    combat
-        .spawned
-        .advance(tick, candidates, opened, &flights, || seen_ids.next());
+    combat.spawned.advance(tick, candidates, opened, &flights);
+    for (key, entity) in combat.spawned.take_projectile_births() {
+        if key.index() != 0 { continue; }
+        for world in worlds.iter_mut().flatten() {
+            match world.queue_projectile_output(key, entity) {
+                Ok(true) => break,
+                Ok(false) => {}
+                Err(error) => {
+                    eprintln!("projectile {key:?} birth output failed: {error}");
+                    break;
+                }
+            }
+        }
+    }
     for shot in combat.spawned.take_ended() {
         for world in worlds.iter_mut().flatten() {
             world.end_field(shot);
         }
     }
-    for (body, token) in combat.spawned.take_ended_flights() {
+    for key in combat.spawned.take_ended_flights() {
+        let mut canceled = false;
         for world in worlds.iter_mut().flatten() {
-            world.end_server_flight(body, token);
+            match world.end_projectile_flight(key) {
+                Ok(active) => canceled |= active,
+                Err(error) => eprintln!("projectile {key:?} removal failed: {error}"),
+            }
         }
-        for world in worlds.iter_mut().flatten() {
-            world.finish_server_projectile(body, token, tick, None, false);
+        if canceled {
+            for world in worlds.iter_mut().flatten() {
+                world.finish_server_projectile(key, tick, None, false);
+            }
         }
     }
-    for (shot, frame) in combat.spawned.flight_frames() {
+    for (key, frame) in combat.spawned.flight_frames() {
         for world in worlds.iter_mut().flatten() {
-            world.refresh_server_projectile(shot, frame);
+            world.set_projectile_frame(key, frame);
         }
     }
-    for (shot, scale) in combat.spawned.flight_speeds() {
+    for (key, scale) in combat.spawned.flight_speeds() {
         for world in worlds.iter_mut().flatten() {
-            world.set_server_flight_speed(shot, scale);
+            world.set_projectile_flight_speed(key, scale);
         }
     }
     for (owner, (skin, team_bit), shot, feet, parents) in delivers {

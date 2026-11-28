@@ -49,7 +49,7 @@ use crate::{
     placed_script::PlacedFrame,
     pools::PoolCatalog,
     projectiles::{
-        DELIVERY_GRACE, FiredProjectile, ObservedOut, ObservedProjectile, ProjectileToken, ShotKey,
+        DELIVERY_GRACE, FiredProjectile, ObservedOut, ObservedProjectile, ProjectileActorKey, ProjectileToken,
     },
     replication::{BODY_REUSE_DELAY, BodyId, Lifetime, kill_feed_fresh},
     scene::{
@@ -513,16 +513,17 @@ impl Others {
             OtherDelivery::Tags { body, revision } => {
                 seen(body, Lifetime::Live) && self.seen[&body.entity].tags == revision
             }
-            OtherDelivery::SeenCreate { serial } => self.observed(serial).is_some(),
+            OtherDelivery::SeenCreate { serial } => self.observed(serial)
+                .is_some_and(|observed| observed.projectile.creation_current(entity)),
             OtherDelivery::SeenLaunch { serial } => self
                 .observed(serial)
-                .is_some_and(|observed| seen(observed.body, Lifetime::Live)),
+                .is_some_and(|observed| seen(observed.body, Lifetime::Live) && observed.projectile.launch_current()),
             OtherDelivery::SeenDestroy { serial } => {
                 self.observed_destroys.get(&entity) == Some(&serial)
             }
             OtherDelivery::SeenFrame { serial, frame, .. } => self
                 .observed(serial)
-                .is_some_and(|observed| observed.projectile.frame_current(frame)),
+                .is_some_and(|observed| observed.projectile.frame_current(entity, frame)),
         }
     }
 
@@ -619,7 +620,7 @@ impl Others {
             | OtherDelivery::Tags { .. } => {}
             OtherDelivery::SeenCreate { serial } => {
                 if let Some(observed) = self.observed_mut(serial) {
-                    observed.projectile.creation_arrived();
+                    observed.projectile.creation_arrived(entity);
                 }
             }
             OtherDelivery::SeenLaunch { serial } => {
@@ -632,7 +633,7 @@ impl Others {
             }
             OtherDelivery::SeenFrame { serial, last, .. } => {
                 if let Some(observed) = self.observed_mut(serial) {
-                    observed.projectile.frame_arrived(last);
+                    observed.projectile.frame_arrived(entity, last);
                 }
             }
             OtherDelivery::Body(id) => {
@@ -690,27 +691,25 @@ impl Others {
     }
 
     /// projectiles.py `_show_others` for this client: when it has the
-    /// shooter's statescript, an entity of the projectile's definition
-    /// under the map, named by `next_id` (`Projectiles.next_seen`), whose
-    /// launch follows in the shooter's channel 2. Its delivery ends by the
-    /// shot's bound and DELIVERY_GRACE.
+    /// shooter's statescript, the supplied canonical entities are created
+    /// under the map, then one launch naming the complete ordered list
+    /// follows in the shooter's channel 2.
+    /// Delivery ends by the shot's bound and DELIVERY_GRACE.
     pub(crate) fn show_projectile(
         &mut self,
         fired: &FiredProjectile,
         tick: u32,
-        next_id: impl FnOnce() -> u32,
     ) -> Vec<(EntityUpdate, OtherDelivery)> {
         let Some(stream) = self.projectile_stream(fired.body) else {
             return Vec::new(); // the client has no statescript stream for this body
         };
         let has_base = stream.base().is_some();
-        let entity = next_id();
         let deadline = tick
             .saturating_add(fired.bound)
             .saturating_add(DELIVERY_GRACE);
         let Ok(mut projectile) = ObservedProjectile::new(
             fired.body.entity,
-            entity,
+            fired.entities.clone(),
             fired.definition,
             &fired.shot,
             fired.volleys,
@@ -742,8 +741,7 @@ impl Others {
     /// `_ObservedProjectile.finish`).
     pub(crate) fn finish_projectile(
         &mut self,
-        body: BodyId,
-        token: ProjectileToken,
+        key: ProjectileActorKey,
         tick: u32,
         explode: bool,
         drain: bool,
@@ -751,9 +749,9 @@ impl Others {
         for observed in self
             .observed
             .iter_mut()
-            .filter(|observed| observed.body == body && observed.token == token)
+            .filter(|observed| (observed.body, observed.token) == key.shot)
         {
-            observed.projectile.finish(tick, explode, drain);
+            observed.projectile.finish(key.index, tick, explode, drain);
         }
     }
 
@@ -762,8 +760,7 @@ impl Others {
     /// flight exploded (`ObservedProjectile::finish_at`).
     pub(crate) fn finish_server_projectile(
         &mut self,
-        body: BodyId,
-        token: ProjectileToken,
+        key: ProjectileActorKey,
         tick: u32,
         exploded: Option<[f32; 3]>,
         drain: bool,
@@ -771,22 +768,22 @@ impl Others {
         for observed in self
             .observed
             .iter_mut()
-            .filter(|observed| observed.body == body && observed.token == token)
+            .filter(|observed| (observed.body, observed.token) == key.shot)
         {
-            observed.projectile.finish_at(tick, exploded, drain);
+            observed.projectile.finish_at(key.index, tick, exploded, drain);
         }
     }
 
     /// The server's latest frame of the graphs of another player's server
     /// projectile ([`crate::spawned`]): its copy sends it once its create
     /// arrived, and again as it changes.
-    pub(crate) fn set_projectile_frame(&mut self, (body, token): ShotKey, frame: &PlacedFrame) {
+    pub(crate) fn set_projectile_frame(&mut self, key: ProjectileActorKey, frame: &PlacedFrame) {
         for observed in self
             .observed
             .iter_mut()
-            .filter(|observed| observed.body == body && observed.token == token)
+            .filter(|observed| (observed.body, observed.token) == key.shot)
         {
-            observed.projectile.set_frame(frame);
+            observed.projectile.set_frame(key.index, frame);
         }
     }
 
@@ -831,20 +828,13 @@ impl Others {
                 }
             }
             if !done.contains(&serial) {
-                match item.projectile.take_frame() {
-                    Ok(Some((update, last, frame))) => records.push((
-                        update,
-                        OtherDelivery::SeenFrame {
-                            serial,
-                            last,
-                            frame,
-                        },
-                    )),
-                    Ok(None) => {}
-                    Err(error) => eprintln!(
-                        "server projectile {:08X}'s frame failed ({error})",
-                        item.projectile.entity()
-                    ),
+                match item.projectile.take_frames() {
+                    Ok(frames) => {
+                        for (update, last, frame) in frames {
+                            records.push((update, OtherDelivery::SeenFrame { serial, last, frame }));
+                        }
+                    }
+                    Err(error) => eprintln!("server projectile frames failed ({error})"),
                 }
             }
         }

@@ -13,9 +13,14 @@ use lucy_script::{
     snapshot::SnapshotEncoder,
     vm::{AuraChange, EntityCreation, GameMessage, HealthChange, MapRays, MessageEnd, OwnedEntity,
          PlayRequest, Site, TargetCandidate, TrackedStat, Unknowns},
+    wire::{Value, Variables},
 };
 
-use crate::{placed_script::PlacedFrame, projectiles::{FIELD_ENTITY, ProjectileActorKey, ShotKey}};
+use crate::{
+    placed_script::PlacedFrame,
+    projectile_flight::{ContactDisposition, ContactKind, ProjectileActorContact},
+    projectiles::{FIELD_ENTITY, ProjectileActorKey, ShotKey},
+};
 
 mod actor;
 pub use actor::Actor;
@@ -47,6 +52,9 @@ enum ActorOrigin {
 struct Spawned {
     origin: ActorOrigin,
     actor: Actor,
+    /// Contact handed a scripted actor's lifetime to its own graph.
+    contact_lifetime: bool,
+    contact_dirty: bool,
 }
 
 /// One match's native actor registry. Candidate data is shared by moving
@@ -61,7 +69,7 @@ pub struct SpawnedEntities {
     map_rays: Option<Arc<dyn MapRays>>,
     candidates: Vec<TargetCandidate>,
     spawned: Vec<Spawned>,
-    failed: Vec<ProjectileActorKey>,
+    retired: Vec<ProjectileActorKey>,
     ended: Vec<ShotKey>,
     ended_flights: Vec<ProjectileActorKey>,
     projectile_births: Vec<(ProjectileActorKey, u32)>,
@@ -86,7 +94,7 @@ impl SpawnedEntities {
     ) -> Self {
         Self {
             graphs, codecs: CodecTable::client(), spawn_graphs, mode, ruleset, mode_random, map_rays,
-            candidates: Vec::new(), spawned: Vec::new(), failed: Vec::new(),
+            candidates: Vec::new(), spawned: Vec::new(), retired: Vec::new(),
             ended: Vec::new(), ended_flights: Vec::new(), auras: Vec::new(),
             projectile_births: Vec::new(),
             messages: Vec::new(), message_ends: Vec::new(), stats: Vec::new(),
@@ -243,7 +251,9 @@ impl SpawnedEntities {
                            self.map_rays.clone(), &self.foreign_variables,
                            matches!(origin, ActorOrigin::Projectile(_)), &mut self.candidates) {
             Ok(actor) => {
-                self.spawned.push(Spawned { origin, actor });
+                self.spawned.push(Spawned {
+                    origin, actor, contact_lifetime: false, contact_dirty: false,
+                });
                 if let ActorOrigin::Projectile(key) = origin {
                     self.projectile_births.push((key, entity));
                 }
@@ -252,7 +262,7 @@ impl SpawnedEntities {
             Err(error) => {
                 eprintln!("spawned entity {entity:08X} of {:08X} did not start: {error}", source.entity);
                 if let ActorOrigin::Projectile(key) = origin {
-                    self.failed.push(key);
+                    self.retired.push(key);
                 }
                 false
             }
@@ -269,12 +279,12 @@ impl SpawnedEntities {
         while index < self.spawned.len() {
             let item = &mut self.spawned[index];
             if let ActorOrigin::Projectile(key) = item.origin {
-                let flight = flights.iter().find(|flight| flight.key == key);
-                let Some(flight) = flight else {
+                if let Some(flight) = flights.iter().find(|flight| flight.key == key) {
+                    item.actor.world.position = flight.position;
+                } else if !item.contact_lifetime {
                     self.remove(index);
                     continue;
-                };
-                item.actor.world.position = flight.position;
+                }
             }
             let result = item.actor.advance_frame(tick, &mut self.candidates);
             if let Err(error) = result {
@@ -284,14 +294,14 @@ impl SpawnedEntities {
                 index += 1;
             }
         }
-        self.failed.retain(|key| flights.iter().any(|flight| flight.key == *key));
+        self.retired.retain(|key| flights.iter().any(|flight| flight.key == *key));
         for (shot, entity, position) in opened {
             self.start_field(shot, entity, position, tick);
         }
         for flight in flights {
             let origin = ActorOrigin::Projectile(flight.key);
             if self.spawned.iter().any(|item| item.origin == origin)
-                || self.failed.contains(&flight.key)
+                || self.retired.contains(&flight.key)
                 || !self.spawn_graphs.contains_key(&flight.definition) {
                 continue;
             }
@@ -350,7 +360,10 @@ impl SpawnedEntities {
         self.drain(&mut item.actor);
         match item.origin {
             ActorOrigin::Created => {}
-            ActorOrigin::Projectile(key) => self.ended_flights.push(key),
+            ActorOrigin::Projectile(key) => {
+                self.retired.push(key);
+                self.ended_flights.push(key);
+            }
             ActorOrigin::Field(shot) => self.ended.push(shot),
         }
     }
@@ -420,6 +433,75 @@ impl SpawnedEntities {
     }
     pub fn runs(&self, entity: u32) -> bool { self.spawned.iter().any(|item| item.actor.entity == entity) }
     pub fn entities(&self) -> Vec<u32> { self.actors().map(|actor| actor.entity).collect() }
+
+    /// Generic server reconstruction policy; see Deployables.md. Only real
+    /// accepted contacts enter here, after admission. Expiry emits nothing.
+    pub(crate) fn receive_projectile_contacts(
+        &mut self,
+        tick: u32,
+        contacts: impl IntoIterator<Item = ProjectileActorContact>,
+    ) {
+        let mut changed = false;
+        for ProjectileActorContact { key, entity, contact } in contacts {
+            if !matches!(contact.disposition, ContactDisposition::End | ContactDisposition::Stick) {
+                continue;
+            }
+            let Some(item) = self.spawned.iter_mut().find(|item| {
+                item.origin == ActorOrigin::Projectile(key) && item.actor.entity == entity
+            }) else { continue };
+            // An empty native projectile has no graph to own a new lifetime.
+            if !item.actor.component.snapshot().is_some_and(|snapshot| !snapshot.instances.is_empty()) {
+                continue;
+            }
+            item.contact_lifetime = true;
+            item.actor.world.position = contact.centre;
+            let mut parameters = Variables::new();
+            match contact.kind {
+                ContactKind::Body { entity, .. } => {
+                    parameters.insert(0x03e3, Value::Entity(entity));
+                }
+                ContactKind::Map { normal, .. } => {
+                    parameters.insert(0x03e3, Value::Null);
+                    parameters.insert(0x0411, Value::Vector(normal));
+                }
+            }
+            let sender = item.actor.source.entity;
+            if let Err(error) = item.actor.run(&mut self.candidates, |component, world| {
+                component.receive_message(sender, 0x0240_0000_0000_05d4, parameters, world)?;
+                if contact.disposition == ContactDisposition::End {
+                    component.receive_message(
+                        sender, 0x0240_0000_0000_059d, Variables::new(), world,
+                    )?;
+                }
+                Ok(())
+            }) {
+                eprintln!("spawned actor {entity:08X} contact message failed: {error}");
+            }
+            item.contact_dirty = true;
+            changed = true;
+        }
+        if !changed { return; }
+        self.settle(tick);
+        for item in self.spawned.iter_mut().filter(|item| item.contact_dirty) {
+            match item.actor.refresh_health(&mut self.candidates) {
+                Ok(Some(update)) => self.health_updates.push(update),
+                Ok(None) => {}
+                Err(error) => eprintln!(
+                    "spawned actor {:08X} contact health update failed: {error}", item.actor.entity,
+                ),
+            }
+        }
+        self.settle(tick);
+        let encoder = SnapshotEncoder::new(&self.graphs, &self.codecs)
+            .with_unknowns(Unknowns::for_build());
+        for item in &mut self.spawned {
+            if std::mem::take(&mut item.contact_dirty)
+                && let Err(error) = item.actor.project(&encoder)
+            {
+                eprintln!("spawned actor {:08X} contact cannot project: {error}", item.actor.entity);
+            }
+        }
+    }
 
     pub fn receive_message(&mut self, message: &GameMessage) {
         for item in &mut self.spawned {
@@ -492,6 +574,112 @@ mod tests {
         }
     }
 
+    fn contact_actor(definition: u64, graph: u32) -> (SpawnedEntities, ProjectileActorFlight) {
+        const SOURCE: u32 = 0xa000_0101;
+        let data = lucy_testkit::runtime_dir().join("data");
+        let graphs = Arc::new(GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap());
+        let mut spawned = SpawnedEntities::new(
+            graphs, Arc::new(SpawnGraphs::from([(definition, vec![graph])])), 0, 0, 0.0, None,
+        );
+        let foreign: Arc<[(u32, Variables)]> = Arc::from([
+            (SOURCE, Variables::from([(253, Value::Float(200.0))])),
+        ]);
+        spawned.set_foreign_variables(&foreign);
+        let flight = ProjectileActorFlight {
+            key: ProjectileActorKey {
+                shot: (BodyId { entity: SOURCE, generation: 1 }, ProjectileToken::server(1)),
+                index: 0,
+            },
+            entity: 0x8001_0000, definition, position: [1.0, 2.0, 3.0],
+            hero: 0, owner: 0xa000_0100, team: 0,
+        };
+        spawned.advance(0, vec![body(SOURCE, 0, [0.0; 3])], [], &[flight]);
+        assert_eq!(spawned.entities(), [flight.entity]);
+        (spawned, flight)
+    }
+
+    fn terminal_contact(flight: ProjectileActorFlight) -> ProjectileActorContact {
+        ProjectileActorContact {
+            key: flight.key, entity: flight.entity,
+            contact: crate::projectile_flight::FlightContact {
+                frame: 0, centre: flight.position,
+                kind: ContactKind::Map { witness: [1.0, 1.9, 3.0], normal: [0.0, 1.0, 0.0] },
+                disposition: ContactDisposition::End,
+            },
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the derived 104319 data"]
+    fn translocator_contact_records_the_real_body_and_keeps_the_landed_actor() {
+        const HIT: u32 = 0xa000_0101;
+        let (mut spawned, flight) = contact_actor(0x0400_0000_0000_1575, 0x0c1a);
+        let mut contact = terminal_contact(flight);
+        contact.contact.kind = ContactKind::Body { entity: HIT, critical: false };
+        spawned.receive_projectile_contacts(0, [contact]);
+        let snapshot = spawned.actors().next().unwrap().component.snapshot().unwrap();
+        let script = snapshot.instances.values().find(|instance| instance.graph == 0x0c1a).unwrap();
+        // 0C1A rid12 maps the actual 05D4 parameter03E3 to local536.
+        assert_eq!(script.variables[&536], Value::Entity(HIT));
+        spawned.advance(1, vec![], [], &[]);
+        assert_eq!(spawned.entities(), [flight.entity]);
+        assert!(spawned.take_ended_flights().is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires the derived 104319 data"]
+    fn blizzard_terminal_contact_arms_its_authored_chase_and_target_search() {
+        let (mut spawned, flight) = contact_actor(0x0400_0000_0000_0946, 0x065e);
+        let armed = |spawned: &SpawnedEntities| {
+            spawned.actors().next().unwrap().component.snapshot().unwrap().instances.values()
+                .find(|instance| instance.graph == 0x065e).unwrap()
+                .states.get(&13).is_some_and(|state| state.active)
+        };
+        assert!(!armed(&spawned));
+        spawned.receive_projectile_contacts(0, [terminal_contact(flight)]);
+        // 065E rid10's 059D starts rid18/st13, whose subgraph starts
+        // TrackTargets/st1. No Rust replacement timer/aura is involved.
+        assert!(armed(&spawned));
+        let snapshot = spawned.actors().next().unwrap().component.snapshot().unwrap();
+        let script = snapshot.instances.values().find(|instance| instance.graph == 0x065e).unwrap();
+        assert!(script.states.get(&1).is_some_and(|state| state.active));
+        spawned.advance(1, vec![], [], &[]);
+        assert_eq!(spawned.entities(), [flight.entity]);
+    }
+
+    #[test]
+    #[ignore = "requires the derived 104319 data"]
+    fn dynamite_terminal_contact_runs_the_graphs_zero_speed_state() {
+        let (mut spawned, flight) = contact_actor(0x0400_0000_0000_2533, 0x1502);
+        assert_eq!(spawned.actors().next().unwrap().world.projectile_speed, 1.0);
+        spawned.receive_projectile_contacts(0, [terminal_contact(flight)]);
+        // 1502's 059D branch owns rid62's authored scale0.
+        assert_eq!(spawned.actors().next().unwrap().world.projectile_speed, 0.0);
+        spawned.advance(1, vec![], [], &[]);
+        assert_eq!(spawned.entities(), [flight.entity]);
+    }
+
+    #[test]
+    #[ignore = "requires the derived 104319 data"]
+    fn expiry_does_not_fabricate_a_contact_or_an_immortal_landed_actor() {
+        let (mut spawned, flight) = contact_actor(0x0400_0000_0000_1575, 0x0c1a);
+        spawned.receive_projectile_contacts(0, []);
+        spawned.advance(1, vec![], [], &[]);
+        assert!(spawned.entities().is_empty());
+        assert_eq!(spawned.take_ended_flights(), [flight.key]);
+    }
+
+    #[test]
+    #[ignore = "requires the derived 104319 data"]
+    fn removed_successful_projectile_cannot_readmit_from_same_tick_terminal_metadata() {
+        let (mut spawned, flight) = contact_actor(0x0400_0000_0000_1575, 0x0c1a);
+        spawned.change_entities(0, [EntityChange::Destroy(flight.entity)]);
+        spawned.advance(0, vec![], [], &[flight]);
+        assert!(spawned.entities().is_empty());
+        assert_eq!(spawned.take_projectile_births().collect::<Vec<_>>(), [(flight.key, flight.entity)]);
+        assert!(spawned.take_projectile_births().next().is_none());
+    }
+
     /// Winston00FA creates01C3, then plays00FC with parameter0044=700
     /// and0494=8. The pool belongs to that same created component, not
     /// to a replacement body or a hero-specific Rust barrier object.
@@ -528,11 +716,11 @@ mod tests {
         assert!(spawned.play_script(&PlayRequest {
             target: ACTOR,
             graph: 0x00fc,
-            variables: lucy_script::wire::Variables::new(),
-            parameters: vec![
-                (0x0a40_0000_0000_0044, Value::Integer(700)),
-                (0x0a40_0000_0000_0494, Value::Float(8.0)),
-            ],
+            variables: Variables::from([
+                (0x0044, Value::Integer(700)),
+                (0x0494, Value::Float(8.0)),
+            ]),
+            parameters: Vec::new(),
             creator: SOURCE,
             caller: SOURCE,
             policy: 0,
