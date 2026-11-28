@@ -5434,6 +5434,48 @@ fn a_target_search_runs_on_its_rate_frames_and_keeps_bodies_without_recheck() {
     );
 }
 
+#[test]
+fn a_target_search_started_before_the_body_list_keeps_its_authored_cadence() {
+    let graphs = Arc::new(search_fixture(allies_filter(), json!({"m_DD792FF0":3})));
+    let mut component = Component::start(
+        graphs,
+        SEARCHER,
+        Variables::new(),
+        vec![Root::new(1, 42)],
+        0,
+        &mut EmptyWorld,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    assert!(component.snapshot().unwrap().initialization_complete());
+    assert_eq!(found(&component).0, Vec::<u32>::new());
+    let mut world = Bodies(vec![
+        body(SEARCHER, 0, [0.0; 3]),
+        body(ALLY, 0, [3.0, 0.0, 0.0]),
+    ]);
+    // Rate3's existing FNV phase is10, then22 (see the rate test above).
+    // Receiving the body list must not force a search outside that cadence.
+    for frame in 1..10 {
+        component.advance_frame(frame, &mut world).unwrap();
+        assert_eq!(found(&component).0, Vec::<u32>::new(), "frame {frame}");
+    }
+    component.advance_frame(10, &mut world).unwrap();
+    let (targets, output, count, _) = found(&component);
+    assert_eq!(targets, [ALLY]);
+    assert_eq!(output, Value::Array(vec![Value::Entity(ALLY)]));
+    assert_eq!(count, Value::Integer(1));
+    world.0[1].feet = [40.0, 0.0, 0.0];
+    for frame in 11..22 {
+        component.advance_frame(frame, &mut world).unwrap();
+        assert_eq!(found(&component).0, [ALLY], "frame {frame}");
+    }
+    component.advance_frame(22, &mut world).unwrap();
+    let (targets, output, count, _) = found(&component);
+    assert_eq!(targets, Vec::<u32>::new());
+    assert_eq!(output, Value::Array(Vec::new()));
+    assert_eq!(count, Value::Integer(0));
+}
+
 /// The filter as the client's `Filter_TestTeamMasks`: required relation
 /// (`m_66747E7D` 1 friendly, 2 hostile), excluded relation (`m_89831602` 1
 /// friendly with the searcher, 2 hostile, 4 the searcher) and the all-of
