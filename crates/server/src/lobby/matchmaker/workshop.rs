@@ -175,14 +175,23 @@ impl Ctx<'_> {
                 map.team_sizes[team] = size;
             }
         }
-        // The player plays in Team 1.
+        // An empty custom lobby takes the first free team's first seat
+        // (lobby::Lobby::free_seat). A zero-capacity team has no seat;
+        // never let start_custom grow it to accommodate a forced entry.
+        let Some(team) = map.team_sizes.iter().position(|&size| size != 0) else {
+            tracing::warn!(
+                "[WS] {}: no player seat in its teams",
+                script.path.display()
+            );
+            return false;
+        };
         let ticket = Ticket {
             party: party.clone(),
             key: Fields::new(),
             card: 0,
             members: Vec::new(),
         };
-        let Some(entry) = self.entry(account, &ticket, 0, 0) else {
+        let Some(entry) = self.entry(account, &ticket, team, 0) else {
             return false;
         };
         self.start_custom(
