@@ -70,6 +70,11 @@ const BOUNCE_PUSH: f64 = 0.001;
 /// in a corner stops bouncing there for the tick).
 const MAX_BOUNCES_A_PIECE: usize = 8;
 
+// The client uses different f32 conversions for motion (`C7FC80`) and
+// integer landing timers (`C83CB0` / `C7B1E0`).
+const MOTION_TICK: f32 = 1.0e-6 / (1.0 / TICK_PERIOD.as_micros() as f32);
+const TIMER_TICK: f32 = 1.0 / (1_000_000.0 / TICK_PERIOD.as_micros() as f32);
+
 pub struct ProjectileFlight {
     ballistics: ProjectileBallistics,
     position: Vec3,
@@ -87,6 +92,9 @@ pub struct ProjectileFlight {
     /// Metres flown so far, along its path ([`ProjectileBallistics::range`]).
     flown: f64,
     last_tick: Option<u32>,
+    /// Command frames since creation, independent of clipped physical
+    /// travel. The creation frame is committed without motion.
+    frame_age: u32,
     stuck: Option<Stuck>,
     ended: bool,
     /// It ended with its explosion.
@@ -101,7 +109,7 @@ pub struct ProjectileFlight {
     passes_bodies: bool,
     /// The surfaces it bounced off so far.
     bounces: u32,
-    landing_armed: bool,
+    landing_anchor: Option<u32>,
     /// The scale of its speed its entity's graphs set
     /// ([`ProjectileFlight::set_speed_scale`]); 1 otherwise.
     speed_scale: f64,
@@ -112,8 +120,8 @@ pub struct ProjectileFlight {
 struct ExpiryBurst {
     volley: Box<ExpiryVolley>,
     entity: u32,
+    /// The source command frame at birth, distinct from room ticks.
     frame: u32,
-    advanced: bool,
 }
 
 /// Ordinary projectiles own their captured modifiers. A native burst's
@@ -219,6 +227,7 @@ impl ProjectileFlight {
             travelled: 0.0,
             flown: 0.0,
             last_tick: fired_at,
+            frame_age: 0,
             stuck: None,
             ended: false,
             exploded: false,
@@ -226,7 +235,7 @@ impl ProjectileFlight {
             launched: None,
             passes_bodies: false,
             bounces: 0,
-            landing_armed: false,
+            landing_anchor: None,
             speed_scale: 1.0,
             expiry_volley: None,
             release_expiry: false,
@@ -258,7 +267,6 @@ impl ProjectileFlight {
             volley,
             entity,
             frame,
-            advanced: self.last_tick.is_some(),
         });
     }
 
@@ -266,7 +274,7 @@ impl ProjectileFlight {
     /// parent's current frame with fractional-frame progress +0xDC = 1:
     /// its first full step is the following command frame, not another
     /// full step in the parent's expiry update.
-    pub fn take_expiry_children(&mut self, tick: u32) -> impl Iterator<Item = Self> + use<> {
+    pub fn take_expiry_children(&mut self) -> impl Iterator<Item = Self> + use<> {
         let release = self
             .release_expiry
             .then(|| self.expiry_volley.take())
@@ -277,7 +285,7 @@ impl ProjectileFlight {
                 .direction
                 .map(|part| part * self.speed * self.speed_scale);
             velocity[1] -= self.fall;
-            let frame = burst.frame;
+            let frame = burst.frame.wrapping_add(self.frame_age);
             let (directions, inherited) = crate::weapon_spread::expiry_directions(
                 velocity,
                 &burst.volley,
@@ -290,17 +298,21 @@ impl ProjectileFlight {
                 burst.entity, frame, position, directions,
             );
             let modifiers = self.launched.take().and_then(LaunchModifiers::into_shared);
-            (burst, position, directions, inherited, modifiers)
+            let created_at = self
+                .last_tick
+                .expect("expiry has a simulated command frame");
+            (
+                burst, position, directions, inherited, modifiers, created_at,
+            )
         });
-        release
-            .into_iter()
-            .flat_map(move |(burst, position, directions, inherited, modifiers)| {
+        release.into_iter().flat_map(
+            move |(burst, position, directions, inherited, modifiers, created_at)| {
                 directions.into_iter().filter_map(move |direction| {
                     let mut child = Self::new(
                         burst.volley.ballistics.clone(),
                         position,
                         direction,
-                        Some(tick),
+                        Some(created_at),
                     )?;
                     if inherited != [0.0; 3] {
                         let velocity: Vec3 = std::array::from_fn(|axis| {
@@ -320,7 +332,8 @@ impl ProjectileFlight {
                     });
                     Some(child)
                 })
-            })
+            },
+        )
     }
     /// Whether it does damage where it hits or explodes.
     pub fn damaging(&self) -> bool {
@@ -376,6 +389,12 @@ impl ProjectileFlight {
         }
     }
 
+    /// A newly emitted child needs work in this update only when its
+    /// parent expired at an intermediate catch-up frame.
+    pub(crate) fn needs_advance(&self, tick: u32) -> bool {
+        !self.ended && self.last_tick.is_none_or(|last| tick > last)
+    }
+
     /// Advance the elapsed portion of a tick, even when it ends inside the
     /// tick due to range, lifetime or fuse. Static geometry wins only a
     /// closer hit.
@@ -393,25 +412,43 @@ impl ProjectileFlight {
         if elapsed == 0 {
             return Ok(step);
         }
-        if let Some(burst) = &mut self.expiry_volley {
-            // The native seed reads the command-frame field, not clipped
-            // physical flight age. Catch-up updates may span several
-            // command frames before the lifetime cut emits the children.
-            burst.frame =
-                burst
-                    .frame
-                    .wrapping_add(if burst.advanced { elapsed } else { elapsed - 1 });
-            burst.advanced = true;
-        }
-        self.last_tick = Some(tick);
-        let mut time = f64::from(elapsed) * TICK_PERIOD.as_secs_f64();
-        if self.stuck.is_none() {
-            time = self.fly(time, targets, &mut wall, &mut step)?;
-        }
-        if self.stuck.is_some() && step.end.is_none() {
-            self.hold(time, targets, &mut wall, &mut step)?;
+        let mut frame_tick = self.last_tick.unwrap_or_else(|| tick.wrapping_sub(1));
+        // A34ED0 advances each intervening frame (A3512A / A35370).
+        // The first physical step is birth+1: A351AF committed the
+        // creation frame with zero motion, then A351E1 set +0xDC to 1.
+        // Deadline age therefore starts one frame ahead of travel.
+        for _ in 0..elapsed {
+            frame_tick = frame_tick.wrapping_add(1);
+            self.last_tick = Some(frame_tick);
+            self.frame_age = self.frame_age.wrapping_add(1);
+            let mut time = TICK_PERIOD.as_secs_f64();
+            if self.stuck.is_none() {
+                self.remaining = self.deadline_remaining();
+                time = self.fly(time, targets, &mut wall, &mut step)?;
+            }
+            if self.stuck.is_some() && step.end.is_none() {
+                self.hold(time, targets, &mut wall, &mut step)?;
+            }
+            if self.ended {
+                break;
+            }
         }
         Ok(step)
+    }
+
+    /// C7B1E0 supplies the frame-based age before C82C80 clips motion.
+    /// A landing timer replaces the birth clock only AFTER its anchor;
+    /// the collision frame keeps the age computed before the bounce.
+    fn deadline_remaining(&self) -> f64 {
+        let mut frames = self.frame_age as i32;
+        if let (Some(anchor), Some(landing)) = (self.landing_anchor, self.ballistics.landing)
+            && self.frame_age > anchor
+        {
+            let offset =
+                ((self.ballistics.lifetime as f32 - landing.lifetime as f32) / TIMER_TICK) as i32;
+            frames = ((self.frame_age - anchor) as i32).wrapping_add(offset);
+        }
+        f64::from((self.ballistics.lifetime as f32 - frames as f32 * MOTION_TICK).max(0.0))
     }
 
     /// Fly up to `time` seconds; what is left of them once it stuck. It
@@ -611,19 +648,14 @@ impl ProjectileFlight {
         else {
             return;
         };
-        if self.landing_armed
+        if self.landing_anchor.is_some()
             || !landing.surfaces[bounce.surface(normal) as usize]
             || self.speed > landing.speed
         {
             return;
         }
-        self.landing_armed = true;
-        let tick = TICK_PERIOD.as_secs_f64();
-        let frame_age = (self.travelled / tick - 1e-9).ceil() * tick;
-        let minimum_age = (landing.minimum_age / tick).trunc() * tick;
-        let offset = ((self.ballistics.lifetime - landing.lifetime) / tick).trunc() * tick;
-        let deadline = frame_age.max(minimum_age) + self.ballistics.lifetime - offset;
-        self.remaining = self.remaining.min((deadline - self.travelled).max(0.0));
+        let minimum_age = (landing.minimum_age as f32 / TIMER_TICK) as u32;
+        self.landing_anchor = Some(self.frame_age.max(minimum_age));
     }
 
     fn expire(
@@ -1005,16 +1037,17 @@ mod tests {
         let mut shell = scrap_shell(1000);
         shell.advance(1000, &[], no_wall).unwrap();
         let end = shell.advance(1020, &[], no_wall).unwrap().end.unwrap();
-        assert!((end.travelled - 0.15).abs() < 1e-12);
-        let children: Vec<_> = shell.take_expiry_children(1020).collect();
+        let physical = 8.0 * TICK + f64::from(0.15_f32 - 9.0 * MOTION_TICK);
+        assert!((end.travelled - physical).abs() < 1e-12);
+        let mut children: Vec<_> = shell.take_expiry_children().collect();
         let config = scrap_shell(1000).expiry_volley.unwrap().volley;
         let expected = crate::weapon_spread::ring_directions(
             [0.0, 0.0, 1.0],
             config.count,
             config.rings.as_ref().unwrap(),
-            // C89250 reads the current command frame, 1020, even though
-            // the lifetime cut still stops the shell at .15 s / 9 m.
-            crate::weapon_spread::expiry_seed(1020, 0xa012_3456),
+            // A34ED0 iterates intermediate frames (A3512A/A35370).
+            // C80853 expires at1009; C89250 must NOT seed at target1020.
+            crate::weapon_spread::expiry_seed(1009, 0xa012_3456),
             0,
         );
         assert_eq!(
@@ -1024,6 +1057,12 @@ mod tests {
                 .collect::<Vec<_>>(),
             expected
         );
+        for child in &mut children {
+            assert_eq!(child.last_tick, Some(1009));
+            assert!(child.advance(1020, &[], no_wall).unwrap().end.is_none());
+            assert_eq!(child.frame_age, 11);
+            assert!((child.flown - 80.0 * 11.0 * TICK).abs() < 1e-9);
+        }
     }
 
     /// `01C6` st12's 60 m/s shell and its evaluated native expiry child:
@@ -1047,7 +1086,7 @@ mod tests {
         };
         let shell = ProjectileBallistics {
             speed: 60.0,
-            lifetime: 0.15,
+            lifetime: f64::from(0.15_f32),
             range: Some(100.0),
             definition: Some(0x0400_0000_0000_0295),
             direct: Some(hit(50.0)),
@@ -1055,7 +1094,7 @@ mod tests {
             ..helix()
         };
         let mut flight =
-            ProjectileFlight::new(shell, [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], None).unwrap();
+            ProjectileFlight::new(shell, [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], Some(frame)).unwrap();
         flight.set_expiry_volley(
             Box::new(ExpiryVolley {
                 ballistics: child,
@@ -1099,30 +1138,32 @@ mod tests {
         shell.launch(|| vec![boost.clone()]);
         for tick in frame..frame + 9 {
             assert!(shell.advance(tick, &[], no_wall).unwrap().end.is_none());
-            assert_eq!(shell.take_expiry_children(tick).count(), 0);
+            assert_eq!(shell.take_expiry_children().count(), 0);
         }
         let tick = frame + 9;
         let end = shell.advance(tick, &[], no_wall).unwrap().end.unwrap();
-        // Nine complete 16 ms steps, then a 6 ms cut: 60 * .15 = 9 m.
-        assert!((end.travelled - 0.15).abs() < 1e-12);
-        assert!((end.point[2] - 9.0).abs() < 1e-12);
+        // Creation counts toward the deadline without moving. Eight
+        // complete physical steps, then the ninth frame's f32 remainder.
+        let physical = 8.0 * TICK + f64::from(0.15_f32 - 9.0 * MOTION_TICK);
+        assert!((end.travelled - physical).abs() < 1e-12);
+        assert!((end.point[2] - 60.0 * physical).abs() < 1e-12);
         assert!(!end.exploded);
-        let mut children: Vec<_> = shell.take_expiry_children(tick).collect();
+        let mut children: Vec<_> = shell.take_expiry_children().collect();
         assert_eq!(children.len(), 25);
-        assert_eq!(shell.take_expiry_children(tick).count(), 0);
+        assert_eq!(shell.take_expiry_children().count(), 0);
         assert_eq!(
             shell.advance(tick + 1, &[], no_wall).unwrap(),
             FlightStep::default()
         );
-        assert_eq!(shell.take_expiry_children(tick + 1).count(), 0);
+        assert_eq!(shell.take_expiry_children().count(), 0);
         assert!(children.iter().all(|child| {
             child.position() == end.point
                 && child.definition() == Some(0x0400_0000_0000_029a)
                 && child.direct().unwrap().amount == 6.6
                 && child.flown == 0.0
         }));
-        // A child's falloff starts at its own origin, not nine metres
-        // into the parent's path.
+        // A child's falloff starts at its own origin, not the parent's
+        // accumulated path.
         let direct = children[0].direct().unwrap();
         assert_eq!(direct.damage_at(15.0, false), 6.6);
         assert_eq!(direct.damage_at(30.0, false), 6.6 * 0.3);
@@ -1167,7 +1208,13 @@ mod tests {
                 child.advance(tick, &target, no_wall).unwrap(),
                 FlightStep::default()
             );
-            let step = child.advance(tick + 1, &target, no_wall).unwrap();
+            // The burst is now at8.04 m, not9: the body at10.5 m is
+            // beyond one 1.28 m child step, but within its second step.
+            assert_eq!(
+                child.advance(tick + 1, &target, no_wall).unwrap(),
+                FlightStep::default()
+            );
+            let step = child.advance(tick + 2, &target, no_wall).unwrap();
             assert_eq!(step.impacts.len(), 1);
             damage += step.impacts[0].damage;
         }
@@ -1187,12 +1234,12 @@ mod tests {
         assert_eq!(hit.1.len(), 1);
         assert_eq!(hit.1[0].damage, 50.0);
         assert!(hit.2.travelled < 0.15);
-        assert_eq!(shell.take_expiry_children(hit.0).count(), 0);
+        assert_eq!(shell.take_expiry_children().count(), 0);
         assert_eq!(
             shell.advance(hit.0 + 100, &[], no_wall).unwrap(),
             FlightStep::default()
         );
-        assert_eq!(shell.take_expiry_children(hit.0 + 100).count(), 0);
+        assert_eq!(shell.take_expiry_children().count(), 0);
     }
 
     fn hit(amount: f64) -> HitDefinition {
@@ -1450,7 +1497,9 @@ mod tests {
         assert_eq!(step.end.as_ref().unwrap().point, [0.0, 1.0, 1.0]);
         assert_eq!(damage(&step), [(2, 80.0)]);
         let short = ProjectileBallistics {
-            lifetime: 0.01,
+            // Creation consumes 16 ms without motion; 26 ms leaves a
+            // final physical 10 ms sweep (C82C80's f32 lifetime cut).
+            lifetime: f64::from(0.026_f32),
             ..helix()
         };
         let mut flight =
@@ -1467,7 +1516,27 @@ mod tests {
             .advance(1000, &[(1, target(1.0, 1.0))], no_wall)
             .unwrap();
         let end = step.end.as_ref().unwrap();
-        assert_eq!((end.point[2], end.travelled), (0.5, 0.01));
+        let partial = f64::from(0.026_f32 - MOTION_TICK);
+        assert_eq!((end.point[2], end.travelled), (50.0 * partial, partial));
+        assert!(step.impacts.is_empty());
+
+        // A finite lifetime shorter than the committed creation frame
+        // expires at the next advance without constructor-side expiry.
+        let short = ProjectileBallistics {
+            lifetime: 0.01,
+            ..helix()
+        };
+        let mut flight =
+            ProjectileFlight::new(short, [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], Some(1000)).unwrap();
+        assert_eq!(
+            flight.advance(1000, &[], no_wall).unwrap(),
+            FlightStep::default()
+        );
+        let step = flight
+            .advance(1001, &[(1, target(0.0, 1.0))], no_wall)
+            .unwrap();
+        let end = step.end.unwrap();
+        assert_eq!((end.point, end.travelled), ([0.0, 1.0, 0.0], 0.0));
         assert!(step.impacts.is_empty());
     }
 
@@ -1675,7 +1744,10 @@ mod tests {
         };
         let straight = fly(0.0);
         assert!(straight.impacts.is_empty());
-        assert!((straight.end.unwrap().point[0] - 14.0).abs() < 1e-9);
+        // Creation consumes a deadline frame: 42 full physical steps,
+        // then the native frame43 remainder, not .7 s of travel.
+        let physical = 42.0 * TICK + f64::from(0.7_f32 - 43.0 * MOTION_TICK);
+        assert!((straight.end.unwrap().point[0] - 20.0 * physical).abs() < 1e-9);
         let arc = fly(9.8);
         assert_eq!(damage(&arc), [(7, 40.0)]);
         let point = arc.end.unwrap().point;
@@ -1714,7 +1786,10 @@ mod tests {
         assert_eq!(damage(&fly(0.4, &target(5.0, 0.0))), [(4, 40.0), (4, 80.0)]);
         let by = fly(0.4, &shaped);
         assert!(by.impacts.is_empty());
-        assert!((by.end.unwrap().point[0] - 100.0).abs() < 1e-9);
+        // C7B1E0's frame125 cut: 124 physical steps plus its f32
+        // remainder, not speed times the full two-second lifetime.
+        let physical = 124.0 * TICK + f64::from(2.0_f32 - 125.0 * MOTION_TICK);
+        assert!((by.end.unwrap().point[0] - 50.0 * physical).abs() < 1e-9);
         let struck = fly(0.0, &shaped);
         assert_eq!(damage(&struck), [(4, 40.0), (4, 80.0)]);
         assert!((struck.end.unwrap().point[0] - 4.7).abs() < 1e-9);
@@ -1845,7 +1920,10 @@ mod tests {
             .find(|step| step.end.is_some())
             .unwrap();
         assert!(step.impacts.is_empty());
-        assert!((step.end.unwrap().travelled - 0.1).abs() < 1e-12);
+        // Five complete physical steps, then the native sixth-frame
+        // f32 lifetime cut. The creation frame consumes deadline age.
+        let physical = 5.0 * TICK + f64::from(0.1_f32 - 6.0 * MOTION_TICK);
+        assert!((step.end.unwrap().travelled - physical).abs() < 1e-12);
     }
 
     /// Upstream `test_hand_cannon_direct_damage_uses_the_authored_falloff`
@@ -1956,7 +2034,15 @@ mod tests {
             assert_eq!(damage(&step), [(1, 80.0)]);
             let end = step.end.unwrap();
             assert!(end.exploded);
-            assert!((end.travelled - 0.55).abs() < 1e-9);
+            // Range counts distance, not the committed creation frame.
+            // Lifetime expiry is 33 full physical steps plus frame34's
+            // f32 remainder (C7B1E0 -> C82C80).
+            let physical = if range_end {
+                0.55
+            } else {
+                33.0 * TICK + f64::from(0.55_f32 - 34.0 * MOTION_TICK)
+            };
+            assert!((end.travelled - physical).abs() < 1e-12);
         }
     }
 
@@ -1999,11 +2085,14 @@ mod tests {
             .find(|step| step.end.is_some())
             .unwrap();
         let end = step.end.unwrap();
-        assert!(flight.landing_armed && end.exploded);
-        // Client integer ticks: floor(0.5 / .016) = 31; the elapsed
-        // offset floor((10 - f32(.2)) / .016) = 612. Deadline:
-        // 31*.016 + 10 - 612*.016 = .704 s.
-        assert!((end.travelled - 0.704).abs() < 1e-9, "{end:?}");
+        assert!(end.exploded);
+        assert_eq!(flight.landing_anchor, Some(31));
+        assert_eq!(flight.frame_age, 44);
+        // C7B1E0 uses anchor31, integer offset612. Frame44 therefore
+        // starts at q=625, leaving 9.536743e-7 s, not another full tick.
+        // No permanent creation-frame subtraction survives the rebase.
+        let physical = 43.0 * TICK + f64::from(10.0_f32 - 625.0 * MOTION_TICK);
+        assert!((end.travelled - physical).abs() < 1e-12, "{end:?}");
 
         // The first oblique bounce still exceeds the speed gate:
         // tangent (20 - 300*.016)*.75 = 11.4; normal 15*.5 = 7.5.
@@ -2012,7 +2101,106 @@ mod tests {
             ProjectileFlight::new(grenade, [0.0; 3], [0.0, -0.6, 0.8], Some(1000)).unwrap();
         assert!(fast.bounce([0.0, 1.0, 0.0], [0.0, -0.6, 0.8]));
         fast.arm_landing([0.0, 1.0, 0.0]);
-        assert!(!fast.landing_armed);
+        assert!(fast.landing_anchor.is_none());
         assert!((fast.speed - (11.4f64.powi(2) + 7.5f64.powi(2)).sqrt()).abs() < 1e-9);
+
+        // A settled floor bounce later than the minimum anchors to its
+        // command frame, never to clipped physical seconds.
+        fast.frame_age = 134;
+        fast.speed = 1.0;
+        fast.arm_landing([0.0, 1.0, 0.0]);
+        assert_eq!(fast.landing_anchor, Some(134));
+        fast.frame_age = 147;
+        assert_eq!(
+            fast.deadline_remaining(),
+            f64::from(10.0_f32 - 625.0 * MOTION_TICK)
+        );
+
+        // Replay the settled spawn-room shot from herogapsa-junkrat3.
+        // C7FC80 seq2805 gives this velocity and centre; its floor is
+        // y=1, translated here to the unit fixture's y=0. Native's
+        // radius-.1 / velocity-first contact arms at birth+133.
+        // This analytic point sweep still arms at134: clocks must not
+        // conceal that separate geometry/integration discrepancy.
+        let velocity: Vec3 = [0.0, -24.97998809814453, 1.0001306533813477];
+        let speed = dot(velocity, velocity).sqrt();
+        let mut replay = ProjectileFlight::new(
+            ProjectileBallistics {
+                speed,
+                ..fast.ballistics.clone()
+            },
+            [0.0, 1.250030517578125, 0.0],
+            velocity.map(|part| part / speed),
+            Some(4619),
+        )
+        .unwrap();
+        let ground = floor();
+        let (tick, end) = (4620..4800)
+            .find_map(|tick| {
+                replay
+                    .advance(tick, &[], cast(&ground))
+                    .unwrap()
+                    .end
+                    .map(|end| (tick, end))
+            })
+            .unwrap();
+        assert_eq!(replay.landing_anchor, Some(134));
+        assert_eq!((tick, replay.frame_age), (4766, 147));
+        let physical = 146.0 * TICK + f64::from(10.0_f32 - 625.0 * MOTION_TICK);
+        assert!(
+            (end.travelled - physical).abs() < 1e-12,
+            "recorded-shot replay: frame={tick} physical={physical:.9} point={:?}",
+            end.point
+        );
+    }
+
+    #[test]
+    fn creation_ages_the_deadline_without_delaying_the_first_motion() {
+        // Native Hog recordings: birth+9 expiry after ~8.04 m, not 9 m.
+        // Eight complete physical frames plus the ninth frame's cut:
+        // f32(.15) - f32(9 * motion_dt), where motion_dt=0.0159999989.
+        for fired_at in [Some(1000), None] {
+            let ballistics = ProjectileBallistics {
+                speed: 60.0,
+                lifetime: f64::from(0.15_f32),
+                direct: None,
+                blast: None,
+                ..helix()
+            };
+            let mut flight =
+                ProjectileFlight::new(ballistics.clone(), [0.0; 3], [0.0, 0.0, 1.0], fired_at)
+                    .unwrap();
+            if fired_at.is_some() {
+                assert_eq!(
+                    flight.advance(1000, &[], no_wall).unwrap(),
+                    FlightStep::default()
+                );
+            }
+            assert_eq!(
+                flight.advance(1001, &[], no_wall).unwrap(),
+                FlightStep::default()
+            );
+            assert_eq!(flight.position(), [0.0, 0.0, 0.96]);
+            let end = (1002..1020)
+                .find_map(|tick| flight.advance(tick, &[], no_wall).unwrap().end)
+                .unwrap();
+            let physical = 8.0 * TICK + f64::from(0.15_f32 - 9.0 * MOTION_TICK);
+            assert_eq!(flight.frame_age, 9);
+            assert!((end.travelled - physical).abs() < 1e-12);
+            assert!((end.point[2] - 60.0 * physical).abs() < 1e-12);
+            assert!((end.point[2] - 8.04).abs() < 1e-5);
+
+            // A target jump traverses exactly the same intermediate
+            // frames and stops physical simulation at expiry frame9.
+            let mut catchup =
+                ProjectileFlight::new(ballistics, [0.0; 3], [0.0, 0.0, 1.0], Some(1000)).unwrap();
+            assert_eq!(catchup.advance(1020, &[], no_wall).unwrap().end, Some(end));
+            assert_eq!(catchup.frame_age, 9);
+            assert_eq!(catchup.last_tick, Some(1009));
+            assert_eq!(
+                catchup.advance(1021, &[], no_wall).unwrap(),
+                FlightStep::default()
+            );
+        }
     }
 }

@@ -6058,16 +6058,8 @@ impl WorldDelivery {
         let mover = &mut self.mover;
         let knocks = &mut self.knocks;
         let id = script.id;
-        let mut deliveries = Vec::new();
-        let projectiles = &mut script.projectiles;
-        let events = &mut self.projectile_events;
-        let mut children = Vec::new();
-        script.flights.retain_mut(|(token, flight)| {
+        let mut advance = |flight: &mut ProjectileFlight| {
             let result = step(id.entity, flight);
-            // Native expiry dispatch creates independent child flights.
-            // They keep flying after this parent lease is released. Owner
-            // confirmation aliases never create another physics flight.
-            children.extend(flight.take_expiry_children(tick));
             if let (
                 Ok(Some(FlightEnd {
                     knockback: Some(knockback),
@@ -6079,6 +6071,18 @@ impl WorldDelivery {
                 mover.push(*knockback);
                 knocks.own_push();
             }
+            result
+        };
+        let mut deliveries = Vec::new();
+        let projectiles = &mut script.projectiles;
+        let events = &mut self.projectile_events;
+        let mut children = Vec::new();
+        script.flights.retain_mut(|(token, flight)| {
+            let result = advance(flight);
+            // Native expiry dispatch creates independent child flights.
+            // They keep flying after this parent lease is released. Owner
+            // confirmation aliases never create another physics flight.
+            children.extend(flight.take_expiry_children());
             if let Some(token) = token.filter(|token| token.is_server()) {
                 let exploded = match &result {
                     Ok(None) => return true,
@@ -6102,6 +6106,12 @@ impl WorldDelivery {
                     false
                 }
             }
+        });
+        // A catch-up parent may have expired before this update's target.
+        // Advance those children through the remaining command frames
+        // now; children born at `tick` must wait for the following one.
+        children.retain_mut(|flight| {
+            !flight.needs_advance(tick) || matches!(advance(flight), Ok(None))
         });
         script
             .flights

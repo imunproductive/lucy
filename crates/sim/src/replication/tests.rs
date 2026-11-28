@@ -1239,6 +1239,18 @@ fn expiry_children_outlive_parent_aliases_without_duplicating_the_shot() {
             projectiles.create_arrived(token, canonical);
             projectiles.create_arrived(token, alias);
         }
+        // Native creation consumes a deadline frame: expiry109, then the
+        // one-frame-later alias110. Neither alias owns the child flights.
+        if tick < 109 {
+            assert!(!world.projectile_destroys.contains_key(&canonical));
+        } else {
+            assert!(world.projectile_destroys.contains_key(&canonical));
+        }
+        if tick < 110 {
+            assert!(!world.projectile_destroys.contains_key(&alias));
+        } else {
+            assert!(world.projectile_destroys.contains_key(&alias));
+        }
     }
     let script = world.body_script.as_ref().unwrap();
     assert_eq!(
@@ -1249,8 +1261,8 @@ fn expiry_children_outlive_parent_aliases_without_duplicating_the_shot() {
     assert!(script.flights.iter().all(|(token, flight)| {
         token.is_none() && flight.definition() == Some(0x0400_0000_0000_029a)
     }));
-    // The canonical shell ends at 110 (.15 s), its +1-frame alias at
-    // 111. All 25 independent children are still flying after both.
+    // The canonical shell ends at109 (native birth-frame deadline), its
+    // +1-frame alias at110. All25 children still fly after both.
     assert!(world.projectile_destroys.contains_key(&canonical));
     assert!(world.projectile_destroys.contains_key(&alias));
 }
