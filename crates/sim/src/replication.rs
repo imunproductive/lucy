@@ -79,7 +79,7 @@ use lucy_script::{
         ParentWrite, Pickup, PlayRequest, RaisedCriteria, Revision, Scaled, ScopeChange,
         ScopeSource, Snapshot, TargetCandidate, TrackedStat, VoiceRequest, combat_scale,
     },
-    weapons::{DamageTags, ProjectileBallistics},
+    weapons::DamageTags,
     wire::{Value as ScriptValue, Variables},
 };
 use lucy_wire::{
@@ -985,39 +985,6 @@ impl BodyScript {
             projectile.direction,
             projectile.pellets
         );
-        let mut directions = projectile.pellets;
-        let Some(last_direction) = directions.pop() else {
-            return;
-        };
-        let last_index = directions.len() as u8;
-        let first = self.flights.len();
-        self.flights.reserve(directions.len() + 1);
-        let origin = projectile.origin;
-        let shot = projectile.shot;
-        let lift = projectile.lift;
-        let mut launch = |index, direction, ballistics| {
-            if let Some(flight) = ProjectileFlight::new(
-                ballistics,
-                origin,
-                crate::weapon_spread::lifted(direction, lift),
-                None,
-            ) {
-                self.flights.push(PhysicalProjectile {
-                    token: None,
-                    shot,
-                    index,
-                    entity: None,
-                    flight,
-                });
-            }
-        };
-        for (index, direction) in directions.into_iter().enumerate() {
-            launch(index as u8, direction, projectile.ballistics.clone());
-        }
-        launch(last_index, last_direction, projectile.ballistics);
-        if self.flights.len() == first {
-            return;
-        }
         let token = match (&mut self.projectiles, definition) {
             (Some(projectiles), Some(definition)) if projectile.leased => {
                 match (projectile.field, projectile.spawn) {
@@ -1028,10 +995,7 @@ impl BodyScript {
                         projectiles.admit_spawning(projectile.shot, definition, bound)
                     }
                     (false, None) => projectiles.admit_volley(
-                        projectile.shot,
-                        definition,
-                        bound,
-                        projectile.projectiles,
+                        projectile.shot, definition, bound, projectile.projectiles,
                     ),
                 }
                 .map(|token| (token, definition))
@@ -1042,41 +1006,66 @@ impl BodyScript {
             }
             _ => None,
         };
-        if token.is_none() && !damaging {
-            self.flights.truncate(first);
+        // Reject a duplicate predicted shot before constructing any damaging
+        // flight or capturing another native expiry burst.
+        if token.is_none() && (projectile.leased || !damaging) {
             return;
         }
-        if let Some((token, definition)) = token {
-            for physical in &mut self.flights[first..] {
-                physical.token = Some(token);
-                if projectile.leased {
-                    physical.entity = self.projectiles.as_ref()
-                        .and_then(|owner| owner.canonical_entity(token, physical.index));
-                }
+        let mut directions = projectile.pellets;
+        let Some(last_direction) = directions.pop() else {
+            return;
+        };
+        let last_index = directions.len() as u8;
+        let first = self.flights.len();
+        self.flights.reserve(directions.len() + 1);
+        let origin = projectile.origin;
+        let shot = projectile.shot;
+        let lift = projectile.lift;
+        let leased = projectile.leased;
+        let expiry = projectile.expiry_volley;
+        let mut launch = |index, direction, ballistics, expiry| {
+            let Some(mut flight) = ProjectileFlight::new(
+                ballistics, origin, crate::weapon_spread::lifted(direction, lift), None,
+            ) else {
+                return;
+            };
+            let entity = if leased {
+                token.and_then(|(token, _)| self.projectiles.as_ref()
+                    .and_then(|owner| owner.canonical_entity(token, index)))
+            } else {
+                None
+            };
+            if let Some((captured_entity, volley)) = expiry {
+                flight.set_expiry_volley(volley, entity.unwrap_or(captured_entity), shot.frame);
             }
-            if projectile.spawn.is_none() {
-                let entities = if projectile.leased {
-                    (0..projectile.projectiles)
-                        .map(|index| self.projectiles.as_ref()
-                            .and_then(|owner| owner.canonical_entity(token, index))
-                            .expect("an admitted volley reserves every physical lease id"))
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                self.fired.push(FiredProjectile {
-                    body: self.id,
-                    token,
-                    shot: projectile.shot,
-                    definition,
-                    volleys: u16::from(projectile.volleys),
-                    origin: projectile.origin,
-                    direction: projectile.direction,
-                    bound,
-                    projectiles: projectile.projectiles,
-                    entities,
-                });
-            }
+            self.flights.push(PhysicalProjectile {
+                token: token.map(|(token, _)| token),
+                shot, index, entity, flight,
+            });
+        };
+        for (index, direction) in directions.into_iter().enumerate() {
+            launch(index as u8, direction, projectile.ballistics.clone(), expiry.clone());
+        }
+        launch(last_index, last_direction, projectile.ballistics, expiry);
+        if self.flights.len() == first {
+            return;
+        }
+        if let Some((token, definition)) = token.filter(|_| projectile.spawn.is_none()) {
+            let entities = if leased {
+                (0..projectile.projectiles)
+                    .map(|index| self.projectiles.as_ref()
+                        .and_then(|owner| owner.canonical_entity(token, index))
+                        .expect("an admitted volley reserves every physical lease id"))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            self.fired.push(FiredProjectile {
+                body: self.id, token, shot, definition,
+                volleys: u16::from(projectile.volleys),
+                origin, direction: projectile.direction, bound,
+                projectiles: projectile.projectiles, entities,
+            });
         }
     }
 
@@ -6235,9 +6224,6 @@ impl WorldDelivery {
         tick: u32,
         mut step: impl FnMut(u32, &mut ProjectileFlight) -> io::Result<Option<FlightEnd>>,
     ) -> io::Result<()> {
-        // His own explosion pushes him only where it could hurt him
-        // ([`Self::can_be_damaged`]), and cancels the credit of another's
-        // knock ([`KnockCredit::own_push`]).
         let pushable = self.can_be_damaged();
         let Some(script) = &mut self.body_script else {
             return Ok(());
@@ -6251,33 +6237,41 @@ impl WorldDelivery {
         let mover = &mut self.mover;
         let knocks = &mut self.knocks;
         let id = script.id;
+        let mut advance = |flight: &mut ProjectileFlight| {
+            let result = step(id.entity, flight);
+            if let (
+                Ok(Some(FlightEnd { knockback: Some(knockback), .. })),
+                Some(mover),
+            ) = (&result, mover.as_mut().filter(|_| pushable)) {
+                mover.push(*knockback);
+                knocks.own_push();
+            }
+            result
+        };
         let mut deliveries = Vec::new();
         let projectiles = &mut script.projectiles;
         let events = &mut self.projectile_events;
+        let mut children = Vec::new();
         script.flights.retain_mut(|physical| {
-            let result = step(id.entity, &mut physical.flight);
+            let result = advance(&mut physical.flight);
+            let shot = physical.shot;
+            children.extend(physical.flight.take_expiry_children().enumerate().map(
+                move |(index, flight)| PhysicalProjectile {
+                    // These are the accepted unshown native child flights,
+                    // not another network launch or a fabricated actor id.
+                    token: None, shot, index: index as u8, entity: None, flight,
+                },
+            ));
             if matches!(&result, Ok(Some(_))) {
                 if let Some(actor) = physical.actor(id, birth) {
-                    completed.push(CompletedProjectile { actor, shot: physical.shot });
+                    completed.push(CompletedProjectile { actor, shot });
                 }
-            }
-            if let (
-                Ok(Some(FlightEnd {
-                    knockback: Some(knockback),
-                    ..
-                })),
-                Some(mover),
-            ) = (&result, mover.as_mut().filter(|_| pushable))
-            {
-                mover.push(*knockback);
-                knocks.own_push();
             }
             if let Some(token) = physical.token.filter(|token| token.is_server()) {
                 let (exploded, drain) = match &result {
                     Ok(None) => return true,
                     Ok(Some(end)) => (
-                        end.exploded.then(|| end.point.map(|value| value as f32)),
-                        true,
+                        end.exploded.then(|| end.point.map(|value| value as f32)), true,
                     ),
                     Err(_) => (None, false),
                 };
@@ -6301,15 +6295,19 @@ impl WorldDelivery {
                 }
             }
         });
+        // Preserve native catch-up: an expiry child born before this target
+        // advances through the remaining command frames; one born now waits.
+        children.retain_mut(|physical| {
+            !physical.flight.needs_advance(tick)
+                || matches!(advance(&mut physical.flight), Ok(None))
+        });
+        script.flights.extend(children);
         let Some(projectiles) = &mut script.projectiles else {
             return Ok(());
         };
         deliveries.extend(projectiles.advance(tick));
         self.projectile_events.extend(
-            projectiles
-                .take_events()
-                .into_iter()
-                .map(|event| (id, event)),
+            projectiles.take_events().into_iter().map(|event| (id, event)),
         );
         self.queue_projectiles(id, deliveries)
     }
@@ -6393,18 +6391,30 @@ impl WorldDelivery {
         })
     }
 
-    /// Only this physical actor's flight ends when its graph removes it.
-    pub(crate) fn end_projectile_flight(&mut self, key: ProjectileActorKey, tick: u32) {
-        if let Some(script) = self.body_script.as_mut().filter(|script| script.id == key.shot.0) {
-            script.flights.retain(|physical| {
-                physical.token != Some(key.token()) || physical.index != key.index()
-            });
-            if !key.token().is_server() {
-                if let Some(owner) = &mut script.projectiles {
-                    owner.flight_ended(key.token(), key.index(), tick, None);
-                }
+    /// Explicit graph removal cancels only a still-active physical index.
+    /// An already completed flight keeps its first terminal outcome.
+    pub(crate) fn end_projectile_flight(&mut self, key: ProjectileActorKey) -> io::Result<bool> {
+        let Some(script) = self.body_script.as_mut().filter(|script| script.id == key.shot.0) else {
+            return Ok(false);
+        };
+        let Some(index) = script.flights.iter().position(|physical| {
+            physical.token == Some(key.token()) && physical.index == key.index()
+        }) else {
+            return Ok(false);
+        };
+        script.flights.remove(index);
+        let id = script.id;
+        let mut deliveries = Vec::new();
+        if !key.token().is_server() {
+            if let Some(owner) = &mut script.projectiles {
+                owner.cancel(key.token(), key.index(), &mut deliveries);
+                self.projectile_events.extend(
+                    owner.take_events().into_iter().map(|event| (id, event)),
+                );
             }
         }
+        self.queue_projectiles(id, deliveries)?;
+        Ok(true)
     }
 
     /// A projectile graph changes only its own index's native speed scale.

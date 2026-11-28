@@ -10,6 +10,27 @@ pub const MIN_SURFACE_DISTANCE: f64 = 1e-6;
 const TRIANGLE_EPSILON: f64 = 1e-12;
 const GROUND_EDGE_EPSILON: f64 = 1e-7;
 
+/// The lower surface bound; the upper ray bound is always inclusive.
+#[derive(Clone, Copy)]
+pub(crate) enum SurfaceStart {
+    After(f64),
+    IncludingOrigin,
+}
+
+impl SurfaceStart {
+    fn accepts(self, distance: f64) -> bool {
+        match self {
+            Self::After(minimum) => distance > minimum,
+            Self::IncludingOrigin => distance >= 0.0,
+        }
+    }
+
+    pub(crate) fn valid_length(self, length: f64) -> bool {
+        length.is_finite()
+            && (length > 0.0 || (length == 0.0 && matches!(self, Self::IncludingOrigin)))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SurfaceHit {
     pub distance: f64,
@@ -41,9 +62,8 @@ fn norm([x, y, z]: Vec3) -> f64 {
     x.hypot(y).hypot(z)
 }
 
-fn valid_ray(origin: Vec3, direction: Vec3, length: f64) -> bool {
-    length > 0.0
-        && length.is_finite()
+fn valid_ray(origin: Vec3, direction: Vec3, length: f64, start: SurfaceStart) -> bool {
+    start.valid_length(length)
         && direction != [0.0; 3]
         && origin.into_iter().chain(direction).all(f64::is_finite)
 }
@@ -66,13 +86,13 @@ fn line_roots(offset: Vec3, velocity: Vec3, radius: f64) -> Option<[f64; 2]> {
 
 fn nearest_root(
     roots: Option<[f64; 2]>,
-    minimum: f64,
+    start: SurfaceStart,
     length: f64,
     on_surface: impl Fn(f64) -> bool,
 ) -> Option<f64> {
     roots?
         .into_iter()
-        .find(|&distance| minimum < distance && distance <= length && on_surface(distance))
+        .find(|&distance| start.accepts(distance) && distance <= length && on_surface(distance))
 }
 
 /// Intersect the capsule around segment a--b. Coincident endpoints are a sphere.
@@ -85,25 +105,25 @@ pub fn round_hit(
     b: Vec3,
     radius: f64,
 ) -> Option<SurfaceHit> {
-    round_surface(
+    round_hit_with_start(
         origin,
         direction,
         length,
         [a, b],
         radius,
-        MIN_SURFACE_DISTANCE,
+        SurfaceStart::After(MIN_SURFACE_DISTANCE),
     )
 }
 
-fn round_surface(
+pub(crate) fn round_hit_with_start(
     origin: Vec3,
     direction: Vec3,
     length: f64,
     [a, b]: [Vec3; 2],
     radius: f64,
-    minimum: f64,
+    start: SurfaceStart,
 ) -> Option<SurfaceHit> {
-    if !valid_ray(origin, direction, length)
+    if !valid_ray(origin, direction, length, start)
         || radius <= 0.0
         || !radius.is_finite()
         || !a.into_iter().chain(b).all(f64::is_finite)
@@ -121,7 +141,7 @@ fn round_surface(
     let (axis, distance) = if span == 0.0 {
         (
             [0.0; 3],
-            nearest_root(first_roots, minimum, length, |_| true)?,
+            nearest_root(first_roots, start, length, |_| true)?,
         )
     } else {
         let axis = axis.map(|value| value / span);
@@ -130,18 +150,18 @@ fn round_surface(
         let axial_at = |distance| axial_origin + distance * axial_direction;
         // Each cap contributes only its outer hemisphere. Cross products
         // preserve the perpendicular distances to the cylinder's axis.
-        let first = nearest_root(first_roots, minimum, length, |distance| {
+        let first = nearest_root(first_roots, start, length, |distance| {
             axial_at(distance) <= 0.0
         });
         let second = nearest_root(
             line_roots(sub(origin, b), direction, radius),
-            minimum,
+            start,
             length,
             |distance| axial_at(distance) >= span,
         );
         let cylinder = nearest_root(
             line_roots(cross(offset, axis), cross(direction, axis), radius),
-            minimum,
+            start,
             length,
             |distance| (0.0..=span).contains(&axial_at(distance)),
         );
@@ -177,7 +197,7 @@ pub fn capsule_entry_distance(
     b: Vec3,
     radius: f64,
 ) -> Option<f64> {
-    if !valid_ray(origin, direction, length)
+    if !valid_ray(origin, direction, length, SurfaceStart::After(0.0))
         || radius <= 0.0
         || !radius.is_finite()
         || !a.into_iter().chain(b).all(f64::is_finite)
@@ -188,7 +208,15 @@ pub fn capsule_entry_distance(
     if dot(separation, separation) <= radius * radius {
         return Some(0.0);
     }
-    round_surface(origin, direction, length, [a, b], radius, 0.0).map(|hit| hit.distance)
+    round_hit_with_start(
+        origin,
+        direction,
+        length,
+        [a, b],
+        radius,
+        SurfaceStart::After(0.0),
+    )
+    .map(|hit| hit.distance)
 }
 
 pub fn segment_distance(point: Vec3, a: Vec3, b: Vec3) -> f64 {
@@ -208,7 +236,21 @@ fn segment_separation(point: Vec3, a: Vec3, b: Vec3) -> Vec3 {
 }
 
 /// Two-sided Möller-Trumbore distance along a ray, before the caller's length bound.
-pub fn triangle_distance(origin: Vec3, direction: Vec3, &[a, b, c]: &[Vec3; 3]) -> Option<f64> {
+pub fn triangle_distance(origin: Vec3, direction: Vec3, vertices: &[Vec3; 3]) -> Option<f64> {
+    triangle_distance_with_start(
+        origin,
+        direction,
+        vertices,
+        SurfaceStart::After(MIN_SURFACE_DISTANCE),
+    )
+}
+
+pub(crate) fn triangle_distance_with_start(
+    origin: Vec3,
+    direction: Vec3,
+    &[a, b, c]: &[Vec3; 3],
+    start: SurfaceStart,
+) -> Option<f64> {
     let edge1 = sub(b, a);
     let edge2 = sub(c, a);
     let p = cross(direction, edge2);
@@ -228,7 +270,7 @@ pub fn triangle_distance(origin: Vec3, direction: Vec3, &[a, b, c]: &[Vec3; 3]) 
         return None;
     }
     let hit = dot(edge2, q) * inv;
-    (hit > MIN_SURFACE_DISTANCE).then_some(hit)
+    start.accepts(hit).then_some(hit)
 }
 
 /// Intersect a triangle with a bounded ray and orient its normal toward the ray.
@@ -238,7 +280,12 @@ pub fn triangle_hit(
     length: f64,
     vertices: &[Vec3; 3],
 ) -> Option<SurfaceHit> {
-    if !valid_ray(origin, direction, length) {
+    if !valid_ray(
+        origin,
+        direction,
+        length,
+        SurfaceStart::After(MIN_SURFACE_DISTANCE),
+    ) {
         return None;
     }
     let distance = triangle_distance(origin, direction, vertices)?;
@@ -388,6 +435,84 @@ mod tests {
         assert!(triangle_distance([0.0, 0.0, 6.0], FORWARD, &triangle).is_none());
         assert!(triangle_distance([3.0, 0.0, 0.0], FORWARD, &triangle).is_none());
         assert!(triangle_distance(ORIGIN, FORWARD, &[[0.0; 3]; 3]).is_none());
+
+        // One native f32 step below 4 m is 2^-22 m from the surface.
+        let z = f64::from(f32::from_bits(4.0_f32.to_bits() - 1));
+        let triangle = triangle.map(|point| [point[0], point[1], 4.0]);
+        let origin = [0.0, 0.0, z];
+        assert_eq!(triangle_distance(origin, FORWARD, &triangle), None);
+        assert_eq!(
+            triangle_distance_with_start(origin, FORWARD, &triangle, SurfaceStart::IncludingOrigin),
+            Some(4.0 - z)
+        );
+        assert_eq!(
+            triangle_distance_with_start(
+                [0.0, 0.0, 4.0],
+                FORWARD,
+                &triangle,
+                SurfaceStart::IncludingOrigin,
+            ),
+            Some(0.0)
+        );
+        assert_eq!(
+            triangle_distance_with_start(
+                [0.0, 0.0, 4.0 + (4.0 - z)],
+                FORWARD,
+                &triangle,
+                SurfaceStart::IncludingOrigin,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn round_surface_start_policy_keeps_tiny_contacts_caps_and_inside_exits() {
+        let gap = 4.0 - f64::from(f32::from_bits(4.0_f32.to_bits() - 1));
+        // Sphere, capsule cylinder, and each capsule cap, all meeting z = 4.
+        for (a, b, y) in [
+            ([0.0, 0.0, 5.0], [0.0, 0.0, 5.0], 0.0),
+            ([0.0, -1.0, 5.0], [0.0, 1.0, 5.0], 0.0),
+            ([0.0, -1.0, 5.0], [0.0, 1.0, 5.0], -1.0),
+            ([0.0, -1.0, 5.0], [0.0, 1.0, 5.0], 1.0),
+        ] {
+            let cast = |origin, direction, length| {
+                round_hit_with_start(
+                    origin,
+                    direction,
+                    length,
+                    [a, b],
+                    1.0,
+                    SurfaceStart::IncludingOrigin,
+                )
+            };
+            let origin = [0.0, y, 4.0 - gap];
+            let expected = SurfaceHit {
+                distance: gap,
+                normal: BACK,
+            };
+            assert_eq!(cast(origin, FORWARD, gap), Some(expected));
+            assert_eq!(round_hit(origin, FORWARD, gap, a, b, 1.0), None);
+            assert_eq!(
+                cast(origin, FORWARD, f64::from_bits(gap.to_bits() - 1)),
+                None
+            );
+            assert_eq!(
+                cast([0.0, y, 4.0], BACK, 1.0),
+                Some(SurfaceHit {
+                    distance: 0.0,
+                    normal: FORWARD,
+                })
+            );
+            assert_eq!(round_hit([0.0, y, 4.0], BACK, 1.0, a, b, 1.0), None);
+            assert_eq!(cast([0.0, y, 4.0], FORWARD, 2.0).unwrap().distance, 0.0);
+            assert_eq!(
+                round_hit([0.0, y, 4.0], FORWARD, 2.0, a, b, 1.0)
+                    .unwrap()
+                    .distance,
+                2.0
+            );
+            assert_eq!(cast([0.0, y, 5.0], FORWARD, 1.0).unwrap().distance, 1.0);
+        }
     }
 
     #[test]
