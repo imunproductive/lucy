@@ -357,9 +357,10 @@ impl Component {
         self.run(erase(world), |vm| {
             vm.play_here(
                 request.graph,
+                &request.variables,
                 &request.parameters,
                 request.policy,
-                request.caller,
+                request.creator,
                 request.caller,
             )?;
             vm.run()
