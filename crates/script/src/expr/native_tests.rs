@@ -24,6 +24,7 @@ struct World {
     team_sizes: BTreeMap<i64, i64>,
     flags: BTreeMap<u32, u64>,
     speed_scales: BTreeMap<u32, f64>,
+    parent_velocities: BTreeMap<u32, [f64; 3]>,
     map_modes: Option<Vec<u64>>,
     /// The map's floor, the plane `y = a + b·x + c·z` (`[a, b, c]`); None:
     /// no map.
@@ -61,6 +62,10 @@ impl Context for World {
 
     fn entity_position(&mut self, entity: u32) -> Option<[f64; 3]> {
         self.positions.get(&entity).copied()
+    }
+
+    fn parent_translation_velocity(&mut self, entity: u32) -> Option<[f64; 3]> {
+        self.parent_velocities.get(&entity).copied()
     }
 
     fn entity_facing(&mut self, entity: u32) -> Option<[i32; 2]> {
@@ -948,4 +953,25 @@ fn barrier_scale_prefers_own_row_then_owner_then_one() {
         assert_eq!(value, Value::Float(expected));
         assert_eq!(world.queries, queries);
     }
+}
+
+#[test]
+fn the_parent_translation_vector_is_not_the_body_velocity_or_a_missing_source() {
+    let config = json!({"$":"STU_A851EEDD","m_entity":var(20)});
+    let mut world = World::default();
+    world.variables.insert(20, Value::Entity(BODY));
+    assert_eq!(
+        evaluate(&config, &mut world),
+        Err(EvalError::UnsupportedConfig("STU_A851EEDD".into()))
+    );
+    world.parent_velocities.insert(BODY, [1.25, -2.0, 4.5]);
+    assert_eq!(
+        evaluate(&config, &mut world),
+        Ok(Value::Vector([1.25, -2.0, 4.5]))
+    );
+    world.variables.insert(20, Value::Null);
+    assert_eq!(
+        evaluate(&config, &mut world),
+        Ok(Value::Vector([0.0; 3]))
+    );
 }

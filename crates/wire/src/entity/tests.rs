@@ -813,3 +813,16 @@ fn rejects_over_budget_oldest_records_and_malformed_components() {
         Err(WorldError::EntityRecordTooLong)
     ));
 }
+
+#[test]
+fn pet_owner_is_one_entity_handle_not_an_asset_guid() {
+    let owner = 0xa000_0100;
+    let encoded = update(0, &[component(72, [Some(ComponentValue::Entity(owner))])]).unwrap();
+    // One component, index72, one mask byte, field0 present, raw teEntityID.
+    assert_eq!(encoded.bit_len(), 64);
+    assert_eq!(encoded.as_bytes(), &[1, 72, 1, 1, 0, 1, 0, 0xa0]);
+    assert!(matches!(
+        update(0, &[component(72, [Some(ComponentValue::Id(u64::from(owner)))])]),
+        Err(WorldError::FieldType { component: 72, field: 0 })
+    ));
+}

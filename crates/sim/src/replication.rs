@@ -487,6 +487,10 @@ pub trait OwnerBodyRuntime: Send {
         Vec::new()
     }
 
+    fn take_entity_changes(&mut self) -> Vec<lucy_script::player::EntityChange> {
+        Vec::new()
+    }
+
     /// Another body's graph played `request.graph` on this body: played
     /// in its script. False: it plays none.
     fn play_script(&mut self, _request: &PlayRequest) -> io::Result<bool> {
@@ -1182,6 +1186,7 @@ pub(crate) enum Lifetime {
 enum MadeBy {
     Mode,
     Placeables,
+    Spawned,
 }
 
 #[derive(Clone, Copy)]
@@ -2038,6 +2043,7 @@ pub struct WorldDelivery {
     /// The entities the placeables' graphs made that this client is given
     /// (a health pack's visual), as [`Self::mode_entities`].
     placed_made: HashSet<u32>,
+    spawned_entities: HashSet<u32>,
     /// The bodies the target searches can find, as the match last placed
     /// them; a new body starts with them.
     target_candidates: Vec<TargetCandidate>,
@@ -2292,6 +2298,7 @@ impl WorldDelivery {
             mode_entities: HashSet::new(),
             mode_entity_destroys: HashSet::new(),
             placed_made: HashSet::new(),
+            spawned_entities: HashSet::new(),
             target_candidates: Vec::new(),
             pickups: Vec::new(),
             map_variables: Arc::new([]),
@@ -2450,6 +2457,7 @@ impl WorldDelivery {
         self.mode_entities.clear();
         self.mode_entity_destroys.clear();
         self.placed_made.clear();
+        self.spawned_entities.clear();
         self.target_candidates.clear();
         self.pickups.clear();
         self.notices = SwitchNotices::default();
@@ -3061,7 +3069,7 @@ impl WorldDelivery {
             body.id.entity == entity
                 && self.bodies.get(&entity) == Some(&(body.id.generation, Lifetime::Live))
         });
-        if !live_bot && !live_body {
+        if !live_bot && !live_body && !self.spawned_entities.contains(&entity) {
             return;
         }
         self.health_revision = self.health_revision.wrapping_add(1);
@@ -3163,9 +3171,24 @@ impl WorldDelivery {
                 definition: made.entity.definition,
                 position: made.entity.position,
                 frame: made.frame(),
+                create: None,
             })
             .collect();
         self.update_made(MadeBy::Mode, &made);
+    }
+
+    pub fn update_spawned_entities(&mut self, spawned: &crate::spawned::SpawnedEntities) {
+        if !self.world_started() {
+            return;
+        }
+        let made: Vec<_> = spawned.replicated_actors().map(|actor| MadeView {
+            entity: actor.entity,
+            definition: actor.creation.definition,
+            position: actor.world.position,
+            frame: actor.frame(),
+            create: Some(&actor.create),
+        }).collect();
+        self.update_made(MadeBy::Spawned, &made);
     }
 
     /// The entities a graph made, as they are now: a create for each new
@@ -3176,6 +3199,7 @@ impl WorldDelivery {
         let known = match by {
             MadeBy::Mode => &self.mode_entities,
             MadeBy::Placeables => &self.placed_made,
+            MadeBy::Spawned => &self.spawned_entities,
         };
         let gone: Vec<u32> = known
             .iter()
@@ -3186,6 +3210,7 @@ impl WorldDelivery {
             match by {
                 MadeBy::Mode => self.mode_entities.remove(&entity),
                 MadeBy::Placeables => self.placed_made.remove(&entity),
+                MadeBy::Spawned => self.spawned_entities.remove(&entity),
             };
             self.created.remove(&entity);
             self.placed_views.forget(entity);
@@ -3204,13 +3229,17 @@ impl WorldDelivery {
             let new = match by {
                 MadeBy::Mode => self.mode_entities.insert(made.entity),
                 MadeBy::Placeables => self.placed_made.insert(made.entity),
+                MadeBy::Spawned => self.spawned_entities.insert(made.entity),
             };
             if !new {
                 continue;
             }
             self.mode_entity_destroys.remove(&made.entity);
-            let mut create = Create::new(made.definition, Vec::new());
-            create.position = made.position.map(|part| part as f32);
+            let create = made.create.cloned().unwrap_or_else(|| {
+                let mut create = Create::new(made.definition, Vec::new());
+                create.position = made.position.map(|part| part as f32);
+                create
+            });
             self.push(Record::new(
                 EntityUpdate {
                     entity: made.entity,
@@ -3392,6 +3421,7 @@ impl WorldDelivery {
             Delivery::Placed { last } => self.placed_views.current(entity, last),
             Delivery::ModeEntity { destroy: false } => {
                 self.mode_entities.contains(&entity) || self.placed_made.contains(&entity)
+                    || self.spawned_entities.contains(&entity)
             }
             Delivery::ModeEntity { destroy: true } => self.mode_entity_destroys.contains(&entity),
         }
@@ -5389,6 +5419,12 @@ impl WorldDelivery {
         self.body_script
             .as_mut()
             .map_or_else(Vec::new, |script| script.runtime.take_play_requests())
+    }
+
+    pub fn take_entity_changes(&mut self) -> Vec<lucy_script::player::EntityChange> {
+        self.body_script.as_mut().map_or_else(Vec::new, |script| {
+            script.runtime.take_entity_changes()
+        })
     }
 
     /// Another body's ability graph played `request.graph` on this

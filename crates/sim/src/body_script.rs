@@ -680,6 +680,10 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         self.world.take_play_requests()
     }
 
+    fn take_entity_changes(&mut self) -> Vec<lucy_script::player::EntityChange> {
+        self.world.take_entity_changes()
+    }
+
     fn play_script(&mut self, request: &PlayRequest) -> io::Result<bool> {
         self.component
             .play_script(request, &mut self.world)

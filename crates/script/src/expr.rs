@@ -312,6 +312,12 @@ pub trait Context {
         None
     }
 
+    /// `STU_A851EEDD`: the movement parent's component 1 +0x1D0
+    /// vector (`0x7FF789C2F7F0`), zero without a parent; None: unknown.
+    fn parent_translation_velocity(&mut self, _entity: u32) -> Option<[f64; 3]> {
+        None
+    }
+
     /// Where a body's model hardpoint (a `0DC` GUID) is in the world; None:
     /// the world doesn't know it.
     fn hardpoint(&mut self, _entity: u32, _hardpoint: u64) -> Option<[f64; 3]> {
@@ -2468,6 +2474,20 @@ impl Evaluator<'_> {
                             .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?,
                     ),
                     _ => Value::Null,
+                }
+            }
+            // The movement parent's cached translation vector, not the
+            // body's own velocity. Eval 0x7FF789BD79D0 -> 0x7FF789C2F7F0
+            // resolves component 28's parent and copies its comp1+0x1D0;
+            // without an entity, comp28 or parent it writes zero.
+            "STU_A851EEDD" if native_shape(config, class, Some("m_entity")) => {
+                match to_entity(&self.config(child(config, "m_entity"), context, nested)?) {
+                    Some(entity) if valid_entity(entity) => Value::Vector(
+                        context
+                            .parent_translation_velocity(entity)
+                            .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?,
+                    ),
+                    _ => Value::Vector([0.0; 3]),
                 }
             }
             // An entity's side axis (`Eval_STU_66F3B89E` 0x7FF789BF8460 →
