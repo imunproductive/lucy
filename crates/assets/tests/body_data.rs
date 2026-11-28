@@ -77,34 +77,54 @@ fn referenced_actor_physics_catalogs_match_their_components() {
         let key = format!("0x{body:016X}");
         let asset = install.stu(body).unwrap();
         for (class, table, fields) in [
-            (0x6efd_bd73, &movers, &[
-                ("m_1972C687", "stand_height"),
-                ("m_7A70E3E3", "stand_radius"),
-                ("m_CFD3E635", "run_forward"),
-            ][..]),
-            (0x9d28_963f, &eyes, &[
-                ("m_E29993A5", "eye"),
-                ("m_816B830F", "eye_crouched"),
-            ][..]),
+            (
+                0x6efd_bd73,
+                &movers,
+                &[
+                    ("m_1972C687", "stand_height"),
+                    ("m_7A70E3E3", "stand_radius"),
+                    ("m_CFD3E635", "run_forward"),
+                ][..],
+            ),
+            (
+                0x9d28_963f,
+                &eyes,
+                &[("m_E29993A5", "eye"), ("m_816B830F", "eye_crouched")][..],
+            ),
         ] {
-            let component = asset.instances.iter().flatten()
+            let component = asset
+                .instances
+                .iter()
+                .flatten()
                 .find(|component| component.class == class);
             let Some(component) = component else {
-                assert!(table.get(&key).is_none(), "{key}: invented {class:X} record");
+                assert!(
+                    table.get(&key).is_none(),
+                    "{key}: invented {class:X} record"
+                );
                 continue;
             };
             assert!(table.get(&key).is_some(), "{key}: missing {class:X} record");
             for &(source, output) in fields {
-                let value = component.get(source).or_else(|| {
-                    Types::get().field_named(class, source).map(|field| &field.default)
-                }).unwrap();
+                let value = component
+                    .get(source)
+                    .or_else(|| {
+                        Types::get()
+                            .field_named(class, source)
+                            .map(|field| &field.default)
+                    })
+                    .unwrap();
                 let StuValue::Float(value) = value else {
                     panic!("{key} {source}: {value:?}");
                 };
                 // Match DataTool's shortest f32 spelling, not its binary
                 // widening to f64 (the catalog's documented format).
                 let expected: f64 = (*value as f32).to_string().parse().unwrap();
-                assert_eq!(table[key.as_str()][output], json!(expected), "{key} {source}");
+                assert_eq!(
+                    table[key.as_str()][output],
+                    json!(expected),
+                    "{key} {source}"
+                );
             }
         }
     }

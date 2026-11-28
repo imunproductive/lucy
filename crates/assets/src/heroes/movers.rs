@@ -86,13 +86,19 @@ pub(crate) fn derive(install: &Install, out: &Path) -> Result<Vec<Output>> {
     let assets = Assets::of(install, ENTITY);
     let mut table = BTreeMap::new();
     let primary = bodies.iter().map(|hero| -> Result<_> {
-        let key = hero.get("body").and_then(serde_json::Value::as_str)
+        let key = hero
+            .get("body")
+            .and_then(serde_json::Value::as_str)
             .ok_or_else(|| asset_error(format!("a hero without a body: {hero}")))?;
-        Ok((key, hero.get("name").and_then(serde_json::Value::as_str), false))
+        Ok((
+            key,
+            hero.get("name").and_then(serde_json::Value::as_str),
+            false,
+        ))
     });
-    let actors = referenced.iter().map(|(key, body)| {
-        Ok((key.as_str(), Some(body.name.as_str()), true))
-    });
+    let actors = referenced
+        .iter()
+        .map(|(key, body)| Ok((key.as_str(), Some(body.name.as_str()), true)));
     for body in primary.chain(actors) {
         let (key, name, actor) = body?;
         if actor && table.contains_key(key) {
@@ -111,7 +117,10 @@ pub(crate) fn derive(install: &Install, out: &Path) -> Result<Vec<Output>> {
             continue;
         };
         let mut values = Map::new();
-        values.insert("name".into(), name.map_or(serde_json::Value::Null, |name| json!(name)));
+        values.insert(
+            "name".into(),
+            name.map_or(serde_json::Value::Null, |name| json!(name)),
+        );
         for name in DEFAULTED {
             values.insert(name.into(), serde_json::Value::Null);
         }
