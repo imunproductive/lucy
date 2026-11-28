@@ -59,7 +59,7 @@
 //! module notes).
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     f64::consts,
     fmt, fs, io,
     path::Path,
@@ -75,6 +75,7 @@ use lucy_physics::contact::cache::CapsulePose;
 use lucy_physics::contact::math::{add, sub};
 use lucy_physics::contact::world::ContactWorld;
 use lucy_physics::mover::ground::{pogo, standing_body, standing_capsule, standing_origin};
+use lucy_physics::mover::modifiers::{ActiveModifiers, Modifier, ModifierKey, ModifierTimeline};
 use lucy_physics::mover::settings::MoverSettings;
 use lucy_physics::nav::Navigation;
 use lucy_physics::{
@@ -124,16 +125,16 @@ pub const BOT_EYE: f64 = 1.55;
 /// carry (mover.py `GRAVITY_SCALE`); and the spring steps of its records,
 /// the body's at rest (`resting_spring`; see `Bot::movement`).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct BotWalk {
-    pub speed: f64,
-    pub acceleration: f64,
-    pub brake: f64,
-    pub gravity: f64,
-    pub spring: [i32; 2],
+struct BotWalk {
+    speed: f64,
+    acceleration: f64,
+    brake: f64,
+    gravity: f64,
+    spring: [i32; 2],
 }
 
 impl BotWalk {
-    pub fn from_mover(mover: &MoverSettings) -> Self {
+    fn from_mover(mover: &MoverSettings) -> Self {
         Self {
             speed: mover.run_forward,
             acceleration: mover.accel_ground * mover.run_forward,
@@ -228,7 +229,7 @@ impl BotCatalog {
 
     /// Entity IDs follow the authored order after excluding mode-specific
     /// spawners and unknown heroes. Body physics comes from the shared mover.
-    pub fn make(&self, map_guid: u64, mover: impl Fn(u64) -> BotWalk) -> Vec<Bot> {
+    pub fn make(&self, map_guid: u64, mover: impl Fn(u64) -> MoverSettings) -> Vec<Bot> {
         self.maps
             .get(&map_guid)
             .into_iter()
@@ -374,6 +375,8 @@ pub struct Bot {
     pub velocity: [f64; 3],
     pub dead: bool,
     walk: BotWalk,
+    base_mover: MoverSettings,
+    modifiers: ModifierTimeline,
     pace: f64,
     direction: [f64; 2],
     /// The point its script asked for when it last set off ([`Self::step`]).
@@ -423,7 +426,7 @@ impl fmt::Debug for BotFlight {
 }
 
 impl Bot {
-    fn new(entity: u32, spawn: Arc<BotSpawn>, walk: BotWalk) -> Self {
+    fn new(entity: u32, spawn: Arc<BotSpawn>, mover: MoverSettings) -> Self {
         Self {
             entity,
             vitals: Arc::new(std::sync::Mutex::new(lucy_script::vitals::Vitals::new(
@@ -435,7 +438,9 @@ impl Bot {
             yaw: f64::from(spawn.yaw),
             velocity: [0.0; 3],
             dead: false,
-            walk,
+            walk: BotWalk::from_mover(&mover),
+            base_mover: mover,
+            modifiers: ModifierTimeline::default(),
             pace: 0.0,
             direction: [0.0, 1.0],
             goal: None,
@@ -542,6 +547,19 @@ impl Bot {
         }
         if let Some(flying) = self.take_off(began, mover) {
             start_motions(flying, motions, TICK_PERIOD.as_secs_f64());
+        }
+    }
+
+    /// Apply the body's graph states on their next frame, including any
+    /// native mover it already flies on.
+    pub(crate) fn track_modifiers(
+        &mut self,
+        frame: u32,
+        modifiers: &BTreeMap<ModifierKey, Modifier>,
+    ) {
+        self.modifiers.track(frame, modifiers);
+        if let Some(flight) = &mut self.flight {
+            flight.mover.track_modifiers(frame, modifiers);
         }
     }
 
@@ -681,6 +699,9 @@ impl Bot {
         paths: (&PathBudget, u32),
     ) -> bool {
         self.held = [0; 2];
+        let active = self.modifiers.at(tick);
+        let settings = active.settings(&self.base_mover);
+        self.walk = BotWalk::from_mover(&settings);
         if goal != self.goal {
             self.goal = goal;
             self.search = goal.map(|goal| PathQuery::new(self.walk_start(), goal));
@@ -707,7 +728,7 @@ impl Bot {
         }
         let walking = self.target.is_some();
         if self.keys {
-            self.walk(tick, dt, ground);
+            self.walk(tick, dt, ground, &active, settings.jump_speed);
         } else {
             if self.target.is_some() {
                 self.slide(dt, ground);
@@ -755,7 +776,14 @@ impl Bot {
         self.turning = 0.0;
     }
 
-    fn walk(&mut self, tick: u32, dt: f64, ground: &impl Fn(f64, f64, f64, f64) -> Option<f64>) {
+    fn walk(
+        &mut self,
+        tick: u32,
+        dt: f64,
+        ground: &impl Fn(f64, f64, f64, f64) -> Option<f64>,
+        modifiers: &ActiveModifiers,
+        jump_speed: f64,
+    ) {
         let mut offset = self.to_target();
         let mut distance = offset[0].hypot(offset[1]);
         if distance <= ARRIVED {
@@ -771,14 +799,62 @@ impl Bot {
             self.stand();
             return;
         }
-        self.direction = offset.map(|axis| axis / distance);
+        let previous_direction = self.direction;
+        let requested_direction = offset.map(|axis| axis / distance);
+        self.direction = requested_direction;
         self.turn(dt);
-        self.pace = self.walk.speed.min(self.pace + self.walk.acceleration * dt);
-        self.held = throttles(self.yaw, self.direction);
-        self.last_held = self.held;
-        self.input_tick = Some(tick);
+        let (sin, cos) = (self.yaw * consts::TAU / YAW_UNITS).sin_cos();
+        let [dx, dz] = requested_direction;
+        let raw = (-dx * cos + dz * sin, dx * sin + dz * cos);
+        let (right, forward) = modifiers.throttles(raw.0, raw.1);
+        let input = modifiers.directed(right, forward, self.facing() as f32);
+        let scale = if input == raw {
+            self.held = throttles(self.yaw, requested_direction);
+            1.0
+        } else {
+            // Native record bytes are post-mod f32 *127, truncated. A zero
+            // pair preserves the last nonzero input frame and bytes.
+            self.held =
+                [input.0, input.1].map(|value| ((value as f32 * 127.0).clamp(-127.0, 127.0)) as i8);
+            let length = input.0.hypot(input.1);
+            if length > EPSILON {
+                self.direction = [
+                    (-input.0 * cos + input.1 * sin) / length,
+                    (input.0 * sin + input.1 * cos) / length,
+                ];
+            } else {
+                self.direction = previous_direction;
+            }
+            length
+        };
+        if self.held != [0; 2] {
+            self.last_held = self.held;
+            self.input_tick = Some(tick);
+        }
+        self.pace = if scale == 0.0 {
+            (self.pace - self.walk.brake * dt)
+                .max(0.0)
+                .min(self.walk.speed)
+        } else {
+            (self.walk.speed * scale).min(self.pace + self.walk.acceleration * dt)
+        };
+        let velocity = [
+            self.direction[0] * self.pace,
+            0.0,
+            self.direction[1] * self.pace,
+        ];
+        let limited = modifiers.limit_velocity(velocity, jump_speed);
+        if limited != velocity {
+            self.pace = limited[0].hypot(limited[2]);
+        }
+        // A forced heading can move away from the route point. Only snap
+        // and brake for arrival when the actual wish direction reaches it.
+        let aligned = self.direction[0] * requested_direction[0]
+            + self.direction[1] * requested_direction[1]
+            >= 1.0 - EPSILON;
+        let distance = if aligned { distance } else { f64::INFINITY };
         let mut stride = self.pace * dt;
-        if self.waypoints.is_empty() {
+        if aligned && scale > 0.0 && self.waypoints.is_empty() {
             let slide = self.slide_length(dt);
             if distance - stride <= slide {
                 stride = (distance - slide).max(0.0);
@@ -944,7 +1020,8 @@ impl Bot {
     }
 
     pub fn respawned(&self, entity: u32, records_from: u32) -> Self {
-        let mut fresh = Self::new(entity, Arc::clone(&self.spawn), self.walk);
+        // A respawned bot runs a new script: its graph states start empty.
+        let mut fresh = Self::new(entity, Arc::clone(&self.spawn), self.base_mover);
         fresh.collision = self.collision.as_ref().map(|collision| PatrolCollision {
             body: collision
                 .body

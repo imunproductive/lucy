@@ -11,13 +11,13 @@ const TRAINING_BODY: u64 = 0x0400_0000_0000_1403;
 const FAR_RUNNER: u64 = 0x02e0_0000_0000_016e;
 
 /// A walk from a mover with these run, acceleration and braking values.
-fn walk(run_forward: f64, accel_ground: f64, decel_ground_base: f64) -> BotWalk {
-    BotWalk::from_mover(&MoverSettings {
+fn walk(run_forward: f64, accel_ground: f64, decel_ground_base: f64) -> MoverSettings {
+    MoverSettings {
         run_forward,
         accel_ground,
         decel_ground_base,
         ..MoverSettings::default()
-    })
+    }
 }
 
 fn walker(target: [f64; 3]) -> Bot {
@@ -582,9 +582,7 @@ fn fifteen_practice_bots_match_python_roster() {
         0x0400_0000_0000_03cf,
     )
     .unwrap();
-    let bots = catalog.make(PRACTICE_RANGE_MAP, |body| {
-        BotWalk::from_mover(movers.for_body(Some(body)))
-    });
+    let bots = catalog.make(PRACTICE_RANGE_MAP, |body| *movers.for_body(Some(body)));
     assert_eq!(bots.len(), 15);
     assert_eq!(bots.iter().filter(|bot| bot.spawn.team == 1).count(), 11);
     assert_eq!(bots.iter().filter(|bot| bot.spawn.team == 0).count(), 4);
@@ -708,4 +706,117 @@ fn practice_range_patrols_walk_around_what_blocks_the_straight_way() {
             bot.position
         );
     }
+}
+
+#[test]
+fn graph_throttle_blocks_pause_without_finishing_the_patrol_then_resume() {
+    use lucy_physics::mover::modifiers::Operation;
+    let goal = [0.0, 0.0, 100.0];
+    let mut bot = walker(goal);
+    for frame in 1..=8 {
+        assert_eq!(
+            bot.step(frame, Some(goal), |_, _, _, _| Some(0.0), &PATHS),
+            None
+        );
+    }
+    let held = bot.last_held;
+    let active = [17, 18, 19]
+        .map(|index| {
+            (
+                ModifierKey {
+                    instance: 7,
+                    state: 1,
+                    slot: usize::from(index),
+                },
+                Modifier {
+                    index,
+                    priority: 99.0,
+                    operation: Operation::Minimum,
+                    value: 0.0,
+                },
+            )
+        })
+        .into();
+    bot.track_modifiers(8, &active);
+    for frame in 9..=16 {
+        assert_eq!(
+            bot.step(frame, Some(goal), |_, _, _, _| Some(0.0), &PATHS),
+            None
+        );
+    }
+    assert_eq!(bot.velocity, [0.0; 3]);
+    assert_eq!(bot.held, [0; 2]);
+    assert_eq!(bot.last_held, held);
+    assert_eq!(bot.input_tick, Some(8));
+    assert_eq!(bot.goal, Some(goal));
+    assert_eq!(bot.target, Some(goal));
+    let stopped = bot.position;
+    bot.track_modifiers(16, &BTreeMap::new());
+    assert_eq!(
+        bot.step(17, Some(goal), |_, _, _, _| Some(0.0), &PATHS),
+        None
+    );
+    assert!(bot.position[2] > stopped[2]);
+    assert_eq!(bot.input_tick, Some(17));
+}
+
+#[test]
+fn graph_speed_and_gravity_use_the_retained_profile_and_restore_when_retired() {
+    use lucy_physics::mover::modifiers::Operation;
+    let goal = [0.0, 0.0, 100.0];
+    let mut bot = walker(goal);
+    let base = bot.base_mover;
+    let active = [0, 11]
+        .map(|index| {
+            (
+                ModifierKey {
+                    instance: 7,
+                    state: 1,
+                    slot: usize::from(index),
+                },
+                Modifier {
+                    index,
+                    priority: 0.0,
+                    operation: Operation::Multiply,
+                    value: 0.5,
+                },
+            )
+        })
+        .into();
+    bot.track_modifiers(0, &active);
+    bot.step(1, Some(goal), |_, _, _, _| Some(0.0), &PATHS);
+    assert_eq!(bot.walk.speed, base.run_forward * 0.5);
+    assert_eq!(
+        bot.walk.acceleration,
+        base.accel_ground * base.run_forward * 0.5
+    );
+    assert_eq!(bot.walk.gravity, base.gravity_scale * 0.5);
+    assert_eq!(bot.base_mover, base);
+    bot.track_modifiers(1, &BTreeMap::new());
+    bot.step(2, Some(goal), |_, _, _, _| Some(0.0), &PATHS);
+    assert_eq!(bot.walk, BotWalk::from_mover(&base));
+}
+
+#[test]
+fn graph_modifiers_reach_a_new_flying_mover_and_retire_on_its_next_frame() {
+    use lucy_physics::mover::modifiers::Operation;
+    let (rays, world) = flat_floor();
+    let mut bot = walker([0.0, 0.0, 100.0]);
+    let settings = bot.base_mover;
+    let from = bot.position;
+    let yaw = bot.movement(0).yaw;
+    bot.knock([0.0, 6.0, 0.0], 0, || {
+        Mover::new(settings, Arc::clone(&world), from, yaw, 0x10).ok()
+    });
+    let active = BTreeMap::from([(
+        ModifierKey { instance: 7, state: 1, slot: 0 },
+        Modifier { index: 11, priority: 99.0, operation: Operation::Set, value: 0.0 },
+    )]);
+    bot.track_modifiers(0, &active);
+    bot.fly(1, &rays);
+    assert_eq!(bot.movement(1).gravity, 0.0);
+    assert!(bot.position[1] > from[1]);
+    bot.track_modifiers(1, &BTreeMap::new());
+    bot.fly(2, &rays);
+    assert_eq!(bot.movement(2).gravity, settings.gravity_scale);
 }

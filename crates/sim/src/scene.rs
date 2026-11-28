@@ -724,7 +724,7 @@ fn invalid(error: impl std::fmt::Display) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bots::{BOT_CONTROLLER_ENTITY, BOT_ENTITY, BotCatalog, BotWalk};
+    use crate::bots::{BOT_CONTROLLER_ENTITY, BOT_ENTITY, BotCatalog};
     use lucy_content::stats::{PlayerStats, StatsCatalog};
     use lucy_physics::mover::settings::MoverCatalog;
     use lucy_script::wire::Value;
@@ -751,9 +751,7 @@ mod tests {
             mode_guid: lucy_content::maps::PYTHON_PRACTICE_RANGE_MODE,
             ..GameMap::practice_range()
         };
-        let bots = bots.make(map.map_guid, |body| {
-            BotWalk::from_mover(movers.for_body(Some(body)))
-        });
+        let bots = bots.make(map.map_guid, |body| *movers.for_body(Some(body)));
         let card = PlayerCard {
             account: [0x1234_5678, 0x0100_0000_0000_0000],
             battle_tag: "rust#2345".into(),
@@ -895,9 +893,7 @@ mod tests {
             }"#,
         )
         .unwrap()
-        .make(GameMap::practice_range().map_guid, |_| {
-            BotWalk::from_mover(&Default::default())
-        })
+        .make(GameMap::practice_range().map_guid, |_| Default::default())
     }
 
     fn created(update: &EntityUpdate) -> &Create {

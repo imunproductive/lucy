@@ -6,7 +6,7 @@
 //! [`BotBody`] mirrors `BotScript`; the match owns the observer streams and
 //! projects [`BotBody::snapshot`] with [`BotBody::encoder`].
 
-use std::{error::Error, fmt, ops::Range, sync::Arc};
+use std::{collections::BTreeMap, error::Error, fmt, ops::Range, sync::Arc};
 
 use serde_json::Value as Json;
 
@@ -27,6 +27,7 @@ use crate::{
     wire::{Value, Variables},
 };
 use lucy_content::maps::{PRACTICE_RANGE_MODE, TUTORIAL_MODE};
+use lucy_physics::mover::modifiers::{Modifier, ModifierKey};
 use lucy_wire::entity::GAME_MODE_ENTITY;
 
 /// `003E.025`: the body's authoritative death message.
@@ -947,6 +948,15 @@ impl BotBody {
     /// last call, for its mover ([`Component::take_motions`]).
     pub fn take_motions(&mut self) -> Vec<Motion> {
         self.component.take_motions()
+    }
+
+    /// Authoritative movement states for this body's mover, as on players.
+    pub fn movement_modifiers(
+        &mut self,
+    ) -> Result<Option<BTreeMap<ModifierKey, Modifier>>, BotError> {
+        self.component
+            .movement_modifiers(&mut self.world)
+            .map_err(Into::into)
     }
 
     /// Its movement bits from now on (the body's sampler reads them as its
@@ -2842,6 +2852,18 @@ mod tests {
                 snapshot.entity_variables().get(&2547),
                 snapshot.bindings.get(&(0, 888))
             );
+            let modifiers = bot
+                .movement_modifiers()
+                .unwrap()
+                .expect("authoritative CC modifiers");
+            for index in [17, 18, 19] {
+                assert!(
+                    modifiers
+                        .values()
+                        .any(|modifier| modifier.index == index && modifier.value == 0.0),
+                    "CC must export native throttle restriction {index}"
+                );
+            }
         }
     }
 
