@@ -5,7 +5,7 @@ use super::{
     gjk::{PointSetSize, SimplexCache, gjk, sweep::ShapeHit},
     math::{ContactFrame, Vec3},
     mesh::ContactBounds,
-    round::RoundShape,
+    round::{Capsule, RoundShape, capsule_capsule, capsule_sphere},
     triangle::SKIN,
     world::{ContactWorld, SceneCast, StaticGeometry, cast::cast_shape},
 };
@@ -125,14 +125,25 @@ impl ContactWorld {
                     found
                 }
                 StaticGeometry::Hull(hull) => overlaps(&hull.vertices, SKIN)?,
+                // The native round-pair dispatch uses segment closest
+                // points (CD6970/CD7300), not convex-hull GJK. In particular,
+                // an axis through a sphere's centre has zero search direction;
+                // GJK's TinyDirection exit restores its previous simplex and
+                // is not the round overlap test.
                 StaticGeometry::Round {
-                    shape: RoundShape::Capsule(capsule),
+                    shape: RoundShape::Capsule(obstacle),
                     ..
-                } => overlaps(&[capsule.a, capsule.b], capsule.radius)?,
+                } => !capsule_capsule(
+                    Capsule { a: capsule[0], b: capsule[1], radius },
+                    *obstacle,
+                ).points().is_empty(),
                 StaticGeometry::Round {
                     shape: RoundShape::Sphere(sphere),
                     ..
-                } => overlaps(&[sphere.center], sphere.radius)?,
+                } => !capsule_sphere(
+                    Capsule { a: capsule[0], b: capsule[1], radius },
+                    *sphere,
+                ).points().is_empty(),
             };
             if found {
                 return Ok(Some(id));
