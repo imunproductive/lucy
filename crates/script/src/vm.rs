@@ -3786,6 +3786,8 @@ struct Machine {
     /// The auras ApplyAura states elsewhere put on this body, by who put
     /// them there: their instances (`vm/auras.rs`).
     applied_auras: BTreeMap<AuraSource, u16>,
+    /// Mode-2 auras' reusable root instances, keyed by aura asset.
+    aura_instances: BTreeMap<u64, u16>,
     /// The scope instances scope states elsewhere opened here, by who
     /// opened them: the instance and whether its state keeps it
     /// (`vm/scopes.rs`).

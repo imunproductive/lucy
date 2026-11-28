@@ -36,11 +36,13 @@
 //! `0B9F` credits Ana's stats `0413`/`0422` to `#41`. `m_44D0D060` (`#42`
 //! in `10DD`) stays unset: what the host's slot gives is open.
 //!
-//! Assumed, as nothing in the data says: the aura's own instance leaves the
-//! body after the aura's `m_7DAE8F10` seconds when that is above 0 (0.1 s
-//! for `0267`, enough to play its children), else when its graph exits; a
-//! second application adds a second instance (the children it plays
-//! replace the running ones, PlayScript policy 3).
+//! An aura's own instance expires after `m_7DAE8F10` seconds when above
+//! zero; otherwise its graph owns its lifetime. Data-supported inference:
+//! `m_CBBA4249 == 2` reapplies to its existing target instance, refreshing
+//! that expiry and delivering 000F again. Mei's 0169 needs one persistent
+//! hit accumulator; Flashbang 0079 and Helix 0001 still need every 000F.
+//! Other modes retain independent instances (their reaction helpers can
+//! replace/reuse the reaction through PlayScript).
 //!
 //! ApplyAura (`STU_431F3FCC`, 59 nodes in 46 graphs) is server-only: no
 //! registration of its own (the client runs the base state, codec none)
@@ -131,12 +133,27 @@ impl Component {
         else {
             return Ok(None);
         };
-        let id = u16::try_from(self.machine.next_id).map_err(|_| InitFault::InstanceIdExhausted)?;
-        let mut created = false;
+        let existing = found.reapply.then(|| {
+            self.machine.aura_instances.get(&aura).copied().filter(|id| {
+                self.machine.snapshot.instances.contains_key(id)
+            })
+        }).flatten();
+        let id = match existing {
+            Some(id) => id,
+            None => u16::try_from(self.machine.next_id)
+                .map_err(|_| InitFault::InstanceIdExhausted)?,
+        };
+        let mut applied = false;
         self.run(erase(world), |vm| {
-            created = vm.create(id, graph, None, Variables::new(), instigator)?;
-            if !created {
+            if existing.is_none()
+                && !vm.create(id, graph, None, Variables::new(), instigator)?
+            {
                 return Ok(());
+            }
+            applied = true;
+            if found.reapply {
+                vm.machine.aura_instances.insert(aura, id);
+                vm.machine.queues.retain(id, |_, event| !matches!(event, Event::ExitInstance));
             }
             if found.seconds > 0.0 {
                 let delay = (found.seconds * 1000.0).round() as u64;
@@ -145,7 +162,7 @@ impl Component {
             vm.start_aura(id, instigator, creator, parameters)?;
             vm.run()
         })?;
-        Ok(created.then_some(id))
+        Ok(applied.then_some(id))
     }
 
     /// Apply an aura change for this body: put the aura on it
