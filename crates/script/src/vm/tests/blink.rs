@@ -44,13 +44,17 @@ fn blink_component(world: &mut MovementWorld, begin: bool) -> Component {
     blink["remote"] = json!(4);
     nodes.push(blink);
     nodes.push(message(10, BEGIN, "m_beginPlug"));
+    let mut fixture = graph(
+        0x0024,
+        nodes,
+        json!([1, 2, 3, 4, 5, 6, 9]),
+        json!([0, 7, 8, 10]),
+    );
+    // Node.remote alone is not the compiled transport list. Preserve the
+    // real distinction between raw state 6 and remote slot 4.
+    fixture["remote"] = json!([null, null, null, null, 9]);
     Component::start(
-        Arc::new(store(vec![graph(
-            0x0024,
-            nodes,
-            json!([1, 2, 3, 4, 5, 6, 9]),
-            json!([0, 7, 8, 10]),
-        )])),
+        Arc::new(store(vec![fixture])),
         0xa000_0101,
         Variables::new(),
         vec![Root::new(1, 0x0024)],
@@ -143,6 +147,8 @@ fn assert_blink_projection(component: &Component, frame: u32) {
             let projected = encoder
                 .project(component.snapshot().unwrap(), view)
                 .unwrap();
+            // Projected snapshots retain raw keys; encoding translates
+            // them through the graph's compiled remote transport list.
             let payload = projected.state_payload(1, 6).unwrap();
             assert_eq!(payload["id"], Value::Integer(i64::from(frame)));
             for full in [false, true] {

@@ -131,9 +131,11 @@ fn component(world: &mut Floor, secondary: bool) -> Component {
 fn values(component: &Component) -> [Value; 7] {
     let snapshot = component.snapshot().unwrap();
     std::array::from_fn(|slot| {
-        snapshot.instances[&1]
-            .variables
-            .get(&(20 + slot as u32))
+        let id = 20 + slot as u32;
+        snapshot
+            .resolved_bindings
+            .get(&(1, id))
+            .or_else(|| snapshot.instances[&1].variables.get(&id))
             .cloned()
             .unwrap_or(Value::Null)
     })
@@ -155,9 +157,11 @@ fn selector_outputs_keep_geometry_but_distinguish_a_miss_from_a_blocked_placemen
     assert_eq!(values0[1..3], [Value::Bool(true), Value::Bool(true)]);
     assert_eq!(values0[5], Value::Vector([3.0, 0.0, 4.0]));
     assert_eq!(values0[6], Value::Entity(0));
-    // The SSE rsqrtps estimate and the selector's Newton product turn
-    // an exact unit vector into 0x3f7fffff on the supported native CPU.
-    let one = f64::from(f32::from_bits(0x3f7f_ffff));
+    // Native rsqrtps estimates differ by CPU. Derive the exact f32
+    // Newton result from this machine's instruction, not an Intel seed
+    // literal: the current CPU's 0x3f7ff800 refines to exactly 1.0.
+    let seed = lucy_simd::reciprocal_sqrt_estimate(1.0);
+    let one = f64::from((3.0_f32 - seed * seed) * (seed * 0.5));
     assert_eq!(values0[3], Value::Vector([0.0, one, 0.0]));
     assert_eq!(values0[4], Value::Vector([0.0, 0.0, one]));
 
@@ -287,6 +291,16 @@ fn strict_and_tolerant_owner_frames_carry_only_the_native_freeze_byte() {
                 projected.state_payload(1, 0).unwrap(),
                 &StatePayload::from([("value".into(), Value::Integer(expected)),])
             );
+            // An owner's binding must keep the variable's original own
+            // value, not bake the selector's current result into that base.
+            for id in 20..=26 {
+                assert_eq!(
+                    projected.instance_variable(1, id),
+                    component.snapshot().unwrap().instances[&1]
+                        .variables
+                        .get(&id)
+                );
+            }
             // The class has no tail: its found point and other outputs are
             // volatile variable bindings, not an invented state payload.
             encoder.full(&projected).unwrap();

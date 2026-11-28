@@ -1283,6 +1283,8 @@ mod tests {
                 .with_switched(vec![vec![shape(4.0)]])
                 .unwrap(),
         );
+        // Switched groups start off; this models a published live model.
+        assert!(contacts.switch(0, true));
         let shape_id = contacts.group_shapes(0).start;
         let scene = CollisionScene::placed_model(
             &[],

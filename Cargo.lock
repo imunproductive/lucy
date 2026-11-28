@@ -750,6 +750,7 @@ dependencies = [
  "lucy-core",
  "lucy-fixed",
  "lucy-physics",
+ "lucy-simd",
  "lucy-testkit",
  "lucy-wire",
  "serde",
