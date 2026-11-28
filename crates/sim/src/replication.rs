@@ -6087,15 +6087,17 @@ impl WorldDelivery {
                 Some(mover),
             ) = (&result, mover.as_mut().filter(|_| pushable))
             {
-                // Native run9: room collision saw owner pose4678; 4C01F0
-                // queued at4679 and the mover consumed it at4680. Keep
-                // room-clock hits unchanged and deliver only his impulse
-                // across those two posed-command boundaries.
-                let apply_frame = mover.pose().frame.unwrap_or(tick).saturating_add(2);
+                // Catch-up can end at a command before the room target.
+                // Native 4C01F0 queues at that impact command and the mover
+                // consumes the impulse at the following command. A target
+                // already posed needs owner replay; this queue cannot rewind.
+                let impact_frame = flight.last_simulated_tick().unwrap_or(tick);
+                let apply_frame = impact_frame.saturating_add(1);
                 tracing::debug!(
                     target: "lucy::hits",
                     body = format_args!("{:08X}", id.entity),
                     projectile_tick = tick,
+                    impact_frame,
                     command_frame = ?mover.pose().frame,
                     apply_frame,
                     impulse = ?knockback,

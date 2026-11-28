@@ -1658,9 +1658,15 @@ fn own_projectile_impulse_waits_for_native_posed_command_boundary() {
         .push((None, flight));
     let mut hit_callbacks = 0;
     world
-        .advance_projectiles(4681, |source, _| {
+        .advance_projectiles(4681, |source, flight| {
             assert_eq!(source, id.entity);
             hit_callbacks += 1;
+            // The room catches up to4681, but the collision's logical
+            // command is4679, two physical steps after birth4677.
+            flight
+                .advance(4679, &[], |_, _, _, _| Ok(None))
+                .map_err(io::Error::other)?;
+            assert_eq!(flight.last_simulated_tick(), Some(4679));
             Ok(Some(FlightEnd {
                 point: [0.0; 3],
                 exploded: true,

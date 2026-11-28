@@ -395,6 +395,12 @@ impl ProjectileFlight {
         !self.ended && self.last_tick.is_none_or(|last| tick > last)
     }
 
+    /// The last committed birth/step boundary, including an intermediate
+    /// impact frame when room-clock catch-up ended the flight early.
+    pub(crate) fn last_simulated_tick(&self) -> Option<u32> {
+        self.last_tick
+    }
+
     /// Advance the elapsed portion of a tick, even when it ends inside the
     /// tick due to range, lifetime or fuse. Static geometry wins only a
     /// closer hit.
