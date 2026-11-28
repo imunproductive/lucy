@@ -3266,9 +3266,14 @@ fn buffered_action_press_uses_the_shared_clock_and_releases_after_one_millisecon
         (None, 0, true, true),
         (None, 1, true, false),
         (Some(0.1), 99, false, true),
-        // Native 100_f32 * 0.001_f32 = 0.10000000447034836, above
-        // the authored 0.1_f32 = 0.10000000149011612.
-        (Some(0.1), 100, false, false),
+        // AAACB74..AAACB87 rounds the product to binary32: both100ms
+        // and authored0.1 have bits0x3DCCCCCD, so equality is accepted.
+        (Some(0.1), 100, false, true),
+        (Some(0.1), 101, false, false),
+        // The strict float32 boundary is30ms: product0x3CF5C290 is
+        // greater than authored0.03 (0x3CF5C28F).
+        (Some(0.03), 29, false, true),
+        (Some(0.03), 30, false, false),
     ] {
         let mut fixture = fixture.clone();
         fixture["nodes"][1]["fields"]["m_logicalButton"]["m_logicalButton"] = json!(11);
@@ -4050,6 +4055,8 @@ fn move_to_exposes_only_a_fixed_target_while_active() {
     let mut component = start(fixture(json!(0)), 100, &mut EmptyWorld);
     // The block: the destination and the speed; every unset number is 0 but
     // the exit limits, 10000 (the client's block filler `0x7FF789C43A60`).
+    // Native C407D0 samples the owner's frame100 and schedules101,
+    // not frame1 from an unrelated default clock.
     assert_eq!(
         component.move_requests(),
         [MoveRequest {
@@ -4058,7 +4065,7 @@ fn move_to_exposes_only_a_fixed_target_while_active() {
             node_rid: 1,
             activation: 1,
             priority: 0.0,
-            start_frame: 1,
+            start_frame: 101,
             params: lucy_physics::mover::Behaviour::MoveTo(lucy_physics::mover::MoveTo {
                 destination: [1.0, 2.0, -3.0],
                 surface: [0.0; 3],
