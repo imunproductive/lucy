@@ -847,6 +847,7 @@ impl BotBody {
         self.world.health = health;
         self.component
             .set_entity_variable(OWNER_HEALTH, Value::Float(health), &mut self.world)?;
+        self.component.health_changed(&mut self.world)?;
         Ok(())
     }
 

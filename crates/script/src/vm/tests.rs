@@ -11,6 +11,7 @@ mod auras;
 mod death_cam;
 mod entities;
 mod flow;
+mod health;
 mod messages;
 mod motions;
 mod rays;

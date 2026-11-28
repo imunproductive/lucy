@@ -156,6 +156,22 @@ impl<W: World + ?Sized> Context for InstanceContext<'_, W> {
 
     fn body_health(&mut self, entity: u32, kind: Option<PoolKind>, maximum: bool) -> Option<f64> {
         self.read_native = true;
+        // Current total-health reads (9B7648C3, including the 32E6E4D8
+        // alias) must also react to a native pool change at this same clock.
+        // Polling alone waits for some unrelated future graph event.
+        if kind.is_none()
+            && !maximum
+            && self.watcher.is_some_and(|watcher| {
+                !self
+                    .machine
+                    .native_watchers
+                    .get("STU_9B7648C3")
+                    .is_some_and(|watchers| watchers.contains(&watcher))
+            })
+            && !self.natives.iter().any(|class| class == "STU_9B7648C3")
+        {
+            self.natives.push("STU_9B7648C3".to_owned());
+        }
         if entity != self.site.entity {
             return self.world.listed_health(self.site, entity, kind, maximum);
         }

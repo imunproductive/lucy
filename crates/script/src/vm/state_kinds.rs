@@ -236,7 +236,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 }
             }
         }
-        Ok(())
+        self.natives_changed(HEALTH_NATIVE_READS)
     }
 
     pub(super) fn begin_stack(
