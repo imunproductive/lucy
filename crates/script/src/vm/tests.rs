@@ -14,6 +14,7 @@ mod flow;
 mod messages;
 mod motions;
 mod rays;
+mod track;
 
 fn node(position: u16, class: &str, state: Option<u16>, mut fields: Json) -> Json {
     fields["m_2BBEEAB8"] = json!(state.is_some());
@@ -3190,7 +3191,7 @@ fn buffered_action_press_uses_the_shared_clock_and_releases_after_one_millisecon
         json!([0]),
     );
     fixture["fields"]["m_680A2CB2"] = json!([0]);
-    let graphs = Arc::new(store(vec![fixture]));
+    let graphs = Arc::new(store(vec![fixture.clone()]));
     for (dead, delay) in [(false, 0), (false, 2), (true, 0)] {
         let mut component = Component::start(
             Arc::clone(&graphs),
@@ -3256,6 +3257,63 @@ fn buffered_action_press_uses_the_shared_clock_and_releases_after_one_millisecon
             assert!(instance.variables.get(&10).is_none());
             assert!(snapshot.pending_timers.is_empty());
         }
+    }
+
+    // LogicalButton OnEnter treats an absent m_246438AD as 0 seconds,
+    // and converts the integer millisecond age with float32 * 0.001.
+    // In particular Genji's 0157 rid4 has no authored early-press time.
+    for (duration, age_ms, held, expected) in [
+        (None, 0, false, true),
+        (None, 0, true, true),
+        (None, 1, true, false),
+        (Some(0.1), 99, false, true),
+        // Native 100_f32 * 0.001_f32 = 0.10000000447034836, above
+        // the authored 0.1_f32 = 0.10000000149011612.
+        (Some(0.1), 100, false, false),
+    ] {
+        let mut fixture = fixture.clone();
+        fixture["nodes"][1]["fields"]["m_logicalButton"]["m_logicalButton"] = json!(11);
+        fixture["nodes"][1]["fields"]["m_246438AD"] = duration.map_or(
+            Json::Null,
+            |value| json!({"$":"STUConfigVarFloat","m_value":value}),
+        );
+        let graphs = Arc::new(store(vec![fixture]));
+        let mut component = start(graphs, 100, &mut EmptyWorld);
+        component
+            .run(&mut EmptyWorld, |vm| {
+                vm.button_edge(
+                    1,
+                    ButtonEdge {
+                        button: 11,
+                        pressed: true,
+                    },
+                )?;
+                if !held {
+                    vm.button_edge(
+                        1,
+                        ButtonEdge {
+                            button: 11,
+                            pressed: false,
+                        },
+                    )?;
+                }
+                vm.machine.now_ms += age_ms;
+                Ok(())
+            })
+            .unwrap();
+        message(&mut component, 1, &mut EmptyWorld);
+        let snapshot = component.snapshot().unwrap();
+        assert_eq!(
+            snapshot.instances[&1].variables.get(&10),
+            expected.then_some(&Value::Bool(true)),
+            "duration {duration:?}, age {age_ms} ms"
+        );
+        assert_eq!(
+            snapshot.instances[&1].states[&0].kind,
+            StateKind::LogicalButton {
+                down: held || expected
+            }
+        );
     }
 }
 
@@ -3998,7 +4056,10 @@ fn move_to_exposes_only_a_fixed_target_while_active() {
         [MoveRequest {
             instance: 1,
             raw_state: 0,
+            node_rid: 1,
             activation: 1,
+            priority: 0.0,
+            start_frame: 1,
             params: lucy_physics::mover::Behaviour::MoveTo(lucy_physics::mover::MoveTo {
                 destination: [1.0, 2.0, -3.0],
                 surface: [0.0; 3],
@@ -5047,6 +5108,7 @@ fn body(entity: u32, team: u8, feet: [f64; 3]) -> TargetCandidate {
         health: None,
         hardpoints: None,
         spawned: Vec::new(),
+        movement_parent: None,
     }
 }
 
@@ -5278,6 +5340,105 @@ fn a_target_search_follows_bodies_in_and_out_of_its_sphere() {
         "{:?}",
         snapshot.assumptions
     );
+}
+
+/// Grace holds a dropped body for 700 ms; re-entry clears the timer.
+#[test]
+fn target_grace_expires_and_reentry_resets_the_drop_time() {
+    use crate::{
+        codecs::CodecTable,
+        snapshot::{SnapshotEncoder, View},
+    };
+    let graphs = Arc::new(search_fixture(
+        allies_filter(),
+        json!({
+            "m_93AB8C13":{"$":"STUConfigVarFloat","m_value":0.7}
+        }),
+    ));
+    let mut world = Bodies(vec![
+        body(SEARCHER, 0, [0.0; 3]),
+        body(ALLY, 0, [1.0, 0.0, 0.0]),
+    ]);
+    let mut component = Component::start(
+        Arc::clone(&graphs),
+        SEARCHER,
+        Variables::new(),
+        vec![Root::new(1, 42)],
+        0,
+        &mut world,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    world.0[1].feet = [40.0, 0.0, 0.0];
+    component.advance_frame(1, &mut world).unwrap();
+    assert_eq!(found(&component).0, [ALLY]);
+    world.0[1].feet = [1.0, 0.0, 0.0];
+    component.advance_frame(2, &mut world).unwrap();
+    assert!(
+        component.snapshot().unwrap().instances[&1].states[&0]
+            .dropped_targets
+            .is_empty()
+    );
+    world.0[1].feet = [40.0, 0.0, 0.0];
+    let dropped_frame = 3;
+    let expiry_frame = dropped_frame + 700_u32.div_ceil(FRAME_MS as u32);
+    for frame in dropped_frame..expiry_frame {
+        component.advance_frame(frame, &mut world).unwrap();
+        assert_eq!(found(&component).0, [ALLY]);
+    }
+    let codecs = CodecTable::client();
+    let encoder = SnapshotEncoder::new(&graphs, &codecs);
+    let projected = encoder
+        .project(component.snapshot().unwrap(), View::Owner)
+        .unwrap();
+    let age = u64::from(expiry_frame - 1 - dropped_frame) * FRAME_MS;
+    assert_eq!(
+        projected.state_payload(1, 0).unwrap()["targets"],
+        Value::Array(vec![Value::Array(vec![
+            Value::Entity(ALLY),
+            Value::Integer(age as i64)
+        ])])
+    );
+    component.advance_frame(expiry_frame, &mut world).unwrap();
+    assert!(found(&component).0.is_empty());
+}
+
+#[test]
+fn the_native_movement_parent_is_not_the_owner_or_controller() {
+    const PLATFORM: u32 = 0x8000_078b;
+    let mut rider = body(ALLY, 0, [0.0; 3]);
+    rider.controller = Some(0xa000_0200);
+    rider.movement_parent = Some(PLATFORM);
+    let mut world = Bodies(vec![rider, body(ENEMY, 1, [0.0; 3])]);
+    for (entity, parent) in [(ALLY, PLATFORM), (ENEMY, 0), (PLATFORM, 0), (0, 0)] {
+        let config = json!({"$":"STU_42259244","m_entity":var(100, true)});
+        let graphs = Arc::new(store(vec![graph(
+            42,
+            vec![
+                entry(&[(1, "m_inPlug")]),
+                node(
+                    1,
+                    "STUStatescriptActionSetVar",
+                    None,
+                    json!({
+                        "m_out_Var":var(999, true), "m_value":config
+                    }),
+                ),
+            ],
+            json!([]),
+            json!([0]),
+        )]));
+        let component = start_with(
+            graphs,
+            Variables::from([(100, Value::Entity(entity))]),
+            0,
+            &mut world,
+        );
+        assert_eq!(
+            component.snapshot().unwrap().variables[&999],
+            Value::Entity(parent)
+        );
+    }
 }
 
 /// A search with `m_DD792FF0` 3 searches at its begin, then only every 12

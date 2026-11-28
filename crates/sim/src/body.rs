@@ -235,6 +235,8 @@ mod tests {
             position: [54.56640625, 1.125, 42.1474609375],
             yaw: -31010,
             pitch: -1234,
+            euler_pitch: 0,
+            euler_roll: 0,
             velocity: [0.125, -0.5, 5.5],
             flags: CROUCHED_MOVEMENT_FLAG | 0x2000,
             throttles: [5, 100],
@@ -252,6 +254,7 @@ mod tests {
             move_to: None,
             turn_rate: None,
             nav_path: None,
+            wall_climb: None,
             parent: None,
         };
         let pose = owner_pose(source);

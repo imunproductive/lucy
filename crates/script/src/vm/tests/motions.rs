@@ -66,6 +66,8 @@ fn a_velocity_action_hands_its_elements_to_the_next_pose_in_order() {
         // Multiply with no value: by 1, 1, 1. Channel 7 of a scalar does nothing.
         {"$":"STU_D93B3F5E", "m_CFEC5F76":4},
         {"$":"STU_748FC65A", "m_9B7A63EA":float(1.0), "m_A9561CA0":7},
+        // Genji 0157 rid2: channel 3 is scalar mod35 (Y/jump_speed).
+        {"$":"STU_9AF0FA80", "m_9B7A63EA":float(1.5), "m_A9561CA0":3},
     ]));
     assert!(followed(&component));
     let set = |index, operation, value, priority| {
@@ -98,8 +100,10 @@ fn a_velocity_action_hands_its_elements_to_the_next_pose_in_order() {
                 value: [1.0; 3],
                 priority: 0.0,
             }),
+            set(35, Operation::Set, 1.5, 0.0),
         ]
     );
+    assert!(component.take_motions().is_empty());
 }
 
 #[test]

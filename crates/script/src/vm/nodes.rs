@@ -541,6 +541,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             "STU_FC3921B1" => self.create_dummy_bot(id, node, depth),
             "STUStatescriptActionCreateEntity" => self.create_entity(id, node, depth),
             "STU_C1561031" => self.remove_dummy_bot(id, node, depth),
+            "STU_4A4BEDAA" => self.place_on_track(id, node, depth),
             "STU_5E019216" => self.start_game_mode(id, node, depth),
             "STU_CFCE55DC" => self.move_body(id, node, depth),
             "STU_545AB3B8" => self.credit_environment(id, node, depth),
@@ -1165,6 +1166,12 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             "STUStatescriptStateMoveTo" => StateKind::MoveTo,
             "STU_4BBC5D09" => StateKind::GrappleCast,
             "STU_1F5ED928" => StateKind::NavPath,
+            "STU_92ED01D0" => StateKind::Ledge,
+            "STU_798B41F4" => StateKind::WallClimb,
+            // 54A1A6B6 has the base lifecycle and only a camera interface
+            // (vtable B533CD8 slots55..57: 8B7110/820050/820400).
+            // It changes neither commands nor physical movement.
+            "STU_54A1A6B6" => StateKind::Plain,
             "STU_C168636D" => StateKind::Turn,
             "STU_A9C4FF83" => StateKind::Hover,
             "STU_6154B909" => StateKind::Rise,
@@ -1301,6 +1308,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             // (`STU_550D0C5C`) or per listed value (`STU_77E13026`), or
             // the played graph on each target (`STU_CB4905E9`).
             "STU_550D0C5C" | "STU_77E13026" | "STU_CB4905E9" => StateKind::Scope,
+            "STU_49FE0019" => StateKind::TrackMove { last_ms: 0 },
             "STUStatescriptStateWeaponVolley" => StateKind::WeaponVolley {
                 volleys: 1,
                 offset_ms: 0,
@@ -1380,6 +1388,8 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             StateKind::MoveTo => self.begin_move_to(key, node),
             StateKind::GrappleCast => self.begin_grapple(key, node, depth)?,
             StateKind::NavPath => self.begin_nav_path(key, node)?,
+            StateKind::Ledge => self.begin_climb(key, node, true)?,
+            StateKind::WallClimb => self.begin_climb(key, node, false)?,
             StateKind::Turn => self.begin_turn(key, node)?,
             StateKind::Hover => {
                 self.hover_block(key, node);
@@ -1445,6 +1455,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             StateKind::Presenter => self.begin_presenter(key, node),
             StateKind::ScaleTime { .. } => self.begin_scale_time(key, node),
             StateKind::Scope => self.begin_scope(key, node, depth)?,
+            StateKind::TrackMove { .. } => self.begin_track_move(key, node)?,
             StateKind::CreateEntity { .. } => self.begin_create_entity(key, node)?,
             StateKind::Pickup => self.begin_pickup(key, node),
             StateKind::PickupSearch { .. } => {

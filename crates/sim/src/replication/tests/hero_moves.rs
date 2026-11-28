@@ -6,6 +6,7 @@
 //! release builds do.
 
 use super::*;
+use lucy_content::heroes::GENJI;
 use lucy_script::{
     snapshot::{ProjectedSnapshot, View},
     stream::{BodyStream, ChangeKey, DeltaKind, OWNER_SETTLE_FRAMES},
@@ -449,6 +450,7 @@ fn widowmakers_pull_targets_the_free_spot_her_client_finds() {
         let key = MoveKey {
             instance: 1,
             raw_state: 1,
+            node_rid: 2,
             activation: 1,
         };
         let command = Command {
@@ -520,9 +522,10 @@ fn pull_from_the_spawn(
         exit_on_end: false,
         abort_past: true,
     });
-    let key = |raw_state| MoveKey {
+    let key = |raw_state, node_rid| MoveKey {
         instance: 1,
         raw_state,
+        node_rid,
         activation: 1,
     };
     let command = |frame| Command {
@@ -542,14 +545,14 @@ fn pull_from_the_spawn(
             break (end, frame);
         }
     };
-    let (end, driven) = run(&mut mover, Some((key(1), &pull)));
+    let (end, driven) = run(&mut mover, Some((key(1, 2), &pull)));
     let velocity = mover.pose().velocity;
     let walked = walk.map_or(0, |point| {
         let walk = Behaviour::PathWalk(PathWalk {
             point,
             seconds: f64::from(0.2_f32),
         });
-        run(&mut mover, Some((key(30), &walk))).1 - driven
+        run(&mut mover, Some((key(30, 46), &walk))).1 - driven
     });
     let mut frame = driven + walked;
     for _ in 0..after {
@@ -1689,6 +1692,7 @@ fn doomfists_slam_shockwave_strikes_the_enemies_ahead_of_its_landing() {
         tags: None,
         health: None,
         spawned: Vec::new(),
+        movement_parent: None,
         hardpoints: None,
     };
     let candidates = [
@@ -1883,6 +1887,7 @@ fn doomfists_airborne_slam_flight_stops_at_the_step_edge_where_his_client_did() 
     let key = MoveKey {
         instance: 1,
         raw_state: 9,
+        node_rid: 18,
         activation: 1,
     };
     // The client's feet after his first, 8th, 15th, 20th and 21st move
@@ -2319,7 +2324,28 @@ fn doomfists_meteor_strike_flies_over_the_range_and_lands_where_his_client_did()
         13024,
         ScriptValue::Bool(true),
     )]));
-    let scene = assets.prepare(GameMap::practice_range()).unwrap();
+    let mut scene = assets.prepare(GameMap::practice_range()).unwrap();
+    // This replay crosses the spawn doorway. As in the real Range, run
+    // 13C0's startup holds into the placed scripts so 0D32 opens the doors;
+    // a bare PreparedScene otherwise correctly has their closed hulls.
+    scene.advance_placed(0, &[]);
+    let mut mode = crate::mode_script::ModeRunner::start(&scene, 0, Vec::new());
+    mode.advance(1, &Variables::new(), Vec::new());
+    assert!(mode.graph_driven(), "{:?}", mode.gaps());
+    assert!(
+        mode.held()
+            .iter()
+            .any(|message| message.message == 0x0240_0000_0000_0702)
+    );
+    {
+        let (_, placed) = scene.message_recipients(1);
+        crate::messages::deliver_held(
+            mode.held(),
+            &mut crate::messages::HeldReach::default(),
+            &mut [placed],
+        );
+    }
+    scene.advance_placed(FIRST_TICK, &[]);
     let mut doomfist = Player::spawn_on(DOOMFIST, scene, WorldDelivery::new(OWNER).unbuffered());
     let landing = [46.5439453125, 2.0, 12.05859375];
     let body = |entity, team, feet| TargetCandidate {
@@ -2337,6 +2363,7 @@ fn doomfists_meteor_strike_flies_over_the_range_and_lands_where_his_client_did()
         tags: None,
         health: None,
         spawned: Vec::new(),
+        movement_parent: None,
         hardpoints: None,
     };
     // The two Training Bots by the landing in m1 (`0x80008805`, `0x80008802`:
@@ -2595,4 +2622,146 @@ fn soldier_jumps_and_walks_off_a_range_platform_as_his_client_did() {
         compared += 1;
     }
     assert_eq!(compared, 379);
+}
+
+/// `0157` owns the one extra jump: its LogicalButton11 press runs a
+/// channel3 set1.5 velocity action, then sets #1843 so another press
+/// cannot repeat it. The action applies to the next pose, not this one.
+#[test]
+#[ignore = "needs the Overwatch 1.74 install"]
+fn genjis_double_jump_runs_the_authored_single_pose_velocity_action() {
+    let mut genji = Player::spawn(GENJI);
+    assert!(genji.pose_waits(), "Genji receives every owner movement record");
+    genji.step(Command {
+        buttons: JUMP,
+        ..Command::default()
+    });
+    // The graph waits 100 ms after becoming airborne before listening
+    // for the second jump. Ten 16 ms poses are beyond that exact delay.
+    genji.idle(10, 0);
+    assert!(genji.graph_state(0x0157, 1), "the graph listens for jump");
+    let before = genji.world.mover.as_ref().unwrap().pose();
+    genji.step(Command {
+        buttons: JUMP,
+        ..Command::default()
+    });
+    assert_eq!(
+        genji.graph_variable(0x0157, 1843),
+        Some(&ScriptValue::Bool(true)),
+        "the graph consumes its extra jump"
+    );
+    assert!(
+        genji.velocity()[1] < before.velocity[1],
+        "the press cannot apply a next-pose action early"
+    );
+    genji.step(Command::default());
+    // Genji's installed jump speed is6: mod35 set1.5 gives exactly9.
+    assert_eq!(genji.velocity()[1], 9.0);
+    assert_eq!(
+        genji.world.mover.as_ref().unwrap().pose().air_ticks,
+        before.air_ticks + 2,
+        "AD0370 does not restart an already airborne body's air ticks"
+    );
+    genji.step(Command {
+        buttons: JUMP,
+        ..Command::default()
+    });
+    // One native gravity step: f32(9 - f32(17.5 * 0.016)), snapped
+    // to the movement record's 1/1024 grid. The third press adds none.
+    assert_eq!(genji.velocity()[1], 8.719_726_562_5);
+    genji.step(Command::default());
+    assert_eq!(genji.velocity()[1], 8.439_453_125);
+    // Owner records must not disappear when a short server-motion window
+    // would expire. The history's 250ms tail is 16 poses at16ms; exercise
+    // one pose beyond it, without inventing an ability-specific window.
+    for _ in 0..=RECORD_TAIL_MS.div_ceil(FRAME_MS) {
+        genji.step(Command::default());
+        assert!(genji.pose_waits(), "the owner gets the airborne pose");
+    }
+
+    genji.idle(120, 0);
+    assert_eq!(genji.world.mover.as_ref().unwrap().pose().flags & 0x80000c, 0);
+    assert_eq!(genji.graph_variable(0x0157, 1843), Some(&ScriptValue::Bool(false)));
+
+    // Begin a long ordinary fall above the same map. 0157 must not rearm
+    // its extra jump on a timer: only landing (or its priority gate) does.
+    let [x, _, z] = genji.position();
+    genji.world.mover.as_mut().unwrap().teleport([x, 150.0, z], None);
+    genji.idle(10, 0);
+    genji.press(JUMP, 0);
+    assert_eq!(genji.velocity()[1], 9.0);
+    for _ in 0..200 {
+        genji.step(Command::default());
+        assert_ne!(genji.world.mover.as_ref().unwrap().pose().flags & 0x80000c, 0);
+        assert_eq!(genji.graph_variable(0x0157, 1843), Some(&ScriptValue::Bool(true)));
+        assert!(genji.pose_waits());
+    }
+    // 200*16ms exceeds the reported several-second reset. The installed
+    // gravity17.5 has reached Genji's terminal speed30; another press must
+    // leave that exact velocity unchanged instead of scheduling mod35.
+    assert_eq!(genji.velocity()[1], -30.0);
+    genji.press(JUMP, 0);
+    assert_eq!(genji.velocity()[1], -30.0);
+    assert_eq!(genji.graph_variable(0x0157, 1843), Some(&ScriptValue::Bool(true)));
+    genji.idle(240, 0);
+    assert_eq!(genji.world.mover.as_ref().unwrap().pose().flags & 0x80000c, 0);
+    assert_eq!(genji.graph_variable(0x0157, 1843), Some(&ScriptValue::Bool(false)));
+    assert!(genji.pose_waits());
+}
+
+/// `01DB` rid66 sets character-collision modifier22 to0 while Swift
+/// Strike runs. A peer that stops ordinary movement must then be passed;
+/// making the dash stop at the peer would reverse the authored rule.
+#[test]
+#[ignore = "needs the Overwatch 1.74 install"]
+fn genjis_swift_strike_passes_the_peer_its_graph_disables() {
+    const YAW: i32 = -31010;
+    let mut genji = Player::spawn(GENJI);
+    genji.idle(1, YAW);
+    let start = genji.position();
+    let angle = f64::from(YAW) * std::f64::consts::TAU / 65536.0;
+    let direction = [angle.sin(), 0.0, angle.cos()];
+    let mut capsule = genji.world.body_capsule().unwrap();
+    for (axis, part) in direction.iter().enumerate() {
+        capsule.position[axis] += (*part * 2.0) as f32;
+    }
+    genji
+        .world
+        .set_blockers(vec![Blocker { capsule, bot: None }]);
+    let progress = |position: [f64; 3]| {
+        (0..3)
+            .map(|axis| (position[axis] - start[axis]) * direction[axis])
+            .sum::<f64>()
+    };
+    for _ in 0..30 {
+        genji.step(Command {
+            yaw: YAW,
+            forward: 127,
+            ..Command::default()
+        });
+    }
+    // Identical installed radius0.5 capsules: the native 5mm contact
+    // slop plus half a grid step on each horizontal axis bounds the
+    // record's projection beyond the one-meter separation.
+    let grid_projection = (direction[0].abs() + direction[2].abs()) / 2048.0;
+    assert!(progress(genji.position()) <= 1.005 + grid_projection);
+    genji.step(Command {
+        yaw: YAW,
+        buttons: BLINK,
+        ..Command::default()
+    });
+    assert!(
+        genji.graph_state(0x01db, 32),
+        "the authored character-collision modifier runs"
+    );
+    genji.idle(4, YAW);
+    assert_ne!(
+        genji.world.mover.as_ref().unwrap().pose().flags & MOVE_TO,
+        0,
+        "the graph's MoveTo drives the dash"
+    );
+    // Four poses at50m/s can cross both the peer's center (2m) and
+    // its far radius. This is a geometric passage assertion, not a
+    // weakened trajectory comparison or a hero-specific bypass.
+    assert!(progress(genji.position()) > 2.5);
 }

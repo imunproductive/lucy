@@ -384,6 +384,8 @@ mod tests {
                 velocity: [0.25, 0.75, -2.125],
                 yaw: 12_000,
                 pitch: -3000,
+                euler_pitch: 0,
+                euler_roll: 0,
                 flags: 0x0400_0002,
                 air_ticks: 11,
                 gravity: 0.875,
@@ -399,6 +401,7 @@ mod tests {
                 move_to: None,
                 turn_rate: None,
                 nav_path: None,
+                wall_climb: None,
                 parent: None,
             }));
             let correction = history.candidate(7010, true).unwrap().update();
