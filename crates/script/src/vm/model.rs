@@ -37,7 +37,7 @@ impl Component {
                     continue;
                 };
                 if best.is_none_or(|(held, current)| {
-                    if (attachment.priority - current.priority).abs() > 0.004_000_000_2_f32 {
+                    if (attachment.priority - current.priority).abs() > 0.004_f32 {
                         attachment.priority > current.priority
                     } else {
                         (state.start_ms, attachment.action_key)
