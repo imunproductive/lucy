@@ -151,7 +151,7 @@ impl ModelFrames {
             let point = self.hardpoints.get(&hardpoint)?;
             (point.bone, point.translation)
         } else if let Some(bone) = bone {
-            (if bone == 0 { self.root } else { bone }, [0.0;3])
+            (if bone == 0 { self.root } else { bone }, [0.0; 3])
         } else {
             return Some(root);
         };
@@ -167,19 +167,30 @@ mod model_frame_tests {
 
     #[test]
     fn root_bone_and_hardpoint_are_distinct_frames_from_one_source() {
-        let root = EntityTransform { translation:[10.0,20.0,30.0], ..EntityTransform::IDENTITY };
-        let bone = EntityTransform::from_srt([0.0,0.0,0.0,1.0],[2.0,3.0,4.0],[1.0,2.0,3.0]);
-        let frames = ModelFrames {
-            root:7,
-            bones:std::collections::BTreeMap::from([(7,bone)]),
-            hardpoints:std::collections::BTreeMap::from([(42,ModelAttachmentPoint {
-                bone:7,translation:[0.5,1.0,1.5],
-            })]),
+        let root = EntityTransform {
+            translation: [10.0, 20.0, 30.0],
+            ..EntityTransform::IDENTITY
         };
-        assert_eq!(frames.frame(root,None,None),Some(root));
-        assert_eq!(frames.frame(root,Some(0),None),Some(root.then(&bone)));
-        assert_eq!(frames.frame(root,None,Some(42)).unwrap().translation,[12.0,25.0,39.0]);
-        assert_eq!(frames.frame(root,Some(99),None),None);
-        assert_eq!(frames.frame(root,None,Some(99)),None);
+        let bone =
+            EntityTransform::from_srt([0.0, 0.0, 0.0, 1.0], [2.0, 3.0, 4.0], [1.0, 2.0, 3.0]);
+        let frames = ModelFrames {
+            root: 7,
+            bones: std::collections::BTreeMap::from([(7, bone)]),
+            hardpoints: std::collections::BTreeMap::from([(
+                42,
+                ModelAttachmentPoint {
+                    bone: 7,
+                    translation: [0.5, 1.0, 1.5],
+                },
+            )]),
+        };
+        assert_eq!(frames.frame(root, None, None), Some(root));
+        assert_eq!(frames.frame(root, Some(0), None), Some(root.then(&bone)));
+        assert_eq!(
+            frames.frame(root, None, Some(42)).unwrap().translation,
+            [12.0, 25.0, 39.0]
+        );
+        assert_eq!(frames.frame(root, Some(99), None), None);
+        assert_eq!(frames.frame(root, None, Some(99)), None);
     }
 }
