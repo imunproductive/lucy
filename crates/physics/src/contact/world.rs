@@ -46,9 +46,11 @@ use crate::contact::gjk::PointSetSize;
 use crate::contact::gjk::sweep::{
     CastFrame, CastOptions, CastShape, MeshProbe, ShapeHit, mesh_sweep, shape_cast,
 };
-use crate::contact::math::{ContactFrame, Vec3, add, maxps, minps, mul, scale, sub};
+use crate::contact::math::{
+    ContactFrame, TINY, Vec3, add, dot, maxps, minps, mul, native_normalize, scale, sub,
+};
 use crate::contact::mesh::{ContactBounds, ContactMesh, ContactMeshError};
-use crate::contact::round::{RoundObstacle, RoundShape};
+use crate::contact::round::{Capsule, RoundObstacle, RoundShape};
 use crate::contact::triangle::SKIN;
 use crate::nav::FastSet;
 
@@ -384,6 +386,139 @@ pub struct WorldHit {
     pub hit: ShapeHit,
     pub shape: u32,
     pub triangle: Option<u32>,
+}
+
+/// A command's contact-world view. The caller has admitted only living,
+/// visible opposing mover proxies (native categories 0x08/0x10), never the
+/// owned 0x2000 body/shot capsule. Borrowing keeps peer poses command-local:
+/// another player's command cannot replace this view's delayed geometry.
+#[derive(Clone, Copy)]
+pub(crate) struct ContactQuery<'a> {
+    pub world: &'a ContactWorld,
+    pub peers: &'a [Capsule],
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct QueryHit {
+    pub hit: ShapeHit,
+    /// Ownerless mover proxies have no static shape/platform identity.
+    pub shape: Option<u32>,
+}
+
+impl ContactQuery<'_> {
+    pub fn ground(
+        self,
+        x: f64,
+        z: f64,
+        top: f64,
+        bottom: f64,
+        category: u16,
+    ) -> Option<(GroundHit, Option<u32>)> {
+        let mut best = self
+            .world
+            .ground(x, z, top, bottom, category)
+            .map(|(hit, shape)| (hit, Some(shape)));
+        // B48990's 0x1091/0x1089 admits the opposing mover category;
+        // D077A0 also requires its 0x1498 mask to admit the query category.
+        if category & 0x1498 == 0 {
+            return best;
+        }
+        for &capsule in self.peers {
+            let Some(hit) = peer_ground(capsule, x as f32, z as f32, top as f32, bottom as f32)
+            else {
+                continue;
+            };
+            if best.is_none_or(|(best, _)| hit.y > best.y) {
+                best = Some((hit, None));
+            }
+        }
+        best
+    }
+
+    pub fn scene_sweep(self, probe: MeshProbe<'_>) -> Result<Option<QueryHit>, PointSetSize> {
+        let mut nearest = self.world.scene_sweep(probe)?.map(|hit| QueryHit {
+            hit: hit.hit,
+            shape: Some(hit.shape),
+        });
+        if probe.category & 0x1498 == 0 {
+            return Ok(nearest);
+        }
+        let moving = CastShape {
+            points: probe.points,
+            radius: maxps(SKIN, probe.radius),
+            frame: Some(
+                ContactFrame {
+                    translation: probe.start,
+                    ..ContactFrame::IDENTITY
+                }
+                .into(),
+            ),
+        };
+        let translation = sub(probe.end, probe.start);
+        for capsule in self.peers {
+            if let Some(hit) = shape_cast(
+                CastShape {
+                    points: &[capsule.a, capsule.b],
+                    radius: capsule.radius,
+                    frame: None,
+                },
+                moving,
+                CastOptions {
+                    translation,
+                    max_fraction: nearest.map_or(1.0, |hit| hit.hit.fraction),
+                    hit_touching: false,
+                    shrink: false,
+                },
+            )? {
+                nearest = Some(QueryHit { hit, shape: None });
+            }
+        }
+        Ok(nearest)
+    }
+}
+
+/// CEBEB0's upright-capsule/vertical-point-ray path reduces to the upper
+/// sphere (CEC7F0). Keep its float32 ray/normal normalization and return the
+/// sphere's surface witness, not a prism or a padded contact plane.
+fn peer_ground(capsule: Capsule, x: f32, z: f32, top: f32, bottom: f32) -> Option<GroundHit> {
+    let start = [x, top, z];
+    let delta = [0.0, bottom - top, 0.0];
+    let length2 = dot(delta, delta);
+    if length2 <= TINY || top < capsule.b[1] {
+        return None;
+    }
+    let offset = sub(start, capsule.b);
+    let radius2 = capsule.radius * capsule.radius;
+    if dot(offset, offset) < radius2 {
+        return None;
+    }
+    let unit = native_normalize(delta);
+    let along = -dot(unit, offset);
+    let closest = add(offset, scale(unit, along));
+    let across2 = dot(closest, closest);
+    if radius2 < across2 {
+        return None;
+    }
+    let distance = along - (radius2 - across2).sqrt();
+    if distance < 0.0 || length2.sqrt() < distance {
+        return None;
+    }
+    let radial = add(offset, scale(unit, distance));
+    let normal = if dot(radial, radial) > TINY {
+        native_normalize(radial)
+    } else {
+        scale(unit, -1.0)
+    };
+    let point = add(capsule.b, scale(normal, capsule.radius));
+    let [nx, ny, nz] = normal.map(f64::from);
+    let [px, py, pz] = point.map(f64::from);
+    Some(GroundHit {
+        y: py,
+        normal: [nx, ny, nz],
+        plane_offset: (nx * px + ny * py) + nz * pz,
+        mask: 0x1498,
+        surface: 0,
+    })
 }
 
 pub struct ContactWorld {

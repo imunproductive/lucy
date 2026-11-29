@@ -38,7 +38,9 @@ use crate::{
     contact::round::{Capsule, RoundShape, splat_tiny},
     contact::solver::{Constraint, ContactPlane, project_target},
     contact::triangle::{SKIN, TOUCH, closest_parameters},
-    contact::world::{ContactWorld, PROXY_MARGIN, StaticGeometry, StaticShape, WorldHit, overlaps},
+    contact::world::{
+        ContactQuery, ContactWorld, PROXY_MARGIN, StaticGeometry, StaticShape, WorldHit, overlaps,
+    },
 };
 
 const MAX_ROUNDS: u32 = 20;
@@ -117,9 +119,9 @@ impl CharacterBody {
     /// contact list, ahead of the map's shapes, and drops them when it ends
     /// (upstream `mccree.py` `step_rialto_pose` adds its NPCs' capsules so
     /// for each pose and takes them out after it). A move drops one sooner
-    /// once its fat AABB leaves the body's, as the map's. The ground probe,
-    /// the sweeps and the stance fit test leave them out: the body cannot
-    /// stand on another character, and nothing stops a stance change.
+    /// once its fat AABB leaves the body's, as the map's. The ground probe
+    /// queries these same ownerless mover proxies through `query_world`;
+    /// generic sweeps and the stance fit test still use the static world.
     pub fn set_peers(&mut self, peers: impl IntoIterator<Item = Capsule>) {
         self.peer_capsules.clear();
         self.peer_capsules.extend(peers);
@@ -131,6 +133,13 @@ impl CharacterBody {
 
     pub fn world(&self) -> &ContactWorld {
         &self.world
+    }
+
+    pub(crate) fn query_world(&self) -> ContactQuery<'_> {
+        ContactQuery {
+            world: &self.world,
+            peers: &self.peer_capsules,
+        }
     }
 
     pub fn fresh_at(&self, position: Vec3) -> Self {

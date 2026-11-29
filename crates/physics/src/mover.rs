@@ -546,9 +546,9 @@ impl Mover {
             let start = self.ride_in_world(dt as f32);
             let [sx, sy, sz] = start.shift.map(f64::from);
             let [x, y, z] = self.pose.position;
-            let probe = self.probe.probe(
+            let probe = self.probe.probe_in(
                 rays,
-                self.body.world(),
+                self.body.query_world(),
                 &settings,
                 ProbePose {
                     feet: [x + sx, y + sy, z + sz],
