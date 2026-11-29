@@ -510,9 +510,9 @@ mod tests {
     /// `#567`, `#422`, `#375` (the targets) and `#2712`. A frame `F` runs
     /// the events due in its 16 ms (`Component::advance_frame`), so st1's
     /// Wait (`#567 - 0.5` = 4.5 s) ends st5 in frame 281 (4496-4511 ms), a
-    /// new frame without st5; st4's 0.5 s later (5 s) the field removes
-    /// itself in frame 312 (4992-5007 ms), which takes both auras off and
-    /// ends its shot. At its opening rid14 counts "Biotic Fields Deployed"
+    /// new frame with st5 explicitly stopped; st4's 0.5 s later (5 s) the
+    /// field removes itself in frame 312 (4992-5007 ms), takes both auras off
+    /// and ends its shot. At its opening rid14 counts "Biotic Fields Deployed"
     /// (`035C`) once for `STU_0340A42A(owner())`: Soldier: 76's player
     /// entity, whose stats the match credits.
     #[test]
@@ -587,7 +587,11 @@ mod tests {
             let projected = projected(fields);
             assert_eq!(projected.instance(1), Some((0x0258, None)));
             (0..64)
-                .filter(|&state| projected.state(1, state).is_some())
+                .filter(|&state| {
+                    projected
+                        .state(1, state)
+                        .is_some_and(|state| state.is_active())
+                })
                 .collect()
         };
         assert_eq!(fields.frame(shot).map(|frame| frame.serial), Some(1));
@@ -608,6 +612,10 @@ mod tests {
             let serial = fields.frame(shot).map(|frame| frame.serial);
             if serial.is_some_and(|serial| serial > 1 + changed.len() as u64) {
                 assert_eq!(states(&fields), [2, 3, 8], "{tick}");
+                // The end must remain on the wire, but is not a running ring.
+                let frame = projected(&fields);
+                let fading = frame.state(1, 5).expect("the ring's explicit stopped row");
+                assert!(!fading.is_active(), "{tick}: st5 stopped");
                 changed.push(tick - OPEN);
             }
             let auras = fields.take_auras();
