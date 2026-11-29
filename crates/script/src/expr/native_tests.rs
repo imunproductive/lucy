@@ -915,11 +915,13 @@ fn eye_points_resolve_dynamic_entities_without_reconstructing_the_eye() {
         evaluate(&config, &mut world),
         Ok(Value::Vector([2.0, 3.125, 5.0]))
     );
-    for operand in [Value::Entity(UNKNOWN), Value::Entity(0), Value::Null] {
+    world.variables.insert(92, Value::Entity(UNKNOWN));
+    assert_eq!(
+        evaluate(&config, &mut world),
+        Err(EvalError::UnsupportedConfig("STU_21A13145".into()))
+    );
+    for operand in [Value::Entity(0), Value::Null] {
         world.variables.insert(92, operand);
-        assert_eq!(
-            evaluate(&config, &mut world),
-            Err(EvalError::UnsupportedConfig("STU_21A13145".into()))
-        );
+        assert_eq!(evaluate(&config, &mut world), Ok(Value::Null));
     }
 }

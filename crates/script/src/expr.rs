@@ -2455,18 +2455,6 @@ impl Evaluator<'_> {
                     _ => Value::Null,
                 }
             }
-            // BF47D0 -> C2A410: resolve the entity before reading its native
-            // first-person eye point. The operand may be a computed candidate.
-            "STU_21A13145" if native_shape(config, class, Some("m_entity")) => {
-                match to_entity(&self.config(child(config, "m_entity"), context, nested)?) {
-                    Some(entity) if valid_entity(entity) => Value::Vector(
-                        context
-                            .entity_eye_position(entity)
-                            .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?,
-                    ),
-                    _ => return Err(EvalError::UnsupportedConfig(class.into())),
-                }
-            }
             // An entity's position (`Eval_STU_8CBDD81C` 0x7FF789BF6430 →
             // 0x7FF789C26460): an entity with a mover (component 31) and a
             // pose, the pose's position (0x7FF789B471D0); else component
@@ -2477,6 +2465,21 @@ impl Evaluator<'_> {
                     Some(entity) if valid_entity(entity) => Value::Vector(
                         context
                             .entity_position(entity)
+                            .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?,
+                    ),
+                    _ => Value::Null,
+                }
+            }
+            // BF47D0 -> C2A410: resolve the operand before asking for the
+            // canonical eye point. Literal owner syntax is not required.
+            "STU_21A13145" if native_shape(config, class, Some("m_entity")) => {
+                if let Some(value) = context.native(config) {
+                    return Ok(value);
+                }
+                match to_entity(&self.config(child(config, "m_entity"), context, nested)?) {
+                    Some(entity) if valid_entity(entity) => Value::Vector(
+                        context
+                            .entity_eye_position(entity)
                             .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?,
                     ),
                     _ => Value::Null,
