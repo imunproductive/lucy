@@ -1868,6 +1868,7 @@ fn own_projectile_impulse_waits_for_native_posed_command_boundary() {
             direct: None,
             blast: None,
             radius: 0.0,
+            map_radius: 0.0,
             gravity: 0.0,
             fuse: None,
             bounce: None,
@@ -1896,7 +1897,7 @@ fn own_projectile_impulse_waits_for_native_posed_command_boundary() {
             // Two physical steps imply owner impact4679, not room4681.
             for tick in [4680, 4681] {
                 flight
-                    .advance(tick, &[], |_, _, _, _| Ok(None))
+                    .advance(tick, &[], |_, _, _, _, _| Ok(None))
                     .map_err(io::Error::other)?;
             }
             assert_eq!(flight.owner_impact_frame(), Some(4679));
