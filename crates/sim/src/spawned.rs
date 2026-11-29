@@ -147,7 +147,6 @@ impl SpawnedEntities {
                 .map_variables
                 .as_ref()
                 .is_some_and(|old| Arc::ptr_eq(old, variables))
-                && !actor.component.has_pending_projectile_outputs()
             {
                 continue;
             }

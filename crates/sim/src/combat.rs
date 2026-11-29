@@ -2753,7 +2753,7 @@ pub fn deliver_projectiles(
             continue;
         }
         for world in worlds.iter_mut().flatten() {
-            match world.queue_projectile_output(key, entity) {
+            match world.publish_projectile_output(key, entity) {
                 Ok(true) => break,
                 Ok(false) => {}
                 Err(error) => {
