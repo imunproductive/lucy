@@ -320,6 +320,17 @@ impl<W: World + ?Sized> Context for InstanceContext<'_, W> {
         self.world.entity_yaw(self.site, entity)
     }
 
+    fn entity_transform(
+        &mut self,
+        entity: u32,
+        bone: Option<u32>,
+        hardpoint: Option<u64>,
+    ) -> Option<expr::EntityTransform> {
+        self.read_native = true;
+        self.world
+            .entity_transform(self.site, entity, bone, hardpoint)
+    }
+
     fn speed_scale(&mut self, entity: u32) -> Option<f64> {
         self.read_native = true;
         self.world.speed_scale(self.site, entity)
