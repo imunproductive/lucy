@@ -2565,6 +2565,52 @@ fn doomfists_slam_ground_state_follows_an_empty_supported_search() {
     assert!(runtime.world.take_health_changes().is_empty());
 }
 
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog"]
+fn charge_requests_owner_records_from_its_first_ability_frame_without_a_collision_scene() {
+    const REINHARDT: u64 = 0x02e0_0000_0000_0007;
+    const ABILITY_1: u32 = 0x08;
+    let (mut runtime, spawn) = charge_body(REINHARDT, None);
+    run_frames(&mut runtime, spawn, 60);
+    assert!(!runtime.owner_needs_records());
+    let mover = Mover::new(
+        MoverSettings::default(),
+        Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+        spawn.pose.position,
+        0,
+        0x18,
+    )
+    .unwrap();
+    runtime
+        .advance(
+            Command {
+                frame: spawn.frame + 61,
+                buttons: ABILITY_1,
+                ..Command::default()
+            },
+            &mover,
+            BodyStep::Posed,
+        )
+        .unwrap();
+    assert!(
+        runtime.owner_needs_records(),
+        "the first authored input override"
+    );
+    for offset in 1..=36 {
+        runtime
+            .advance(
+                Command {
+                    frame: spawn.frame + 61 + offset,
+                    ..Command::default()
+                },
+                &mover,
+                BodyStep::Posed,
+            )
+            .unwrap();
+        assert!(runtime.owner_needs_records(), "wind-up frame {offset}");
+    }
+}
+
 /// Storm Bow `00B9` st7 chases #677 toward 1 at 1.375/s; release captures
 /// it in #18954 before st4 fires at 25 + 85 * charge metres per second.
 #[test]

@@ -755,7 +755,11 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
 
     fn owner_needs_records(&self) -> bool {
         self.component.snapshot().is_some_and(|snapshot| {
-            crate::replication::server_shows_owner_movement(snapshot, &self.world.graphs)
+            crate::replication::server_shows_owner_movement(
+                snapshot,
+                &self.world.graphs,
+                self.modifiers.as_ref(),
+            )
         })
     }
 

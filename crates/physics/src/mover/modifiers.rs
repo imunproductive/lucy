@@ -263,6 +263,18 @@ impl MovementModifiers {
 }
 
 impl Modifier {
+    /// An authored setter that replaces a movement-input magnitude.
+    /// `STU_56DEE1BB` becomes `Set` at 0x7FF789C4C1E0; the client applies
+    /// these input channels before steering at 0x7FF789B43960. Speed scales,
+    /// input multipliers and collision/intent changes do not replace input.
+    pub fn replaces_input(&self) -> bool {
+        matches!(self.operation, Operation::Set)
+            && matches!(
+                self.index,
+                FORWARD_THROTTLE | BACKWARD_THROTTLE | SIDE_THROTTLE
+            )
+    }
+
     fn apply(self, value: f64) -> f64 {
         self.operation.apply(value, self.value)
     }
@@ -527,6 +539,41 @@ mod tests {
             operation,
             value,
             priority,
+        }
+    }
+
+    #[test]
+    fn only_authored_input_setters_replace_the_command() {
+        for index in [FORWARD_THROTTLE, BACKWARD_THROTTLE, SIDE_THROTTLE] {
+            let input = Modifier {
+                index,
+                ..modifier(Operation::Set, 0.0, 0.0)
+            };
+            assert!(input.replaces_input());
+            for operation in [
+                Operation::Add,
+                Operation::Multiply,
+                Operation::Minimum,
+                Operation::Maximum,
+                Operation::Clamp { upper: 1.0 },
+            ] {
+                assert!(!Modifier { operation, ..input }.replaces_input());
+            }
+        }
+        for index in [
+            SPEED as u8,
+            COLLISION as u8,
+            JUMP_INTENT,
+            CROUCH_INTENT,
+            KNOCKBACK_SCALE,
+        ] {
+            assert!(
+                !Modifier {
+                    index,
+                    ..modifier(Operation::Set, 0.0, 0.0)
+                }
+                .replaces_input()
+            );
         }
     }
 

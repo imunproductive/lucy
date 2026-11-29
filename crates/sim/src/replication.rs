@@ -232,19 +232,24 @@ const CORRECTED_HEROES: [u64; 5] = [SOLDIER, ANA, WIDOWMAKER, DOOMFIST, GENJI];
 /// of the movement, and the state's end can still change it.
 const RECORD_TAIL_MS: u32 = 250;
 
-/// Whether a body's statescript moves it now in a way only the server's
-/// records show its owner, so he gets them although his hero isn't
-/// corrected: a `STU_4773DA56` registration is on (Reinhardt's `007D` st2
-/// and `0083` st9, `01C9` st8, `0CCE` st1; Rocket Punch's `0D06` st67, now
-/// corrected): his client then draws his first-person view from the
-/// movement states it keeps of his body, which only the records bring up
-/// to date (upstream 266b28fd, checked with the original client; without
-/// records the view sat where the create left it). An ability whose graph
-/// contains that registration starts the window at its press, not at the
-/// camera switch: the client predicts the switch before its first server
-/// frame arrives. Charge's `007D` st46 therefore refreshes the kept pose
-/// through its 0.6 s wind-up, before st2 selects it.
-pub(crate) fn server_shows_owner_movement(snapshot: &Snapshot, graphs: &GraphStore) -> bool {
+/// Whether the owner's kept movement needs the server's current poses.
+/// The native camera registration draws from those poses while active
+/// (`0x7FF7898C0EF0`, Doomfist.md §2), so it requires records.
+///
+/// [INFERENCE: server delivery policy] An authored movement-input setter
+/// also primes that stream before a camera can select it. This follows the
+/// actual modifier projection, not a hero, ability flag, graph membership
+/// or guessed timer: Charge's fire-and-forget ability already has no running
+/// flag while its authored wind-up still replaces movement input.
+pub(crate) fn server_shows_owner_movement(
+    snapshot: &Snapshot,
+    graphs: &GraphStore,
+    modifiers: Option<&lucy_physics::mover::modifiers::MovementModifiers>,
+) -> bool {
+    use lucy_physics::mover::modifiers::Modifier;
+    if modifiers.is_some_and(|modifiers| modifiers.scalars.values().any(Modifier::replaces_input)) {
+        return true;
+    }
     const REGISTRATION: &str = "STU_4773DA56";
     snapshot.instances.values().any(|instance| {
         let Some(graph) = graphs.graph(instance.graph) else {
@@ -254,11 +259,10 @@ pub(crate) fn server_shows_owner_movement(snapshot: &Snapshot, graphs: &GraphSto
             .states
             .iter()
             .filter(|(_, state)| state.active)
-            .any(|(&raw, state)| {
-                (graph.has_movement_camera() && state.kind.runs_ability())
-                    || graph
-                        .state(usize::from(raw))
-                        .is_some_and(|node| node.class == REGISTRATION)
+            .any(|(&raw, _)| {
+                graph
+                    .state(usize::from(raw))
+                    .is_some_and(|node| node.class == REGISTRATION)
             })
     })
 }

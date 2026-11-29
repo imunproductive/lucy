@@ -1515,7 +1515,36 @@ fn charge_refreshes_owner_records_before_its_movement_camera_begins() {
         ..Command::default()
     });
     assert!(!player.graph_state(0x007d, 2));
-    assert_eq!(correction_frame(&player), Some(player.frame));
+    assert_eq!(
+        correction_frame(&player),
+        Some(player.frame),
+        "needs_records={} pose_frame={:?} charge_states={:?}",
+        player
+            .world
+            .body_script
+            .as_ref()
+            .unwrap()
+            .runtime
+            .owner_needs_records(),
+        player.world.mover.as_ref().unwrap().record().frame,
+        player
+            .world
+            .body_script
+            .as_ref()
+            .unwrap()
+            .runtime
+            .snapshot()
+            .and_then(|snapshot| snapshot
+                .instances
+                .values()
+                .find(|instance| instance.graph == 0x007d))
+            .map(|instance| instance
+                .states
+                .iter()
+                .filter(|(_, state)| state.active)
+                .map(|(&raw, state)| (raw, state.kind))
+                .collect::<Vec<_>>())
+    );
     for _ in 0..36 {
         player.idle(1, 0);
         assert!(!player.graph_state(0x007d, 2));

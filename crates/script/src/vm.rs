@@ -2017,13 +2017,6 @@ impl StateKind {
                 | Self::ViewLimits { .. }
         )
     }
-
-    /// An ability state whose ability runs: started by its button and not
-    /// stopped yet (an ability state is on for as long as the hero can use
-    /// it).
-    pub fn runs_ability(self) -> bool {
-        matches!(self, Self::Ability { flags } if flags & (ABILITY_RUNNING | ABILITY_PUSHED) != 0)
-    }
 }
 
 #[derive(Clone, Copy, Debug)]
