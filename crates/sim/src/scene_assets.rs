@@ -715,6 +715,7 @@ impl SceneAssets {
             mode_random,
             server_placeables.clone(),
             Arc::clone(&map_tags),
+            self.map_areas.entity_references(&map, identifiers),
             map_rays,
             Arc::clone(&volumes),
         );
@@ -1084,6 +1085,11 @@ impl PreparedScene {
     /// gives none.
     pub fn body_hardpoints(&self, body: u64) -> Option<Arc<Hardpoints>> {
         self.hitboxes.hardpoints(body)
+    }
+
+    /// The body's derived first-person profile, without fallback-hero eyes.
+    pub(crate) fn body_eyes(&self, body: u64) -> Option<lucy_content::heroes::Eyes> {
+        self.eyes.get(body)
     }
 
     pub fn heroes(&self) -> &HeroCatalog {
@@ -1464,7 +1470,15 @@ impl PreparedScene {
     /// body's fixed ones ([`crate::hitboxes`]), and with a rig its hit
     /// list's posed this tick ahead of them ([`crate::bot_animation`]).
     pub(crate) fn bot_target(&self, bot: &Bot) -> crate::hitscan::TargetPose {
-        let settings = self.movers.for_body(Some(bot.spawn.body));
+        Self::target_bot(&self.movers, &self.hitboxes, bot)
+    }
+
+    fn target_bot(
+        movers: &MoverCatalog,
+        hitboxes: &HitboxCatalog,
+        bot: &Bot,
+    ) -> crate::hitscan::TargetPose {
+        let settings = movers.for_body(Some(bot.spawn.body));
         crate::hitscan::TargetPose {
             feet: bot.position,
             height: settings.stand_height,
@@ -1473,7 +1487,7 @@ impl PreparedScene {
             yaw: bot.facing(),
             shapes: bot
                 .posed_shapes()
-                .or_else(|| self.hitboxes.for_body(bot.spawn.body)),
+                .or_else(|| hitboxes.for_body(bot.spawn.body)),
         }
     }
 
@@ -1492,7 +1506,6 @@ impl PreparedScene {
     pub(crate) fn spawn_graphs(&self) -> &Arc<SpawnGraphs> {
         &self.spawn_graphs
     }
-
 
     pub(crate) fn ray_body_mask(&self, profile: Option<u64>) -> u16 {
         self.ray_profiles.body_mask(profile)
@@ -1576,23 +1589,72 @@ impl PreparedScene {
         profile: Option<u64>,
         shape: MapShape,
     ) -> Result<Option<WallHit>, lucy_physics::collision::index::IndexError> {
-        let mask = self.ray_profiles.map_mask(profile);
-        let body_mask = self.ray_body_mask(profile);
-        let hit_shapes = self.ray_profiles.meets_bodies(profile);
+        Self::query_projectile(
+            &self.rays,
+            &self.placeable_rays,
+            &self.ray_profiles,
+            origin,
+            direction,
+            reach,
+            profile,
+            shape,
+        )
+    }
+
+    /// Borrow the independent query and bot VM fields together. Weapon
+    /// predicates can read live bot worlds between collision queries.
+    pub(crate) fn projectile_rays_and_bots(
+        &mut self,
+    ) -> (
+        impl crate::projectile_flight::MapRay + '_,
+        &mut BotScripts,
+        &[Bot],
+        impl Fn(&Bot) -> crate::hitscan::TargetPose + '_,
+    ) {
+        let rays = &self.rays;
+        let placeables = &self.placeable_rays;
+        let profiles = &self.ray_profiles;
+        let movers = &self.movers;
+        let hitboxes = &self.hitboxes;
+        (
+            move |origin, direction, reach, profile, shape| {
+                Self::query_projectile(
+                    rays, placeables, profiles, origin, direction, reach, profile, shape,
+                )
+            },
+            &mut self.bot_scripts,
+            &self.bots,
+            move |bot| Self::target_bot(movers, hitboxes, bot),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn query_projectile(
+        rays: &CollisionScene,
+        placeables: &PlaceableRays,
+        profiles: &RayProfiles,
+        origin: [f64; 3],
+        direction: [f64; 3],
+        reach: f64,
+        profile: Option<u64>,
+        shape: MapShape,
+    ) -> Result<Option<WallHit>, lucy_physics::collision::index::IndexError> {
+        let mask = profiles.map_mask(profile);
+        let body_mask = profiles.body_mask(profile);
+        let hit_shapes = profiles.meets_bodies(profile);
         let hit = match shape {
-            MapShape::Ray => self.placeable_rays.cast_ray(
-                &self.rays, None, origin, direction, reach, mask, body_mask, hit_shapes,
+            MapShape::Ray => placeables.cast_ray(
+                rays, None, origin, direction, reach, mask, body_mask, hit_shapes,
             ),
-            MapShape::ProjectilePoint => self.placeable_rays.cast_ray_including_origin(
-                &self.rays, None, origin, direction, reach, mask, body_mask, hit_shapes,
+            MapShape::ProjectilePoint => placeables.cast_ray_including_origin(
+                rays, None, origin, direction, reach, mask, body_mask, hit_shapes,
             ),
             MapShape::Sphere(radius) => {
                 let start = origin.map(|component| component as f32);
                 let end = std::array::from_fn(|k| (origin[k] + direction[k] * reach) as f32);
-                return self
-                    .placeable_rays
+                return placeables
                     .sweep_sphere(
-                        &self.rays,
+                        rays,
                         None,
                         start,
                         end,
@@ -1781,8 +1843,8 @@ impl PreparedScene {
 
     /// A bot's pools after a hit it survived or a heal (combat.py
     /// `_sync_body_health`).
-    pub fn bot_health(&mut self, entity: u32, health: f64) {
-        self.bot_scripts.set_health(entity, health);
+    pub fn bot_health(&mut self, entity: u32) {
+        self.bot_scripts.health_changed(entity);
     }
 
     /// A hit the bot survived reaches its script as `0011.025` (its flinch,
@@ -2348,14 +2410,17 @@ mod tests {
         };
         let [x, y, z] = spawn.pose.position;
         let body = |entity, team, dx: f64| TargetCandidate {
+            published_hero: None,
             entity,
             team: Some(team),
             dead: false,
+            filter: crate::scene::body_filter(0x80_0000 << team, false),
             controller: None,
             player: None,
             ai: false,
             ai_control: None,
             feet: [x + dx, y, z],
+            eye_position: None,
             height: 1.8,
             radius: 0.4,
             yaw: 0.0,
@@ -2457,14 +2522,17 @@ mod tests {
         let [x, y, z] = spawn.pose.position;
         // Yaw 0 looks along +z.
         let body = |entity, team, [dx, dz]: [f64; 2]| TargetCandidate {
+            published_hero: None,
             entity,
             team: Some(team),
             dead: false,
+            filter: crate::scene::body_filter(0x80_0000 << team, false),
             controller: None,
             player: None,
             ai: false,
             ai_control: None,
             feet: [x + dx, y, z + dz],
+            eye_position: None,
             height: 1.8,
             radius: 0.4,
             yaw: 0.0,
@@ -2578,9 +2646,12 @@ mod tests {
         let enemies: Vec<u32> = (2..6).map(|slot| 0xa000_0001 | slot << 8).collect();
         let [x, y, z] = spawn.pose.position;
         let player = |body, team, [dx, dz]: [f64; 2]| PlayerTarget {
+            published_hero: None,
             body,
             team,
+            filter: crate::scene::body_filter(0x80_0000 << team, false),
             pose: scene.player_target(hero, [x + dx, y, z + dz], 0, false),
+            eye_position: None,
             dead: false,
             health: None,
             hardpoints: None,
@@ -2873,9 +2944,12 @@ mod tests {
             .set_entity_variables(&Variables::from([(342, ScriptValue::Float(2310.0))]))
             .unwrap();
         let me = PlayerTarget {
+            published_hero: None,
             body: spawn.entity,
             team: 0,
+            filter: crate::scene::body_filter(0x80_0000, false),
             pose: scene.player_target(hero, feet, yaw, false),
+            eye_position: None,
             dead: false,
             health: None,
             hardpoints: scene.body_hardpoints(hero.body),

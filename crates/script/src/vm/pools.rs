@@ -98,7 +98,10 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             (HUD_HEALTH, false),
             (HUD_MAX_HEALTH, true),
         ] {
-            if let Some(amount) = self.world.body_health(site, None, maximum) {
+            if let Some(amount) = self
+                .world
+                .body_health(site, HealthScope::All, None, maximum)
+            {
                 let key = VarKey::Entity(variable);
                 let value = Value::Float(amount);
                 if !same(&self.machine.value(key, None), &value) {
@@ -106,7 +109,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 }
             }
         }
-        Ok(())
+        self.natives_changed(HEALTH_NATIVE_READS)
     }
 }
 
@@ -120,8 +123,14 @@ mod tests {
     struct PoolWorld(Vitals);
 
     impl World for PoolWorld {
-        fn body_health(&self, _: Site, kind: Option<PoolKind>, maximum: bool) -> Option<f64> {
-            Some(self.0.amount(kind, maximum))
+        fn body_health(
+            &self,
+            _: Site,
+            scope: HealthScope,
+            kind: Option<PoolKind>,
+            maximum: bool,
+        ) -> Option<f64> {
+            Some(self.0.health_snapshot().amount(scope, kind, maximum))
         }
 
         fn add_health_pool(
@@ -171,7 +180,7 @@ mod tests {
                         "nodes":[{
                             "pos":0, "uid":0, "rid":0, "remote":-1, "state":null,
                             "class":"STUStatescriptEntry", "client_only":false, "server_only":false,
-                            "fields":{"m_outPlug":{"links":[[1,"m_beginPlug"]]}}
+                            "fields":{"m_outPlug":{"$":"Plug","links":[[1,"m_beginPlug"]]}}
                         },{
                             "pos":1, "uid":1, "rid":1, "remote":0, "state":0,
                             "class":"STUStatescriptStateHealthPool", "client_only":false, "server_only":false,
@@ -189,7 +198,7 @@ mod tests {
                             "class":"STUStatescriptEntryGameMessage", "client_only":false, "server_only":false,
                             "fields":{
                                 "m_gameMessage":{"m_gameMessage":"0x0240000000000002"},
-                                "m_outPlug":{"links":[[1,ABORT_PLUG]]}
+                                "m_outPlug":{"$":"Plug","links":[[1,ABORT_PLUG]]}
                             }
                         }]
                     }]
@@ -220,6 +229,8 @@ mod tests {
                 let current = initial.unwrap_or(200.0);
                 let snapshot = component.snapshot().unwrap();
                 assert!(snapshot.initialization_complete());
+                assert!(snapshot.diagnostics.is_empty(), "{snapshot:#?}");
+                assert!(snapshot.instances[&1].states[&0].active, "{snapshot:#?}");
                 assert_eq!(world.0.pool_current(1), Some(current));
                 assert_eq!(world.0.maximum(), 200.0);
                 assert_eq!(snapshot.variables[&OWNER_HEALTH], Value::Float(current));

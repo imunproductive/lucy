@@ -1,7 +1,8 @@
 //! State script chunk numbering, acknowledged baselines, and transport retry state.
 //!
-//! Controller streams follow ow174/game/statescript.py. Body streams follow
-//! ow174/game/script/driver.py and leave graph projection to the caller.
+//! Full-only streams keep chunk counters. Acknowledged snapshot streams
+//! retain cumulative changes; owners may bootstrap with a full owner frame
+//! or with the body's full-then-initial-owner sequence.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -109,8 +110,6 @@ pub struct Stream {
     last: u32,
     delivered: u32,
     data_last: u32,
-    cmfd: u32,
-    next_ack: Duration,
 }
 
 impl Stream {
@@ -120,8 +119,6 @@ impl Stream {
             last: 0,
             delivered: 0,
             data_last: 0,
-            cmfd: 0,
-            next_ack: Duration::ZERO,
         }
     }
 
@@ -138,10 +135,6 @@ impl Stream {
         self.delivered
     }
 
-    pub fn command_frame(&self) -> u32 {
-        self.cmfd
-    }
-
     pub fn latest_data(&self) -> u32 {
         self.data_last
     }
@@ -156,50 +149,6 @@ impl Stream {
         self.last = last;
         self.data_last = last;
         Ok(result)
-    }
-
-    /// Build an owner's full frame with a strictly increasing CmFD. A writer
-    /// error leaves both frame counters available for the next attempt.
-    pub fn full_owner<E: From<StreamError>>(
-        &mut self,
-        newest: u32,
-        encode: impl FnOnce(u32) -> Result<BitWriter, E>,
-    ) -> Result<ScriptChunk, E> {
-        validate_frame(self.cmfd, newest)?;
-        let cmfd = newest.max(self.cmfd + 1);
-        validate_frame(self.cmfd, cmfd)?;
-        let result = self.full(&encode(cmfd)?)?;
-        self.cmfd = cmfd;
-        Ok(result)
-    }
-
-    /// After the data has arrived, ACK-only chunks may cumulatively cover
-    /// earlier ACK-only chunks that the peer has missed.
-    pub fn owner_ack(
-        &mut self,
-        now: Duration,
-        newest: Option<u32>,
-    ) -> Result<Option<ScriptChunk>, StreamError> {
-        if self.data_last == 0 || now < self.next_ack {
-            return Ok(None);
-        }
-        let next_ack = now.saturating_add(OWNER_ACK_EVERY);
-        let Some(newest) = newest.filter(|_| !self.data_in_flight()) else {
-            self.next_ack = next_ack;
-            return Ok(None);
-        };
-        validate_frame(self.cmfd, newest)?;
-        if newest <= self.cmfd {
-            self.next_ack = next_ack;
-            return Ok(None);
-        }
-        let first = next(self.delivered)?;
-        let last = next(self.last)?;
-        let result = update(self.entity, &owner_ack(newest)?, first, last, false)?;
-        self.last = last;
-        self.cmfd = newest;
-        self.next_ack = next_ack;
-        Ok(Some(result))
     }
 
     pub fn arrived(&mut self, last: u32) -> bool {
@@ -295,6 +244,10 @@ pub struct BodyStream<S> {
     retired: bool,
     last: u32,
     cmfd: u32,
+    data_last: u32,
+    owner_full: bool,
+    next_ack: Duration,
+    acknowledgements: BTreeSet<u32>,
     first_owner_frame: Option<u32>,
     base: Option<S>,
     base_last: u32,
@@ -316,6 +269,10 @@ impl<S> BodyStream<S> {
             retired: false,
             last: 0,
             cmfd: 0,
+            data_last: 0,
+            owner_full: false,
+            next_ack: Duration::ZERO,
+            acknowledgements: BTreeSet::new(),
             first_owner_frame: None,
             base: None,
             base_last: 0,
@@ -342,7 +299,7 @@ impl<S> BodyStream<S> {
     }
 
     pub fn ready_to_send(&self, last: u32) -> bool {
-        self.create_delivered && !self.retired && self.pending.contains_key(&last)
+        self.create_delivered && self.queued(last)
     }
 
     /// Chunk `last` waits to go, whether or not the create arrived: a chunk
@@ -350,7 +307,7 @@ impl<S> BodyStream<S> {
     /// arrival first (its ACK counts once the create's did,
     /// [`Self::arrived`]).
     pub fn queued(&self, last: u32) -> bool {
-        !self.retired && self.pending.contains_key(&last)
+        !self.retired && (self.pending.contains_key(&last) || self.acknowledgements.contains(&last))
     }
 
     pub fn last(&self) -> u32 {
@@ -359,6 +316,43 @@ impl<S> BodyStream<S> {
 
     pub fn command_frame(&self) -> u32 {
         self.cmfd
+    }
+
+    pub fn delivered(&self) -> u32 {
+        self.base_last
+    }
+
+    pub fn latest_data(&self) -> u32 {
+        self.data_last
+    }
+
+    pub fn data_in_flight(&self) -> bool {
+        self.base_last < self.data_last
+    }
+
+    /// A restarted owning host needs a full baseline again, but the entity's
+    /// chunk sequence and command-frame clock must never run backwards.
+    pub fn reset_owner(&mut self) {
+        self.base = None;
+        self.base_last = self.last;
+        self.data_last = 0;
+        self.owner_full = false;
+        self.first_owner_frame = None;
+        self.initial_owner = None;
+        self.pending.clear();
+        self.acknowledgements.clear();
+        self.sent_reports.clear();
+        self.lost_keys.clear();
+        self.latest_lost = None;
+    }
+
+    /// Controller data must advance its CmFD even when several changes
+    /// share one input frame. Calculate before encoding so failure is inert.
+    pub fn next_owner_frame(&self, newest: u32) -> Result<u32, StreamError> {
+        validate_frame(self.cmfd, newest)?;
+        let frame = newest.max(self.cmfd + 1);
+        validate_frame(self.cmfd, frame)?;
+        Ok(frame)
     }
 
     pub fn base(&self) -> Option<(u32, &S)> {
@@ -424,8 +418,57 @@ impl<S> BodyStream<S> {
             },
         );
         self.last = last;
+        self.data_last = last;
         self.latest_lost = None;
         Ok(result)
+    }
+
+    /// Bootstrap an already-owning host. Unlike a body's observer full,
+    /// this payload already includes the owner states, bindings and CmFD.
+    pub fn full_owner<E: From<StreamError>>(
+        &mut self,
+        newest: u32,
+        encode: impl FnOnce(u32) -> Result<(BitWriter, S), E>,
+    ) -> Result<ScriptChunk, E> {
+        let frame = self.next_owner_frame(newest)?;
+        let (payload, snapshot) = encode(frame)?;
+        let result = self.full(&payload, snapshot)?;
+        self.cmfd = frame;
+        self.owner_full = true;
+        Ok(result)
+    }
+
+    /// Confirm unchanged owner prediction after the data arrived. ACK-only
+    /// chunks advance the baseline's number without copying its snapshot.
+    pub fn owner_ack(
+        &mut self,
+        now: Duration,
+        newest: Option<u32>,
+    ) -> Result<Option<ScriptChunk>, StreamError> {
+        if self.data_last == 0
+            || (!self.owner_full && self.first_owner_frame.is_none())
+            || now < self.next_ack
+        {
+            return Ok(None);
+        }
+        let next_ack = now.saturating_add(OWNER_ACK_EVERY);
+        let Some(newest) = newest.filter(|_| !self.data_in_flight()) else {
+            self.next_ack = next_ack;
+            return Ok(None);
+        };
+        validate_frame(self.cmfd, newest)?;
+        if newest <= self.cmfd {
+            self.next_ack = next_ack;
+            return Ok(None);
+        }
+        let first = next(self.base_last)?;
+        let last = next(self.last)?;
+        let result = update(self.entity, &owner_ack(newest)?, first, last, false)?;
+        self.acknowledgements.insert(last);
+        self.last = last;
+        self.cmfd = newest;
+        self.next_ack = next_ack;
+        Ok(Some(result))
     }
 
     /// The full chunk went out in the datagram of `frame` (the server tick in
@@ -460,6 +503,9 @@ impl<S> BodyStream<S> {
             || (frame == self.cmfd && !refresh_unsent)
         {
             return Ok(None);
+        }
+        if self.owner_full {
+            return Ok(Some(DeltaKind::Correction(frame)));
         }
         let Some(first) = self.first_owner_frame.filter(|_| !replace_initial) else {
             return Ok((frame > self.full_frame).then_some(DeltaKind::InitialOwner(frame)));
@@ -512,6 +558,7 @@ impl<S> BodyStream<S> {
             self.initial_owner = Some(last);
         }
         self.last = last;
+        self.data_last = last;
         self.latest_lost = None;
         Ok(result)
     }
@@ -568,12 +615,14 @@ impl<S> BodyStream<S> {
             owner_report,
             ..BodyDelivery::default()
         };
-        let Some(item) = self.pending.remove(&last) else {
+        if let Some(item) = self.pending.remove(&last) {
+            self.base = Some(item.snapshot);
+        } else if !self.acknowledgements.remove(&last) {
             return delivery;
-        };
-        self.base = Some(item.snapshot);
+        }
         self.base_last = last;
         self.pending.retain(|&number, _| number > last);
+        self.acknowledgements.retain(|&number| number > last);
         self.lost_keys.retain(|_, number| *number > last);
         if self.initial_owner.is_some_and(|initial| initial <= last) {
             self.initial_owner = None;
@@ -588,6 +637,9 @@ impl<S> BodyStream<S> {
                 retry: true,
                 ..BodyDelivery::default()
             };
+        }
+        if self.acknowledgements.remove(&last) {
+            return BodyDelivery::default();
         }
         let owner_report = self.sent_reports.remove(&last).then_some(false);
         let delivery = BodyDelivery {
@@ -619,6 +671,7 @@ impl<S> BodyStream<S> {
     pub fn retire(&mut self) {
         self.retired = true;
         self.pending.clear();
+        self.acknowledgements.clear();
         self.sent_reports.clear();
         self.lost_keys.clear();
         self.latest_lost = None;

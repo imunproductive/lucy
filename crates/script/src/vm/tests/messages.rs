@@ -78,6 +78,7 @@ fn a_receiving_state_takes_the_message_its_expression_names() {
 fn a_held_messages_new_parameters_reach_its_receiver() {
     const MESSAGE: u64 = 0x0240_0000_0000_0724;
     const SENDER: u32 = 0xd000_0010;
+    const SECOND: u32 = 0xd000_0011;
     let receiver = graph(
         43,
         vec![
@@ -134,6 +135,29 @@ fn a_held_messages_new_parameters_reach_its_receiver() {
         )
         .unwrap();
     assert_eq!(variable(&component, 7), Some(Value::Integer(0)));
+    // Null priorities choose the earliest registration (CAAD40). A later
+    // holder and its refresh must not steal the selected sender's outputs.
+    component
+        .receive_message(
+            SECOND,
+            MESSAGE,
+            Variables::from([(0x0473, Value::Integer(10))]),
+            &mut EmptyWorld,
+        )
+        .unwrap();
+    component
+        .update_message(
+            SECOND,
+            MESSAGE,
+            Variables::from([(0x0473, Value::Integer(20))]),
+            &mut EmptyWorld,
+        )
+        .unwrap();
+    assert_eq!(variable(&component, 7), Some(Value::Integer(0)));
+    assert_eq!(
+        component.snapshot().unwrap().instances[&1].states[&0].message_sender,
+        Some(SENDER)
+    );
     assert_eq!(active(component.snapshot().unwrap(), 1), [0]);
     // The receive subgraph's action copied the output (#8 = #7).
     assert_eq!(variable(&component, 8), Some(Value::Integer(0)));
@@ -154,6 +178,30 @@ fn a_held_messages_new_parameters_reach_its_receiver() {
     assert_eq!(variable(&component, 7), Some(Value::Integer(1)));
     assert_eq!(variable(&component, 8), Some(Value::Integer(0)));
     assert_eq!(active(component.snapshot().unwrap(), 1), [0]);
+    // CAA770 preserves an existing holder's original registration order.
+    assert_eq!(
+        component.snapshot().unwrap().instances[&1].states[&0].message_sender,
+        Some(SENDER)
+    );
+    component
+        .end_message(SENDER, MESSAGE, &mut EmptyWorld)
+        .unwrap();
+    assert_eq!(variable(&component, 7), Some(Value::Integer(20)));
+    assert_eq!(variable(&component, 8), Some(Value::Integer(0)));
+    assert_eq!(
+        component.snapshot().unwrap().instances[&1].states[&0].message_sender,
+        Some(SECOND)
+    );
+    assert_eq!(active(component.snapshot().unwrap(), 1), [0]);
+    component
+        .end_message(SECOND, MESSAGE, &mut EmptyWorld)
+        .unwrap();
+    assert_eq!(variable(&component, 7), Some(Value::Null));
+    assert_eq!(
+        component.snapshot().unwrap().instances[&1].states[&0].message_sender,
+        None
+    );
+    assert_eq!(active(component.snapshot().unwrap(), 1), [0, 1]);
 }
 
 /// `0E8E` st49: a receiving state in collection mode (`m_39B47960` 1)
@@ -242,4 +290,86 @@ fn a_collecting_receiver_lists_every_holders_parameter() {
     // Back in its idle subgraph, listing no one.
     assert_eq!(active(snapshot, 1), [0, 1]);
     assert_eq!(listed(&component), Some(Value::Array(Vec::new())));
+}
+
+/// C614B0 re-enters the receive plug on a non-null sender replacement
+/// only when the authored m_586B4905 flag says so.
+#[test]
+fn a_receivers_sender_change_reenters_only_when_declared() {
+    const MESSAGE: u64 = 0x0240_0000_0000_0724;
+    const FIRST: u32 = 0xa000_0100;
+    const SECOND: u32 = 0xa000_0200;
+    for reenter in [false, true] {
+        let receiver = graph(
+            43,
+            vec![
+                node(
+                    0,
+                    "STUStatescriptEntry",
+                    None,
+                    json!({"m_outPlug":plug(&[(1,"m_beginPlug")],&[])}),
+                ),
+                node(
+                    1,
+                    "STUStatescriptStateGameMessageEntry",
+                    Some(0),
+                    json!({
+                        "m_gameMessage":{"m_gameMessage":"0x0240000000000724"},
+                        "m_params":[{"m_B5051BCE":"0x0A40000000000473","m_out_Var":var(7,false)}],
+                        "m_B60ABDA4":var(9,false),
+                        "m_586B4905":u8::from(reenter),
+                        "m_452862E6":plug(&[(2,"m_inPlug")],&[])
+                    }),
+                ),
+                node(
+                    2,
+                    "STUStatescriptActionSetVar",
+                    None,
+                    json!({"m_out_Var":var(8,false),"m_value":var(7,false)}),
+                ),
+            ],
+            json!([1]),
+            json!([0]),
+        );
+        let mut component = Component::start(
+            Arc::new(store(vec![receiver])),
+            0x8000_0416,
+            Variables::new(),
+            vec![Root::new(1, 43)],
+            100,
+            &mut EmptyWorld,
+            MAX_INIT_WORK,
+        )
+        .unwrap();
+        for (sender, value) in [(FIRST, 10), (SECOND, 20)] {
+            component
+                .receive_message(
+                    sender,
+                    MESSAGE,
+                    Variables::from([(0x0473, Value::Integer(value))]),
+                    &mut EmptyWorld,
+                )
+                .unwrap();
+        }
+        let values = &component.snapshot().unwrap().instances[&1].variables;
+        assert_eq!(values.get(&7), Some(&Value::Integer(10)));
+        assert_eq!(values.get(&8), Some(&Value::Integer(10)));
+        assert_eq!(values.get(&9), Some(&Value::Entity(FIRST)));
+        component
+            .end_message(FIRST, MESSAGE, &mut EmptyWorld)
+            .unwrap();
+        let values = &component.snapshot().unwrap().instances[&1].variables;
+        assert_eq!(values.get(&7), Some(&Value::Integer(20)));
+        assert_eq!(
+            values.get(&8),
+            Some(&Value::Integer(if reenter { 20 } else { 10 }))
+        );
+        assert_eq!(values.get(&9), Some(&Value::Entity(SECOND)));
+        component
+            .end_message(SECOND, MESSAGE, &mut EmptyWorld)
+            .unwrap();
+        let values = &component.snapshot().unwrap().instances[&1].variables;
+        assert_eq!(values.get(&7), Some(&Value::Null));
+        assert_eq!(values.get(&9), Some(&Value::Entity(0)));
+    }
 }

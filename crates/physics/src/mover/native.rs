@@ -15,6 +15,7 @@ pub(super) enum Run {
     MoveTo(move_to::Run),
     Path(path_walk::Walk),
     Turn(turn::Run),
+    Hover(Hover),
     Rise(Rise),
     Wall(wall_climb::Run),
     Ledge(ledge::Run),
@@ -41,6 +42,7 @@ impl Row {
             Run::MoveTo(_) => 1,
             Run::Ledge(_) => 2,
             Run::Wall(_) => 3,
+            Run::Hover(_) => 6,
             Run::Turn(_) => 7,
             Run::Path(_) => 10,
             Run::Rise(_) => 13,
@@ -78,6 +80,7 @@ impl Row {
                 Run::Path(path_walk::Walk::start(params, mover.pose.position))
             }
             Behaviour::Turn(params) => Run::Turn(turn::Run::start(params)),
+            Behaviour::Hover(params) => Run::Hover(params),
             Behaviour::Rise(params) => Run::Rise(params),
             Behaviour::WallClimb(params) => Run::Wall(wall_climb::Run::start(params)),
             Behaviour::Ledge(params) => Run::Ledge(ledge::Run::start(params)),
@@ -134,10 +137,10 @@ impl Rows {
                     }
                 } else {
                     let row = &mut self.rows[index];
-                    if let (Run::Rise(rise), Behaviour::Rise(params)) =
-                        (&mut row.run, request.params)
-                    {
-                        *rise = *params;
+                    match (&mut row.run, request.params) {
+                        (Run::Rise(rise), Behaviour::Rise(params)) => *rise = *params,
+                        (Run::Hover(hover), Behaviour::Hover(params)) => *hover = *params,
+                        _ => {}
                     }
                     row.priority = request.priority;
                     row.key = request.key;

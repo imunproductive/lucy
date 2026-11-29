@@ -39,14 +39,19 @@
 //!   and before the move (0x7FF789B41870;
 //!   [`ActiveModifiers::limit_velocity`]).
 //! - 20 jump, 21 crouch, 36 landing limit: intents.
+//! - 26 scales queued knockback (mover +0x4DC, `0x7FF789B42420`).
+//! - 27 scales displacement time, clamped to 0..100 (mover +0x4E0,
+//!   `0x7FF789B4DFF6`); it leaves the velocity and spring updates alone.
 //! - Not traced to a field, applied as the Python reference has them or not
 //!   at all: 4, 5, 6 and 8 (the decel_ground_* and decel_air_base scales
 //!   below), 12 (a runtime value at +0x4D4), 23 (runtime bytes +0x4D0 and
-//!   +0x4D1), 24, 25 (byte +0x14DB), 26 (+0x4DC), 27 and 37.
-//! - [`MOVE_HEADING`] (not a client id): a channel-2 vector mod, the
-//!   direction forward throttle moves in ([`ActiveModifiers::directed`]).
+//!   +0x4D1), 24, 25 (byte +0x14DB) and 37.
+//! - Vector channels retain their full values in [`VectorModifierTimeline`].
 
 use std::{cmp::Ordering, collections::BTreeMap};
+
+mod vectors;
+pub use vectors::{ActiveVectorModifiers, VectorModifier, VectorModifierTimeline};
 
 use crate::mover::settings::MoverSettings;
 use lucy_wire::commands::{FRAME_HALF, frame_distance};
@@ -56,11 +61,8 @@ pub const CROUCH_INTENT: u8 = 21;
 pub const LAND_LIMIT: u8 = 36;
 /// The knockback scale ([`super::Mover::knockback_scale`]).
 pub const KNOCKBACK_SCALE: u8 = 26;
-/// Not a client mod id: a channel-2 vector mod of a MovementMod (the
-/// mover's list at +0x7D0, entries of type 2, op +0x2C, vector +0x30) as
-/// the heading it sets, `atan2(x, z)` in radians of its flat part
-/// ([`heading`]). The mover takes only that from it.
-pub const MOVE_HEADING: u8 = 0xFF;
+/// Factor on the normal move's displacement time, not its velocity tick.
+pub const MOVE_TIME_SCALE: u8 = 27;
 pub(crate) const CAP_TINY: f64 = 1.1920929e-5;
 
 /// The heading of a direction mod's vector (0x7FF789B43C2A..0x7FF789B43D0C):
@@ -219,30 +221,6 @@ impl VelocityChange {
     }
 }
 
-/// The pose's velocity changes in their list order (0x7FF789B41870): every
-/// add and set first, then the least velocities. The caller sorts them by
-/// priority.
-pub fn change_velocity(mut velocity: [f64; 3], changes: &[VelocityChange]) -> [f64; 3] {
-    for change in changes {
-        match *change {
-            VelocityChange::Add(value) => velocity = VectorOperation::Add.apply(velocity, value),
-            VelocityChange::Set(value) => velocity = value,
-            _ => {}
-        }
-    }
-    for change in changes {
-        match *change {
-            VelocityChange::AtLeastSplit([x, y, z]) => {
-                velocity = at_least(velocity, [0.0, y, 0.0]);
-                velocity = at_least(velocity, [x, 0.0, z]);
-            }
-            VelocityChange::AtLeast(value) => velocity = at_least(velocity, value),
-            _ => {}
-        }
-    }
-    velocity
-}
-
 /// Raise the velocity's part along `least` to `least`'s length.
 fn at_least(velocity: [f64; 3], least: [f64; 3]) -> [f64; 3] {
     let squared = narrow(least.iter().map(|part| part * part).sum());
@@ -269,6 +247,19 @@ pub struct Modifier {
     pub operation: Operation,
     pub value: f64,
     pub priority: f64,
+}
+
+/// The scalar and vector lists projected together from active graph states.
+#[derive(Debug, Default)]
+pub struct MovementModifiers {
+    pub scalars: BTreeMap<ModifierKey, Modifier>,
+    pub vectors: BTreeMap<ModifierKey, VectorModifier>,
+}
+
+impl MovementModifiers {
+    pub fn is_empty(&self) -> bool {
+        self.scalars.is_empty() && self.vectors.is_empty()
+    }
 }
 
 impl Modifier {
@@ -404,33 +395,6 @@ impl ActiveModifiers {
         let side = self.intent(SIDE_THROTTLE, right.abs());
         let side = if right < 0.0 { -side } else { side };
         (side.clamp(-1.0, 1.0), narrow(ahead - back).clamp(-1.0, 1.0))
-    }
-
-    /// The throttles turned by [`MOVE_HEADING`] mods (0x7FF789B43A94..
-    /// 0x7FF789B43D50, after mods 17..19): forward throttle moves along the
-    /// heading they set instead of the facing `yaw` (radians), sideways
-    /// throttle across it, and the throttles keep their length. A heading
-    /// that is the facing's changes nothing. Rocket Punch's dash keeps its
-    /// release facing so while the view turns (upstream `directed_throttles`,
-    /// leafall903/ORPHEUS (MIT) 6bb305e9, checked there with the original
-    /// client).
-    pub fn directed(&self, right: f64, forward: f64, yaw: f32) -> (f64, f64) {
-        if !self.applies(MOVE_HEADING) {
-            return (right, forward);
-        }
-        let facing = heading([f64::from(yaw.sin()), 0.0, f64::from(yaw.cos())]);
-        let set = self.intent(MOVE_HEADING, facing);
-        if set == facing {
-            return (right, forward);
-        }
-        let length = narrow(right.hypot(forward));
-        let throttle = if right != 0.0 || forward != 0.0 {
-            narrow(right.atan2(forward))
-        } else {
-            0.0
-        };
-        let angle = narrow(throttle - narrow(set - facing));
-        (narrow(angle.sin() * length), narrow(angle.cos() * length))
     }
 
     /// The velocity after gravity (0x7FF789B41870): mod 32 on its length,
@@ -695,19 +659,31 @@ mod tests {
 
     #[test]
     fn a_heading_mod_turns_the_throttles_onto_its_direction() {
-        let none = ActiveModifiers::default();
+        let none = ActiveVectorModifiers::default();
         assert_eq!(none.directed(0.25, 0.5, 1.0), (0.25, 0.5));
-        // Facing +z with the heading set along +x: forward throttle turns
-        // to sideways -1, along the right axis (-fz, fx) = (-1, 0) negated:
-        // +x. The vector's height doesn't count.
-        let mods = on(MOVE_HEADING, Operation::Set, heading([2.0, 5.0, 0.0]));
+        let mut timeline = VectorModifierTimeline::default();
+        timeline.track(
+            0,
+            &BTreeMap::from([(
+                ModifierKey {
+                    instance: 1,
+                    state: 1,
+                    slot: 0,
+                },
+                VectorModifier {
+                    channel: 2,
+                    operation: VectorOperation::Set,
+                    value: [2.0, 5.0, 0.0],
+                    priority: 0.0,
+                },
+            )]),
+        );
+        let mods = timeline.at(1);
         let (right, forward) = mods.directed(0.0, 1.0, 0.0);
         assert!((right + 1.0).abs() < 1e-6 && forward.abs() < 1e-6);
-        // A throttle keeps its length and its angle to the direction.
         let (right, forward) = mods.directed(0.6, 0.8, 0.0);
         assert!((right.hypot(forward) - 1.0).abs() < 1e-6);
         assert!((right - -0.8).abs() < 1e-6 && (forward - 0.6).abs() < 1e-6);
-        // Too short a vector heads along +z.
         assert_eq!(heading([0.0, 1.0, 0.0]), 0.0);
     }
 
@@ -780,22 +756,32 @@ mod tests {
 
         // The add goes first though it is listed after; then the vertical
         // part is raised to 4 up and the horizontal one to 1 along +z.
-        let changed = change_velocity(
+        let vectors = ActiveVectorModifiers::default();
+        let changed = vectors.velocity(
             velocity,
+            [0.0; 3],
             &[
-                VelocityChange::AtLeastSplit([0.0, 4.0, 1.0]),
-                VelocityChange::Add([1.0, 0.0, 0.0]),
+                (0.0, VelocityChange::AtLeastSplit([0.0, 4.0, 1.0])),
+                (1.0, VelocityChange::Add([1.0, 0.0, 0.0])),
             ],
         );
         assert_eq!(changed, [4.0, 4.0, 1.0]);
         // Already as fast along it: nothing changes.
         let fast = [0.0, 0.0, 5.0];
         assert_eq!(
-            change_velocity(fast, &[VelocityChange::AtLeast([0.0, 0.0, 3.0])]),
+            vectors.velocity(
+                fast,
+                [0.0; 3],
+                &[(0.0, VelocityChange::AtLeast([0.0, 0.0, 3.0]))]
+            ),
             fast
         );
         assert_eq!(
-            change_velocity(fast, &[VelocityChange::Set([1.0, 2.0, 3.0])]),
+            vectors.velocity(
+                fast,
+                [0.0; 3],
+                &[(0.0, VelocityChange::Set([1.0, 2.0, 3.0]))]
+            ),
             [1.0, 2.0, 3.0]
         );
     }

@@ -288,6 +288,8 @@ struct WorldRecord {
     skin: Option<(u32, bool)>,
     script: Option<ReceivedChunk>,
     projectile_release: Option<u32>,
+    /// Zero for a quiet lifecycle release, one for an explosive release.
+    release_impacts: Option<u32>,
     /// The release state's position: where an explosion the client's own
     /// projectile hasn't had yet plays.
     release_position: Option<[f32; 3]>,
@@ -453,6 +455,18 @@ impl ReceivedChunk {
     fn bits(&self) -> BitReader<'_> {
         BitReader::with_range(&self.data, 0, self.width).unwrap()
     }
+
+    fn owner_ack(&self) -> bool {
+        if self.first == 0 {
+            return false;
+        }
+        let mut bits = self.bits();
+        if bits.bits(3).unwrap() != 2 {
+            return false;
+        }
+        bits.w_var().unwrap();
+        bits.w_var().unwrap() == 7
+    }
 }
 
 /// The whole chunks among `chunks` (one entity's, in arrival order): each
@@ -521,60 +535,106 @@ fn listed_graphs(graphs: &lucy_script::graph::GraphStore, chunk: &ReceivedChunk)
 }
 
 /// Hero select open (#2438e), the pick (#13161e while #2114e) and the hero
-/// he plays (#940e), as a full owner controller frame shows them.
+/// he plays (#940e), after applying the received controller frames.
 type ControllerShows = (bool, Option<u64>, Option<u64>);
 
-/// What a full owner controller frame shows (its head: the controller
-/// script's projection, `lucy_sim::controller`): [`ControllerShows`].
-/// None for another chunk. `graphs` give the states of the variables' Stack
-/// links (`0C90`'s mode ruleset switch st47 binds #8430e or #8431e).
-fn controller_shows(
-    graphs: &lucy_script::graph::GraphStore,
-    chunk: &ReceivedChunk,
-) -> Option<ControllerShows> {
-    let (shown, instances) = controller_head(graphs, chunk)?;
-    // On the Practice Range the Training Partner console's scope 126
-    // (`265F`) opens on every controller once the console runs.
-    let scoped = instances.len() == 6 && instances[5] == 0x265f;
-    assert_eq!(
-        &instances[..instances.len() - usize::from(scoped)],
-        [0x0c90, 0x288a, 0x0215, 0x288b, 0x288d]
-    );
-    Some(shown)
+#[derive(Clone, Default)]
+struct ControllerFrames {
+    head: Option<lucy_script::wire::FullHead>,
+    last: u32,
 }
 
-/// [`controller_shows`]'s reading of a full owner controller frame, with
-/// the graphs of the instances it lists.
-fn controller_head(
-    graphs: &lucy_script::graph::GraphStore,
-    chunk: &ReceivedChunk,
-) -> Option<(ControllerShows, Vec<u16>)> {
-    use lucy_script::wire::{Value as ScriptValue, read_full_head};
-    if chunk.first != 0 {
-        return None;
+impl ControllerFrames {
+    fn apply(
+        &mut self,
+        graphs: &lucy_script::graph::GraphStore,
+        chunk: &ReceivedChunk,
+    ) -> Option<(u32, ControllerShows)> {
+        use lucy_script::wire::read_full_head;
+        assert!(chunk.part.is_none(), "a whole controller chunk");
+        assert_eq!(
+            chunk.bits().bits(3).unwrap(),
+            if chunk.first == 0 || chunk.owner_ack() {
+                2
+            } else {
+                6
+            },
+            "full/ACK header 2, sparse controller data header 6"
+        );
+        let last = chunk.first + chunk.span;
+        if last <= self.last {
+            return None;
+        }
+        let states_bits = |graph| {
+            graphs
+                .graph(u32::from(graph))
+                .map(|graph| graph.header.states_bits)
+        };
+        if chunk.first == 0 {
+            self.head =
+                Some(read_full_head(&chunk.data, states_bits).expect("a full frame's head"));
+        } else {
+            self.head
+                .as_mut()
+                .expect("a sparse controller frame follows its bootstrap")
+                .apply_delta(&chunk.data, states_bits)
+                .expect("a sparse frame's head");
+        }
+        self.last = last;
+        let cmfd = self
+            .head
+            .as_ref()
+            .unwrap()
+            .command_frame
+            .expect("an owner controller frame");
+        Some((cmfd, self.current()))
     }
-    let head = read_full_head(&chunk.data, |graph| {
-        graphs
-            .graph(u32::from(graph))
-            .map(|graph| graph.header.states_bits)
-    })
-    .expect("a full frame's head");
-    head.command_frame?;
-    let flag = |id| head.variables.get(&id) == Some(&ScriptValue::Bool(true));
-    let asset = |id| match head.variables.get(&id) {
-        Some(&ScriptValue::Asset(guid)) if guid != 0 => Some(guid),
-        _ => None,
-    };
-    assert_eq!(flag(2438), flag(31435), "#31435 follows #2438");
-    let instances = head
-        .instances
-        .iter()
-        .map(|&(_, graph, _, _)| graph)
-        .collect();
-    Some((
-        (flag(2438), asset(13161).filter(|_| flag(2114)), asset(940)),
-        instances,
-    ))
+
+    fn current(&self) -> ControllerShows {
+        use lucy_script::wire::Value as ScriptValue;
+        let head = self.head.as_ref().expect("a controller bootstrap");
+        let flag = |id| head.variables.get(&id) == Some(&ScriptValue::Bool(true));
+        let asset = |id| match head.variables.get(&id) {
+            Some(&ScriptValue::Asset(guid)) if guid != 0 => Some(guid),
+            _ => None,
+        };
+        assert_eq!(flag(2438), flag(31435), "#31435 follows #2438");
+        (flag(2438), asset(13161).filter(|_| flag(2114)), asset(940))
+    }
+
+    fn assert_standard_instances(&self) {
+        let head = self.head.as_ref().expect("a controller bootstrap");
+        let instances: Vec<_> = head
+            .instances
+            .iter()
+            .map(|&(_, graph, _, _)| graph)
+            .collect();
+        let scoped = instances.len() == 6 && instances[5] == 0x265f;
+        assert_eq!(
+            &instances[..instances.len() - usize::from(scoped)],
+            [0x0c90, 0x288a, 0x0215, 0x288b, 0x288d]
+        );
+    }
+
+    fn records(
+        &mut self,
+        graphs: &lucy_script::graph::GraphStore,
+        owner: u32,
+        records: &[WorldRecord],
+    ) -> Vec<(u32, ControllerShows)> {
+        records
+            .iter()
+            .filter(|record| record.entity == owner)
+            .filter_map(|record| record.script.as_ref())
+            .filter_map(|chunk| {
+                let frame = self.apply(graphs, chunk);
+                if frame.is_some() {
+                    self.assert_standard_instances();
+                }
+                frame.filter(|_| !chunk.owner_ack())
+            })
+            .collect()
+    }
 }
 
 /// The Practice Range's first mode frame: `13C0`'s full observer frame as
@@ -690,6 +750,7 @@ fn world_records(schemas: &Schemas, packet: &Packet) -> Vec<WorldRecord> {
                 skin: None,
                 script: None,
                 projectile_release: None,
+                release_impacts: None,
                 release_position: None,
                 launches: Vec::new(),
                 base_health: None,
@@ -732,7 +793,9 @@ fn world_records(schemas: &Schemas, packet: &Packet) -> Vec<WorldRecord> {
                 assert_eq!(reader.bits(5).unwrap(), 0);
                 assert!(reader.bit().unwrap()); // impact count is present
                 assert!(reader.bit().unwrap()); // short count
-                assert_eq!(reader.bits(4).unwrap(), 1);
+                let impacts = reader.bits(4).unwrap() as u32;
+                assert!(matches!(impacts, 0 | 1));
+                record.release_impacts = Some(impacts);
                 assert_eq!(reader.bits(6).unwrap(), 0);
             }
             assert!(reader.bit().unwrap());
@@ -1169,6 +1232,7 @@ fn exercise_prepared_world(fixture: PreparedFixture) {
         ])
     };
     let mut outgoing = Vec::new();
+    let mut bot_entities = HashSet::new();
     let result = dispatch_scene(
         &request,
         &login,
@@ -1184,6 +1248,7 @@ fn exercise_prepared_world(fixture: PreparedFixture) {
         (&assets, &collection),
         |map| {
             let mut scene = assets.prepare(map)?;
+            bot_entities.extend(scene.bots().iter().map(|bot| bot.entity));
             if let PreparedFixture::Projectile = fixture {
                 let [x, y, z] = scene.map().spawn_point(0, 0).unwrap().0;
                 let bots = scene.bots_mut();
@@ -1303,13 +1368,11 @@ fn exercise_prepared_world(fixture: PreparedFixture) {
     }
     let mut mode = false;
     let mut controller = false;
-    // The mode's and the controller's first script chunks (the Training
-    // Partner's player, `player_entity(1)`, and his body have their own,
-    // as do the server placeables whose scripts run whole and the
-    // entities their graphs make (the health packs' visuals, running
-    // `0EB9`), once their creates arrived (`placed_script.rs`): not
-    // checked here).
-    let first_script = |record: &WorldRecord, mode: &mut bool, controller: &mut bool| {
+    let mut controller_frames = ControllerFrames::default();
+    // The mode's and controller's first chunks are checked here. Training
+    // Partner, native Training Bot and placeable scripts now start whole
+    // too; their own acknowledged-create prerequisite is checked below.
+    let mut first_script = |record: &WorldRecord, mode: &mut bool, controller: &mut bool| {
         let Some(script) = &record.script else {
             return;
         };
@@ -1317,7 +1380,11 @@ fn exercise_prepared_world(fixture: PreparedFixture) {
         let made = (lucy_script::placed::MADE_FIRST
             ..lucy_script::placed::MADE_FIRST + lucy_script::placed::MADE_SPAN)
             .contains(&record.entity);
-        if record.entity & !0xFF == player_entity(1) || placeable || made {
+        if record.entity & !0xFF == player_entity(1)
+            || bot_entities.contains(&record.entity)
+            || placeable
+            || made
+        {
             return;
         }
         if record.entity == GAME_MODE_ENTITY {
@@ -1333,17 +1400,23 @@ fn exercise_prepared_world(fixture: PreparedFixture) {
             *mode = true;
         } else {
             assert_eq!(record.entity, CONTROLLER);
-            // Whole frames (first 0), and after the first one owner acks
-            // with the command frame every 100 ms
-            // (`WorldDelivery::send_controller_ack`).
+            // One full bootstrap, then sparse changes and ACK-only chunks.
             if script.first == 0 {
                 assert_eq!(script.span, 1);
             } else {
-                assert!(*controller, "an owner ack only after the whole frame");
+                assert!(*controller, "a sparse update only after the whole frame");
             }
             let mut bits = script.bits();
-            assert_eq!(bits.bits(3).unwrap(), 2);
+            assert_eq!(
+                bits.bits(3).unwrap(),
+                if script.first == 0 || script.owner_ack() {
+                    2
+                } else {
+                    6
+                }
+            );
             assert!(bits.w_var().unwrap() >= lucy_core::tick::FIRST_TICK);
+            controller_frames.apply(assets.graphs(), script);
             *controller = true;
         }
     };
@@ -1407,7 +1480,14 @@ fn exercise_prepared_world(fixture: PreparedFixture) {
     match fixture {
         PreparedFixture::Projectile => exercise_projectile(&mut client, &schemas),
         PreparedFixture::Stock => {
-            exercise_hero_selection(&mut client, &schemas, &assets, &server, &ticket)
+            exercise_hero_selection(
+                &mut client,
+                &schemas,
+                &assets,
+                &server,
+                &ticket,
+                controller_frames,
+            );
         }
     }
     server.stop().unwrap();
@@ -1562,6 +1642,7 @@ fn exercise_projectile(client: &mut Client, schemas: &Schemas) {
             if let Some(release_frame) = record.projectile_release {
                 assert!(creates.contains(&record.entity));
                 assert_eq!(record.operation, Some(3));
+                assert_eq!(record.release_impacts, Some(1));
                 assert!(release_frame > tick);
                 releases.insert(record.entity);
             }
@@ -1595,6 +1676,7 @@ fn exercise_hero_selection(
     assets: &lucy_sim::scene_assets::SceneAssets,
     server: &GameService,
     ticket: &Handoff,
+    mut controller: ControllerFrames,
 ) {
     use lucy_content::{
         heroes::SOLDIER,
@@ -1607,7 +1689,78 @@ fn exercise_hero_selection(
     let send = |client: &mut Client, ordinal, guid, parameters| {
         send_game_message(client, schemas, ordinal, guid, parameters);
     };
-    let next_body_frame = |client: &mut Client, body| {
+    // Only empty-body owner chunks are ACKs. Sparse controller data has a
+    // nonzero first chunk too, but header 6 rather than full/ACK header 2.
+    let ack = |record: &WorldRecord| {
+        record.entity == OWNER && record.script.as_ref().is_some_and(ReceivedChunk::owner_ack)
+    };
+    let describe = |records: &[WorldRecord]| {
+        records
+            .iter()
+            .filter(|record| matches!(record.entity, OWNER | FIRST | SECOND) && !ack(record))
+            .map(|record| (record.entity, record.operation, record.script.is_some()))
+            .collect::<Vec<_>>()
+    };
+    let data_frames = |controller: &mut ControllerFrames, records: &[WorldRecord]| {
+        for script in records
+            .iter()
+            .filter(|record| record.entity == OWNER && !ack(record))
+            .filter_map(|record| record.script.as_ref())
+        {
+            assert_ne!(script.first, 0, "the controller bootstrap was acknowledged");
+            assert_eq!(script.bits().bits(3).unwrap(), 6, "sparse owner data");
+        }
+        let frames = controller.records(assets.graphs(), OWNER, records);
+        assert_eq!(
+            frames.len(),
+            records
+                .iter()
+                .filter(|record| record.entity == OWNER && record.script.is_some() && !ack(record))
+                .count(),
+            "no obsolete controller data may retry"
+        );
+        frames
+    };
+    // The pick names the new hero with the screen still open. `288B`
+    // closes it once the body lives (st95), a tick later; that close may
+    // follow the pick in the same datagram.
+    let pick_batch = |controller: &mut ControllerFrames, records: &[WorldRecord]| {
+        let described = describe(records);
+        let expected = [
+            (FIRST, Some(1), false),
+            (OWNER, Some(2), false),
+            (OWNER, None, true),
+        ];
+        assert_eq!(described[..3], expected);
+        assert!(
+            described[3..].is_empty() || described[3..] == [(OWNER, None, true)],
+            "{described:?}"
+        );
+        let frames = data_frames(controller, records);
+        assert_eq!(frames[0].1, (true, Some(SOLDIER), Some(SOLDIER)));
+        if let Some(&(cmfd, shown)) = frames.get(1) {
+            assert!(cmfd > frames[0].0);
+            assert_eq!(shown, (false, Some(SOLDIER), Some(SOLDIER)));
+        }
+        frames[0].0
+    };
+    // Cumulative sparse updates replace a lost controller frame, not the
+    // reliable body create/possession. A newer close/update can arrive and
+    // be ACKed independently; the obsolete open frame must not retry.
+    let closed_update =
+        |controller: &mut ControllerFrames, records: &[WorldRecord], after: &mut u32| {
+            let frames = data_frames(controller, records);
+            match frames.as_slice() {
+                [] => {}
+                [(cmfd, shown)] => {
+                    assert!(*cmfd > *after, "a newer cumulative controller update");
+                    assert_eq!(*shown, (false, Some(SOLDIER), Some(SOLDIER)));
+                    *after = *cmfd;
+                }
+                _ => panic!("unexpected controller updates: {frames:?}"),
+            }
+        };
+    let next_body_frame = |client: &mut Client, controller: &mut ControllerFrames, body| {
         let deadline = client.now() + Duration::from_secs(2);
         loop {
             let packet = client.receive();
@@ -1619,119 +1772,82 @@ fn exercise_hero_selection(
                 break (packet, records);
             }
             assert!(client.window.accept(packet.seq));
+            data_frames(controller, &records);
             client.send(ACK, Vec::new());
             assert!(client.now() < deadline, "waiting for the selected body");
         }
     };
-    // The controller's whole frames (first 0); its owner acks (the
-    // command frame every 100 ms, `WorldDelivery::send_controller_ack`)
-    // are left out, and they move the whole frames' chunk numbers on.
-    let ack = |record: &WorldRecord| {
-        record.entity == OWNER
-            && record
-                .script
-                .as_ref()
-                .is_some_and(|script| script.first != 0)
-    };
-    let describe = |records: &[WorldRecord]| {
-        records
-            .iter()
-            .filter(|record| matches!(record.entity, OWNER | FIRST | SECOND) && !ack(record))
-            .map(|record| {
-                (
-                    record.entity,
-                    record.operation,
-                    record.script.as_ref().map(|script| script.first),
-                )
-            })
-            .collect::<Vec<_>>()
-    };
-    // The frame the controller script's projection gives: hero select open
-    // or not, the pick and the hero he plays.
-    let verify_controller = |records: &[WorldRecord], open, pick: Option<u64>, hero| {
-        let script = records
-            .iter()
-            .find(|record| record.entity == OWNER && record.script.is_some() && !ack(record))
-            .and_then(|record| record.script.as_ref())
-            .expect("hero selection controller frame");
-        let mut reader = script.bits();
-        assert_eq!(reader.bits(3).unwrap(), 2);
-        let cmfd = reader.w_var().unwrap();
-        assert_eq!(
-            controller_shows(assets.graphs(), script),
-            Some((open, pick, Some(hero)))
-        );
-        cmfd
-    };
 
     send(client, 1, PICK_HERO, SOLDIER.to_le_bytes().to_vec());
-    let (_lost, records) = next_body_frame(client, FIRST);
-    let expected = [
-        (FIRST, Some(1), None),
-        (OWNER, Some(2), None),
-        (OWNER, None, Some(0)),
-    ];
-    // The pick's frame names the new hero with the screen still open;
-    // `288B` closes it once the body lives (st95), a tick later: that
-    // frame may share the datagram, after the possession, replaced by a
-    // newer frame queued before it went (the controller's other states
-    // change after the spawn too, and each change sends a frame).
-    let pick_batch = |records: &[WorldRecord]| {
-        let described = describe(records);
-        assert_eq!(described[..3], expected);
-        match described[3..] {
-            [] => {}
-            [(OWNER, None, Some(0))] => {
-                let close = records
-                    .iter()
-                    .filter(|record| record.entity == OWNER && !ack(record))
-                    .filter_map(|record| record.script.as_ref())
-                    .nth(1)
-                    .unwrap();
-                assert_eq!(
-                    controller_shows(assets.graphs(), close),
-                    Some((false, Some(SOLDIER), Some(SOLDIER)))
-                );
-            }
-            ref rest => panic!("{rest:?}"),
-        }
-    };
-    pick_batch(&records);
+    let (_lost, records) = next_body_frame(client, &mut controller, FIRST);
+    // Validate the dropped packet against the actual acknowledged baseline,
+    // without advancing the view retained for packets the client accepts.
+    let mut dropped = controller.clone();
+    let first_cmfd = pick_batch(&mut dropped, &records);
     assert!(
         records
             .iter()
             .any(|record| record.entity == FIRST && record.movement)
     );
-    let first_cmfd = verify_controller(&records, true, Some(SOLDIER), SOLDIER);
 
     // A later datagram ACK identifies the first body batch as lost.
     let following = client.receive();
-    assert!(client.window.accept(following.seq));
-    assert!(describe(&world_records(schemas, &following)).is_empty());
-    client.send(ACK, Vec::new());
-    let (retry, records) = next_body_frame(client, FIRST);
-    pick_batch(&records);
-    assert_eq!(
-        verify_controller(&records, true, Some(SOLDIER), SOLDIER),
-        first_cmfd
+    let records = world_records(schemas, &following);
+    let described = describe(&records);
+    assert!(
+        described.is_empty() || described == [(OWNER, None, true)],
+        "{described:?}"
     );
-    assert!(client.window.accept(retry.seq));
+    assert!(client.window.accept(following.seq));
+    let mut selected_cmfd = first_cmfd;
+    closed_update(&mut controller, &records, &mut selected_cmfd);
+    client.send(ACK, Vec::new());
+    let deadline = client.now() + Duration::from_secs(2);
+    let retry = loop {
+        let packet = client.receive();
+        let records = world_records(schemas, &packet);
+        let described = describe(&records);
+        let created = records
+            .iter()
+            .any(|record| record.entity == FIRST && record.is_create());
+        if created {
+            let expected = [(FIRST, Some(1), false), (OWNER, Some(2), false)];
+            assert_eq!(described[..2], expected);
+            assert!(
+                described[2..].is_empty() || described[2..] == [(OWNER, None, true)],
+                "{described:?}"
+            );
+        } else {
+            assert!(
+                described.is_empty() || described == [(OWNER, None, true)],
+                "{described:?}"
+            );
+        }
+        assert!(client.window.accept(packet.seq));
+        closed_update(&mut controller, &records, &mut selected_cmfd);
+        if created {
+            break packet;
+        }
+        client.send(ACK, Vec::new());
+        assert!(client.now() < deadline, "waiting for the selected body");
+    };
 
     let tick = BitReader::new(&retry.payload).var_a().unwrap();
     let first_input = tick + 32;
     let mut newest = first_input + 4;
-    let await_input = |client: &mut Client, expected| {
+    let await_input = |client: &mut Client, controller: &mut ControllerFrames, expected| {
         let deadline = client.now() + Duration::from_secs(2);
         loop {
             let packet = client.receive();
             assert!(client.window.accept(packet.seq));
+            let records = world_records(schemas, &packet);
+            data_frames(controller, &records);
             if input_ack(schemas, &packet) == expected {
                 // The stock Soldier: 76 script turns on owner corrections. The
                 // owner's own body moves only by a correction: at most one per
                 // packet, as the last record. This run produces none before the
                 // create is acked, so the create-first rule is tested by
                 // `owner_correction_respects_create_budget_and_failed_transport`.
-                let records = world_records(schemas, &packet);
                 let own: Vec<_> = records
                     .iter()
                     .enumerate()
@@ -1750,11 +1866,12 @@ fn exercise_hero_selection(
         }
     };
     client.send(ACK, input_batch(first_input, 5, -31010));
-    await_input(client, newest);
+    await_input(client, &mut controller, newest);
     client.send(ACK, input_batch(newest + 2_000, 1, -31010));
     for _ in 0..2 {
         let packet = client.receive();
         assert!(client.window.accept(packet.seq));
+        data_frames(&mut controller, &world_records(schemas, &packet));
         assert_eq!(input_ack(schemas, &packet), newest);
         client.send(ACK, Vec::new());
     }
@@ -1763,7 +1880,12 @@ fn exercise_hero_selection(
     for _ in 0..=RECEIVE_BATCH {
         client.send(ACK, recoverable.clone());
     }
-    await_input(client, newest);
+    await_input(client, &mut controller, newest);
+    assert_eq!(
+        controller.current(),
+        (false, Some(SOLDIER), Some(SOLDIER)),
+        "288B st95 closes the first pick"
+    );
 
     let mut open = vec![1, 1];
     open.extend(OWNER.to_le_bytes());
@@ -1776,29 +1898,29 @@ fn exercise_hero_selection(
         let records = world_records(schemas, &packet);
         // The owner's body runs a frame every tick, this silent client's
         // too (past the input buffer's wait and repeats, neutral frames:
-        // `InputQueue`), so its movement (a correction goes every tick, see
-        // `await_input`) and its owner frame may come in any datagram, the
-        // reopen's too; neither is part of the reopen.
+        // `InputQueue`), so its movement and owner frame are not part of
+        // the reopen.
         let records: Vec<_> = records
             .into_iter()
             .filter(|record| !(record.entity == FIRST && record.operation.is_none()))
             .collect();
-        // The close of the pick (st95) may come first.
-        let closed = records.iter().any(|record| {
-            record.entity == OWNER
-                && record.script.as_ref().is_some_and(|script| {
-                    controller_shows(assets.graphs(), script).is_some_and(|(open, ..)| !open)
-                })
-        });
-        if !closed && !describe(&records).is_empty() {
-            let described: Vec<_> = describe(&records)
-                .into_iter()
-                .map(|(entity, operation, script)| (entity, operation, script.is_some()))
-                .collect();
-            assert_eq!(described, [(OWNER, None, true)]);
-            // An open clears the pick (`288B`).
-            break verify_controller(&records, true, None, SOLDIER);
+        let described = describe(&records);
+        let frames = data_frames(&mut controller, &records);
+        assert!(
+            described.is_empty() || described == [(OWNER, None, true)],
+            "{described:?}"
+        );
+        if let Some(&(cmfd, shown)) = frames.first() {
+            assert!(cmfd > first_cmfd);
+            match shown {
+                // The close of the pick (st95) may come first.
+                (false, Some(SOLDIER), Some(SOLDIER)) => {}
+                // An open clears the pick (`288B`).
+                (true, None, Some(SOLDIER)) => break cmfd,
+                _ => panic!("unexpected hero selection state: {shown:?}"),
+            }
         }
+        client.send(ACK, Vec::new());
         assert!(
             client.now() < deadline,
             "waiting for hero selection to reopen"
@@ -1808,12 +1930,9 @@ fn exercise_hero_selection(
 
     let tracer = assets.heroes().find_hero("Tracer").unwrap().guid;
     send(client, 3, PICK_HERO, tracer.to_le_bytes().to_vec());
-    let (swap, records) = next_body_frame(client, SECOND);
+    let (swap, records) = next_body_frame(client, &mut controller, SECOND);
     // The board follows the hero (match.py `_send_board`: his hero's stats).
-    let described: Vec<_> = describe(&records)
-        .into_iter()
-        .map(|(entity, operation, script)| (entity, operation, script.is_some()))
-        .collect();
+    let described = describe(&records);
     assert_eq!(
         described[..5],
         [
@@ -1824,14 +1943,19 @@ fn exercise_hero_selection(
             (OWNER, Some(2), false)
         ],
     );
-    // `288B`'s close (st95) may follow in the same datagram.
+    // `288B`'s close (st95) may follow in the same datagram, once.
     assert!(
-        described[5..]
-            .iter()
-            .all(|&entry| entry == (OWNER, None, true))
+        described[5..].is_empty() || described[5..] == [(OWNER, None, true)],
+        "{described:?}"
     );
-    assert!(verify_controller(&records, true, Some(tracer), tracer) > reopen_cmfd);
     assert!(client.window.accept(swap.seq));
+    let frames = data_frames(&mut controller, &records);
+    assert!(frames[0].0 > reopen_cmfd);
+    assert_eq!(frames[0].1, (true, Some(tracer), Some(tracer)));
+    if let Some(&(cmfd, shown)) = frames.get(1) {
+        assert!(cmfd > frames[0].0);
+        assert_eq!(shown, (false, Some(tracer), Some(tracer)));
+    }
     client.send(ACK, Vec::new());
 
     let skin = SkinTheme {
@@ -1840,7 +1964,7 @@ fn exercise_hero_selection(
     };
     server.update_skin(ticket, tracer, skin).unwrap();
     let third = OWNER | 3;
-    let (reskin, records) = next_body_frame(client, third);
+    let (reskin, records) = next_body_frame(client, &mut controller, third);
     assert_eq!(
         records
             .iter()
@@ -1855,6 +1979,7 @@ fn exercise_hero_selection(
             .any(|record| record.entity == SECOND && record.operation == Some(3))
     );
     assert!(client.window.accept(reskin.seq));
+    data_frames(&mut controller, &records);
     client.send(ACK, Vec::new());
 }
 
@@ -1896,6 +2021,22 @@ impl Watcher {
     /// The first datagram from `from` with a record that passes `test`.
     fn find(&self, from: usize, test: impl Fn(&WorldRecord) -> bool) -> Option<usize> {
         (from..self.datagrams.len()).find(|&index| self.datagrams[index].1.iter().any(&test))
+    }
+
+    fn controller_shows(
+        &self,
+        graphs: &lucy_script::graph::GraphStore,
+        from: usize,
+        shown: ControllerShows,
+    ) -> bool {
+        let mut controller = ControllerFrames::default();
+        self.datagrams
+            .iter()
+            .enumerate()
+            .any(|(index, (_, records))| {
+                let frames = controller.records(graphs, self.owner, records);
+                index >= from && frames.iter().any(|&(_, current)| current == shown)
+            })
     }
 
     fn created(&self, entity: u32) -> Option<usize> {
@@ -3046,17 +3187,8 @@ fn practice_range_hero_switch_and_back() {
         }
     };
     // A controller frame from `from` on shows (open, pick, #940e).
-    let shows = |player: &Watcher, from: usize, shown: (bool, Option<u64>, Option<u64>)| {
-        player
-            .find(from, |record| {
-                record.entity == owner
-                    && record
-                        .script
-                        .as_ref()
-                        .and_then(|script| controller_shows(assets.graphs(), script))
-                        == Some(shown)
-            })
-            .is_some()
+    let shows = |player: &Watcher, from: usize, shown: ControllerShows| {
+        player.controller_shows(assets.graphs(), from, shown)
     };
     // The pick of `hero` from `from` on: body `new` made, `old` destroyed,
     // the screen closed on him.
@@ -3855,6 +3987,7 @@ fn another_client_sees_a_players_helix_rocket() {
         destroy.projectile_release.is_some(),
         "a launched rocket that exploded is released"
     );
+    assert_eq!(destroy.release_impacts, Some(1));
     for (_, records) in &viewer.datagrams {
         assert!(
             records
@@ -4031,6 +4164,7 @@ fn a_pulse_bomb_sticks_to_a_bot_kills_it_after_its_fuse_and_another_client_sees_
                 entity(record.entity)
                     && record.operation == Some(3)
                     && record.projectile_release.is_some()
+                    && record.release_impacts == Some(1)
             })
             .is_some()
     };
@@ -4078,8 +4212,8 @@ fn a_pulse_bomb_sticks_to_a_bot_kills_it_after_its_fuse_and_another_client_sees_
         ],
         "{hits:?}"
     );
-    // STICK_FUSE: 1 s, 62.5 ticks of 16 ms: the bomb explodes at the
-    // first tick 1 s after it stuck, 63 ticks later.
+    // Pulse Bomb's authored m_F969FA7A caps its held lifetime at 1 s.
+    // This launch's age leaves 63 command frames after native quantization.
     let fuse = hits[1].0 - hits[0].0;
     assert_eq!(fuse, 63, "fuse of {fuse} ticks");
     let (_, notice) = messages_of(&tracer, 25005).remove(0);
@@ -4111,10 +4245,11 @@ fn a_pulse_bomb_sticks_to_a_bot_kills_it_after_its_fuse_and_another_client_sees_
         .unwrap();
     assert!(viewer.ticks[destroyed] >= exploded);
     assert!(
-        viewer.datagrams[destroyed]
-            .1
-            .iter()
-            .any(|record| record.entity == SEEN_FIRST && record.projectile_release.is_some()),
+        viewer.datagrams[destroyed].1.iter().any(|record| {
+            record.entity == SEEN_FIRST
+                && record.projectile_release.is_some()
+                && record.release_impacts == Some(1)
+        }),
         "the bomb that went off is released"
     );
 
@@ -4126,7 +4261,9 @@ fn a_pulse_bomb_sticks_to_a_bot_kills_it_after_its_fuse_and_another_client_sees_
         .expect("the bomb's confirmation");
     let release = tracer
         .find(confirmed, |record| {
-            bomb(record.entity) && record.projectile_release.is_some()
+            bomb(record.entity)
+                && record.projectile_release.is_some()
+                && record.release_impacts == Some(1)
         })
         .unwrap();
     assert!(tracer.ticks[release] >= exploded);
@@ -4272,6 +4409,7 @@ fn the_owners_helix_release_follows_its_impact_with_a_leading_client() {
                     leased(record.entity)
                         && record.operation == Some(3)
                         && record.projectile_release.is_some()
+                        && record.release_impacts == Some(1)
                 })
             });
             if let (Some(impact), Some(confirmed), Some(release)) = (impact, confirmed, release) {
@@ -5576,12 +5714,6 @@ fn a_skirmish_match_on_another_map_plays_at_once_and_takes_a_third_player() {
         }
         frames
     };
-    // Whether a controller frame shows hero select so, with the hero he
-    // plays.
-    let shows = |chunk: &ReceivedChunk, open: bool, hero: Option<u64>| {
-        controller_shows(assets.graphs(), chunk)
-            .is_some_and(|(shown, _, played)| (shown, played) == (open, hero))
-    };
 
     let mut watchers: Vec<_> = tickets
         .iter()
@@ -5617,7 +5749,10 @@ fn a_skirmish_match_on_another_map_plays_at_once_and_takes_a_third_player() {
         assert!(watcher.created(GAME_MODE_ENTITY).is_some());
         // Hero select opens for a player with no hero.
         let (_, first_frame) = &controllers(watcher)[0];
-        assert!(shows(first_frame, true, None));
+        let mut controller = ControllerFrames::default();
+        let shown = controller.apply(assets.graphs(), first_frame).unwrap().1;
+        controller.assert_standard_instances();
+        assert_eq!(shown, (true, None, None));
     }
 
     // A pick creates the body, and hero select closes with it: no
@@ -5641,9 +5776,11 @@ fn a_skirmish_match_on_another_map_plays_at_once_and_takes_a_third_player() {
         |watchers| {
             watchers.iter().all(|watcher| {
                 watcher.created(watcher.owner | 1).is_some_and(|created| {
-                    controllers(watcher).iter().any(|(index, chunk)| {
-                        *index >= created && shows(chunk, false, Some(SOLDIER))
-                    })
+                    watcher.controller_shows(
+                        assets.graphs(),
+                        created,
+                        (false, Some(SOLDIER), Some(SOLDIER)),
+                    )
                 })
             })
         },
@@ -5713,7 +5850,13 @@ fn a_skirmish_match_on_another_map_plays_at_once_and_takes_a_third_player() {
                 && watchers[1].created(third_owner).is_some()
         },
     );
-    assert!(shows(&controllers(&third)[0].1, true, None));
+    let mut controller = ControllerFrames::default();
+    let shown = controller
+        .apply(assets.graphs(), &controllers(&third)[0].1)
+        .unwrap()
+        .1;
+    controller.assert_standard_instances();
+    assert_eq!(shown, (true, None, None));
     let (_, first_mode) = mode_frames(&third).into_iter().next().unwrap();
     assert_eq!(first_mode.first, 0, "his first mode frame is whole");
 

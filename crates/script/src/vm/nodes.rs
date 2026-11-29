@@ -1114,6 +1114,19 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             "STU_E56BA8D8" if node.is_networked() && node.remote == -1 => {
                 StateKind::TargetTag { effect: None }
             }
+            // [INFERENCE] Only Lucy's explicit collapsed firing host admits
+            // these no-remote-index AI states (`0B92` positions 6 and 16).
+            // E88BA88B has NO own client registration: its inherited base160,
+            // all-null empty codec proves no retail-server behavior. Keep only
+            // base plugs/lifetime; native Rust already supplies firing/aim.
+            // Their authored client/server flags still make is_networked()
+            // true; the absent remote index is the transport boundary here.
+            "STU_E88BA88B" | "STU_066B4605"
+                if node.remote == -1
+                    && self.world.collapsed_ai_host(self.site(id, node)) =>
+            {
+                StateKind::CollapsedAi
+            }
             "STU_066B4605" if self.has_no_ai_control_target(id, node) => StateKind::Plain,
             "STUStatescriptStateBooleanSwitch" => StateKind::BooleanSwitch(false),
             "STU_B591EBFE" => StateKind::DelayedSwitch {
@@ -1148,6 +1161,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             // It changes neither commands nor physical movement.
             "STU_54A1A6B6" => StateKind::Plain,
             "STU_C168636D" => StateKind::Turn,
+            "STU_A9C4FF83" => StateKind::Hover,
             "STU_6154B909" => StateKind::Rise,
             // The scoped heroes' zoom-in input flag (Widowmaker `001B`
             // st103, Ana `0B94` st78, Ashe `14FC` st111; codec none). The
@@ -1194,6 +1208,14 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             }
             "STUStatescriptStateAnim" => StateKind::Anim,
             "STU_691BFA55" | "STU_7CA2FBAF" => StateKind::Effect,
+            // Record 741, vtable 0x7FF78B55EA78: begin/update/event and
+            // writer/reader/block are nullsubs. After-begin 0x7FF7899CFBD0
+            // removes and rebuilds component 83's client look stacks
+            // (0x7FF7899D0F20/0x7FF7899D0470); dependency changes repeat
+            // that hook. End only cleans up renderer records, never
+            // finishes the state. No component mirror or server output:
+            // keep the graph's activity, not guessed targets or colours.
+            "STU_DC80F7E6" => StateKind::LookModifier,
             "STU_38EE1100" => StateKind::SendMessage,
             "STUStatescriptStateCosmeticEntity" => StateKind::CosmeticEntity,
             "STUStatescriptStateChaseVar" => StateKind::ChaseVar,
@@ -1331,6 +1353,13 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         );
         match kind {
             StateKind::GamePadVibration => self.post(id, Event::Finish(key.raw))?,
+            StateKind::CollapsedAi => {
+                self.assume(
+                    self.site(id, node),
+                    &node.class,
+                    "[INFERENCE] collapsed AI-host lifetime",
+                );
+            }
             StateKind::Plain if node.class == "STU_066B4605" => {
                 // The absent AI relation finishes through the current clock's event queue.
                 self.post(id, Event::Finish(key.raw))?;
@@ -1376,6 +1405,10 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             StateKind::Ledge => self.begin_climb(key, node, true)?,
             StateKind::WallClimb => self.begin_climb(key, node, false)?,
             StateKind::Turn => self.begin_turn(key, node)?,
+            StateKind::Hover => {
+                self.hover_block(key, node);
+                self.register_tick(key, self.machine.now_ms);
+            }
             StateKind::Rise => {
                 self.rise_block(key, node);
                 self.register_tick(key, self.machine.now_ms);
@@ -1491,6 +1524,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             StateKind::Plain
             | StateKind::MovementMod
             | StateKind::Effect
+            | StateKind::LookModifier
             | StateKind::Blink { .. }
             | StateKind::ActiveQuery
             | StateKind::StatTime => {}

@@ -5,8 +5,9 @@
 //! 0x7FF789A348DD). A ch2 projectile state for a frame ahead of the rocket's,
 //! alive, with an impact count, in the same entity block as the destroy, makes
 //! the destructor play the explosion at the client's own impact point; a count
-//! above the client's own plays one more at the state's position
-//! (projectiles.py `RELEASE_POS`). Other
+//! above the client's consumed count plays one more at the state's position
+//! (0x7FF789A42960, projectiles.py `RELEASE_POS`). Zero is a quiet lifecycle
+//! completion and cannot force that extra explosion. Other
 //! clients see a SHOTS_AND_PROJECTILES volley's projectile as a server entity
 //! that a shot record starts (reader 0x7FF789C91F80): in ch2 of the shooter's
 //! entity block (events bit, per event a bit, the frame (first a var_b, then
@@ -98,6 +99,9 @@ pub fn field_create(
 /// The count-only state uses a blank baseline and a frame ahead of its flight.
 /// `position` is where an impact the client hasn't had yet plays (the state's
 /// position, +16): [`HIDDEN_POSITION`] keeps it out of sight.
+/// `impacts == 0` completes quietly: native A42960 only adds an explosion
+/// when the received count exceeds the consumed count. The canonical hidden
+/// position remains valid count-only state, not a claimed collision point.
 pub fn release(frame: u32, impacts: u32, position: [f32; 3]) -> Result<BitWriter, BitError> {
     let mut out = BitWriter::new();
     out.bit(false); // no shot events
@@ -279,6 +283,7 @@ mod tests {
             "b21c030000000000801e31000000000000000000000000000000000000e00f0000e00f0000e00f0000e00f00",
         );
         for (count, bits, bytes) in [
+            (0, 169, "feffffff9f0e0c0000000000007ac400000000600000"),
             (1, 169, "feffffff9f0e0c0000000000007ac400000000e00000"),
             (15, 169, "feffffff9f0e0c0000000000007ac400000000e00700"),
             (16, 174, "feffffff9f0e0c0000000000007ac400000000a01000"),

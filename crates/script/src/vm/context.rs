@@ -7,14 +7,17 @@ impl<W: World + ?Sized> InstanceContext<'_, W> {
         if !self.reads.contains(&key) {
             self.reads.push(key);
         }
-        // A volley's outputs are volatile bindings (StartFiring binds them
-        // with the flag `+0x29` set: `0x7FF78AA83310`/`0x7FF78AA831F0`
-        // argument 6), so the client's read of the variable puts the reader
-        // on its instance's update list (`0x7FF78AA82AD0`).
+        // Time-varying outputs carry the client's volatile binding flag
+        // (+0x29). A Stack inherits it from the values its expression read.
         if self.machine.links.get(&key).is_some_and(|entries| {
-            entries
-                .iter()
-                .any(|entry| matches!(entry.output, LinkValue::Volley(_)))
+            entries.iter().any(|entry| match entry.output {
+                LinkValue::Volley(_) | LinkValue::Chase | LinkValue::Cooldown => true,
+                LinkValue::Fixed(_) => {
+                    self.machine.snapshot.instances[&entry.state.instance].states[&entry.state.raw]
+                        .value_volatile
+                }
+                _ => false,
+            })
         }) {
             self.read_volatile = true;
         }
@@ -74,6 +77,11 @@ impl<W: World + ?Sized> Context for InstanceContext<'_, W> {
     }
 
     fn parameter(&mut self, id: u32) -> Value {
+        if id == 10
+            && let Some(source) = self.weapon_source
+        {
+            return Value::Entity(source);
+        }
         if let Some(candidate) = &self.candidate {
             return candidate.clone();
         }
@@ -154,12 +162,36 @@ impl<W: World + ?Sized> Context for InstanceContext<'_, W> {
         self.world.body_scale(self.site, entity, &scale_override)
     }
 
-    fn body_health(&mut self, entity: u32, kind: Option<PoolKind>, maximum: bool) -> Option<f64> {
+    fn body_health(
+        &mut self,
+        entity: u32,
+        scope: HealthScope,
+        kind: Option<PoolKind>,
+        maximum: bool,
+    ) -> Option<f64> {
         self.read_native = true;
-        if entity != self.site.entity {
-            return self.world.listed_health(self.site, entity, kind, maximum);
+        // Current total-health reads (9B7648C3, including the 32E6E4D8
+        // alias) must also react to a native pool change at this same clock.
+        // Polling alone waits for some unrelated future graph event.
+        if kind.is_none()
+            && !maximum
+            && self.watcher.is_some_and(|watcher| {
+                !self
+                    .machine
+                    .native_watchers
+                    .get("STU_9B7648C3")
+                    .is_some_and(|watchers| watchers.contains(&watcher))
+            })
+            && !self.natives.iter().any(|class| class == "STU_9B7648C3")
+        {
+            self.natives.push("STU_9B7648C3".to_owned());
         }
-        self.world.body_health(self.site, kind, maximum)
+        if entity != self.site.entity {
+            return self
+                .world
+                .listed_health(self.site, entity, scope, kind, maximum);
+        }
+        self.world.body_health(self.site, scope, kind, maximum)
     }
 
     fn native(&mut self, config: &Json) -> Option<Value> {
@@ -230,6 +262,11 @@ impl<W: World + ?Sized> Context for InstanceContext<'_, W> {
         self.world.body_on_fire(self.site, entity)
     }
 
+    fn entity_hero(&mut self, entity: u32) -> Option<Option<u64>> {
+        self.read_native = true;
+        self.world.entity_hero(self.site, entity)
+    }
+
     /// The world's answer, then, for this entity's own controller, every
     /// running HeroSelect's limits (`vm/hero_select.rs`): a refusal by
     /// any refuses.
@@ -276,6 +313,11 @@ impl<W: World + ?Sized> Context for InstanceContext<'_, W> {
         self.world.parent_translation_velocity(self.site, entity)
     }
 
+    fn entity_eye_position(&mut self, entity: u32) -> Option<[f64; 3]> {
+        self.read_native = true;
+        self.world.entity_eye_position(self.site, entity)
+    }
+
     fn hardpoint(&mut self, entity: u32, hardpoint: u64) -> Option<[f64; 3]> {
         self.read_native = true;
         self.world.hardpoint(self.site, entity, hardpoint)
@@ -289,6 +331,17 @@ impl<W: World + ?Sized> Context for InstanceContext<'_, W> {
     fn entity_yaw(&mut self, entity: u32) -> Option<i32> {
         self.read_native = true;
         self.world.entity_yaw(self.site, entity)
+    }
+
+    fn entity_transform(
+        &mut self,
+        entity: u32,
+        bone: Option<u32>,
+        hardpoint: Option<u64>,
+    ) -> Option<expr::EntityTransform> {
+        self.read_native = true;
+        self.world
+            .entity_transform(self.site, entity, bone, hardpoint)
     }
 
     fn speed_scale(&mut self, entity: u32) -> Option<f64> {
@@ -409,6 +462,7 @@ impl<W: World + ?Sized> Context for InstanceContext<'_, W> {
             foreign_reads: Vec::new(),
             parameters: None,
             candidate: None,
+            weapon_source: None,
             sender: None,
             watcher: None,
             read_native: false,

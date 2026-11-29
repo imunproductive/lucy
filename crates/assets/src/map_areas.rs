@@ -80,15 +80,11 @@
 //! (category 0x1000, animated). The server's mover takes them
 //! (`lucy_sim` `map_areas::PlaceableBody`).
 //!
-//! A server placeable whose definition gives it component 28 (its
-//! transform from a movement state: `STU_E272A026`, or `STU_6235CCE1`,
-//! component 34, which brings 28) and not component 39 is written with
-//! `state_placed` and its rotation and scale: the client keeps its model at
-//! the world origin until a movement state places it (the create's, or a
-//! movement record), so the server's create carries its place (refs
-//! `MapEntities.md` "MapMisc": the lifts of graph `2ABA`, Volskaya's
-//! `3CD8` among them). Ten placeables on four map records, every one
-//! turned about y alone.
+//! Component-28 and component-39 placeables carry their map transform in
+//! the same frame-0 create movement state (`state_placed` plus rotation
+//! and scale), including Volskaya's collision-less `09BF` and `0A9A`.
+//! Collision doors use that placement only when their own mode graph
+//! controls them (the scene's door-placement gate).
 //!
 //! The team walls are among them: the server placeables that run graph
 //! `0FA8` (definitions `1C90` and `1C91`: 263 and 264 placeables on 24 map
@@ -284,7 +280,8 @@ shapes then name their bone too): its model's skeleton and the keys of the clips
 STU_7D00A73D plays for the aliases 0C8.0011 (open) and 0C8.0015 (close); its tagged entities: every entity placeable on \
 the loading list or with client id 0 that has target tags (STUTargetTagInstanceData.m_targetTags, then \
 its definition's STUTargetTagComponent.m_targetTags, each once), with its first identifier, \
-position and rotation x y z w; its kill volumes: the boxes the triangles of the \
+position and rotation x y z w; its entity_references: the same loading-list and server-owned \
+entity placeables, with UUID bytes in hex, flat index and first identifier; its kill volumes: the boxes the triangles of the \
 collision chunk (0x11) with mask 0x0002 alone make (12 triangles each), as centre, half extents \
 and rotation x y z w.";
 
@@ -306,15 +303,16 @@ pub(crate) fn derive(install: &Install, _out: &Path) -> Result<Vec<Output>> {
             Ok(rooms) => Map::from_iter([("spawn_rooms".into(), json!(rooms))]),
             Err(error) => Map::from_iter([("error".into(), json!(error.to_string()))]),
         };
-        let (damage_areas, server_placeables, tagged) = match read_map(&data) {
+        let (damage_areas, server_placeables, tagged, references) = match read_map(&data) {
             Ok((base, entities)) => (
                 damage_areas(&data, base, &entities)
                     .map_err(|error| asset_error(format!("map {map:X}: {error}")))?,
                 server_placeables(install, &mut components, &mut models, base, &entities)
                     .map_err(|error| asset_error(format!("map {map:X}: {error}")))?,
                 tagged(&components, base, &entities),
+                entity_references(&components, base, &entities),
             ),
-            Err(_) => (Vec::new(), Vec::new(), Vec::new()),
+            Err(_) => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
         };
         if !damage_areas.is_empty() {
             entry.insert("damage_areas".into(), json!(damage_areas));
@@ -324,6 +322,9 @@ pub(crate) fn derive(install: &Install, _out: &Path) -> Result<Vec<Output>> {
         }
         if !tagged.is_empty() {
             entry.insert("tagged".into(), json!(tagged));
+        }
+        if !references.is_empty() {
+            entry.insert("entity_references".into(), json!(references));
         }
         let kill_volumes =
             kill_volumes(&data).map_err(|error| asset_error(format!("map {map:X}: {error}")))?;
@@ -615,7 +616,8 @@ fn server_placeables(
             || found.is_some_and(|found| STATE_PLACED.iter().any(|class| found.contains(class)));
         // The idle animation poses the animated parts on their bones,
         // where the path (component 98) puts the model when it has one.
-        if placeable_shapes(install, models, entity, moving, posed, state_placed)? || state_placed {
+        let shapes = placeable_shapes(install, models, entity, moving, posed, state_placed)?;
+        if shapes || state_placed {
             entry.insert("rotation".into(), json!(entity.rotation.map(short)));
             entry.insert("scale".into(), json!(entity.scale.map(short)));
             if let Some(look) = props::model_look_override(entity) {
@@ -1071,6 +1073,33 @@ fn tagged(components: &Components, base: usize, entities: &[Placed<'_>]) -> Vec<
                         .map(|tag| guid_hex(guid_of(tag, TARGET_TAG)))
                         .collect::<Vec<_>>()
                 ),
+            );
+            Some(Json::Object(entry))
+        })
+        .collect()
+}
+
+/// UUIDs of the loading-list and server-owned entity placeables. References
+/// to other kinds of placeable (or client-only entities) resolve to no
+/// entity in the server's scene.
+fn entity_references(components: &Components, base: usize, entities: &[Placed<'_>]) -> Vec<Json> {
+    entities
+        .iter()
+        .enumerate()
+        .filter_map(|(number, placed)| {
+            let listed = components
+                .of(placed.entity.definition)
+                .is_some_and(|found| found.contains(&SPAWN) || found.contains(&REQUIRED));
+            if !listed && placed.entity.client_id != 0 {
+                return None;
+            }
+            let mut entry = placeable_entry(base + number, placed);
+            entry.insert(
+                "uuid".into(),
+                json!(format!(
+                    "{:032x}",
+                    u128::from_be_bytes(placed.entity.uuid())
+                )),
             );
             Some(Json::Object(entry))
         })

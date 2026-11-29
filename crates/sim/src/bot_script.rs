@@ -45,7 +45,8 @@ use lucy_script::{
         MessageEnd, Motion, PlayRequest, Scaled, ShotEvent, Snapshot, TargetCandidate, Unknowns,
     },
     weapons::{
-        DamageTags, HitDefinition, ProjectileBallistics, authored_number, launch_lift, ray_profile,
+        ActorRadii, DamageTags, HitDefinition, ProjectileBallistics, authored_number,
+        contact_map_radius, launch_lift, ray_profile,
     },
 };
 use lucy_wire::entity::{Component, EntityUpdate};
@@ -114,10 +115,13 @@ pub struct BotShot {
 pub enum BotShotKind {
     Projectile(PosedProjectile),
     Hitscan {
+        source: ShotEvent,
         origin: [f64; 3],
         direction: [f64; 3],
         reach: f64,
         hit: HitDefinition,
+        actor_radii: ActorRadii,
+        map_radius: f64,
         /// The volley's ray profile (`lucy_script::weapons::ray_profile`).
         ray_profile: Option<u64>,
         shot_frame: u32,
@@ -315,10 +319,12 @@ impl BotScripts {
             hero: bot.spawn.hero,
             name: &bot.spawn.name,
             entity: bot.entity,
+            position: bot.position,
+            yaw: bot.movement(tick).yaw,
             frame: tick,
             mode: self.mode,
             ruleset: self.ruleset,
-            health: bot.spawn.health,
+            vitals: Arc::clone(&bot.vitals),
             firing_position: (bot.spawn.firing && self.practice).then_some(bot.position),
             patrol: bot.patrol(),
             respawned,
@@ -495,7 +501,7 @@ impl BotScripts {
         damage.extend(parameters.clone());
         let result = script
             .body
-            .set_health(0.0)
+            .health_changed()
             .and_then(|()| script.body.take_damage(tick, damage))
             .and_then(|_| {
                 let frame = tick.max(script.body.frame());
@@ -588,12 +594,12 @@ impl BotScripts {
 
     /// combat.py `_sync_body_health`: the script's #253 follows the bot's
     /// pools after a hit that didn't kill it.
-    pub(crate) fn set_health(&mut self, entity: u32, health: f64) {
+    pub(crate) fn health_changed(&mut self, entity: u32) {
         let Some(slot) = self.slot(entity) else {
             return;
         };
         let script = self.slots[slot].as_mut().expect("a running bot script");
-        if let Err(error) = script.body.set_health(health) {
+        if let Err(error) = script.body.health_changed() {
             eprintln!("bot {entity:08X}'s body script failed on its health ({error})");
             self.slots[slot] = None;
         }
@@ -820,6 +826,29 @@ impl BotScripts {
     pub fn effects(&self, entity: u32) -> Option<&BodyEffects> {
         let script = self.slots.get(self.slot(entity)?)?.as_ref()?;
         Some(&script.body.world().effects)
+    }
+
+    pub(crate) fn passes_weapon_filter(
+        &mut self,
+        shot: &ShotEvent,
+        path: lucy_script::weapons::HitFilterPath,
+        candidate: u32,
+    ) -> bool {
+        let Some(script) = self
+            .slot(shot.entity)
+            .and_then(|slot| self.slots.get_mut(slot))
+            .and_then(Option::as_mut)
+        else {
+            return false;
+        };
+        match script.body.passes_weapon_filter(shot, path, candidate) {
+            Ok(passes) => passes,
+            Err(error) => {
+                tracing::debug!(target: "lucy::hits", ?shot, candidate, ?path,
+                    %error, "weapon target predicate unavailable");
+                false
+            }
+        }
     }
 
     /// What a health change of `kind` with `tags` on the bot `entity`, with
@@ -1114,10 +1143,14 @@ fn shot_kind(body: &mut BotBody, shot: &ShotEvent, bot: &Bot) -> Option<(BotShot
         let reach = authored_number(node.field("m_FEC435C6"), RANGE, &mut evaluate).ok()?;
         Some((
             BotShotKind::Hitscan {
+                source: *shot,
                 origin,
                 direction,
                 reach: if reach == 0.0 { RANGE } else { reach },
                 hit,
+                actor_radii: ActorRadii::from_authored(node.field("m_6396149F")?, &mut evaluate)
+                    .ok()?,
+                map_radius: contact_map_radius(node.field("m_6396149F")?, &mut evaluate).ok()?,
                 ray_profile: ray_profile(node, &mut evaluate),
                 shot_frame: shot.frame,
             },

@@ -35,6 +35,34 @@ use crate::{
     },
 };
 
+/// The Python extractor's input domain: playable hero bodies and the
+/// spawner catalog's bot bodies, not every actor with a mover component.
+/// Keep its exact sorted subjects as well as its historical digests when
+/// the production catalog grows to include graph-created/map actors.
+pub(super) fn python_mover_records() -> BTreeMap<String, serde_json::Value> {
+    let heroes = lucy_testkit::runtime_json("data/game_heroes_174.json");
+    let spawners = lucy_testkit::runtime_json("data/ai_spawners_174.json");
+    let reference_bodies: BTreeSet<&str> = heroes
+        .as_object()
+        .unwrap()
+        .values()
+        .chain(spawners["heroes"].as_object().unwrap().values())
+        .map(|hero| hero["body"].as_str().unwrap())
+        .collect();
+    assert_eq!(reference_bodies.len(), 38);
+    let mut records = lucy_testkit::runtime_json("data/game_movers_174.json");
+    let records = records.as_object_mut().unwrap();
+    reference_bodies
+        .into_iter()
+        .map(|body| {
+            (
+                body.to_owned(),
+                records.remove(body).expect("reference body has a mover"),
+            )
+        })
+        .collect()
+}
+
 const TICK: f64 = 0.016;
 /// The team proxy categories (`MOVER` in `ow174/game/collision.py`).
 const MOVER: u16 = 0x18;
@@ -1434,6 +1462,27 @@ fn another_character_stops_the_body_until_it_no_longer_blocks() {
     blocked.mover.set_peers(&[]);
     let on = blocked.walk(60, run(90));
     assert!(on[59][2] > bot[2] + 1.0, "{:?}", on[59]);
+}
+
+/// B48990 queries the ownerless mover proxy, whose cap is feet + height,
+/// and B4A250 cannot parent to it. The ordinary posture/spring must land
+/// on that cap, then fall when the peer dies or leaves the admitted set.
+#[test]
+fn a_body_lands_on_another_mover_proxy_and_falls_when_it_is_removed() {
+    let settings = MoverSettings::default();
+    let peer = standing_capsule(&settings, [0.0, 1.0, 0.0]);
+    let mut body = Body::soldier([0.0, 4.0, 0.0], Some(flat(1.0)));
+    body.mover.set_peers(&[peer]);
+    body.walk(100, stand(0));
+    assert!(!body.airborne());
+    assert_eq!(body.position(), [0.0, 3.0, 0.0]);
+    assert_eq!(body.velocity(), [0.0; 3]);
+    assert_eq!(body.mover.record().parent, None);
+    body.mover.set_peers(&[]);
+    body.walk(100, stand(100));
+    assert!(!body.airborne());
+    assert_eq!(body.position(), [0.0, 1.0, 0.0]);
+    assert_eq!(body.velocity(), [0.0; 3]);
 }
 
 /// No Python test: Soldier: 76 runs at a Training Bot 0.4 m to the side of

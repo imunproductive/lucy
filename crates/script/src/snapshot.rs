@@ -511,6 +511,11 @@ pub struct ProjectedState {
 }
 
 impl ProjectedState {
+    /// Whether the state runs; a projected row may instead explicitly stop it.
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
     /// Whether this is `was` moved on by the chase's own steps alone: the
     /// same activation of a chase that steps each frame, running in both,
     /// arrived in both or in neither. The owner's client steps it each
@@ -1341,11 +1346,19 @@ impl<'a> SnapshotEncoder<'a> {
                     continue;
                 }
                 let codec = self.codecs.node_codec(node);
-                if !state.active && !(state.activation != 0 && codec.is_some_and(Codec::stec)) {
+                if !state.active && codec.is_none_or(|codec| !codec.projected()) {
                     continue;
                 }
                 let Some(payload) = codec.filter(|codec| codec.projected()).and_then(|codec| {
-                    state_payload(state, codec, snapshot.now_ms, &mut instance_fresh_ms)
+                    // The owner may already be running a predicted state
+                    // which began and ended between server snapshots.
+                    // Omitting it means unchanged (native 91C620), not off.
+                    // Plain off entries have no payload; StEC still needs it.
+                    if !state.active && !codec.stec() {
+                        Some(StatePayload::new())
+                    } else {
+                        state_payload(state, codec, view, snapshot.now_ms, &mut instance_fresh_ms)
+                    }
                 }) else {
                     if self.unknowns == Unknowns::Tolerate {
                         log_left_out(&node.class, codec, state.kind);
@@ -1660,14 +1673,13 @@ impl<'a> SnapshotEncoder<'a> {
             // (`0x7FF78980EA60`, 1) and a GrappleCast's outputs
             // (`0x7FF789BA1AA0`, 1); an ability's stack push
             // (`0x7FF789BA6D40`, 0). A Stack's is volatile when its value
-            // read something volatile (`0x7FF78AA822B0`), which the VM
-            // doesn't track: never here. A frame's binding replaces the
-            // client's, and one that isn't volatile freezes the variable
-            // at the value it was first read at: the HUD's cooldowns and the
-            // Rocket Punch's charge stood still.
+            // read something volatile (`0x7FF78AA822B0`), including a
+            // derived Stack. A frame's binding replaces the client's; a
+            // non-volatile replacement freezes its first evaluated value.
             let volatile = match source.states.get(&binding.raw_state) {
                 Some(state) if state.active => match (state.kind, binding.slot) {
-                    (StateKind::Stack { .. }, 0) | (StateKind::Ability { .. }, 1) => false,
+                    (StateKind::Stack { .. }, 0) => state.value_volatile,
+                    (StateKind::Ability { .. }, 1) => false,
                     (StateKind::ChaseVar | StateKind::Ability { .. }, 0)
                     | (StateKind::GrappleCast, 0 | 1)
                     | (StateKind::Ray, 0..=3)
@@ -1842,6 +1854,46 @@ impl<'a> SnapshotEncoder<'a> {
         }
         out.bits(0, 2)?; // no frame events
         Ok(out)
+    }
+
+    /// Bootstrap an owning host and retain precisely the state sent by the
+    /// full reader. StEC states absent from this format must still enter in
+    /// the next delta; they must not masquerade as an acknowledged state.
+    pub fn queue_owner_full(
+        &self,
+        stream: &mut BodyStream<ProjectedSnapshot>,
+        snapshot: &ProjectedSnapshot,
+        command_frame: u32,
+        frame_ms: u32,
+    ) -> Result<ScriptChunk, SnapshotError> {
+        stream.full_owner(command_frame, |frame| {
+            let payload = self.owner_full(snapshot, frame, frame_ms)?;
+            let mut baseline = snapshot.clone();
+            for (&id, instance) in &snapshot.instances {
+                let graph = self.graph(id, instance.graph)?;
+                let mut omitted = instance.states.iter().filter_map(|(&raw, state)| {
+                    if !state.active {
+                        return None;
+                    }
+                    let node = graph
+                        .state(usize::from(raw))
+                        .expect("validated by the owner-full encoder");
+                    self.codecs
+                        .node_codec(node)
+                        .is_none_or(|codec| codec.stec())
+                        .then_some(raw)
+                });
+                if let Some(first) = omitted.next() {
+                    let retained =
+                        edit_instance(baseline.instances.get_mut(&id).expect("cloned instance"));
+                    retained.states.remove(&first);
+                    for raw in omitted {
+                        retained.states.remove(&raw);
+                    }
+                }
+            }
+            Ok((payload, baseline))
+        })
     }
 
     /// Prepare the baseline for this body's delivery stream. The body create
@@ -2661,10 +2713,12 @@ impl<'a> SnapshotEncoder<'a> {
                 bits.bit(true); // Y: this StEC entry has a payload
             }
             bits.bit(state.active);
-            let payload = codec
-                .payload(&state.payload, PayloadMode::Remote { full: true })
-                .map_err(|source| SnapshotError::Payload { site, source })?;
-            bits.append(&payload);
+            if state.active || codec.stec() {
+                let payload = codec
+                    .payload(&state.payload, PayloadMode::Remote { full: true })
+                    .map_err(|source| SnapshotError::Payload { site, source })?;
+                bits.append(&payload);
+            }
             wire.states.insert(slot, bits);
         }
         Ok(())
@@ -2985,6 +3039,7 @@ fn log_left_out(class: &str, codec: Option<&Codec>, kind: StateKind) {
 fn state_payload(
     state: &State,
     codec: &Codec,
+    view: View,
     now_ms: u64,
     fresh_until_ms: &mut u64,
 ) -> Option<StatePayload> {
@@ -2997,6 +3052,11 @@ fn state_payload(
             | StateKind::AiCandidate { .. }
             | StateKind::MovementMod
             | StateKind::CosmeticEntity
+            // Component 83's look stacks are rebuilt by the client from
+            // the authored graph and its variables. Record 741's writer,
+            // reader and property block are all 0x7FF78ABF5640: no targets,
+            // colours, priorities, renderer handles or binding payload.
+            | StateKind::LookModifier
             | StateKind::Watch
             | StateKind::FilterArray
             | StateKind::Switch { .. }
@@ -3011,6 +3071,7 @@ fn state_payload(
             | StateKind::Ledge
             // The Charge's turn (`STU_C168636D`, reader nullsub).
             | StateKind::Turn
+            | StateKind::Hover
             | StateKind::Rise
             | StateKind::AiMove
             | StateKind::ModifyHealth { .. }
@@ -3138,6 +3199,15 @@ fn state_payload(
             "child".into(),
             Value::Integer(i64::from(child.unwrap_or_default())),
         )]),
+        // The owner record's sender (+0x238) is separate from the
+        // parameter-stack flag (+0x23C). These server-side receiver outputs
+        // are ordinary variables, not replay-time stacked bindings.
+        (StateKind::MessageIdle, Some("message")) if view == View::Owner => {
+            StatePayload::from([(
+                "sender".into(),
+                Value::Integer(i64::from(state.message_sender.unwrap_or(0))),
+            )])
+        }
         (StateKind::MessageIdle, Some("message")) => StatePayload::new(),
         (StateKind::WaitFrames { target }, Some("frames")) => {
             StatePayload::from([("target".into(), Value::Integer(i64::from(target)))])
