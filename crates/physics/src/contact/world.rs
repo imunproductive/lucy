@@ -456,7 +456,24 @@ impl ContactQuery<'_> {
             ),
         };
         let translation = sub(probe.end, probe.start);
+        let extent = probe
+            .points
+            .iter()
+            .flatten()
+            .map(|lane| lane.abs())
+            .fold(0.0, f32::max);
+        let reach = (f64::from(extent) + f64::from(probe.radius)) + SWEEP_REACH;
+        let low = std::array::from_fn(|k| f64::from(probe.start[k].min(probe.end[k])) - reach);
+        let high = std::array::from_fn(|k| f64::from(probe.start[k].max(probe.end[k])) + reach);
         for capsule in self.peers {
+            let bounds = capsule.bounds();
+            let fat = ContactBounds {
+                low: sub(bounds.low, [PROXY_MARGIN; 3]),
+                high: add(bounds.high, [PROXY_MARGIN; 3]),
+            };
+            if !overlaps(low, high, fat) {
+                continue;
+            }
             let local = capsule.local_capsule();
             if let Some(hit) = shape_cast(
                 CastShape {
@@ -501,6 +518,9 @@ fn peer_ground(capsule: CapsulePose, x: f32, z: f32, top: f32, bottom: f32) -> O
     }
     let offset = sub(start, cap);
     let radius2 = capsule.radius * capsule.radius;
+    if offset[0] * offset[0] + offset[2] * offset[2] > radius2 {
+        return None;
+    }
     if dot(offset, offset) < radius2 {
         return None;
     }
