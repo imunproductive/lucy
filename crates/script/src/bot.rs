@@ -379,6 +379,20 @@ impl World for BotWorld {
     /// `STU_2B2E2F6D(#40, 0)`, the body that threw the orb).
     fn related_entity(&mut self, site: Site, relation: EntityRelation, entity: u32) -> Option<u32> {
         match relation {
+            // Bodies have no component 72, including this body before
+            // candidates exist at Entry.
+            EntityRelation::Owner
+                if entity == self.entity
+                    || self
+                        .targets
+                        .as_deref()
+                        .is_some_and(|bodies| bodies.iter().any(|body| body.entity == entity)) =>
+            {
+                Some(0)
+            }
+            // The patrol runs on this body, not on a separate AI-control
+            // entity. Native requests to that absent entity finish at once.
+            EntityRelation::AiControlEntity if entity == self.entity => Some(0),
             EntityRelation::PossessedBody
                 if site.graph == PATROL_GRAPH && entity == site.entity =>
             {
@@ -1476,6 +1490,26 @@ mod tests {
         assert_eq!(world.entity_position(site(REBUILD_GRAPH), ENTITY + 1), None);
         assert_eq!(world.entity_facing(site(REBUILD_GRAPH), ENTITY + 1), None);
         assert_eq!(
+            world.related_entity(site(REBUILD_GRAPH), EntityRelation::AiControlEntity, ENTITY),
+            Some(0)
+        );
+        assert_eq!(
+            world.related_entity(
+                site(REBUILD_GRAPH),
+                EntityRelation::AiControlEntity,
+                ENTITY + 1
+            ),
+            None
+        );
+        assert_eq!(
+            world.related_entity(site(REBUILD_GRAPH), EntityRelation::Owner, ENTITY),
+            Some(0)
+        );
+        assert_eq!(
+            world.related_entity(site(REBUILD_GRAPH), EntityRelation::Owner, ENTITY + 1),
+            None
+        );
+        assert_eq!(
             world.native(site(PRACTICE_NAMEPLATE_PARENT), &gate),
             Some(Value::Bool(true))
         );
@@ -1549,6 +1583,16 @@ mod tests {
         assert_eq!(
             bot.world.entity_position(site(REBUILD_GRAPH), ENTITY + 1),
             Some([4.0, 5.0, 6.0])
+        );
+        assert_eq!(
+            bot.world
+                .related_entity(site(REBUILD_GRAPH), EntityRelation::Owner, ENTITY + 1),
+            Some(0)
+        );
+        assert_eq!(
+            bot.world
+                .related_entity(site(REBUILD_GRAPH), EntityRelation::Owner, ENTITY + 2),
+            None
         );
         assert_eq!(bot.world.owner_position, Some([1.0, 2.0, 3.0]));
         candidate.entity = ENTITY;
