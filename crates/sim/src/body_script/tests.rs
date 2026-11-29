@@ -627,6 +627,50 @@ fn posed_volley_keeps_the_authored_shot_frame_and_drains_unposed_reports() {
 }
 
 #[test]
+fn fire_record_aim_overrides_view_for_hitscan_and_projectiles() {
+    let (_, mut spawn) = fixture_body_factory();
+    spawn.slot = 2;
+    let mover = Mover::new(
+        MoverSettings::default(),
+        Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+        spawn.pose.position,
+        0,
+        0x18,
+    )
+    .unwrap();
+    for (button, factory) in [
+        (lucy_wire::commands::FIRE, fixture_hitscan_factory(20.0)),
+        (
+            lucy_wire::commands::SECONDARY,
+            fixture_projectile_factory(40.0),
+        ),
+    ] {
+        let mut runtime = factory.start(spawn).unwrap();
+        let command = Command {
+            frame: spawn.frame + 1,
+            buttons: button | lucy_wire::commands::SUBFRAME,
+            yaw: 16_384,
+            click: Some(lucy_wire::commands::Click {
+                subframe: 128,
+                yaw: 0,
+                pitch: 0,
+            }),
+            ..Command::default()
+        };
+        runtime.advance(command, &mover, BodyStep::Posed).unwrap();
+        let shots = runtime.take_shots(Some(command), &mover);
+        let direction = match shots.as_slice() {
+            [PosedShot::Hitscan(shot)] => shot.direction,
+            [PosedShot::Projectile(shot)] => shot.direction,
+            _ => panic!("expected one volley"),
+        };
+        // A505A0 uses the real-button fire record's angles, not the command's
+        // later view: zero yaw/pitch fires along +Z despite a quarter-turn +X.
+        assert_eq!(direction, [0.0, 0.0, 1.0]);
+    }
+}
+
+#[test]
 fn secondary_volley_uses_authored_projectile_and_owner_lease() {
     let factory = fixture_projectile_factory(40.0);
     let (_, mut spawn) = fixture_body_factory();
