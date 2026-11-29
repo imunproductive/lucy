@@ -492,7 +492,7 @@ mod tests {
         let peer = standing_capsule(&settings, [0.0, 1.0, 0.0]);
         assert_eq!(peer.world_capsule().b, [0.0, 2.5, 0.0]);
         let mut body = standing_body(&settings, Arc::clone(&world), [0.0, 3.0, 0.0], 8);
-        body.set_peers([peer.world_capsule()]);
+        body.set_peers([peer]);
         let pose = ProbePose {
             feet: [0.0, 3.0, 0.0],
             velocity: [0.0; 3],

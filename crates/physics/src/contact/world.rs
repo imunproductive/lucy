@@ -42,6 +42,7 @@ use crate::collision::cache::{CacheError, CollisionCache, Hull, Mesh, Placement,
 use crate::collision::grid::{ColumnGrid, ColumnRange, GridBuilder};
 use crate::collision::index::{GroundHit, SceneTriangle, TriangleIndex};
 use crate::collision::scene::placed_triangles;
+use crate::contact::cache::CapsulePose;
 use crate::contact::gjk::PointSetSize;
 use crate::contact::gjk::sweep::{
     CastFrame, CastOptions, CastShape, MeshProbe, ShapeHit, mesh_sweep, shape_cast,
@@ -50,7 +51,7 @@ use crate::contact::math::{
     ContactFrame, TINY, Vec3, add, dot, maxps, minps, mul, native_normalize, scale, sub,
 };
 use crate::contact::mesh::{ContactBounds, ContactMesh, ContactMeshError};
-use crate::contact::round::{Capsule, RoundObstacle, RoundShape};
+use crate::contact::round::{RoundObstacle, RoundShape};
 use crate::contact::triangle::SKIN;
 use crate::nav::FastSet;
 
@@ -395,7 +396,7 @@ pub struct WorldHit {
 #[derive(Clone, Copy)]
 pub(crate) struct ContactQuery<'a> {
     pub world: &'a ContactWorld,
-    pub peers: &'a [Capsule],
+    pub peers: &'a [CapsulePose],
 }
 
 #[derive(Clone, Copy)]
@@ -440,7 +441,7 @@ impl ContactQuery<'_> {
             hit: hit.hit,
             shape: Some(hit.shape),
         });
-        if probe.category & 0x1498 == 0 {
+        if self.peers.is_empty() || probe.category & 0x1498 == 0 {
             return Ok(nearest);
         }
         let moving = CastShape {
@@ -456,11 +457,18 @@ impl ContactQuery<'_> {
         };
         let translation = sub(probe.end, probe.start);
         for capsule in self.peers {
+            let local = capsule.local_capsule();
             if let Some(hit) = shape_cast(
                 CastShape {
-                    points: &[capsule.a, capsule.b],
-                    radius: capsule.radius,
-                    frame: None,
+                    points: &[local.a, local.b],
+                    radius: local.radius,
+                    frame: Some(
+                        ContactFrame {
+                            translation: capsule.position,
+                            ..ContactFrame::IDENTITY
+                        }
+                        .into(),
+                    ),
                 },
                 moving,
                 CastOptions {
@@ -480,14 +488,18 @@ impl ContactQuery<'_> {
 /// CEBEB0's upright-capsule/vertical-point-ray path reduces to the upper
 /// sphere (CEC7F0). Keep its float32 ray/normal normalization and return the
 /// sphere's surface witness, not a prism or a padded contact plane.
-fn peer_ground(capsule: Capsule, x: f32, z: f32, top: f32, bottom: f32) -> Option<GroundHit> {
-    let start = [x, top, z];
+fn peer_ground(capsule: CapsulePose, x: f32, z: f32, top: f32, bottom: f32) -> Option<GroundHit> {
+    // CEC7F0 first subtracts the frame, then the local cap. Flattening the
+    // capsule into world endpoints changes both this and the witness's
+    // final addition order.
+    let start = sub([x, top, z], capsule.position);
+    let cap = [0.0, capsule.top, 0.0];
     let delta = [0.0, bottom - top, 0.0];
     let length2 = dot(delta, delta);
-    if length2 <= TINY || top < capsule.b[1] {
+    if length2 <= TINY || start[1] < cap[1] {
         return None;
     }
-    let offset = sub(start, capsule.b);
+    let offset = sub(start, cap);
     let radius2 = capsule.radius * capsule.radius;
     if dot(offset, offset) < radius2 {
         return None;
@@ -509,7 +521,7 @@ fn peer_ground(capsule: Capsule, x: f32, z: f32, top: f32, bottom: f32) -> Optio
     } else {
         scale(unit, -1.0)
     };
-    let point = add(capsule.b, scale(normal, capsule.radius));
+    let point = add(add(cap, scale(normal, capsule.radius)), capsule.position);
     let [nx, ny, nz] = normal.map(f64::from);
     let [px, py, pz] = point.map(f64::from);
     Some(GroundHit {

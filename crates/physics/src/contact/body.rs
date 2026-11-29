@@ -35,7 +35,7 @@ use crate::{
     contact::hull::HullContactError,
     contact::math::{TINY, Vec3, add, dot, maxps, minps, scale, sub},
     contact::mesh::ContactBounds,
-    contact::round::{Capsule, RoundShape, splat_tiny},
+    contact::round::{RoundShape, splat_tiny},
     contact::solver::{Constraint, ContactPlane, project_target},
     contact::triangle::{SKIN, TOUCH, closest_parameters},
     contact::world::{
@@ -67,7 +67,7 @@ pub struct CharacterBody {
     epoch: u64,
     /// The capsules of the other characters that block the moves
     /// ([`CharacterBody::set_peers`]).
-    peer_capsules: Vec<Capsule>,
+    peer_capsules: Vec<CapsulePose>,
     /// Their contacts during a move, with their fat AABBs.
     peers: Vec<(ContactBounds, ProxyContact)>,
     budget: u32,
@@ -122,7 +122,7 @@ impl CharacterBody {
     /// once its fat AABB leaves the body's, as the map's. The ground probe
     /// queries these same ownerless mover proxies through `query_world`;
     /// generic sweeps and the stance fit test still use the static world.
-    pub fn set_peers(&mut self, peers: impl IntoIterator<Item = Capsule>) {
+    pub fn set_peers(&mut self, peers: impl IntoIterator<Item = CapsulePose>) {
         self.peer_capsules.clear();
         self.peer_capsules.extend(peers);
     }
@@ -287,7 +287,7 @@ impl CharacterBody {
         self.peers.clear();
         for &capsule in &self.peer_capsules {
             let geometry = StaticGeometry::Round {
-                shape: RoundShape::Capsule(capsule),
+                shape: RoundShape::Capsule(capsule.world_capsule()),
                 mask: PEER_MASK,
             };
             let Ok(shape) = StaticShape::new(geometry, None) else {
