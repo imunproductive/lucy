@@ -1761,6 +1761,9 @@ pub struct State {
     pub activation: u16,
     pub start_ms: u64,
     pub kind: StateKind,
+    /// A Stack value that reads a native or another volatile binding.
+    /// Its output must stay live for dependent states and the owner's client.
+    pub value_volatile: bool,
     pub chase: Option<ChasePayload>,
     pub ability_cooldown: Option<AbilityCooldown>,
     /// A target search's bodies, in the order they came in, while it runs
@@ -1795,6 +1798,7 @@ impl State {
             activation: 0,
             start_ms: 0,
             kind,
+            value_volatile: false,
             chase: None,
             ability_cooldown: None,
             tracked: Vec::new(),
@@ -4545,6 +4549,16 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             self.state(key)
                 .is_some_and(|state| state.active && !state.ending)
         }) {
+            if polled
+                && matches!(
+                    self.state(watcher).expect("active watcher").kind,
+                    StateKind::Stack { .. }
+                )
+            {
+                self.state_mut(watcher)
+                    .expect("active watcher")
+                    .value_volatile = true;
+            }
             for key in reads {
                 self.watch(key, watcher);
             }
@@ -4569,6 +4583,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                             StateKind::BooleanSwitch(_)
                                 | StateKind::Switch { .. }
                                 | StateKind::Watch
+                                | StateKind::Stack { .. }
                         )
                 })
                 .map(|state| state.start_ms)
