@@ -568,6 +568,8 @@ pub struct BotReplacement {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlayerTarget {
     pub body: u32,
+    /// Explicit live birth publication; outer None is unproven metadata.
+    pub published_hero: Option<Option<u64>>,
     /// The authoritative current component26 word, also sent to clients.
     pub filter: u64,
     pub movement_parent: Option<u32>,
@@ -793,6 +795,7 @@ impl Combat {
         let candidate =
             |entity, team, dead, filter, controller, ai, pose: &TargetPose, tags, health| {
                 TargetCandidate {
+                    published_hero: None,
                     entity,
                     team: (!free_for_all).then_some(team),
                     dead,
@@ -820,6 +823,7 @@ impl Combat {
                 let player = target.body & !0xff;
                 let controller = target.ai.map_or(player, |ai| ai.entity);
                 TargetCandidate {
+                    published_hero: target.published_hero,
                     player: Some(player),
                     ai_control: target.ai,
                     spawned: self.spawned.owned_by(target.body),

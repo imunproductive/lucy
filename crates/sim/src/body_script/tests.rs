@@ -2141,6 +2141,7 @@ fn a_dead_body_counts_its_respawn_down_in_the_mode_body_script() {
     let killer = 0xa000_0201;
     let killer_controller = 0xa000_0200;
     runtime.set_target_candidates(&[TargetCandidate {
+        published_hero: None,
         entity: killer,
         team: Some(1),
         dead: false,
@@ -2517,6 +2518,7 @@ fn the_charge_graph_charges_soldier_s_ultimate() {
     assert_eq!(charge_of(&runtime), 10.0);
 
     let body = |entity, team| TargetCandidate {
+        published_hero: None,
         entity,
         team: Some(team),
         dead: false,
@@ -2608,6 +2610,7 @@ fn doomfists_passive_grants_temporary_shields_that_drain() {
     const BEST_DEFENSE: u32 = 0x0ddd;
     let (mut runtime, spawn) = charge_body(DOOMFIST, None);
     runtime.set_target_candidates(&[TargetCandidate {
+        published_hero: None,
         entity: ENEMY,
         team: Some(1),
         dead: false,
@@ -2829,6 +2832,7 @@ fn anas_ultimate_puts_nano_boost_on_the_ally_in_her_sights() {
 /// A standing body in a body's target search.
 fn standing(entity: u32, team: u8, controller: u32, feet: [f64; 3]) -> TargetCandidate {
     TargetCandidate {
+        published_hero: None,
         entity,
         team: Some(team),
         dead: false,
@@ -2847,6 +2851,22 @@ fn standing(entity: u32, team: u8, controller: u32, feet: [f64; 3]) -> TargetCan
         hardpoints: None,
         spawned: Vec::new(),
         movement_parent: None,
+    }
+}
+
+#[test]
+fn published_hero_metadata_reaches_the_existing_body_world_snapshot() {
+    const CASTER: u32 = 0xa000_0201;
+    let (factory, spawn) = fixture_body_factory();
+    let mut runtime = factory.start(spawn).unwrap();
+    for published_hero in [None, Some(None), Some(Some(SOLDIER))] {
+        let mut candidate = standing(CASTER, 0, 0xa000_0200, [0.0; 3]);
+        candidate.published_hero = published_hero;
+        runtime.set_target_candidates(&[candidate]);
+        let published = runtime.world.targets.as_deref().unwrap();
+        assert_eq!(published.len(), 1);
+        assert_eq!(published[0].entity, CASTER);
+        assert_eq!(published[0].published_hero, published_hero);
     }
 }
 
@@ -2993,6 +3013,7 @@ fn the_biotic_field_aura_heals_the_body_through_its_own_graph() {
     const FIELD: u32 = 0xa008_0000;
     let (mut runtime, spawn) = charge_body(SOLDIER, None);
     runtime.set_target_candidates(&[TargetCandidate {
+        published_hero: None,
         entity: spawn.entity,
         team: Some(0),
         dead: false,
@@ -3072,6 +3093,7 @@ fn the_healing_orbs_aura_heals_an_ally_for_its_thrower() {
     const ORB: u32 = 0xa00f_0000;
     let (mut runtime, spawn) = charge_body(SOLDIER, None);
     let body = |entity: u32, controller: u32, spawned| TargetCandidate {
+        published_hero: None,
         entity,
         team: Some(0),
         dead: false,

@@ -360,6 +360,8 @@ pub(crate) struct BodyId {
 struct Body {
     id: BodyId,
     hero: u64,
+    /// Component123 resource frozen from this body's actual birth create.
+    hero_resource: Option<u64>,
     /// The full creation word, retained when there is no native VM.
     filter: u64,
     skin: SkinTheme,
@@ -4774,6 +4776,7 @@ impl WorldDelivery {
             None => self.plain_vitals.as_ref(),
         };
         Some(PlayerTarget {
+            published_hero: Some(body.hero_resource),
             body: body.id.entity,
             filter: self.filter_word()?,
             movement_parent: mover.record().parent.map(|parent| parent.entity),
@@ -6795,6 +6798,7 @@ impl WorldDelivery {
         let body = Body {
             id,
             hero: hero.guid,
+            hero_resource: Some(hero.guid),
             filter: body_filter,
             skin,
             team_bit,

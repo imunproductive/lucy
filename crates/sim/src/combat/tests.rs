@@ -474,6 +474,7 @@ fn an_environment_kill_credits_the_last_knock_until_a_jump_or_a_landing() {
 fn shooters_hit_other_teams_and_everyone_in_a_free_for_all() {
     let target = |body, team, dead, hurt| PlayerSlot {
         target: PlayerTarget {
+            published_hero: None,
             body,
             team,
             filter: crate::scene::body_filter(0x80_0000 << team, dead),
@@ -580,6 +581,7 @@ fn target_searches_see_the_players_then_the_bots() {
         shapes: None,
     };
     let player = PlayerTarget {
+        published_hero: Some(Some(lucy_content::heroes::SOLDIER)),
         body: SHOOTER.source,
         team: 1,
         filter: crate::scene::body_filter(0x100_0000, true),
@@ -599,6 +601,7 @@ fn target_searches_see_the_players_then_the_bots() {
     assert_eq!(
         candidates[0],
         TargetCandidate {
+            published_hero: Some(Some(lucy_content::heroes::SOLDIER)),
             entity: SHOOTER.source,
             team: Some(1),
             dead: true,
@@ -621,6 +624,7 @@ fn target_searches_see_the_players_then_the_bots() {
     );
     for (slot, (candidate, bot)) in candidates[1..].iter().zip(scene.bots()).enumerate() {
         let target = scene.bot_target(bot);
+        assert_eq!(candidate.published_hero, None);
         assert_eq!(
             (candidate.entity, candidate.team, candidate.dead),
             (bot.entity, Some(bot.spawn.team), bot.dead)
@@ -667,6 +671,7 @@ fn a_players_shot_on_another_player_carries_its_tags_and_way() {
         now: Duration::from_secs(4),
     };
     let player = |body, team, feet| PlayerTarget {
+        published_hero: None,
         body,
         team,
         filter: crate::scene::body_filter(0x80_0000 << team, false),
@@ -831,6 +836,7 @@ fn the_biotic_rifle_heals_hurt_allies_and_damages_enemies() {
     // An allied player's body in front: struck while hurt, for the match
     // to heal; passed through at full health.
     let player = |hurt| PlayerTarget {
+        published_hero: None,
         body: 0xa000_0201,
         team: 0,
         filter: crate::scene::body_filter(0x80_0000, false),
@@ -949,6 +955,7 @@ fn a_projectile_deals_with_the_modifiers_of_its_launch() {
         party: None,
     };
     let player = |body, dealt| PlayerTarget {
+        published_hero: None,
         body,
         team: 0,
         filter: crate::scene::body_filter(0x80_0000, false),

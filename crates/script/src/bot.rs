@@ -1947,6 +1947,7 @@ mod tests {
             let mut bot =
                 BotBody::start(Arc::clone(&graphs), spawn(None), Unknowns::Tolerate).unwrap();
             let body = |entity, team| TargetCandidate {
+                published_hero: None,
                 entity,
                 team: Some(team),
                 dead: false,
