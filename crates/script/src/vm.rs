@@ -1086,8 +1086,9 @@ pub trait World {
     }
 
     /// [INFERENCE] Whether this site runs on Lucy's collapsed AI host.
-    /// This metadata admits only the explicitly listed nonnetworked AI states'
-    /// base lifetime; it establishes no native possession or gameplay behavior.
+    /// This metadata admits only the explicitly listed AI states without a
+    /// remote index to base lifetime; it establishes no native possession
+    /// or gameplay behavior.
     fn collapsed_ai_host(&self, _site: Site) -> bool {
         false
     }
@@ -1574,7 +1575,7 @@ impl World for EmptyWorld {}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StateKind {
     Plain,
-    /// [INFERENCE] An explicitly admitted nonnetworked state on Lucy's
+    /// [INFERENCE] An explicitly admitted no-remote-index state on Lucy's
     /// collapsed AI host, with base plugs and activation lifetime only.
     CollapsedAi,
     HealthPool {

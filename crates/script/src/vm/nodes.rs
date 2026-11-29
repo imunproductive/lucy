@@ -1140,12 +1140,14 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 StateKind::TargetTag { effect: None }
             }
             // [INFERENCE] Only Lucy's explicit collapsed firing host admits
-            // these server-only AI states (`0B92` positions 6 and 16).
+            // these no-remote-index AI states (`0B92` positions 6 and 16).
             // E88BA88B has NO own client registration: its inherited base160,
             // all-null empty codec proves no retail-server behavior. Keep only
             // base plugs/lifetime; native Rust already supplies firing/aim.
+            // Their authored client/server flags still make is_networked()
+            // true; the absent remote index is the transport boundary here.
             "STU_E88BA88B" | "STU_066B4605"
-                if !node.is_networked()
+                if node.remote == -1
                     && self.world.collapsed_ai_host(self.site(id, node)) =>
             {
                 StateKind::CollapsedAi

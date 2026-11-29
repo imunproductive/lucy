@@ -3442,12 +3442,16 @@ fn collapsed_ai_states_keep_only_base_plugs_and_activation_lifetime() {
             _relation: EntityRelation,
             _entity: u32,
         ) -> Option<u32> {
-            panic!("collapsed AI-state admission must not query possession")
+            assert!(
+                !self.0,
+                "collapsed AI-state admission must not query possession"
+            );
+            None
         }
     }
 
     for class in ["STU_E88BA88B", "STU_066B4605"] {
-        let mut state = node(
+        let state = node(
             1,
             class,
             Some(0),
@@ -3464,7 +3468,8 @@ fn collapsed_ai_states_keep_only_base_plugs_and_activation_lifetime() {
                 "m_onAbortPlug":plug(&[(7,"m_inPlug")], &[]),
             }),
         );
-        state["server_only"] = json!(true);
+        // Keep the authored transport shape: client_only/server_only false,
+        // m_2BBEEAB8 true and remote -1, not an invented server_only flag.
         let mut nodes = vec![
             node(
                 0,
@@ -3566,7 +3571,9 @@ fn collapsed_ai_states_keep_only_base_plugs_and_activation_lifetime() {
                     let state = &snapshot.instances[&1].states[&raw];
                     assert!(state.active);
                     assert_eq!(state.activation, 2);
-                    assert_eq!(state.start_ms, frame_start(FRAME + 1));
+                    // advance_frame(101) drains [1616, 1631] inclusively;
+                    // the explicit restart therefore occurs at 1631, not 1616.
+                    assert_eq!(state.start_ms, frame_start(FRAME + 1) + FRAME_MS - 1);
                 }
             }
         }

@@ -1694,24 +1694,26 @@ mod tests {
         let mut bot =
             BotBody::start(graphs(), spawn(Some([1.0, 2.0, 3.0])), Unknowns::Refuse).unwrap();
         for class in ["STU_E88BA88B", "STU_066B4605"] {
-            for (active, entity, graph_id, networked, admitted) in [
-                (true, ENTITY, FIRING_GRAPH, false, true),
-                (false, ENTITY, FIRING_GRAPH, false, false),
-                (true, ENTITY, WEAPON, false, false),
-                (true, ENTITY + 1, FIRING_GRAPH, false, false),
-                (true, ENTITY, FIRING_GRAPH, true, false),
+            for (active, entity, graph_id, remote, admitted) in [
+                (true, ENTITY, FIRING_GRAPH, -1, true),
+                (false, ENTITY, FIRING_GRAPH, -1, false),
+                (true, ENTITY, WEAPON, -1, false),
+                (true, ENTITY + 1, FIRING_GRAPH, -1, false),
+                (true, ENTITY, FIRING_GRAPH, 0, false),
             ] {
                 bot.world.owner_position = active.then_some([1.0, 2.0, 3.0]);
                 let mut state = node(
                     1,
                     class,
                     Some(0),
-                    // No known-absent-target form: networked 066B4605 retains
-                    // its separate existing admission, tested by the VM.
+                    // No known-absent-target form: 066B4605 retains its
+                    // separate existing admission outside the collapsed host.
                     json!({"m_00D49978":{"$":"STU_UnimplementedAiConfig"}}),
                 );
-                state["server_only"] = json!(!networked);
-                let fixture = graph(
+                // Preserve the authored client/server flags, including the
+                // positive case's is_networked() == true with no remote index.
+                state["remote"] = json!(remote);
+                let mut fixture = graph(
                     graph_id,
                     vec![
                         node(
@@ -1725,6 +1727,9 @@ mod tests {
                     json!([1]),
                     json!([0]),
                 );
+                if remote >= 0 {
+                    fixture["remote"] = json!([1]);
+                }
                 let graphs = Arc::new(
                     GraphStore::from_json(
                         &serde_json::to_vec(&json!({
