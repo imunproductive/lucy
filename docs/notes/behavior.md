@@ -527,6 +527,27 @@ Add one entry per check: date, commit, client build and locale, hero, map, exact
 - **2026-11-23, the login without the captured retail templates (TemplatesGone).** Branch `day/templates` (release build of bde1b47 merged with main 5df5eef9), `Overwatch.debug.exe` + owprobe `Session` (fresh state, game data derived at start), client 1.74.0.0.104319 enUS, account Researcher, one run. Inputs (clicks): main menu (NO THANKS on the Practice Range offer), Hero Gallery → Reaper → Skins → buy Blood → back; Play → Arcade (CONTINUE) → back → Competitive Play (CONTINUE); Career Profile → Statistics (All modes, All heroes); Enter in the menu; Loot Box → open a box → Shop. Expected: every screen works on the messages built from the install and our constants. Observed (screenshots `D:/Temp/tg_shots`): the main menu; the gallery with 32 heroes (0/111…), Reaper's default loadout (Classic, Heroic, "What are you looking at", Logo) and prices 75/250/1000, Shiver (Winter) locked without a price, the purchase (75 credits, 49,925 left) and its EQUIP; Play shows SEASON 32; the Arcade's seven cards with the weekly rewards (0/9 wins, three boxes) and "resets in 6 days"; Competitive Play with role and open queue (open 2333); a loot box opens (four items); the Shop page shows no products, without an error; chat opens on `[General]` (our channel id); no warning or error in the server log. Not as before: the career profile's statistics show 0 for every mode and hero (see loose-ends, "Career statistics show 0").
 - **2026-11-23, the career stat catalogs (DataFollow).** Branch `day/datafollow` (release build of the working tree on main fe1928ef), `Overwatch.debug.exe` + owprobe `Session` (seed state: the derived pack of DERIVATIONS_VERSION 57, fresh profile), client 1.74.0.0.104319 enUS, account Researcher, one run. Inputs (clicks): NO THANKS → Career Profile → Statistics → mode dropdown → All Modes → hero dropdown → Ana, then Tracer. Expected: 27202 now carries the derived stat catalogs (`+0x90` 36 entries, `+0xC0` 133), so the statistics show the account's stats. Observed (screenshots `D:/Temp/datafollow/shots`): All Modes, All Heroes shows TIME PLAYED 640 HRS in the highlights and in the stat table (the server's time played summed over its heroes); Tracer 40 HRS; Ana, with no stats sent, 0 MINS and "No games played"; the Competitive season view stays 0 (no season wins in a fresh profile). Before (TemplatesGone's run, empty catalogs) every view showed 0.
 
+## Peer ground support (2026-11-29)
+
+The ordinary ground probe now sees the same living, visible opposing mover
+proxies as character contacts. This applies to every hero, players and
+Training Bots; it does not use damage/shot capsules. Centre rays query the
+native round cap and missed-centre disc sweeps query the capsule through the
+existing shape caster. A peer hit enters the normal ground/spring transitions
+and has no fabricated platform parent. A zero shape-descriptor owner is not
+a zero query-hit owner: the native contact resolves the bot entity, and the
+native platform-owner component checks still apply.
+Research and native addresses: `D:/Work/Coding/refs/reports/PeerGroundSupport.md`.
+
+Release check (`peer-ground-pharah5`, code `8fcbc8bc48`): actual Pharah walked
+to Training Bot `80008805`, boosted onto its curved cap, stayed grounded for
+two 5-second windows, then walked off. Those settled windows have 604/604
+sampled grounded-state agreements and 0/745 accepted native correction gates.
+The server's held height is one 1/1024 m quantum lower; this is not an exact
+all-coordinate pose claim. The boost has 4/153 accepted gates, and walk-off
+has one sampled ground-state boundary disagreement (0/163 accepted gates).
+Those bounded residuals and the failed Workshop staging are in loose ends.
+
 ## Native world-frame query
 
 `World::entity_transform` and the expression context share one query for a component root, native model node, or hardpoint. The default derives only the root from the existing position and yaw callbacks: absent node and node0 resolve that root; a nonzero node or hardpoint remains unknown until its world supplies the posed model frame. The VM context marks the query as a native read and delegates it to the world. This API alone does not claim skeletal animation or actor attachment is implemented.

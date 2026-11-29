@@ -350,8 +350,7 @@ impl PatrolCollision {
     ) -> [f64; 3] {
         let start = standing_origin(from, self.lift);
         self.body.teleport(start);
-        self.body
-            .set_peers(peers.iter().map(|peer| peer.world_capsule()));
+        self.body.set_peers(peers.iter().copied());
         let delta = sub(standing_origin(to, self.lift), start);
         match self.body.move_capsule(delta, dt as f32) {
             Ok(moved) if moved.position == add(start, delta) => to,
