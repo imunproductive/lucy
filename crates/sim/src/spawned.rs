@@ -415,9 +415,10 @@ impl SpawnedEntities {
         }
         for flight in flights {
             let origin = ActorOrigin::Projectile(flight.key);
+            // Canonical physical existence does not require an initial graph:
+            // the production spawn index omits empty-root definitions.
             if self.spawned.iter().any(|item| item.origin == origin)
                 || self.retired.contains(&flight.key)
-                || !self.spawn_graphs.contains_key(&flight.definition)
             {
                 continue;
             }
@@ -795,13 +796,13 @@ mod tests {
         }
     }
 
-    fn contact_actor(definition: u64, graph: u32) -> (SpawnedEntities, ProjectileActorFlight) {
+    fn contact_actor(definition: u64) -> (SpawnedEntities, ProjectileActorFlight) {
         const SOURCE: u32 = 0xa000_0101;
         let data = lucy_testkit::runtime_dir().join("data");
         let graphs = Arc::new(GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap());
         let mut spawned = SpawnedEntities::new(
             graphs,
-            Arc::new(SpawnGraphs::from([(definition, vec![graph])])),
+            Arc::new(SpawnGraphs::new()),
             0,
             0,
             0.0,
@@ -853,7 +854,7 @@ mod tests {
     #[ignore = "requires the derived 104319 data"]
     fn translocator_contact_records_the_real_body_and_keeps_the_landed_actor() {
         const HIT: u32 = 0xa000_0101;
-        let (mut spawned, flight) = contact_actor(0x0400_0000_0000_1575, 0x0c1a);
+        let (mut spawned, flight) = contact_actor(0x0400_0000_0000_1575);
         let mut contact = terminal_contact(flight);
         contact.contact.kind = ContactKind::Body {
             entity: HIT,
@@ -882,7 +883,7 @@ mod tests {
     #[test]
     #[ignore = "requires the derived 104319 data"]
     fn blizzard_terminal_contact_arms_its_authored_chase_and_target_search() {
-        let (mut spawned, flight) = contact_actor(0x0400_0000_0000_0946, 0x065e);
+        let (mut spawned, flight) = contact_actor(0x0400_0000_0000_0946);
         let armed = |spawned: &SpawnedEntities| {
             spawned
                 .actors()
@@ -924,7 +925,7 @@ mod tests {
     #[test]
     #[ignore = "requires the derived 104319 data"]
     fn dynamite_terminal_contact_runs_the_graphs_zero_speed_state() {
-        let (mut spawned, flight) = contact_actor(0x0400_0000_0000_2533, 0x1502);
+        let (mut spawned, flight) = contact_actor(0x0400_0000_0000_2533);
         assert_eq!(spawned.actors().next().unwrap().world.projectile_speed, 1.0);
         spawned.receive_projectile_contacts(0, [terminal_contact(flight)]);
         // 1502's 059D branch owns rid62's authored scale0.
@@ -936,7 +937,7 @@ mod tests {
     #[test]
     #[ignore = "requires the derived 104319 data"]
     fn expiry_does_not_fabricate_a_contact_or_an_immortal_landed_actor() {
-        let (mut spawned, flight) = contact_actor(0x0400_0000_0000_1575, 0x0c1a);
+        let (mut spawned, flight) = contact_actor(0x0400_0000_0000_1575);
         spawned.receive_projectile_contacts(0, []);
         spawned.advance(1, vec![], [], &[]);
         assert!(spawned.entities().is_empty());
@@ -946,7 +947,7 @@ mod tests {
     #[test]
     #[ignore = "requires the derived 104319 data"]
     fn removed_successful_projectile_cannot_readmit_from_same_tick_terminal_metadata() {
-        let (mut spawned, flight) = contact_actor(0x0400_0000_0000_1575, 0x0c1a);
+        let (mut spawned, flight) = contact_actor(0x0400_0000_0000_1575);
         spawned.change_entities(0, [EntityChange::Destroy(flight.entity)]);
         spawned.advance(0, vec![], [], &[flight]);
         assert!(spawned.entities().is_empty());
@@ -1313,9 +1314,11 @@ mod tests {
             )
             .unwrap(),
         );
+        // Real derivation omits this empty-root definition from the legacy
+        // graph index. Metadata alone must admit both physical identities.
         let mut spawned = SpawnedEntities::new(
             graphs,
-            Arc::new(SpawnGraphs::from([(definition, vec![])])),
+            Arc::new(SpawnGraphs::new()),
             0,
             0,
             0.0,
