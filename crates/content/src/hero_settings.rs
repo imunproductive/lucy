@@ -28,8 +28,8 @@
 //! Assumption: an entry with a hero GUID is that hero's own choice.
 //!
 //! So retail's game server got every setting its graphs read from the
-//! client: the 50 of [`SCRIPT_SETTINGS`] are the every-hero ALLIED HEALTH
-//! BARS and 49 hero-specific ones. A body starts with their defaults from
+//! client: the 52 of [`SCRIPT_SETTINGS`] are the every-hero ALLIED HEALTH
+//! BARS and 51 hero-specific ones. A body starts with their defaults from
 //! the data, which the sent values replace: a null there can send a
 //! networked node down another branch than the client's (Ana's Nano Boost
 //! search found nobody with a cone of `10 × null`).
@@ -105,8 +105,8 @@ const fn setting(hero: u64, index: u64, default: SettingDefault) -> ScriptSettin
 /// client-only) reads, with the graphs of those reads: the survey of
 /// `D:/Work/Coding/refs/reports/HeroSettings.md`, checked against the data
 /// by `lucy_sim` `the_script_settings_are_the_hero_settings_server_nodes_read`.
-/// The other 41 are read by client code or client-only nodes alone.
-pub const SCRIPT_SETTINGS: [ScriptSetting; 50] = {
+/// The other 39 are read by client code or client-only nodes alone.
+pub const SCRIPT_SETTINGS: [ScriptSetting; 52] = {
     use SettingDefault::{Bool, Float, Identifier};
     [
         // Every hero
@@ -134,6 +134,9 @@ pub const SCRIPT_SETTINGS: [ScriptSetting; 50] = {
         setting(0x0195, 0x40d5, Float(1.0)),  // Repair Pack Sensitivity: `0EDD`
         // Cassidy (`0042.075`)
         setting(0x0042, 0x2941, Bool(true)), // Recoil Recovery Aim Compensation: `01D2`
+        // D.Va (`007A.075`), native-created mech `0407`; defaults: `054/0126`
+        setting(0x007a, 0x1fef, Bool(false)), // Toggle Defense Matrix: `02CC` rid56/st27
+        setting(0x007a, 0x2fe3, Bool(false)), // Hold Boosters: `047E` rid54/st33
         // Echo (`0206.075`)
         setting(0x0206, 0x717b, Bool(false)), // Duplicate Requires Target Confirmation: `19EB`
         setting(0x0206, 0x717d, Float(1.0)),  // Duplicate Sensitivity: `19EB`
@@ -394,5 +397,19 @@ mod tests {
         // Everything at DEFAULT: an empty list.
         settings.replace(&[]);
         assert_eq!(settings.value(SOLDIER, FRIENDLY_OUTLINES), None);
+    }
+
+    #[test]
+    fn dvas_native_created_mech_settings_have_the_retail_defaults() {
+        const DVA: u64 = 0x02e0_0000_0000_007a;
+        // 054/0126's actual defaults, read by retained mech roots
+        // 02CC rid56/st27 and 047E rid54/st33, not missing/null settings.
+        assert!(script_settings(DVA)
+            .filter(|setting| setting.hero == DVA)
+            .copied()
+            .eq([
+                setting(0x007a, 0x1fef, SettingDefault::Bool(false)),
+                setting(0x007a, 0x2fe3, SettingDefault::Bool(false)),
+            ]));
     }
 }

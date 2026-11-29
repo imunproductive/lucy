@@ -3,7 +3,7 @@
 //! cleanup; the match supplies native transform/ownership and routes the
 //! graphs' outputs, rather than implementing each hero's ability again.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 use lucy_script::{
     codecs::CodecTable,
@@ -26,10 +26,6 @@ use crate::{
 
 mod actor;
 pub use actor::Actor;
-
-/// Initial graph indexes retained for projectile admission. Runtime roots
-/// and bindings come from the complete definition in GraphStore.
-pub type SpawnGraphs = BTreeMap<u64, Vec<u32>>;
 
 /// One physical projectile's canonical identity and immutable birth
 /// provenance, independent of which viewer has ACKed its create.
@@ -64,7 +60,6 @@ struct Spawned {
 pub struct SpawnedEntities {
     graphs: Arc<GraphStore>,
     codecs: CodecTable,
-    spawn_graphs: Arc<SpawnGraphs>,
     mode: u64,
     ruleset: u64,
     mode_random: f32,
@@ -88,26 +83,15 @@ pub struct SpawnedEntities {
 impl SpawnedEntities {
     pub fn new(
         graphs: Arc<GraphStore>,
-        spawn_graphs: Arc<SpawnGraphs>,
         mode: u64,
         ruleset: u64,
         mode_random: f32,
         map_rays: Option<Arc<dyn MapRays>>,
     ) -> Self {
         Self {
-            graphs,
-            codecs: CodecTable::client(),
-            spawn_graphs,
-            mode,
-            ruleset,
-            mode_random,
-            map_rays,
-            candidates: Vec::new(),
-            spawned: Vec::new(),
-            retired: Vec::new(),
-            ended: Vec::new(),
-            ended_flights: Vec::new(),
-            auras: Vec::new(),
+            graphs, codecs: CodecTable::client(), mode, ruleset, mode_random, map_rays,
+            candidates: Vec::new(), spawned: Vec::new(), retired: Vec::new(),
+            ended: Vec::new(), ended_flights: Vec::new(), auras: Vec::new(),
             projectile_births: Vec::new(),
             messages: Vec::new(),
             message_ends: Vec::new(),
@@ -415,10 +399,10 @@ impl SpawnedEntities {
         }
         for flight in flights {
             let origin = ActorOrigin::Projectile(flight.key);
+            // Canonical physical existence does not require an initial graph:
+            // the production spawn index omits empty-root definitions.
             if self.spawned.iter().any(|item| item.origin == origin)
-                || self.retired.contains(&flight.key)
-                || !self.spawn_graphs.contains_key(&flight.definition)
-            {
+                || self.retired.contains(&flight.key) {
                 continue;
             }
             let source = Site {
@@ -798,20 +782,14 @@ mod tests {
         }
     }
 
-    fn contact_actor(definition: u64, graph: u32) -> (SpawnedEntities, ProjectileActorFlight) {
+    fn contact_actor(definition: u64) -> (SpawnedEntities, ProjectileActorFlight) {
         const SOURCE: u32 = 0xa000_0101;
         let data = lucy_testkit::runtime_dir().join("data");
         let graphs = Arc::new(GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap());
-        let mut spawned = SpawnedEntities::new(
-            graphs,
-            Arc::new(SpawnGraphs::from([(definition, vec![graph])])),
-            0,
-            0,
-            0.0,
-            None,
-        );
-        let foreign: Arc<[(u32, Variables)]> =
-            Arc::from([(SOURCE, Variables::from([(253, Value::Float(200.0))]))]);
+        let mut spawned = SpawnedEntities::new(graphs, 0, 0, 0.0, None);
+        let foreign: Arc<[(u32, Variables)]> = Arc::from([
+            (SOURCE, Variables::from([(253, Value::Float(200.0))])),
+        ]);
         spawned.set_foreign_variables(&foreign);
         let flight = ProjectileActorFlight {
             key: ProjectileActorKey {
@@ -856,7 +834,7 @@ mod tests {
     #[ignore = "requires the derived 104319 data"]
     fn translocator_contact_records_the_real_body_and_keeps_the_landed_actor() {
         const HIT: u32 = 0xa000_0101;
-        let (mut spawned, flight) = contact_actor(0x0400_0000_0000_1575, 0x0c1a);
+        let (mut spawned, flight) = contact_actor(0x0400_0000_0000_1575);
         let mut contact = terminal_contact(flight);
         contact.contact.kind = ContactKind::Body {
             entity: HIT,
@@ -885,7 +863,7 @@ mod tests {
     #[test]
     #[ignore = "requires the derived 104319 data"]
     fn blizzard_terminal_contact_arms_its_authored_chase_and_target_search() {
-        let (mut spawned, flight) = contact_actor(0x0400_0000_0000_0946, 0x065e);
+        let (mut spawned, flight) = contact_actor(0x0400_0000_0000_0946);
         let armed = |spawned: &SpawnedEntities| {
             spawned
                 .actors()
@@ -927,7 +905,7 @@ mod tests {
     #[test]
     #[ignore = "requires the derived 104319 data"]
     fn dynamite_terminal_contact_runs_the_graphs_zero_speed_state() {
-        let (mut spawned, flight) = contact_actor(0x0400_0000_0000_2533, 0x1502);
+        let (mut spawned, flight) = contact_actor(0x0400_0000_0000_2533);
         assert_eq!(spawned.actors().next().unwrap().world.projectile_speed, 1.0);
         spawned.receive_projectile_contacts(0, [terminal_contact(flight)]);
         // 1502's 059D branch owns rid62's authored scale0.
@@ -939,7 +917,7 @@ mod tests {
     #[test]
     #[ignore = "requires the derived 104319 data"]
     fn expiry_does_not_fabricate_a_contact_or_an_immortal_landed_actor() {
-        let (mut spawned, flight) = contact_actor(0x0400_0000_0000_1575, 0x0c1a);
+        let (mut spawned, flight) = contact_actor(0x0400_0000_0000_1575);
         spawned.receive_projectile_contacts(0, []);
         spawned.advance(1, vec![], [], &[]);
         assert!(spawned.entities().is_empty());
@@ -949,7 +927,7 @@ mod tests {
     #[test]
     #[ignore = "requires the derived 104319 data"]
     fn removed_successful_projectile_cannot_readmit_from_same_tick_terminal_metadata() {
-        let (mut spawned, flight) = contact_actor(0x0400_0000_0000_1575, 0x0c1a);
+        let (mut spawned, flight) = contact_actor(0x0400_0000_0000_1575);
         spawned.change_entities(0, [EntityChange::Destroy(flight.entity)]);
         spawned.advance(0, vec![], [], &[flight]);
         assert!(spawned.entities().is_empty());
@@ -970,11 +948,10 @@ mod tests {
         const ACTOR: u32 = 0x8f00_0042;
         let data = lucy_testkit::runtime_dir().join("data");
         let graphs = Arc::new(GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap());
-        let mut spawned = SpawnedEntities::new(graphs, Arc::default(), 0, 0, 0.0, None);
-        let foreign: Arc<[(u32, lucy_script::wire::Variables)]> = Arc::from([(
-            SOURCE,
-            lucy_script::wire::Variables::from([(253, Value::Float(100.0))]),
-        )]);
+        let mut spawned = SpawnedEntities::new(graphs, 0, 0, 0.0, None);
+        let foreign: Arc<[(u32, lucy_script::wire::Variables)]> = Arc::from([
+            (SOURCE, lucy_script::wire::Variables::from([(253, Value::Float(100.0))])),
+        ]);
         spawned.set_foreign_variables(&foreign);
         let site = Site {
             entity: SOURCE,
@@ -1075,7 +1052,13 @@ mod tests {
         const OPEN: u32 = 100;
         let data = lucy_testkit::runtime_dir().join("data");
         let graphs = Arc::new(GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap());
-        let mut fields = SpawnedEntities::new(Arc::clone(&graphs), Arc::default(), 0, 0, 0.0, None);
+        let mut fields = SpawnedEntities::new(
+            Arc::clone(&graphs),
+            0,
+            0,
+            0.0,
+            None,
+        );
         let shot = (
             BodyId {
                 entity: SOLDIER,
@@ -1168,7 +1151,6 @@ mod tests {
     /// One of Moira's Biotic Orbs, for [`orb_spends_its_pool`].
     struct Orb {
         definition: u64,
-        graph: u32,
         /// The other body's team: Moira's (1) for the healing orb.
         team: u8,
         aura: u64,
@@ -1202,10 +1184,8 @@ mod tests {
         const ORB_DONE: u64 = 0x0240_0000_0000_060e;
         let data = lucy_testkit::runtime_dir().join("data");
         let graphs = Arc::new(GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap());
-        let spawn_graphs = Arc::new(SpawnGraphs::from([(orb.definition, vec![orb.graph])]));
         let mut spawned = SpawnedEntities::new(
             Arc::clone(&graphs),
-            spawn_graphs,
             PRACTICE_RANGE_MODE,
             PRACTICE_RANGE_RULESET,
             0.0,
@@ -1308,34 +1288,19 @@ mod tests {
     #[test]
     fn physical_projectiles_of_one_shot_keep_distinct_ids_and_lifetimes() {
         let definition = 0x0400_0000_0000_1234;
-        let graphs = Arc::new(
-            GraphStore::from_json(
-                &serde_json::to_vec(&serde_json::json!({
-                    "version": 1, "graphs": [], "bodies": {}, "missing": [],
-                    "entities": { "0x0400000000001234": {
-                        "hero": null, "name": "physical", "graphs": [],
-                        "manager": null, "weapons": [], "target_tags": []
-                    }}
-                }))
-                .unwrap(),
-            )
-            .unwrap(),
-        );
-        let mut spawned = SpawnedEntities::new(
-            graphs,
-            Arc::new(SpawnGraphs::from([(definition, vec![])])),
-            0,
-            0,
-            0.0,
-            None,
-        );
-        let shot = (
-            BodyId {
-                entity: 0xa000_0101,
-                generation: 7,
-            },
-            ProjectileToken::server(17),
-        );
+        let graphs = Arc::new(GraphStore::from_json(
+            &serde_json::to_vec(&serde_json::json!({
+                "version": 1, "graphs": [], "bodies": {}, "missing": [],
+                "entities": { "0x0400000000001234": {
+                    "hero": null, "name": "physical", "graphs": [],
+                    "manager": null, "weapons": [], "target_tags": []
+                }}
+            })).unwrap(),
+        ).unwrap());
+        // Real derivation omits this empty-root definition from the legacy
+        // graph index. Metadata alone must admit both physical identities.
+        let mut spawned = SpawnedEntities::new(graphs, 0, 0, 0.0, None);
+        let shot = (BodyId { entity: 0xa000_0101, generation: 7 }, ProjectileToken::server(17));
         let first = ProjectileActorFlight {
             key: ProjectileActorKey { shot, index: 0 },
             entity: 0x8001_0000,
@@ -1398,7 +1363,6 @@ mod tests {
     fn the_damaging_orb_hurts_the_enemy_near_it_until_its_pool_is_spent() {
         orb_spends_its_pool(Orb {
             definition: 0x0400_0000_0000_1e61,
-            graph: 0x1100,
             team: 2,
             aura: 0x04a0_0000_0000_02d5,
             rate: Value::Integer(50),
@@ -1416,7 +1380,6 @@ mod tests {
     fn the_healing_orb_heals_the_hurt_ally_near_it_until_its_pool_is_spent() {
         orb_spends_its_pool(Orb {
             definition: 0x0400_0000_0000_1e60,
-            graph: 0x10ff,
             team: 1,
             aura: 0x04a0_0000_0000_02a1,
             rate: Value::Integer(65),

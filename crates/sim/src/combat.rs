@@ -736,7 +736,6 @@ impl Combat {
             field_ids: FieldIds::default(),
             spawned: SpawnedEntities::new(
                 scene.shared_graphs(),
-                Arc::clone(scene.spawn_graphs()),
                 scene.map().mode_guid,
                 scene.map().ruleset,
                 scene.mode_random(),

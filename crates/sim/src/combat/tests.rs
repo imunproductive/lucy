@@ -581,7 +581,6 @@ fn shooters_hit_other_teams_and_everyone_in_a_free_for_all() {
                 )
                 .unwrap(),
             ),
-            Arc::default(),
             0,
             0,
             0.0,
