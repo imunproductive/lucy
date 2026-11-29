@@ -187,6 +187,9 @@ class Session:
                                        f"(holder: {held and held[0]}); take it with tools/gamelock.py acquire")
             self._lock.acquire()
             self.start()
+            # Local-player discovery uses the input hook even without frame recording. Hero-screen
+            # observers must work before a caller explicitly enables the recording sampler.
+            self.probe.sampler(every=0)
             if self.enter_range:
                 self.enter_practice_range()
         except BaseException:
