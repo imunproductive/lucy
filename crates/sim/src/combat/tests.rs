@@ -1124,10 +1124,8 @@ fn a_projectile_deals_with_the_modifiers_of_its_launch() {
         tags: DamageTags::NONE,
     };
     const MERCY: u32 = 0xa000_0201;
-    let mut scene = SceneAssets::load(lucy_testkit::runtime_dir())
-        .unwrap()
-        .prepare(GameMap::practice_range())
-        .unwrap();
+    let assets = SceneAssets::load(lucy_testkit::runtime_dir()).unwrap();
+    let mut scene = assets.prepare(GameMap::practice_range()).unwrap();
     let enemy = scene
         .bots()
         .iter()
@@ -1196,7 +1194,10 @@ fn a_projectile_deals_with_the_modifiers_of_its_launch() {
     };
     let origin = [x - 8.0, y + 1.2, z];
     // Launched as `launch`, then flown as `flown` until it hits the bot.
-    let mut fly = |launch: PlayerTarget, flown: PlayerTarget| {
+    let fly = |launch: PlayerTarget, flown: PlayerTarget| {
+        // These are independent launch scenarios. Combat no longer owns
+        // reset health: each one needs fresh authoritative native pools.
+        let mut scene = assets.prepare(GameMap::practice_range()).unwrap();
         let mut combat = Combat::new(&scene);
         combat.record_poses(&scene, &[launch], context.tick);
         let mut flight =
