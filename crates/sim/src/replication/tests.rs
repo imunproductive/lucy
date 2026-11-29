@@ -1211,6 +1211,7 @@ fn projectile_retirement_retries_destroys_and_ignores_stale_confirmations() {
             id,
             ProjectileEvent::Ended {
                 token,
+                index: 0,
                 explode: false,
                 drain: false
             }

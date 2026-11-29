@@ -44,6 +44,9 @@ use lucy_physics::mover::{
 };
 use lucy_wire::entity::{GAME_MODE_ENTITY, Movement};
 
+/// Shared native component-1 translation velocities, keyed by source entity.
+pub type EntityTranslationVelocities = Arc<[(u32, [f64; 3])]>;
+
 /// The hero body graphs that raise the body's voice reactions: `01CA` and
 /// `14B1`, the two subgraphs `004B` st27 chooses between by `06A3.025`
 /// (every hero body starts `004B`). Each takes the damage message
@@ -180,7 +183,7 @@ pub struct PlayerWorld {
     /// Native component1+0x1D0 vectors, at this command's frame, keyed by
     /// source entity. `STU_A851EEDD` reads the movement parent's vector;
     /// a known parent absent from this table stays unknown.
-    pub entity_translation_velocities: Option<Arc<[(u32, [f64; 3])]>>,
+    pub entity_translation_velocities: Option<EntityTranslationVelocities>,
     /// How the body treats graph content the VM doesn't implement; by
     /// default as every script does ([`Unknowns::for_build`]).
     pub unknowns: Unknowns,

@@ -444,6 +444,9 @@ impl ProjectileDelivery {
     }
 }
 
+/// One alias's outgoing script frame: update, token, entity, last frame, serial.
+pub(crate) type OwnerProjectileFrame = (EntityUpdate, ProjectileToken, u32, u32, u64);
+
 /// One owner body generation's confirmation state. Keep it with the body
 /// stream and retire it when that body is replaced or loses authority.
 pub struct OwnerProjectiles {
@@ -694,9 +697,7 @@ impl OwnerProjectiles {
         }
     }
 
-    pub(crate) fn take_frames(
-        &mut self,
-    ) -> io::Result<Vec<(EntityUpdate, ProjectileToken, u32, u32, u64)>> {
+    pub(crate) fn take_frames(&mut self) -> io::Result<Vec<OwnerProjectileFrame>> {
         let mut out = Vec::new();
         for pending in &mut self.pending {
             for (&entity, create) in &mut pending.creates {

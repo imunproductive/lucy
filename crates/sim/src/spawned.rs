@@ -1095,7 +1095,6 @@ mod tests {
             candidates(&fields),
             [(shot, FIELD_FIRST, [0.0; 3])],
             &[],
-            || unreachable!("no flight"),
         );
         let source = AuraSource {
             entity: FIELD_FIRST,
@@ -1143,9 +1142,7 @@ mod tests {
         let mut changed = Vec::new();
         let mut ended = None;
         for tick in OPEN + 1..OPEN + 400 {
-            fields.advance(tick, candidates(&fields), [], &[], || {
-                unreachable!("no flight")
-            });
+            fields.advance(tick, candidates(&fields), [], &[]);
             let serial = fields.frame(shot).map(|frame| frame.serial);
             if serial.is_some_and(|serial| serial > 1 + changed.len() as u64) {
                 assert_eq!(states(&fields), [2, 3, 8], "{tick}");

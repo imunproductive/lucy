@@ -3305,7 +3305,7 @@ fn crossfade_follows_foreign_song_and_amp_changes() {
         radius: 0.4,
         yaw: 0.0,
         tags: None,
-        health: Some([200.0; 2]),
+        health: Some(lucy_script::vitals::Vitals::new(200.0, 0.0, 0.0).health_snapshot()),
         hardpoints: None,
         spawned: vec![],
         movement_parent: None,
