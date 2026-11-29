@@ -369,6 +369,12 @@ impl PlacedScripts {
             .collect()
     }
 
+    pub(crate) fn set_foreign_variables(&mut self, variables: &Arc<[(u32, Variables)]>) {
+        if let Some(world) = &mut self.world {
+            world.set_foreign_variables(variables);
+        }
+    }
+
     /// The running scripts' game messages the match hasn't taken yet.
     pub fn messages(&self) -> &[GameMessage] {
         &self.messages
@@ -803,6 +809,7 @@ mod tests {
             entity: BODY,
             team: Some(0),
             dead: false,
+            filter: crate::scene::body_filter(0x80_0000, false),
             controller: Some(0xa000_0100),
             player: Some(0xa000_0100),
             ai: false,
@@ -1005,6 +1012,7 @@ mod tests {
             entity: BODY,
             team: Some(0),
             dead: false,
+            filter: crate::scene::body_filter(0x80_0000, false),
             controller: Some(CONTROLLER),
             player: Some(CONTROLLER),
             ai: false,
@@ -1220,6 +1228,7 @@ mod tests {
             entity,
             team: Some(team),
             dead,
+            filter: crate::scene::body_filter(0x80_0000 << team, dead),
             controller: None,
             player: None,
             ai: false,
@@ -1349,6 +1358,7 @@ mod tests {
             entity: 0xa000_0101,
             team: Some(0),
             dead: false,
+            filter: crate::scene::body_filter(0x80_0000, false),
             controller: Some(0xa000_0100),
             player: Some(0xa000_0100),
             ai: false,

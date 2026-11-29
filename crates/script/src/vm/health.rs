@@ -20,13 +20,13 @@
 //!   `026A` st9), 1 on the damage (quick melee `0043` st4, Death Blossom
 //!   `0044` st35, Moira's orb `1007` st20, the enemy spawn room `0C8E`
 //!   st45).
-//! - `m_7B2B3F5C`: 1 changes health over time, `m_amount` every
-//!   `m_95F1FB0B` seconds (1 when unset), for as long as the state runs;
-//!   0 changes it once for each body as it comes in. Strong guess: every
-//!   use with `m_95F1FB0B` has `m_7B2B3F5C` 1 and the reverse; Death
-//!   Blossom (170 a second), the spawn room (400 a second) and the payload
-//!   heal (10 a second) are rates, quick melee is a blow. The Biotic Field's
-//!   `017B` st6 spreads its heal over `#567`, the field's seconds.
+//! - `m_7B2B3F5C`: 1 repeats `m_amount` every `m_95F1FB0B`
+//!   seconds (1 when unset) while the state runs. With 0, an authored
+//!   positive duration spreads one total amount over that interval; no
+//!   duration gives one instant change. Roadhog `0240` st7 (300 over 1 s),
+//!   Mei `05FE` st13 and Ana `0B95` st0/st4 use finite durations with 0.
+//!   The health arithmetic is server-only; these meanings are inferred
+//!   from the authored graphs and the retail abilities (Healing.md).
 //! - Not read: `m_DD792FF0` (1, 2 or 3), the bools `m_79758CE9`,
 //!   `m_FF9E82FA`, `m_48BED081` (false in every use), `m_B12BFE8B` (quick
 //!   melee's TrackTargets output `#23530`), `m_724CBA57` (the owner where
@@ -50,10 +50,11 @@
 //!   Biotic Field `017B` node 11) and on 33 of the 89 single blows (quick
 //!   melee `0043` node 10, the 9999 kill volumes `096B`/`09BB`); 1 on 26
 //!   of the 27 single heals (the health pack `0046` node 0, the respawn
-//!   heal `0033` node 8) and the 1000000 suicide `0033` node 49. The
-//!   server's own health code ([`World::modify_health`])
-//!   applies every change alike, so the flag is handed on as is and records
-//!   nothing. `docs/dev/loose-ends.md` has the entry.
+//!   heal `0033` node 8) and the 1000000 suicide `0033` node 49.
+//!   Instantaneous changes with the flag set finish after their attempt,
+//!   including an empty target list; flag 0 retains target polling. This
+//!   is a retail-server inference from the complete graph survey in
+//!   `Effects-AnimationLifetimes.md`, not decoded client behavior.
 //!
 //! Assumed, as nothing in the data says: a body comes in once per
 //! activation (a body the targets list again after it left is not struck
@@ -118,13 +119,23 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 "no push without knockback rings (the client's push takes ring scales of 1)",
             );
         }
-        if over_time(node) {
+        let Some(period) = self.health_period(key.instance, node) else {
+            return Ok(());
+        };
+        let ticking = over_time(node);
+        if ticking && period <= 0.0 {
+            if field(&node.fields, "m_7B2B3F5C").as_i64().unwrap_or(0) == 0 {
+                self.strike_new_targets(key, node, period)?;
+            }
+            return Ok(());
+        }
+        if ticking {
             // The first share comes at the next tick.
             self.state_mut(key).expect("active ModifyHealth").kind = StateKind::ModifyHealth {
                 last_ms: self.machine.now_ms,
             };
-        } else {
-            self.strike_new_targets(key, node)?;
+        } else if self.strike_new_targets(key, node, period)? {
+            return Ok(());
         }
         self.register_tick(key, self.machine.now_ms);
         Ok(())
@@ -138,35 +149,56 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         node: &Node,
         last_ms: u64,
     ) -> Result<(), InitFault> {
+        let id = key.instance;
+        let Some(period) = self.health_period(id, node) else {
+            return Ok(());
+        };
         if !over_time(node) {
-            return self.strike_new_targets(key, node);
+            return self.strike_new_targets(key, node, period).map(|_| ());
+        }
+        if period <= 0.0 {
+            return Ok(());
         }
         let now = self.machine.now_ms;
         self.state_mut(key).expect("active ModifyHealth").kind =
             StateKind::ModifyHealth { last_ms: now };
-        let id = key.instance;
-        let period = match field(&node.fields, "m_95F1FB0B") {
-            Json::Null => 1.0,
-            config => self
-                .evaluate(id, node, config, None)
-                .map_or(0.0, |value| expr::to_float(&value)),
+        let start = self.state(key).expect("active ModifyHealth").start_ms;
+        let elapsed = |time: u64| time.saturating_sub(start) as f64 / 1000.0 / period;
+        let continuing = field(&node.fields, "m_7B2B3F5C").as_i64().unwrap_or(0) != 0;
+        let share = if continuing {
+            now.saturating_sub(last_ms) as f64 / 1000.0 / period
+        } else {
+            elapsed(now).min(1.0) - elapsed(last_ms).min(1.0)
         };
-        if !(period.is_finite() && period > 0.0) {
-            return Ok(());
-        }
-        let share = now.saturating_sub(last_ms) as f64 / 1000.0 / period;
         let targets = self.listed_entities(key, node, "m_FA3ECC43");
-        self.apply_health(key, node, &targets, share);
+        if share > 0.0 {
+            self.apply_health(key, node, &targets, share);
+        }
+        if !continuing && elapsed(now) >= 1.0 {
+            self.post(id, Event::Finish(key.raw))?;
+        }
         Ok(())
     }
 
-    /// A blow on each target not struck yet in this activation. A blow
-    /// whose finished plug leads on (10 nodes: Meteor Strike's `0C51` st1,
-    /// whose finish steps its loop over `#375` to the next body) finishes
-    /// once it struck: the client has no runtime for the state, so its end
-    /// is the retail server's; assumed so, as the loop needs it. The others
-    /// stay on, striking bodies as they come in.
-    fn strike_new_targets(&mut self, key: StateKey, node: &Node) -> Result<(), InitFault> {
+    fn health_period(&mut self, id: u16, node: &Node) -> Option<f64> {
+        let period = match field(&node.fields, "m_95F1FB0B") {
+            Json::Null => 1.0,
+            config => expr::to_float(&self.evaluate(id, node, config, None)?),
+        };
+        period.is_finite().then_some(period)
+    }
+
+    /// A blow on each target not struck yet in this activation. Native
+    /// completion is inferred from `m_8B707686` (default 1), not whether
+    /// a finished plug happens to be connected or any target was struck:
+    /// Jump Pack `010A` st3 must retire even on an empty landing, while
+    /// quick melee `0043` st4 authors 0 and keeps polling its sweep.
+    fn strike_new_targets(
+        &mut self,
+        key: StateKey,
+        node: &Node,
+        period: f64,
+    ) -> Result<bool, InitFault> {
         let now = self.machine.now_ms;
         let targets = self.listed_entities(key, node, "m_FA3ECC43");
         let state = self.state_mut(key).expect("active ModifyHealth");
@@ -181,10 +213,13 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 since_ms: now,
             }));
         self.apply_health(key, node, &new, 1.0);
-        if !new.is_empty() && node.links("m_onFinishedPlug").next().is_some() {
+        // The dispatcher has already resolved and validated this duration.
+        let finishes = field(&node.fields, "m_8B707686").as_u64().unwrap_or(1) != 0
+            && (field(&node.fields, "m_95F1FB0B").is_null() || period <= 0.0);
+        if finishes {
             self.post(key.instance, Event::Finish(key.raw))?;
         }
-        Ok(())
+        Ok(finishes)
     }
 
     /// The bodies the node's field `name` names now (an entity or an
@@ -241,6 +276,25 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                     || self.world.drain_named_pool(site, name, amount).is_none()
                 {
                     self.assume(site, &format!("{} m_7BE02F89", node.class), "no effect");
+                }
+            }
+            return;
+        }
+        // Sound Barrier's 073B st1 names the HealthPool output handle.
+        // Its decay is pool-local, not a combat hit against the body.
+        let handle = field(&node.fields, "m_C744A524");
+        if !handle.is_null() {
+            let pool = self
+                .evaluate(id, node, handle, None)
+                .and_then(|value| u32::try_from(expr::to_int(&value, -1)).ok());
+            for &target in targets {
+                if target != site.entity
+                    || field(change, "m_93CDFD2F").as_i64() != Some(1)
+                    || pool
+                        .and_then(|pool| self.world.drain_health_pool(site, pool, amount))
+                        .is_none()
+                {
+                    self.assume(site, &format!("{} m_C744A524", node.class), "no effect");
                 }
             }
             return;
@@ -379,7 +433,8 @@ impl RingPush {
     }
 }
 
-/// A rate, not a blow (`m_7B2B3F5C`).
+/// A continuing rate, or a finite-duration change (not an instant blow).
 fn over_time(node: &Node) -> bool {
     field(&node.fields, "m_7B2B3F5C").as_i64().unwrap_or(0) != 0
+        || !field(&node.fields, "m_95F1FB0B").is_null()
 }

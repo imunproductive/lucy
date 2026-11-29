@@ -154,6 +154,22 @@ impl SpawnedEntities {
             .collect()
     }
 
+    pub fn entity_variables(&self) -> Vec<(u32, lucy_script::wire::Variables)> {
+        self.world
+            .entities()
+            .iter()
+            .filter(|entity| entity.running())
+            .map(|entity| (entity.entity, entity.entity_variables()))
+            .collect()
+    }
+
+    pub fn set_foreign_variables(
+        &mut self,
+        variables: &Arc<[(u32, lucy_script::wire::Variables)]>,
+    ) {
+        self.world.set_foreign_variables(variables);
+    }
+
     /// One update at `tick`: the server projectiles move to where their
     /// `flights` are (those no longer in flight go), the running graphs
     /// advance with the bodies as `candidates` lists them, then the fields
@@ -480,6 +496,7 @@ mod tests {
             entity,
             team: Some(team),
             dead: false,
+            filter: crate::scene::body_filter(0x80_0000 << team, false),
             controller: Some(entity & !0xff),
             player: Some(entity & !0xff),
             ai: false,
@@ -650,6 +667,7 @@ mod tests {
     /// which ends its flight, and tells its shooter (`060E.025`).
     fn orb_spends_its_pool(orb: Orb) {
         use lucy_content::maps::{PRACTICE_RANGE_MODE, PRACTICE_RANGE_RULESET};
+        use lucy_script::vitals::{PoolKind, Vitals};
         const MOIRA: u32 = 0x1000_0010;
         const MOIRA_HERO: u64 = 0x02e0_0000_0000_01a2;
         const OTHER: u32 = 0x1000_0210;
@@ -674,12 +692,16 @@ mod tests {
             },
             ProjectileToken::server(1),
         );
+        let full_health = Vitals::new(200.0, 0.0, 0.0).health_snapshot();
+        let mut hurt = Vitals::empty();
+        hurt.add_pool(PoolKind::Health, 200.0, 100.0).unwrap();
+        let hurt_health = hurt.health_snapshot();
         let candidates = |spawned: &SpawnedEntities| {
             let mut moira = body(MOIRA, 1, [0.0; 3]);
             moira.spawned = spawned.owned_by(MOIRA);
-            moira.health = Some([200.0, 200.0]);
+            moira.health = Some(full_health);
             let mut other = body(OTHER, orb.team, [2.0, 0.0, 0.0]);
-            other.health = Some([100.0, 200.0]);
+            other.health = Some(hurt_health);
             vec![moira, other]
         };
         let flight = [ServerFlight {

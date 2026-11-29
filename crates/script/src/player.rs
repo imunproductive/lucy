@@ -21,7 +21,7 @@ use crate::{
     map_tags::{MapTags, TaggedEntity},
     placed::{DummyChange, EntityVolumes, NextDummy},
     target_tags::{TargetTagLists, TargetTags},
-    vitals::{PoolKind, Vitals},
+    vitals::{HealthScope, PoolKind, Vitals},
     vm::{
         AssistLink, AuraChange, BodyEffects, CombatMod, DEAD_FILTER_BIT, DummyBot,
         EnvironmentCredit, GameMessage, HealthChange, Knockback, MapRays, MessageEnd, ParentWrite,
@@ -129,9 +129,8 @@ pub struct PlayerWorld {
     /// points), for `STU_73E1C5F0` and the area residency of `0F00`; none:
     /// no map.
     pub volumes: Option<Arc<dyn EntityVolumes>>,
-    /// The map placeables' entity variables as the match gave them this
-    /// tick (the capture point's owner #99e that its area aura's `0F00`
-    /// reads); none: unknown.
+    /// Other entities' effective variables as the match published them this
+    /// tick: bodies, controllers, placeables and spawned entities.
     pub map_variables: Option<Arc<[(u32, Variables)]>>,
     /// How the body treats graph content the VM doesn't implement; by
     /// default as every script does ([`Unknowns::for_build`]).
@@ -491,16 +490,19 @@ impl World for PlayerWorld {
         self.is_player_site(site) && self.effects.assist(site, link, now_ms)
     }
 
-    /// The mode entity's variables (its mode's, and overtime); a map
-    /// placeable's as the match gave them ([`Self::map_variables`]).
+    /// Other entities' effective variables, with the mode defaults when no
+    /// live mode variable overrides them.
     fn entity_variable(&mut self, entity: u32, id: u32) -> Value {
+        if let Some(value) = self
+            .map_variables
+            .as_deref()
+            .and_then(|map| map.iter().find(|(other, _)| *other == entity))
+            .and_then(|(_, variables)| variables.get(&id))
+        {
+            return value.clone();
+        }
         if entity != GAME_MODE_ENTITY {
-            return self
-                .map_variables
-                .as_deref()
-                .and_then(|map| map.iter().find(|(placed, _)| *placed == entity))
-                .and_then(|(_, variables)| variables.get(&id).cloned())
-                .unwrap_or(Value::Null);
+            return Value::Null;
         }
         if id == MODE_OVERTIME && self.mode_overtime {
             return Value::Bool(true);
@@ -547,11 +549,17 @@ impl World for PlayerWorld {
         }
     }
 
-    fn body_health(&self, site: Site, kind: Option<PoolKind>, maximum: bool) -> Option<f64> {
+    fn body_health(
+        &self,
+        site: Site,
+        scope: HealthScope,
+        kind: Option<PoolKind>,
+        maximum: bool,
+    ) -> Option<f64> {
         if !self.is_player_site(site) || (kind.is_some() && !self.pool_types_known) {
             return None;
         }
-        let amount = self.vitals.amount(kind, maximum);
+        let amount = self.vitals.scoped_amount(scope, kind, maximum);
         (amount.is_finite() && amount >= 0.0).then_some(amount)
     }
 
@@ -601,6 +609,13 @@ impl World for PlayerWorld {
             return None;
         }
         Some(self.vitals.drain_named(name, amount))
+    }
+
+    fn drain_health_pool(&mut self, site: Site, pool: u32, amount: f64) -> Option<f64> {
+        if !self.is_player_site(site) || !self.pool_types_known {
+            return None;
+        }
+        self.vitals.drain_pool(pool, amount)
     }
 
     fn has_target_tag(&self, site: Site, entity: u32, tag: u64) -> Option<bool> {
@@ -1216,6 +1231,7 @@ mod tests {
             entity,
             team,
             dead: false,
+            filter: (0x80_0000 << team.unwrap_or(4)) | 0x1_0041,
             controller: Some(entity & !0xff),
             player: Some(entity & !0xff),
             ai: false,

@@ -300,7 +300,23 @@ fn a_client_gets_the_bots_frames_nameplates_death_and_respawn() {
         .unwrap()
         .entity;
     tick += 1;
-    scene.bot_health(hit, 150.0);
+    scene
+        .bots()
+        .iter()
+        .find(|bot| bot.entity == hit)
+        .unwrap()
+        .vitals
+        .lock()
+        .unwrap()
+        .damage(
+            50.0,
+            lucy_script::vitals::Death {
+                time: 0.0,
+                frame: tick,
+                killer: OWNER | 1,
+            },
+        );
+    scene.bot_health(hit);
     assert!(scene.take_bot_events().is_empty());
 
     // A death: the script's death message, then its timers. The victim, an
@@ -315,7 +331,15 @@ fn a_client_gets_the_bots_frames_nameplates_death_and_respawn() {
         .unwrap();
     let victim = scene.bots()[slot].entity;
     tick += 1;
-    scene.bot_health(victim, 150.0);
+    scene.bots()[slot].vitals.lock().unwrap().damage(
+        50.0,
+        lucy_script::vitals::Death {
+            time: 0.0,
+            frame: tick,
+            killer: OWNER | 1,
+        },
+    );
+    scene.bot_health(victim);
     let rifle: lucy_script::weapons::DamageTags = [0x03bf, 0x09a2, 0x1e1e, 0x2d2f, 0x4d29]
         .map(|tag| 0x0d80_0000_0000_0000 | tag)
         .into_iter()
@@ -609,6 +633,7 @@ fn a_firing_bots_rocket_hits_the_player_in_front_of_it() {
     let player = PlayerTarget {
         body,
         team: 0,
+        filter: crate::scene::body_filter(0x80_0000, false),
         pose: TargetPose {
             feet: [x, y, z],
             height: 1.8,
@@ -714,6 +739,7 @@ fn nano_boost_halves_the_damage_a_bot_takes_and_boosts_what_it_deals() {
     let player = PlayerTarget {
         body,
         team: 0,
+        filter: crate::scene::body_filter(0x80_0000, false),
         pose: TargetPose {
             feet: [0.0; 3],
             height: 1.8,
@@ -822,6 +848,7 @@ fn a_bots_target_tags_go_out_as_its_component_76() {
         entity,
         team: Some(team),
         dead: false,
+        filter: crate::scene::body_filter(0x80_0000 << team, false),
         controller: Some(entity & !0xff),
         player: Some(entity & !0xff),
         ai: false,
@@ -927,6 +954,7 @@ fn the_damaging_orbs_aura_hurts_a_bot_for_its_thrower() {
         entity,
         team: Some(team),
         dead: false,
+        filter: crate::scene::body_filter(0x80_0000 << team, false),
         controller: Some(entity & !0xff),
         player: Some(entity & !0xff),
         ai: false,

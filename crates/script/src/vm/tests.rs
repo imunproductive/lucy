@@ -11,6 +11,8 @@ mod auras;
 mod death_cam;
 mod entities;
 mod flow;
+mod health;
+mod health_pools;
 mod messages;
 mod motions;
 mod rays;
@@ -955,8 +957,14 @@ fn base_health_pool_keeps_remaining_amount_before_on_end_and_restarts_fresh() {
 
     struct PoolWorld(Vitals);
     impl World for PoolWorld {
-        fn body_health(&self, _: Site, kind: Option<PoolKind>, maximum: bool) -> Option<f64> {
-            Some(self.0.amount(kind, maximum))
+        fn body_health(
+            &self,
+            _: Site,
+            scope: HealthScope,
+            kind: Option<PoolKind>,
+            maximum: bool,
+        ) -> Option<f64> {
+            Some(self.0.scoped_amount(scope, kind, maximum))
         }
 
         fn add_health_pool(
@@ -1796,6 +1804,7 @@ fn ordered_stack_entries_use_the_value_below_and_restore_the_hidden_base() {
         ]
     );
     assert_eq!(snapshot.resolved_bindings[&(0, 100)], Value::Float(11.0));
+    assert_eq!(snapshot.entity_variables()[&100], Value::Float(11.0));
     assert_eq!(
         snapshot.instances[&1].states[&0].kind,
         StateKind::Stack {
@@ -2655,7 +2664,7 @@ fn authored_helix_uses_its_six_second_cooldown_before_the_next_volley() {
         (rocket.speed, rocket.lifetime, rocket.range),
         (50.0, 5.0, Some(100.0))
     );
-    assert_eq!(rocket.radius, f64::from(0.2_f32));
+    assert_eq!(rocket.actor_radii.enemy, f64::from(0.2_f32));
     let direct = rocket.direct.unwrap();
     assert_eq!(
         (direct.amount, direct.loadout),
@@ -5035,6 +5044,7 @@ fn body(entity: u32, team: u8, feet: [f64; 3]) -> TargetCandidate {
         entity,
         team: Some(team),
         dead: false,
+        filter: (0x80_0000 << team) | 0x1_0041,
         controller: None,
         player: None,
         ai: false,
@@ -5049,6 +5059,104 @@ fn body(entity: u32, team: u8, feet: [f64; 3]) -> TargetCandidate {
         spawned: Vec::new(),
         movement_parent: None,
     }
+}
+
+#[test]
+fn foreign_health_reads_keep_pool_kinds_and_a_known_zero_pool_set() {
+    use crate::vitals::{PoolFlags, Vitals};
+
+    let site = Site {
+        entity: SEARCHER,
+        instance: 1,
+        graph: 42,
+        node: None,
+    };
+    let mut vitals = Vitals::empty();
+    vitals.add_pool(PoolKind::Health, 200.0, 80.0).unwrap();
+    vitals.add_pool(PoolKind::Armour, 100.0, 60.0).unwrap();
+    vitals.add_pool(PoolKind::Shields, 75.0, 30.0).unwrap();
+    vitals
+        .add_pool_with_flags(
+            PoolKind::Shields,
+            50.0,
+            40.0,
+            PoolFlags {
+                temporary: true,
+                normal: false,
+                exclude_from_normal: false,
+            },
+            None,
+        )
+        .unwrap();
+    let mut world = Bodies(vec![body(ALLY, 0, [0.0; 3])]);
+    world.0[0].health = Some(vitals.health_snapshot());
+    for scope in [HealthScope::Normal, HealthScope::All] {
+        assert_eq!(
+            world.listed_health(site, ALLY, scope, Some(PoolKind::Health), false),
+            Some(80.0)
+        );
+        assert_eq!(
+            world.listed_health(site, ALLY, scope, Some(PoolKind::Armour), false),
+            Some(60.0)
+        );
+    }
+    assert_eq!(
+        world.listed_health(site, ALLY, HealthScope::Normal, None, false),
+        Some(170.0)
+    );
+    assert_eq!(
+        world.listed_health(site, ALLY, HealthScope::All, None, false),
+        Some(210.0)
+    );
+    assert_eq!(
+        world.listed_health(
+            site,
+            ALLY,
+            HealthScope::Normal,
+            Some(PoolKind::Shields),
+            true
+        ),
+        Some(75.0)
+    );
+    assert_eq!(
+        world.listed_health(site, ALLY, HealthScope::All, Some(PoolKind::Shields), true),
+        Some(125.0)
+    );
+    assert_eq!(
+        world.listed_health(site, ENEMY, HealthScope::All, None, false),
+        None
+    );
+
+    // Keep the same listed body, but publish its now-empty authoritative
+    // pools. A foreign death criterion needs zero, not missing metadata.
+    world.0[0].dead = true;
+    world.0[0].health = Some(Vitals::empty().health_snapshot());
+    assert_eq!(world.0[0].entity, ALLY);
+    for scope in [HealthScope::Normal, HealthScope::All] {
+        for kind in [
+            None,
+            Some(PoolKind::Health),
+            Some(PoolKind::Armour),
+            Some(PoolKind::Shields),
+        ] {
+            for maximum in [false, true] {
+                assert_eq!(
+                    world.listed_health(site, ALLY, scope, kind, maximum),
+                    Some(0.0)
+                );
+            }
+        }
+    }
+    world.0[0].health = None;
+    assert_eq!(
+        world.listed_health(site, ALLY, HealthScope::All, None, false),
+        None
+    );
+    world.0.clear();
+    assert_eq!(
+        world.listed_health(site, ALLY, HealthScope::All, None, false),
+        None
+    );
 }
 
 /// A cone takes a body when its capsule's surface comes within the
@@ -5171,6 +5279,39 @@ fn found(component: &Component) -> (Vec<u32>, Value, Value, StateKind) {
     )
 }
 
+#[test]
+fn target_search_uses_supplied_filter_words_not_participant_ownership() {
+    let mut filter = allies_filter();
+    filter["m_84065FD1"] = json!(64);
+    let mut actor = body(ALLY, 0, [3.0, 0.0, 0.0]);
+    actor.controller = Some(0xa000_0200);
+    actor.player = actor.controller;
+    // Routing and an independently supplied category do not imply kind64.
+    actor.filter = 0x80_0000 | 0x1_0000 | 0x4_0000;
+    let mut world = Bodies(vec![body(SEARCHER, 0, [0.0; 3]), actor]);
+    let mut component = Component::start(
+        Arc::new(search_fixture(filter, json!({}))),
+        SEARCHER,
+        Variables::new(),
+        vec![Root::new(1, 42)],
+        0,
+        &mut world,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    assert!(found(&component).0.is_empty());
+    world.0[1].filter |= 64;
+    component.advance_frame(1, &mut world).unwrap();
+    assert_eq!(found(&component).0, vec![ALLY]);
+    world.0[1].controller = None;
+    world.0[1].player = None;
+    component.advance_frame(2, &mut world).unwrap();
+    assert_eq!(found(&component).0, vec![ALLY]);
+    world.0[1].filter &= !64;
+    component.advance_frame(3, &mut world).unwrap();
+    assert!(found(&component).0.is_empty());
+}
+
 /// A body entering the sphere joins the targets and one leaving it, or
 /// dying, goes; each change rewrites the outputs, and the switch reading
 /// the count follows. The searcher, the enemy, the dead and the far ally
@@ -5186,6 +5327,7 @@ fn a_target_search_follows_bodies_in_and_out_of_its_sphere() {
     let graphs = Arc::new(search_fixture(allies_filter(), json!({})));
     let mut dead = body(DEAD_ALLY, 0, [1.0, 0.0, 0.0]);
     dead.dead = true;
+    dead.filter |= targets::DEAD;
     let mut world = Bodies(vec![
         body(SEARCHER, 0, [0.0; 3]),
         body(ALLY, 0, [3.0, 0.0, 0.0]),
@@ -5258,6 +5400,7 @@ fn a_target_search_follows_bodies_in_and_out_of_its_sphere() {
 
     // The other dies: nobody is left, and the switch turns.
     world.0[3].dead = true;
+    world.0[3].filter |= targets::DEAD;
     component.advance_frame(3, &mut world).unwrap();
     assert_eq!(
         found(&component),
@@ -5459,6 +5602,7 @@ fn a_target_search_filters_by_team_and_the_searcher_as_authored() {
             .map(|mut candidate| {
                 if !teams {
                     candidate.team = None;
+                    candidate.filter = (candidate.filter & !0x0f80_0000) | 0x0800_0000;
                 }
                 candidate
             })
@@ -5711,6 +5855,9 @@ fn melee_fixture(rate: bool) -> GraphStore {
     let modify = json!({
         "m_FA3ECC43":var(375, false),
         "m_7B2B3F5C":i32::from(rate),
+        // Actual `0043` st4 keeps polling its sweep; default 1 is a
+        // completing one-shot, not the authored quick-melee lifetime.
+        "m_8B707686":0,
         "m_95F1FB0B":if rate { json!({"$":"STUConfigVarFloat","m_value":0.5}) } else { Json::Null },
         "m_modifyHealth":{
             "$":"STUStatescriptModifyHealth",
@@ -5815,6 +5962,124 @@ fn a_modify_health_blow_strikes_each_found_body_once() {
         "STUStatescriptStateTrackTargets m_1C2A9945",
         "bodies where the match places them now, not rewound"
     )));
+}
+
+/// `010A` st3's native one-shot completion cannot depend on a recipient
+/// or a linked finished plug: even an empty landing must run its onBegin
+/// presentation, retire, and admit another landing. The default flag is 1.
+#[test]
+fn an_instant_health_attempt_retires_and_repeats_even_without_targets() {
+    for (completion, dynamic_duration) in [
+        (Json::Null, false),
+        (json!(1), false),
+        (Json::Null, true),
+        (json!(1), true),
+    ] {
+        let increment = json!({
+            "$":"STU_919FD47C",
+            "m_expression":{
+                "m_opcodes":[8,0,6,0,23,0],
+                "m_dynamicVars":[var(100,true)],
+                "m_D99EF254":[1.0]
+            }
+        });
+        let mut health = json!({
+            "m_FA3ECC43":var(375,false),
+            "m_7B2B3F5C":0,
+            "m_modifyHealth":{
+                "$":"STUStatescriptModifyHealth",
+                "m_amount":{"$":"STUConfigVarInt","m_value":30},
+                "m_93CDFD2F":1
+            },
+            "m_onBeginPlug":plug(&[(2,"m_inPlug")], &[]),
+            "m_onEndPlug":plug(&[(3,"m_inPlug")], &[])
+        });
+        if !completion.is_null() {
+            health["m_8B707686"] = completion;
+        }
+        if dynamic_duration {
+            health["m_95F1FB0B"] = var(200, false);
+        }
+        let fixture = graph(
+            42,
+            vec![
+                node(
+                    0,
+                    "STUStatescriptEntryGameMessage",
+                    None,
+                    json!({
+                        "m_gameMessage":{"m_gameMessage":"0x0240000000000001"},
+                        "m_outPlug":plug(&[(1,"m_beginPlug")], &[])
+                    }),
+                ),
+                node(1, "STUStatescriptStateModifyHealth", Some(0), health),
+                set_entity(2, 100, increment),
+                set_entity(3, 101, var(100, true)),
+            ],
+            json!([1]),
+            json!([0]),
+        );
+        let mut world = Healer {
+            bodies: Vec::new(),
+            seen: None,
+            changes: Vec::new(),
+            facing: None,
+        };
+        let mut component = start_with(
+            Arc::new(store(vec![fixture])),
+            Variables::from([(100, Value::Integer(0))]),
+            0,
+            &mut world,
+        );
+        for (attempt, target) in [
+            (1, Value::Null),
+            (2, Value::Entity(ENEMY)),
+            (3, Value::Entity(ENEMY)),
+        ] {
+            component
+                .set_instance_variable(1, 375, target, &mut world)
+                .unwrap();
+            if dynamic_duration {
+                component
+                    .set_instance_variable(
+                        1,
+                        200,
+                        match attempt {
+                            1 => Value::Null,
+                            2 => Value::Float(0.0),
+                            _ => Value::Float(-1.0),
+                        },
+                        &mut world,
+                    )
+                    .unwrap();
+            }
+            message(&mut component, 1, &mut world);
+            let snapshot = component.snapshot().unwrap();
+            assert!(active(snapshot, 1).is_empty());
+            assert_eq!(snapshot.variables[&100], Value::Float(f64::from(attempt)));
+            // End sees the onBegin output, proving retirement was queued,
+            // not performed synchronously before the presentation plugs.
+            assert_eq!(snapshot.variables[&101], snapshot.variables[&100]);
+        }
+        assert_eq!(
+            world
+                .changes
+                .iter()
+                .map(|hit| (hit.target, hit.amount))
+                .collect::<Vec<_>>(),
+            [(ENEMY, 30.0), (ENEMY, 30.0)]
+        );
+        if dynamic_duration {
+            component
+                .set_instance_variable(1, 200, Value::Float(0.5), &mut world)
+                .unwrap();
+            message(&mut component, 1, &mut world);
+            let snapshot = component.snapshot().unwrap();
+            assert_eq!(active(snapshot, 1), [0]);
+            assert_eq!(snapshot.variables[&100], Value::Float(4.0));
+            assert_eq!(snapshot.variables[&101], Value::Float(3.0));
+        }
+    }
 }
 
 /// A search that rewinds (`m_1C2A9945`, quick melee) finds the bodies
@@ -5962,6 +6227,85 @@ fn a_modify_health_rate_applies_a_share_each_tick() {
             (ENEMY, share(FRAME_MS as f64))
         ]
     );
+}
+
+/// Cross-entity song/amp-style reads must follow the source, not stay at
+/// the null seen at initialization. Links override stored bases in exports.
+#[test]
+fn a_foreign_snapshot_rechecks_linked_values_and_removals() {
+    const SOURCE: u32 = 0xa000_0201;
+    let condition = json!({"$":"STU_919FD47C","m_expression":{
+        "m_opcodes":[8,0,7,1,15,0],
+        "m_dynamicVars":[var(500,true),var(2381,false)]
+    }});
+    let graphs = Arc::new(store(vec![graph(
+        42,
+        vec![
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({"m_outPlug":plug(&[(1,"m_beginPlug")],&[])}),
+            ),
+            node(
+                1,
+                "STUStatescriptStateBooleanSwitch",
+                Some(0),
+                json!({"m_condition":condition,"m_trueSubgraphPlug":plug(&[(2,"m_beginPlug")],&[1])}),
+            ),
+            node(
+                2,
+                "STUStatescriptStateStack",
+                Some(1),
+                json!({"m_out_Var":var(600,true),"m_value":7}),
+            ),
+        ],
+        json!([1, 2]),
+        json!([0]),
+    )]));
+    let mut world = PlayerWorld::new(Arc::clone(&graphs), 0xa000_0100, SEARCHER, 0x41, 0, 0);
+    let mut component = Component::start(
+        graphs,
+        SEARCHER,
+        Variables::from([(500, Value::Entity(SOURCE)), (600, Value::Integer(5))]),
+        vec![Root::new(1, 42)],
+        0,
+        &mut world,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    assert_eq!(
+        component.snapshot().unwrap().entity_variables()[&600],
+        Value::Integer(5)
+    );
+    for (variables, expected) in [
+        (
+            vec![(SOURCE, Variables::from([(2381, Value::Bool(true))]))],
+            7,
+        ),
+        (
+            vec![(SOURCE, Variables::from([(2381, Value::Bool(false))]))],
+            5,
+        ),
+        (
+            vec![(SOURCE, Variables::from([(2381, Value::Bool(true))]))],
+            7,
+        ),
+        (vec![], 5),
+    ] {
+        let previous = world.map_variables.replace(Arc::from(variables));
+        let current = Arc::clone(world.map_variables.as_ref().unwrap());
+        component
+            .foreign_snapshot_changed(previous.as_deref().unwrap_or(&[]), &current, &mut world)
+            .unwrap();
+        let snapshot = component.snapshot().unwrap();
+        assert_eq!(snapshot.entity_variables()[&600], Value::Integer(expected));
+        let revision = snapshot.revision();
+        component
+            .foreign_snapshot_changed(&current, &current, &mut world)
+            .unwrap();
+        assert_eq!(component.snapshot().unwrap().revision(), revision);
+    }
 }
 
 /// A body's world that keeps its statuses, modifiers and criteria, and
@@ -6779,4 +7123,171 @@ fn mercys_damage_boost_is_the_beamed_bodys_and_credits_mercy() {
             .collect();
         assert_eq!(heard, [Some(vec![SEARCHER, MERCY])], "{aura:X}");
     }
+}
+
+/// Weapon predicates read the firing instance and the candidate's real
+/// World facts. These explicit masks test Baptiste's authored kind1/kind64
+/// branches; they do not establish which physical bodies carry those bits.
+#[test]
+fn weapon_hit_filters_read_live_health_relationship_and_actor_masks() {
+    use crate::vitals::{HealthSnapshot, Vitals};
+    use crate::weapons::{HitDefinition, HitFilterPath};
+    struct Targets(Vec<(u32, i64, u64, HealthSnapshot)>);
+    impl World for Targets {
+        fn entity_team(&self, _site: Site, entity: u32) -> Option<i64> {
+            if entity == 0x101 {
+                return Some(0);
+            }
+            self.0
+                .iter()
+                .find(|target| target.0 == entity)
+                .map(|target| target.1)
+        }
+        fn entity_filter_flags(&self, _site: Site, entity: u32) -> Option<u64> {
+            self.0
+                .iter()
+                .find(|target| target.0 == entity)
+                .map(|target| target.2)
+        }
+        fn listed_health(
+            &self,
+            _site: Site,
+            entity: u32,
+            scope: HealthScope,
+            kind: Option<PoolKind>,
+            maximum: bool,
+        ) -> Option<f64> {
+            let target = self.0.iter().find(|target| target.0 == entity)?;
+            Some(target.3.amount(scope, kind, maximum))
+        }
+    }
+    let parameter = |id| {
+        json!({"$":"STU_919FD47C","m_expression":{
+        "m_opcodes":[13,0,0],"m_dynamicVars":[var(id,false)]}})
+    };
+    let relation = |ally| {
+        json!({
+        "$":if ally { "STU_53F4CA65" } else { "STU_A58C1E63" },
+        "m_target":parameter(10),"m_source":parameter(8)})
+    };
+    let mask = |kind, ally| {
+        json!({"$":"STU_AC829876","m_entity":parameter(8),
+        "m_filter":{"$":"STUConfigVarFilter","m_84065FD1":kind,"m_condition":relation(ally)}})
+    };
+    // Baptiste1932/rid54/st26, copied byte-for-byte opcode order, including
+    // its nested kind1 relationship/health and kind64 relationship branches.
+    let bap = json!({"$":"STUConfigVarFilter","m_84065FD1":0x3fff_ffff,
+        "m_condition":{"$":"STU_919FD47C","m_expression":{
+            "m_opcodes":[14,0,4,9,14,1,14,2,34,0,16,14,3,5,6,14,4,4,6,6,0,0,4,6,1,0],
+            "m_D99EF254":[0.0,1.0]},
+            "m_configVars":[mask(1,true),
+                {"$":"STU_32E6E4D8","m_entity":parameter(8)},
+                {"$":"STU_7D7D2470","m_entity":parameter(8)},
+                mask(1,false),mask(64,true)]}});
+    let ana = json!({"$":"STUConfigVarFilter","m_84065FD1":0x3fff_ffff,
+        "m_condition":{"$":"STU_919FD47C","m_expression":{
+            "m_opcodes":[14,0,3,7,14,1,14,2,34,0]},
+            "m_configVars":[
+                {"$":"STU_A58C1E63","m_target":parameter(8),"m_source":parameter(10)},
+                {"$":"STU_32E6E4D8","m_entity":parameter(8)},
+                {"$":"STU_7D7D2470","m_entity":parameter(8)}]}});
+    let shot = ShotEvent {
+        entity: 0x101,
+        instance: 1,
+        graph: 42,
+        raw_state: 0,
+        frame: 0,
+        time_ms: 0,
+        activation: 1,
+        activation_ms: 0,
+        ordinal: 0,
+        spread: None,
+    };
+    let health = |current| {
+        let mut vitals = Vitals::empty();
+        vitals.add_pool(PoolKind::Health, 200.0, current).unwrap();
+        vitals.health_snapshot()
+    };
+    let mut world = Targets(vec![
+        (0x201, 0, 1, health(100.0)),
+        (0x202, 0, 1, health(200.0)),
+        (0x203, 1, 1, health(100.0)),
+        (0x204, 0, 64, health(100.0)),
+        (0x205, 0, 64, health(200.0)),
+        (0x206, 1, 64, health(100.0)),
+        (0x207, 0, 2, health(100.0)),
+    ]);
+    // 1932's native branches are A ? hurt : !(E || A64), not A || E || A64.
+    // Here A/E are the kind1 ally/hostile tests, A64 the kind64 ally test.
+    for (filter, expected) in [
+        (bap, [true, false, false, false, false, true, true]),
+        (ana, [true, false, true, true, false, true, true]),
+    ] {
+        let fixture = graph(
+            42,
+            vec![node(
+                0,
+                "STUStatescriptStateWeaponVolley",
+                Some(0),
+                json!({"m_6396149F":{"m_DBAC4DDB":filter},
+                "m_D2D11CE9":{"m_DBAC4DDB":filter},
+                "m_747ECB51":{"m_volley":{
+                    "m_6396149F":{"m_DBAC4DDB":filter},
+                    "m_D2D11CE9":{"m_DBAC4DDB":filter}}}}),
+            )],
+            json!([0]),
+            json!([]),
+        );
+        let component = Component::start(
+            Arc::new(store(vec![fixture])),
+            0x101,
+            Variables::new(),
+            vec![Root::new(1, 42)],
+            0,
+            &mut world,
+            MAX_INIT_WORK,
+        )
+        .unwrap();
+        for path in [
+            HitFilterPath::Direct,
+            HitFilterPath::Blast,
+            HitFilterPath::ExpiryDirect,
+            HitFilterPath::ExpiryBlast,
+        ] {
+            for (index, expected) in expected.into_iter().enumerate() {
+                let candidate = world.0[index].0;
+                assert_eq!(
+                    component.passes_weapon_filter(&shot, path, candidate, &mut world),
+                    Ok(expected),
+                    "path {path:?}, candidate {candidate:X}"
+                );
+            }
+        }
+        world.0[0].3 = health(200.0);
+        assert_eq!(
+            component.passes_weapon_filter(&shot, HitFilterPath::Direct, 0x201, &mut world),
+            Ok(false)
+        );
+        world.0[0].3 = health(100.0);
+        assert_eq!(
+            component.passes_weapon_filter(&shot, HitFilterPath::Direct, 0x201, &mut world),
+            Ok(true)
+        );
+        assert!(
+            component
+                .passes_weapon_filter(&shot, HitFilterPath::Direct, 0x999, &mut world)
+                .is_err()
+        );
+    }
+    // Operation gating is independent of the authored extra predicate:
+    // even a predicate admitting an enemy cannot turn a heal into damage.
+    let heal = HitDefinition::from_authored(
+        &json!({"m_50C84E9E":1,
+        "m_modifyHealth":{"m_93CDFD2F":0,"m_amount":20}}),
+        |config| expr::evaluate(config, &mut expr::EmptyContext),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(heal.admits_relation(false));
+    assert!(!heal.admits_relation(true));
 }

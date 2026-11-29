@@ -6,9 +6,8 @@ use serde::Deserialize;
 use serde_json::Value as Json;
 
 use crate::{
-    expr::{Context, EvalError, evaluate, to_float, truthy},
+    expr::{EvalError, to_float},
     graph::{Node, asset_guid, field_at},
-    vitals::PoolKind,
     wire::Value,
 };
 
@@ -21,8 +20,14 @@ pub struct HitDefinition {
     /// The health change's damage tags, which the struck body's damage
     /// message carries.
     pub tags: DamageTags,
-    /// The shooter's allies it strikes, who take `amount` as healing.
-    pub allies: AllyHits,
+    /// Whether the hit may strike allies (`m_50C84E9E`).
+    pub allies: bool,
+    /// `m_93CDFD2F`: false is healing only, never enemy damage.
+    pub damage: bool,
+    /// The authored predicate's location in its source volley.
+    pub filter: Option<HitFilterPath>,
+    /// The aura delivered by this health hit, even when its amount is zero.
+    pub aura: Option<u64>,
 }
 
 /// The most damage tags an authored health change lists in build 104319.
@@ -102,90 +107,24 @@ impl FromIterator<u64> for DamageTags {
     }
 }
 
-/// Which of the shooter's allies a hit strikes. An ally it strikes takes
-/// the hit's amount as healing, whatever the distance or the body part: the
-/// Biotic Rifle's darts heal the 70 they deal (leafall903/ORPHEUS (MIT)
-/// `combat.py` `hit_def` `ally_heal`, `_hitscan`, `_fly_step`, commit
-/// c239a84).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum AllyHits {
-    /// It passes through allies.
-    #[default]
-    None,
-    /// Allies below their maximum health; it passes through the others.
-    Hurt,
-    /// Every living ally.
-    All,
+/// A relative path into the original volley. Predicates remain in the graph;
+/// flights retain their original ShotEvent instead of copying JSON.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HitFilterPath {
+    Direct,
+    Blast,
+    ExpiryDirect,
+    ExpiryBlast,
 }
 
-/// The parameters a hit definition's target filter reads: the candidate
-/// and the shooter (the Biotic Rifle's `hostile(#8, #10) || health(#8) <
-/// max(#8)`; assumption: read from that use).
-const FILTER_CANDIDATE: u32 = 8;
-const FILTER_SHOOTER: u32 = 10;
-
-/// The allies a hit definition (`STU_00D9C7E1`) strikes. Its flag
-/// `m_50C84E9E` is set on the support heroes' volleys alone: Ana's rifle
-/// (`0B94` st5 hip, st44 scoped) and Sleep Dart (`0B97`), `0B9E`, Moira's
-/// orbs (`10E4`), Baptiste (`1932`) and `0F76` (assumption: it means "may
-/// strike allies"). Its target filter `m_DBAC4DDB` then says which: the
-/// rifle's condition is `hostile(#8, #10) || health(#8) < max(#8)`, so an
-/// ally is struck only while hurt and a full one lets the dart through
-/// (upstream's `_shot_targets`). The condition is evaluated here for an
-/// ally at full health and below it. No filter (Moira's orbs), or one it
-/// can't evaluate (Baptiste's asks for the candidate's filter flags),
-/// strikes no ally.
-fn ally_hits(config: &Json) -> AllyHits {
-    if config.get("m_50C84E9E").and_then(Json::as_u64) != Some(1) {
-        return AllyHits::None;
-    }
-    let Some(condition) = config
-        .get("m_DBAC4DDB")
-        .and_then(|filter| filter.get("m_condition"))
-        .filter(|condition| !condition.is_null())
-    else {
-        return AllyHits::None;
-    };
-    let admits =
-        |hurt| evaluate(condition, &mut AllyProbe { hurt }).is_ok_and(|value| truthy(&value));
-    match (admits(false), admits(true)) {
-        (true, true) => AllyHits::All,
-        (false, true) => AllyHits::Hurt,
-        _ => AllyHits::None,
-    }
-}
-
-/// An ally of the shooter as a hit's target filter sees it, at full health
-/// or below it.
-struct AllyProbe {
-    hurt: bool,
-}
-
-const PROBE_SHOOTER: u32 = 0x101;
-const PROBE_ALLY: u32 = 0x201;
-
-impl Context for AllyProbe {
-    fn parameter(&mut self, id: u32) -> Value {
-        match id {
-            FILTER_CANDIDATE => Value::Entity(PROBE_ALLY),
-            FILTER_SHOOTER => Value::Entity(PROBE_SHOOTER),
-            _ => Value::Null,
-        }
-    }
-
-    fn body_health(&mut self, entity: u32, kind: Option<PoolKind>, maximum: bool) -> Option<f64> {
-        (entity == PROBE_ALLY && kind.is_none()).then_some(if maximum || !self.hurt {
-            200.0
-        } else {
-            100.0
+impl HitFilterPath {
+    pub fn config(self, node: &Node) -> Option<&Json> {
+        node.field(match self {
+            Self::Direct => "m_6396149F.m_DBAC4DDB",
+            Self::Blast => "m_D2D11CE9.m_DBAC4DDB",
+            Self::ExpiryDirect => "m_747ECB51.m_volley.m_6396149F.m_DBAC4DDB",
+            Self::ExpiryBlast => "m_747ECB51.m_volley.m_D2D11CE9.m_DBAC4DDB",
         })
-    }
-
-    /// `STU_A58C1E63` asks whether `m_target` is hostile to `m_source`
-    /// (the client's enemy test, `expr.rs`): the shooter and his ally are
-    /// of one team.
-    fn entity_team(&mut self, entity: u32) -> Option<i64> {
-        matches!(entity, PROBE_SHOOTER | PROBE_ALLY).then_some(0)
     }
 }
 
@@ -254,27 +193,40 @@ impl HitDefinition {
             .filter(|scale| *scale > 0.0)
             .unwrap_or(1.0);
         let critical = number(field(config, "m_A872C70E")?).unwrap_or(DEFAULT_CRITICAL) * scale;
+        let aura = match field(modify, "m_277A4ECA")? {
+            Some(Value::Asset(aura)) if aura != 0 => Some(aura),
+            _ => None,
+        };
         Ok(Some(Self {
             amount,
             loadout,
             critical,
             falloff,
             tags: DamageTags::from_authored(modify, &mut evaluate),
-            allies: ally_hits(config),
+            allies: config.get("m_50C84E9E").and_then(Json::as_u64) == Some(1),
+            damage: modify.get("m_93CDFD2F").and_then(Json::as_u64) != Some(0),
+            filter: config
+                .get("m_DBAC4DDB")
+                .filter(|filter| !filter.is_null())
+                .map(|_| HitFilterPath::Direct),
+            aura,
         }))
     }
 
-    /// What an ally it strikes is healed: its amount; nothing when it
-    /// strikes no ally.
+    /// The amount this hit gives an allied target; healing does not use
+    /// critical zones or damage falloff.
     pub fn ally_heal(self) -> f64 {
-        if self.allies == AllyHits::None {
-            0.0
-        } else {
-            self.amount
-        }
+        if self.allies { self.amount } else { 0.0 }
+    }
+
+    pub fn admits_relation(self, enemy: bool) -> bool {
+        if enemy { self.damage } else { self.allies }
     }
 
     pub fn damage_at(self, distance: f64, head: bool) -> f64 {
+        if !self.damage {
+            return 0.0;
+        }
         let scale = self.falloff.map_or(1.0, |falloff| {
             if distance <= falloff.start {
                 1.0
@@ -301,17 +253,124 @@ const RING_EPSILON: f64 = 1e-9;
 /// `1C36`, set the field, and they stick at their first hit, so it is 0
 /// for their whole flight).
 const GRAVITY_MOTION: &str = "STU_E1A5B579";
-/// Seconds a projectile that sticks waits before it explodes. No asset
-/// names it (assumption): the volleys that stick (Tracer's Pulse Bomb,
-/// graph `0034` state 0, and Echo's Sticky Bombs, `1C36` state 0) give no
-/// delay, and neither does the Pulse Bomb's entity (`0045.003`: a visual,
-/// model, target tag and statescript component). One second is the public
-/// rule for the Pulse Bomb and what ow1-preservation's server used (run 392,
-/// `HANDOFF.md:1770`). The explosion's `m_2FE97560` is 1.0 on the Pulse
-/// Bomb too, but also on explosives that go off where they hit (Soldier:
-/// 76's Helix Rockets, `0254`; Pharah's rocket has 1.875), so it isn't read
-/// as the fuse.
-pub const STICK_FUSE: f64 = 1.0;
+/// Authoritative contact widths (`C97AF0` contact +28/+30): enemy
+/// `m_57DAE1B5` and ally `m_61CD1F5B`. The alternate enemy width
+/// `m_71A4B759` (+2C) is selected for nonlocal shooters by `A33D50`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ActorRadii {
+    pub enemy: f64,
+    pub ally: f64,
+}
+
+impl ActorRadii {
+    pub fn from_authored(
+        contact: &Json,
+        mut evaluate: impl FnMut(&Json) -> Result<Value, EvalError>,
+    ) -> Result<Self, EvalError> {
+        let mut radius = |field| -> Result<f64, EvalError> {
+            let value = authored_number(contact.get(field), 0.0, &mut evaluate)?;
+            Ok(if value.is_finite() {
+                value.max(0.0)
+            } else {
+                0.0
+            })
+        };
+        Ok(Self {
+            enemy: radius("m_57DAE1B5")?,
+            ally: radius("m_61CD1F5B")?,
+        })
+    }
+}
+
+/// The independent map sphere width, copied to native contact +34.
+pub fn contact_map_radius(
+    contact: &Json,
+    mut evaluate: impl FnMut(&Json) -> Result<Value, EvalError>,
+) -> Result<f64, EvalError> {
+    let radius = authored_number(contact.get("m_1FFD8312"), 0.0, &mut evaluate)?;
+    Ok(if radius.is_finite() {
+        radius.max(0.0)
+    } else {
+        0.0
+    })
+}
+
+/// Native sticky contact policy (`m_55E8761C`, setup +98;
+/// C88B50/C8EEB0). Dead-target release is not an explosion fuse.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stick {
+    pub surfaces: [bool; 3],
+    pub body: bool,
+    pub max_attachments: u32,
+    pub release_threshold: u32,
+    pub pause_lifetime: bool,
+    pub lifetime_cap: f64,
+    pub hold: f64,
+    pub map_normal_offset: f64,
+    pub direction_offset: f64,
+    pub release_on_dead: bool,
+    pub align_normal: bool,
+    pub ceiling_normal: f64,
+    pub floor_normal: f64,
+}
+
+impl Stick {
+    fn from_authored(
+        fields: &Json,
+        mut evaluate: impl FnMut(&Json) -> Result<Value, EvalError>,
+        unmodelled: &mut Vec<String>,
+    ) -> Result<Option<Self>, EvalError> {
+        let Some(config) = fields.get("m_55E8761C").filter(|value| value.is_object()) else {
+            return Ok(None);
+        };
+        // These attachment modifiers require native bone/model witnesses or
+        // response flags the current body kernels do not expose. Keep them
+        // visible rather than inventing their semantics.
+        for name in [
+            "m_C176AA10",
+            "m_5A05F629",
+            "m_EBCED433",
+            "m_2829D9BF",
+            "m_12654E6E",
+        ] {
+            if authored_number(config.get(name), 0.0, &mut evaluate)? != 0.0 {
+                unmodelled.push(name.to_owned());
+            }
+        }
+        Ok(Some(Self {
+            surfaces: [
+                authored_number(config.get("m_FAEB0057"), 0.0, &mut evaluate)? != 0.0,
+                authored_number(config.get("m_BE271EB6"), 0.0, &mut evaluate)? != 0.0,
+                authored_number(config.get("m_1A15C84F"), 0.0, &mut evaluate)? != 0.0,
+            ],
+            body: authored_number(config.get("m_283B8D7D"), 0.0, &mut evaluate)? != 0.0,
+            max_attachments: authored_number(config.get("m_E02616D1"), 1.0, &mut evaluate)?.max(0.0)
+                as u32,
+            release_threshold: authored_number(config.get("m_89D71A4D"), 0.0, &mut evaluate)?
+                .max(0.0) as u32,
+            pause_lifetime: authored_number(config.get("m_24EAC676"), 1.0, &mut evaluate)? != 0.0,
+            lifetime_cap: authored_number(config.get("m_F969FA7A"), 0.0, &mut evaluate)?,
+            hold: authored_number(config.get("m_BCC78F70"), 0.0, &mut evaluate)?,
+            map_normal_offset: authored_number(config.get("m_C01C5D2E"), 0.0, &mut evaluate)?,
+            direction_offset: authored_number(config.get("m_BF8E828A"), 0.0, &mut evaluate)?,
+            release_on_dead: authored_number(config.get("m_47999E82"), 0.0, &mut evaluate)? != 0.0,
+            align_normal: authored_number(config.get("m_147777B3"), 0.0, &mut evaluate)? != 0.0,
+            ceiling_normal: authored_number(fields.get("m_7E3AEA51"), -SURFACE_COS, &mut evaluate)?,
+            floor_normal: authored_number(fields.get("m_B752FBAE"), SURFACE_COS, &mut evaluate)?,
+        }))
+    }
+
+    pub fn meets_surface(self, normal: [f64; 3]) -> bool {
+        let kind = if normal[1] <= self.ceiling_normal {
+            0
+        } else if normal[1] >= self.floor_normal {
+            2
+        } else {
+            1
+        };
+        self.surfaces[kind]
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProjectileBallistics {
@@ -331,19 +390,18 @@ pub struct ProjectileBallistics {
     pub definition: Option<u64>,
     pub direct: Option<HitDefinition>,
     pub blast: Option<Blast>,
-    /// The radius in metres of the sphere the projectile sweeps against
-    /// bodies: its direct hit's `m_57DAE1B5` (`STU_00D9C7E1`), 0 when not
-    /// set. The field is the one `STUStatescriptStateTrackRay` reads as its
-    /// ray's radius (leafall903/ORPHEUS (MIT) `script/nodes.py`), and its
-    /// 104319 values are projectile sizes: Helix Rockets (`0254`) and
-    /// Pharah's rockets (`0023`) 0.2, Junkrat's grenades (`022B`) 0.2,
-    /// Hanzo's arrows (`00B9`) and Genji's shuriken (`0304`) 0.1, Mercy's
-    /// blaster (`02B8`) 0.25, as the community lists them for Junkrat,
-    /// Hanzo, Genji and Mercy; Ana's darts (`0B94`) 0, where the community
-    /// says 0.2 (a later patch, assumption). Hitscan volleys don't set it.
-    pub radius: f64,
+    /// Relation-specific actor widths, evaluated at launch.
+    pub actor_radii: ActorRadii,
+    /// SERVER-POLICY INFERENCE: apply the authored body continuation budget
+    /// (`m_6396149F.m_B4454CD7`) only to straight volleys without authored
+    /// bounce, stick or impact-spawn stages. Retail confirms piercing for
+    /// Fire Strike, Dragonstrike and Mei/Moira sprays; complex stages need
+    /// actor-graph response before further travel. C89F00 ends when actual
+    /// count > budget, so zero ends on the first body. This is unrelated
+    /// to `m_66D29548`, which is physical impact severity, not piercing.
+    pub body_continuations: u32,
     /// The radius in metres swept against map surfaces, independently of
-    /// [`Self::radius`]: the contact block's `m_1FFD8312`
+    /// [`Self::actor_radii`]: the contact block's `m_1FFD8312`
     /// (`m_6396149F`, `STU_00D9C7E1`), 0 when unset. Native setup
     /// `0x7FF789C97AF0` copies it to contact runtime +0x34, which
     /// `0x7FF789C85500` uses for the map sphere query. Junkrat's grenades
@@ -354,9 +412,8 @@ pub struct ProjectileBallistics {
     /// gravity motions (`m_projectileMotions`) that pull in flight
     /// ([`GRAVITY_MOTION`]); 0 flies straight.
     pub gravity: f64,
-    /// A projectile that sticks to the first body or surface it hits and
-    /// explodes this many seconds later; None ends where it hits.
-    pub fuse: Option<f64>,
+    /// Authored body/surface attachment and remaining-lifetime policy.
+    pub stick: Option<Stick>,
     /// How it bounces off the map's surfaces (`m_E365DB20`); none ends it
     /// at the first surface it hits.
     pub bounce: Option<Bounce>,
@@ -407,9 +464,19 @@ impl ExpiryVolley {
         let Some(child) = config.get("m_volley").filter(|child| child.is_object()) else {
             return Ok(None);
         };
-        let Some(ballistics) = ProjectileBallistics::from_fields(child, &mut evaluate)? else {
+        let Some(mut ballistics) = ProjectileBallistics::from_fields(child, &mut evaluate)? else {
             return Ok(None);
         };
+        if let Some(hit) = &mut ballistics.direct
+            && hit.filter.is_some()
+        {
+            hit.filter = Some(HitFilterPath::ExpiryDirect);
+        }
+        if let Some(blast) = &mut ballistics.blast
+            && blast.hit.filter.is_some()
+        {
+            blast.hit.filter = Some(HitFilterPath::ExpiryBlast);
+        }
         let count = authored_number(child.get("m_numProjectilesPerShot"), 1.0, &mut evaluate)?
             .clamp(0.0, MAX_PELLETS) as u8;
         let rings = pellet_rings_fields(child, &mut evaluate)?;
@@ -602,7 +669,7 @@ impl Bounce {
 
 /// cos 45°, the client's default bounds of a floor's and a ceiling's
 /// normal (`0x3F3504F2`).
-const SURFACE_COS: f64 = std::f64::consts::FRAC_1_SQRT_2;
+const SURFACE_COS: f64 = f32::from_bits(0x3F35_04F2) as f64;
 /// The client's tolerance for a bounce scale that is 1 (`0.004`).
 const BOUNCE_EPSILON: f64 = 0.004;
 
@@ -831,20 +898,26 @@ impl ProjectileBallistics {
             field("m_6396149F").unwrap_or(&Json::Null),
             &mut evaluate,
         )?;
-        let radius = authored_number(field("m_6396149F.m_57DAE1B5"), 0.0, &mut evaluate)?;
-        let radius = if radius.is_finite() {
-            radius.max(0.0)
+        let actor_radii =
+            ActorRadii::from_authored(field("m_6396149F").unwrap_or(&Json::Null), &mut evaluate)?;
+        let simple_contact = ["m_E365DB20", "m_55E8761C", "m_49CBA3BC"]
+            .into_iter()
+            .all(|name| field(name).is_none_or(Json::is_null))
+            && field("m_projectileMotions").is_none_or(|motions| {
+                motions.is_null() || motions.as_array().is_some_and(Vec::is_empty)
+            });
+        let body_continuations = if simple_contact {
+            authored_number(field("m_6396149F.m_B4454CD7"), 0.0, &mut evaluate)?.max(0.0) as u32
         } else {
-            0.0
+            0
         };
-        let map_radius = authored_number(field("m_6396149F.m_1FFD8312"), 0.0, &mut evaluate)?;
-        let map_radius = if map_radius.is_finite() {
-            map_radius.max(0.0)
-        } else {
-            0.0
-        };
+        let map_radius =
+            contact_map_radius(field("m_6396149F").unwrap_or(&Json::Null), &mut evaluate)?;
         let config = field("m_D2D11CE9").unwrap_or(&Json::Null);
-        let blast = if let Some(hit) = HitDefinition::from_authored(config, &mut evaluate)? {
+        let blast = if let Some(mut hit) = HitDefinition::from_authored(config, &mut evaluate)? {
+            if hit.filter.is_some() {
+                hit.filter = Some(HitFilterPath::Blast);
+            }
             let rings = authored_rings(config.get("m_0D30E40C"), "m_B399CACB", 0.0, &mut evaluate)?;
             let self_damage = authored_number(config.get("m_8A3E3883"), 0.0, &mut evaluate)?;
             let self_knockback = if flag(config.get("m_49F60FB8")) {
@@ -866,13 +939,7 @@ impl ProjectileBallistics {
                     0.0
                 },
                 knockback: Knockback::from_authored(&config["m_modifyHealth"], &mut evaluate)?,
-                aura: match config["m_modifyHealth"].get("m_277A4ECA") {
-                    Some(aura) if !aura.is_null() => match evaluate(aura)? {
-                        Value::Asset(aura) if aura != 0 => Some(aura),
-                        _ => None,
-                    },
-                    _ => None,
-                },
+                aura: hit.aura,
                 sight,
                 self_knockback: if self_knockback.is_finite() {
                     self_knockback.max(0.0)
@@ -904,16 +971,8 @@ impl ProjectileBallistics {
         if !gravity.is_finite() {
             return Ok(None);
         }
-        // The collision config's `m_47999E82` is set on the volleys that
-        // stick to what they hit and on no other (assumption: its meaning
-        // is read from those two, the Pulse Bomb and Echo's Sticky Bombs).
-        let sticks = authored_number(field("m_55E8761C.m_47999E82"), 0.0, &mut evaluate)? != 0.0;
-        // A projectile that sticks doesn't bounce (no volley has both).
-        let bounce = if sticks {
-            None
-        } else {
-            Bounce::from_authored(fields, &mut evaluate, &mut unmodelled)?
-        };
+        let stick = Stick::from_authored(fields, &mut evaluate, &mut unmodelled)?;
+        let bounce = Bounce::from_authored(fields, &mut evaluate, &mut unmodelled)?;
         let landing = if let Some(config) = field("m_8236947A").filter(|config| config.is_object())
         {
             Some(Landing {
@@ -936,10 +995,11 @@ impl ProjectileBallistics {
             definition,
             direct,
             blast,
-            radius,
+            actor_radii,
+            body_continuations,
             map_radius,
             gravity,
-            fuse: sticks.then_some(STICK_FUSE),
+            stick,
             bounce,
             landing,
             unmodelled,
@@ -950,9 +1010,13 @@ impl ProjectileBallistics {
         }))
     }
 
-    /// The seconds the projectile lives at most: its flight, then its fuse.
+    /// Lifetime bound, including a hold that pauses the original clock.
     pub fn bound(&self) -> f64 {
-        self.lifetime + self.fuse.unwrap_or(0.0)
+        self.lifetime
+            + self
+                .stick
+                .filter(|stick| stick.pause_lifetime)
+                .map_or(0.0, |stick| stick.hold.max(0.0))
     }
 }
 
@@ -985,11 +1049,12 @@ impl ProjectileBallistics {
     /// Whether it does damage where it hits or explodes (combat.py `_shoot`:
     /// `damaging`).
     pub fn damaging(&self) -> bool {
-        self.direct.is_some_and(|hit| hit.amount > 0.0)
+        self.direct
+            .is_some_and(|hit| hit.amount > 0.0 || hit.aura.is_some())
             || self
                 .blast
                 .as_ref()
-                .is_some_and(|blast| blast.hit.amount > 0.0)
+                .is_some_and(|blast| blast.hit.amount > 0.0 || blast.aura.is_some())
     }
 }
 
@@ -1469,63 +1534,77 @@ mod tests {
         assert_eq!(critical(json!({"m_BC54C84B": scale(1.25)})), 2.5);
     }
 
-    /// The Biotic Rifle's hit filter (`0B94` st5 and st44, `m_DBAC4DDB`):
-    /// `hostile(#8, #10) || health(#8) < max(#8)`.
-    fn rifle_filter() -> Json {
-        let parameter = |id| {
-            json!({"$": "STU_919FD47C", "m_expression": {"$": "STUConfigVarExpressionData",
-                "m_fragments": null, "m_opcodes": [13, 0, 0], "m_dynamicVars": [
-                    {"$": "STUConfigVarDynamic", "m_identifier": id, "m_60DB8F99": 0,
-                        "m_EE729DCB": 0}],
-                "m_D99EF254": null}, "m_configVars": null, "m_EE729DCB": 0})
-        };
-        json!({"$": "STUConfigVarFilter", "m_84065FD1": 0x3fff_ffff, "m_66747E7D": 0,
-            "m_condition": {"$": "STU_919FD47C", "m_expression": {
-                "$": "STUConfigVarExpressionData", "m_fragments": null,
-                "m_opcodes": [14, 0, 3, 7, 14, 1, 14, 2, 34, 0], "m_dynamicVars": null,
-                "m_D99EF254": null},
-            "m_configVars": [
-                {"$": "STU_A58C1E63", "m_target": parameter(8), "m_source": parameter(10),
-                    "m_AFBBE9C3": null, "m_EE729DCB": 0},
-                {"$": "STU_32E6E4D8", "m_entity": parameter(8), "m_EE729DCB": 0},
-                {"$": "STU_7D7D2470", "m_entity": parameter(8), "m_EE729DCB": 0}],
-            "m_EE729DCB": 0}})
+    #[test]
+    fn health_only_hits_preserve_operation_null_filter_and_direct_aura() {
+        let config = json!({"m_50C84E9E":1,"m_DBAC4DDB":null,"m_modifyHealth":{
+            "m_amount":{"$":"STUConfigVarFloat","m_value":3.5},"m_93CDFD2F":0,
+            "m_277A4ECA":{"$":"STU_0E766B33","m_A76A8CF6":"0x04A00000000002C8"}}});
+        let hit = HitDefinition::from_authored(&config, |value| evaluate(value, &mut EmptyContext))
+            .unwrap()
+            .unwrap();
+        assert!(hit.allies);
+        assert!(!hit.damage);
+        assert_eq!(hit.filter, None);
+        assert_eq!(hit.aura, Some(0x04a0_0000_0000_02c8));
+        assert_eq!(hit.ally_heal(), 3.5);
+        assert_eq!(hit.damage_at(0.0, false), 0.0);
+        assert_eq!(hit.damage_at(100.0, true), 0.0);
+        assert!(hit.admits_relation(false));
+        assert!(!hit.admits_relation(true));
+        let mut filtered = config;
+        filtered["m_DBAC4DDB"] = json!({"$":"STUConfigVarFilter","m_condition":{
+            "$":"STU_AC829876"}});
+        let hit =
+            HitDefinition::from_authored(&filtered, |value| evaluate(value, &mut EmptyContext))
+                .unwrap()
+                .unwrap();
+        // Parsing records a location, never probes an imaginary ally or
+        // attempts to evaluate this deliberately incomplete native predicate.
+        assert_eq!(hit.filter, Some(HitFilterPath::Direct));
     }
 
-    /// A hit flagged `m_50C84E9E` strikes the allies its filter admits:
-    /// the rifle's, the hurt ones, for its amount; a filter that admits
-    /// any, all of them. Unflagged, or without a filter, it strikes none.
     #[test]
-    fn a_flagged_hit_strikes_the_allies_its_filter_admits() {
-        let hit = |config: Json| {
-            HitDefinition::from_authored(&config, |value| evaluate(value, &mut EmptyContext))
-                .unwrap()
-                .unwrap()
-        };
-        let amount = json!({"m_amount": {"$": "STUConfigVarInt", "m_value": 70}});
-        let rifle = hit(json!({"m_modifyHealth": amount, "m_50C84E9E": 1,
-            "m_DBAC4DDB": rifle_filter()}));
-        assert_eq!((rifle.allies, rifle.ally_heal()), (AllyHits::Hurt, 70.0));
-        let any = hit(json!({"m_modifyHealth": amount, "m_50C84E9E": 1,
-            "m_DBAC4DDB": {"m_condition": {"$": "STUConfigVarBool", "m_value": 1}}}));
-        assert_eq!(any.allies, AllyHits::All);
-        for config in [
-            json!({"m_modifyHealth": amount, "m_50C84E9E": 0, "m_DBAC4DDB": rifle_filter()}),
-            json!({"m_modifyHealth": amount, "m_50C84E9E": 1}),
-            json!({"m_modifyHealth": amount, "m_50C84E9E": 1,
-                "m_DBAC4DDB": {"m_condition": {"$": "STU_53F4CA65"}}}),
+    #[ignore = "requires the derived 104319 statescript catalog"]
+    fn support_weapon_hits_retain_native_operation_and_filter() {
+        let data = lucy_testkit::runtime_dir().join("data");
+        let graphs =
+            crate::graph::GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap();
+        for (graph, state, amount, damage, filtered, aura) in [
+            (0x0f76, 6, 3.5, false, false, Some(0x04a0_0000_0000_02c8)),
+            (0x1932, 26, 20.0, false, true, None),
+            (0x0b94, 5, 70.0, true, true, Some(0x04a0_0000_0000_0266)),
         ] {
-            let hit = hit(config);
-            assert_eq!((hit.allies, hit.ally_heal()), (AllyHits::None, 0.0));
+            let node = graphs.graph(graph).unwrap().state(state).unwrap();
+            let config = node.field("m_6396149F").unwrap();
+            let hit = HitDefinition::from_authored(config, |value| {
+                if value.get("$").and_then(Json::as_str) == Some("STUConfigVarDynamic") {
+                    Ok(Value::Float(amount))
+                } else {
+                    evaluate(value, &mut EmptyContext)
+                }
+            })
+            .unwrap()
+            .unwrap();
+            assert_eq!(
+                (
+                    hit.amount,
+                    hit.damage,
+                    hit.allies,
+                    hit.filter.is_some(),
+                    hit.aura
+                ),
+                (amount, damage, true, filtered, aura),
+                "graph {graph:04X}"
+            );
         }
     }
 
-    /// In the install, Ana's rifle alone strikes allies with an amount:
-    /// its hip (`0B94` st5) and scoped (st44) volleys heal the hurt for 70.
-    /// Sleep Dart (`0B97`) admits them too but has no amount.
+    /// Preserve the whole-catalog survey: capability and operation are
+    /// authored metadata; predicates stay attached to the original volley.
+    /// Dynamic amounts read as zero here and are checked above in context.
     #[test]
     #[ignore = "requires the derived 104319 statescript catalog"]
-    fn only_anas_volleys_strike_allies() {
+    fn ally_capable_volley_survey_preserves_authored_target_predicates() {
         let data = lucy_testkit::runtime_dir().join("data");
         let graphs =
             crate::graph::GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap();
@@ -1542,8 +1621,15 @@ mod tests {
                     }) else {
                         continue;
                     };
-                    if hit.allies != AllyHits::None {
-                        striking.push((index, node.pos, field, hit.allies, hit.ally_heal()));
+                    if hit.allies {
+                        striking.push((
+                            index,
+                            node.pos,
+                            field,
+                            hit.damage,
+                            hit.filter,
+                            hit.ally_heal(),
+                        ));
                     }
                 }
             }
@@ -1552,9 +1638,42 @@ mod tests {
         assert_eq!(
             striking,
             [
-                (0x0b94, 7, "m_6396149F", AllyHits::Hurt, 70.0),
-                (0x0b94, 88, "m_6396149F", AllyHits::Hurt, 70.0),
-                (0x0b97, 1, "m_6396149F", AllyHits::Hurt, 0.0),
+                (
+                    0x0b94,
+                    7,
+                    "m_6396149F",
+                    true,
+                    Some(HitFilterPath::Direct),
+                    70.0
+                ),
+                (
+                    0x0b94,
+                    88,
+                    "m_6396149F",
+                    true,
+                    Some(HitFilterPath::Direct),
+                    70.0
+                ),
+                (
+                    0x0b97,
+                    1,
+                    "m_6396149F",
+                    true,
+                    Some(HitFilterPath::Direct),
+                    0.0
+                ),
+                (0x0b9e, 4, "m_6396149F", true, None, 0.0),
+                (0x0f76, 19, "m_6396149F", false, None, 0.0),
+                (0x10e4, 20, "m_6396149F", true, None, 0.0),
+                (0x10e4, 21, "m_6396149F", true, None, 100.0),
+                (
+                    0x1932,
+                    58,
+                    "m_6396149F",
+                    false,
+                    Some(HitFilterPath::Direct),
+                    0.0
+                ),
             ]
         );
     }
@@ -1599,6 +1718,33 @@ mod tests {
     }
 
     #[test]
+    fn only_simple_straight_contacts_use_authored_continuation_budget() {
+        let read = |fields: &Json| {
+            ProjectileBallistics::from_fields(fields, |value| evaluate(value, &mut EmptyContext))
+                .unwrap()
+                .unwrap()
+        };
+        let simple = json!({"m_projectileSpeed":125.0,
+            "m_6396149F":{"m_modifyHealth":{"m_amount":100.0},
+                "m_B4454CD7":{"$":"STUConfigVarInt","m_value":999}}});
+        assert_eq!(read(&simple).body_continuations, 999);
+        for name in ["m_E365DB20", "m_55E8761C", "m_49CBA3BC"] {
+            let mut fields = simple.clone();
+            // Even an authored block our current parser cannot model must
+            // not turn a complex collision stage into a simple piercer.
+            fields[name] = json!({});
+            assert_eq!(read(&fields).body_continuations, 0, "{name}");
+            fields[name] = Json::Null;
+            assert_eq!(read(&fields).body_continuations, 999);
+        }
+        let mut motion = simple.clone();
+        motion["m_projectileMotions"] = json!([{"$":"STU_E1A5B579","m_599AB8D7":9.8}]);
+        assert_eq!(read(&motion).body_continuations, 0);
+        motion["m_projectileMotions"] = json!([]);
+        assert_eq!(read(&motion).body_continuations, 999);
+    }
+
+    #[test]
     fn projectile_actor_and_map_radii_are_independent() {
         let float = |value: f64| json!({"$":"STUConfigVarFloat","m_value":value});
         let read = |contact: Option<Json>| {
@@ -1610,30 +1756,60 @@ mod tests {
                 .unwrap()
                 .unwrap()
         };
+        // Dynamic ally widths are evaluated independently of the alternate enemy width.
+        for width in [0.3_f32, 0.4_f32] {
+            let contact = json!({
+                "m_57DAE1B5":float(0.0),
+                "m_71A4B759":float(9.0),
+                "m_61CD1F5B":{"$":"STUConfigVarDynamic", "m_identifier":10601}
+            });
+            let radii = ActorRadii::from_authored(&contact, |value| {
+                if value.get("m_identifier").and_then(Json::as_u64) == Some(10601) {
+                    Ok(Value::Float(f64::from(width)))
+                } else {
+                    evaluate(value, &mut EmptyContext)
+                }
+            })
+            .unwrap();
+            assert_eq!(
+                radii,
+                ActorRadii {
+                    enemy: 0.0,
+                    ally: f64::from(width)
+                }
+            );
+        }
+        let count = read(Some(json!({"m_B4454CD7":{
+            "$":"STUConfigVarInt", "m_value":999
+        }})));
+        assert_eq!(count.body_continuations, 999);
         let grenade = read(Some(json!({
             "m_57DAE1B5":float(0.2), "m_1FFD8312":float(0.1)
         })));
         assert_eq!(
-            (grenade.radius, grenade.map_radius),
+            (grenade.actor_radii.enemy, grenade.map_radius),
             (f64::from(0.2f32), f64::from(0.1f32))
         );
         // Roadhog's shell has no authored map radius; there is no global 0.1.
         let shell = read(Some(json!({"m_57DAE1B5":float(0.2)})));
-        assert_eq!((shell.radius, shell.map_radius), (f64::from(0.2f32), 0.0));
+        assert_eq!(
+            (shell.actor_radii.enemy, shell.map_radius),
+            (f64::from(0.2f32), 0.0)
+        );
         let map_only = read(Some(json!({"m_1FFD8312":float(0.1)})));
         assert_eq!(
-            (map_only.radius, map_only.map_radius),
+            (map_only.actor_radii.enemy, map_only.map_radius),
             (0.0, f64::from(0.1f32))
         );
         for contact in [None, Some(Json::Null), Some(json!({}))] {
             let plain = read(contact);
-            assert_eq!((plain.radius, plain.map_radius), (0.0, 0.0));
+            assert_eq!((plain.actor_radii.enemy, plain.map_radius), (0.0, 0.0));
         }
         let negative = read(Some(json!({
             "m_57DAE1B5":float(0.2), "m_1FFD8312":float(-0.1)
         })));
         assert_eq!(
-            (negative.radius, negative.map_radius),
+            (negative.actor_radii.enemy, negative.map_radius),
             (f64::from(0.2f32), 0.0)
         );
         for radius in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
@@ -1653,7 +1829,10 @@ mod tests {
             })
             .unwrap()
             .unwrap();
-            assert_eq!((parsed.radius, parsed.map_radius), (f64::from(0.2f32), 0.0));
+            assert_eq!(
+                (parsed.actor_radii.enemy, parsed.map_radius),
+                (f64::from(0.2f32), 0.0)
+            );
         }
     }
 
@@ -1712,7 +1891,7 @@ mod tests {
                         Ok(evaluate(value, &mut EmptyContext).unwrap_or(Value::Null))
                     })
                     .unwrap()?;
-                    Some((node.pos, ballistics.radius))
+                    Some((node.pos, ballistics.actor_radii.enemy))
                 })
                 .collect();
             found.sort_by_key(|&(pos, _)| pos);
@@ -1725,6 +1904,39 @@ mod tests {
         assert_eq!(radii(0x02b8), [(10, size(0.25))]);
         assert_eq!(radii(0x0304), [(6, size(0.1)), (29, size(0.1))]);
         assert_eq!(radii(0x0d0a), [(5, 0.0)]);
+        for (graph, position, budget) in [(0x00e2, 3, 999), (0x14fd, 18, 0), (0x16da, 36, 0)] {
+            let graph = graphs.graph(graph).unwrap();
+            let node = graph
+                .nodes
+                .iter()
+                .find(|node| node.pos == position)
+                .unwrap();
+            let ballistics = ProjectileBallistics::from_authored(node, |value| {
+                // Fire Strike and Molten Core initialize instance #6368
+                // before firing. EmptyContext alone leaves their speed null.
+                let value = if value.get("$").and_then(Json::as_str) == Some("STUConfigVarDynamic")
+                {
+                    graph
+                        .nodes
+                        .iter()
+                        .find(|node| {
+                            node.class == "STUStatescriptActionSetVar"
+                                && node.field("m_out_Var") == Some(value)
+                        })
+                        .and_then(|node| node.field("m_value"))
+                        .unwrap_or(value)
+                } else {
+                    value
+                };
+                Ok(evaluate(value, &mut EmptyContext).unwrap_or(Value::Null))
+            })
+            .unwrap()
+            .unwrap();
+            assert_eq!(
+                ballistics.body_continuations, budget,
+                "volley pos{position}"
+            );
+        }
     }
 
     /// Graph `0034` node 51's `STU_082FA44E` reads its tunable's value from

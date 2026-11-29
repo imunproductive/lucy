@@ -418,10 +418,11 @@ fn lift(
         definition: None,
         direct: None,
         blast: None,
-        radius: 0.0,
+        actor_radii: lucy_script::weapons::ActorRadii::default(),
+        body_continuations: 0,
         map_radius: 0.0,
         gravity: 0.0,
-        fuse: None,
+        stick: None,
         bounce: None,
         landing: None,
         unmodelled: Vec::new(),
@@ -436,7 +437,7 @@ fn lift(
         .push((None, flight));
     let floor = world.mover.as_ref().unwrap().pose().position[1];
     world
-        .advance_projectiles(*tick, |_, _| {
+        .advance_projectiles(*tick, |_, _, _| {
             Ok(Some(FlightEnd {
                 point: [0.0; 3],
                 exploded: true,
@@ -492,16 +493,17 @@ fn blasted(
     tick: &mut u32,
 ) -> f64 {
     use crate::combat::apply_player_pushes;
-    use lucy_script::weapons::{
-        AllyHits, Blast, DamageTags, HitDefinition, Knockback, ProjectileBallistics,
-    };
+    use lucy_script::weapons::{Blast, DamageTags, HitDefinition, Knockback, ProjectileBallistics};
     let hit = |amount| HitDefinition {
         amount,
         loadout: None,
         critical: 1.0,
         falloff: None,
         tags: DamageTags::NONE,
-        allies: AllyHits::None,
+        allies: false,
+        damage: true,
+        filter: None,
+        aura: None,
     };
     let helix = ProjectileBallistics {
         speed: 50.0,
@@ -525,10 +527,11 @@ fn blasted(
                 upward_rings: vec![(0.5, 1.0), (3.0, 0.25)],
             }),
         }),
-        radius: 0.0,
+        actor_radii: lucy_script::weapons::ActorRadii::default(),
+        body_continuations: 0,
         map_radius: 0.0,
         gravity: 0.0,
-        fuse: None,
+        stick: None,
         bounce: None,
         landing: None,
         unmodelled: Vec::new(),
@@ -551,7 +554,14 @@ fn blasted(
         now: Duration::ZERO,
     };
     let end = combat
-        .step_projectile(scene, enemy, &mut flight, context, &mut Vec::new())
+        .step_projectile(
+            scene,
+            enemy,
+            &mut flight,
+            context,
+            &mut Vec::new(),
+            |_, _, _| false,
+        )
         .unwrap();
     assert!(
         end.is_some_and(|end| end.exploded),

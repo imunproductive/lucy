@@ -48,8 +48,8 @@ use lucy_script::{
         TargetCandidate, TrackedStat, Unknowns, VoiceRequest, World,
     },
     weapons::{
-        DamageTags, ExpiryVolley, HitDefinition, ProjectileBallistics, launch_direction,
-        launch_lift, pellet_fan, pellet_rings, ray_profile,
+        ActorRadii, DamageTags, ExpiryVolley, HitDefinition, ProjectileBallistics,
+        contact_map_radius, launch_direction, launch_lift, pellet_fan, pellet_rings, ray_profile,
     },
     wire::{Value, Variables},
 };
@@ -488,8 +488,31 @@ impl PlayerBodyRuntime {
 }
 
 impl OwnerBodyRuntime for PlayerBodyRuntime {
+    fn passes_weapon_filter(
+        &mut self,
+        shot: &ShotEvent,
+        path: lucy_script::weapons::HitFilterPath,
+        candidate: u32,
+    ) -> bool {
+        match self
+            .component
+            .passes_weapon_filter(shot, path, candidate, &mut self.world)
+        {
+            Ok(passes) => passes,
+            Err(error) => {
+                tracing::debug!(target: "lucy::hits", ?shot, candidate, ?path,
+                    %error, "weapon target predicate unavailable");
+                false
+            }
+        }
+    }
+
     fn vitals(&self) -> Option<&Vitals> {
         Some(&self.world.vitals)
+    }
+
+    fn filter_word(&self) -> Option<u64> {
+        Some(self.world.body_filter)
     }
 
     fn take_health_update(&mut self) -> Option<EntityComponent> {
@@ -620,7 +643,9 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                 .map_err(unsupported)?;
         }
         self.component.set_owner_dead(dead);
-        Ok(())
+        self.component
+            .health_changed(&mut self.world)
+            .map_err(unsupported)
     }
 
     fn change_aura(&mut self, change: &AuraChange) -> io::Result<()> {
@@ -821,8 +846,23 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         self.world.pickups = Some(pickups.to_vec());
     }
 
-    fn set_map_variables(&mut self, variables: &Arc<[(u32, Variables)]>) {
-        self.world.map_variables = Some(Arc::clone(variables));
+    fn set_map_variables(&mut self, variables: &Arc<[(u32, Variables)]>) -> io::Result<()> {
+        if self
+            .world
+            .map_variables
+            .as_ref()
+            .is_some_and(|old| Arc::ptr_eq(old, variables))
+        {
+            return Ok(());
+        }
+        let previous = self.world.map_variables.replace(Arc::clone(variables));
+        self.component
+            .foreign_snapshot_changed(
+                previous.as_deref().unwrap_or(&[]),
+                variables,
+                &mut self.world,
+            )
+            .map_err(unsupported)
     }
 
     fn set_cosmetics(&mut self, cosmetics: lucy_script::wheel::Cosmetics) {
@@ -1029,9 +1069,13 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                 }
                 let hit = HitDefinition::from_authored(node.field("m_6396149F")?, &mut evaluate)
                     .ok()??;
-                if hit.amount <= 0.0 {
+                if hit.amount <= 0.0 && hit.aura.is_none() {
                     return None;
                 }
+                let actor_radii =
+                    ActorRadii::from_authored(node.field("m_6396149F")?, &mut evaluate).ok()?;
+                let map_radius =
+                    contact_map_radius(node.field("m_6396149F")?, &mut evaluate).ok()?;
                 let reach = node.field("m_FEC435C6").unwrap_or(&Json::Null);
                 let reach = if reach.is_null() {
                     0.0
@@ -1057,6 +1101,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                         .into_iter()
                         .map(|direction| {
                             PosedShot::Hitscan(PosedHitscan {
+                                shot: Some(shot),
                                 source: shot.entity,
                                 origin,
                                 command,
@@ -1064,6 +1109,8 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                                 shot_frame: shot.frame,
                                 reach,
                                 hit,
+                                actor_radii,
+                                map_radius,
                                 ray_profile,
                             })
                         })
