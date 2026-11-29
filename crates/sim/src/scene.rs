@@ -679,14 +679,18 @@ pub fn placeable_components(placed: &PlacedScript) -> Vec<Component> {
     }
 }
 
-/// The movement state of a server placeable's create: a placeable whose
-/// transform comes from one (component 28 without 39) gets its place
-/// ([`crate::map_areas::StatePlace`]) at frame 0.
-pub fn placeable_movement(placed: &PlacedScript) -> Option<Box<Movement>> {
-    let place = placed.state_place?;
+/// The movement state of a server placeable's create, at frame 0. Only a
+/// selected mode's own graph enables collision-bearing `0D32` doors;
+/// other component-28 placeables keep their ordinary state placement.
+pub fn placeable_movement(placed: &PlacedScript, place_doors: bool) -> Option<Box<Movement>> {
+    let place = placed
+        .state_place
+        .filter(|_| !placed.mode_door || place_doors)?;
     Some(Box::new(Movement {
         position: place.position,
         yaw: place.yaw,
+        euler_pitch: place.pitch,
+        euler_roll: place.roll,
         input_frame: Some(NO_INPUT),
         ..Movement::default()
     }))

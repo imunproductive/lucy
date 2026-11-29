@@ -1108,6 +1108,17 @@ fn projectile_retirement_retries_destroys_and_ignores_stale_confirmations() {
     world.sent(&[0]);
 
     world.cancel_body_script();
+    assert_eq!(
+        world.projectile_events,
+        [(
+            id,
+            ProjectileEvent::Ended {
+                token,
+                explode: false,
+                drain: false
+            }
+        )]
+    );
     activate_script(&mut world, avatar(2, 2), SOLDIER, Arc::default());
     world.acknowledge(outcome(old, false), Duration::ZERO);
     let destroy = Arc::clone(&world.queued[0]);
@@ -1127,7 +1138,7 @@ fn projectile_retirement_retries_destroys_and_ignores_stale_confirmations() {
 #[test]
 fn expiry_children_outlive_parent_aliases_without_duplicating_the_shot() {
     use lucy_script::vm::ShotEvent;
-    use lucy_script::weapons::ExpiryVolley;
+    use lucy_script::weapons::{ExpiryVolley, ProjectileBallistics};
 
     const DEFINITION: u64 = 0x0400_0000_0000_0295;
     let id = avatar(1, 1);
@@ -1145,6 +1156,7 @@ fn expiry_children_outlive_parent_aliases_without_duplicating_the_shot() {
         direct: None,
         blast: None,
         radius: 0.0,
+        map_radius: 0.0,
         gravity: 0.0,
         fuse: None,
         bounce: None,
@@ -1221,7 +1233,7 @@ fn expiry_children_outlive_parent_aliases_without_duplicating_the_shot() {
             .advance_projectiles(tick, |body, flight| {
                 assert_eq!(body, id.entity);
                 flight
-                    .advance(tick, &[], |_, _, _, _| Ok(None))
+                    .advance(tick, &[], |_, _, _, _, _| Ok(None))
                     .map(|step| step.end)
                     .map_err(io::Error::other)
             })
@@ -1267,6 +1279,117 @@ fn expiry_children_outlive_parent_aliases_without_duplicating_the_shot() {
     assert!(world.projectile_destroys.contains_key(&alias));
 }
 
+#[test]
+fn a_tracked_pellet_flight_keeps_its_explosion_without_duplicating_damage_or_auras() {
+    use crate::hitscan::TargetPose;
+    use lucy_script::vm::ShotEvent;
+    use lucy_script::weapons::{
+        AllyHits, Blast, DamageTags, HitDefinition, Knockback, ProjectileBallistics,
+    };
+
+    let id = avatar(1, 1);
+    let mut world = WorldDelivery::new(OWNER);
+    activate_script(&mut world, id, SOLDIER, Arc::default());
+    let script = world.body_script.as_mut().unwrap();
+    let hit = |amount| HitDefinition {
+        amount,
+        loadout: None,
+        critical: 1.0,
+        falloff: None,
+        tags: DamageTags::NONE,
+        allies: AllyHits::None,
+    };
+    script.launch_projectile(PosedProjectile {
+        shot: ShotEvent {
+            entity: id.entity,
+            instance: 1,
+            graph: 42,
+            raw_state: 0,
+            frame: 1000,
+            time_ms: 1000 * FRAME_MS,
+            activation: 1,
+            activation_ms: 1000 * FRAME_MS,
+            ordinal: 0,
+            spread: None,
+        },
+        ballistics: ProjectileBallistics {
+            speed: 50.0,
+            lifetime: 2.0,
+            range: None,
+            definition: Some(0x0400_0000_0000_072c),
+            direct: Some(hit(40.0)),
+            blast: Some(Blast {
+                hit: hit(80.0),
+                on_expiry: false,
+                rings: vec![(3.0, 1.0)],
+                self_damage: 0.5,
+                aura: Some(0x0530_0000_0000_0001),
+                sight: None,
+                self_knockback: 1.0,
+                knockback: Some(Knockback {
+                    away: 4.0,
+                    upward: 6.0,
+                    lift: 0.0,
+                    away_rings: vec![(3.0, 1.0)],
+                    upward_rings: vec![(3.0, 1.0)],
+                }),
+            }),
+            radius: 0.0,
+            map_radius: 0.0,
+            gravity: 0.0,
+            fuse: None,
+            bounce: None,
+            landing: None,
+            unmodelled: Vec::new(),
+            ray_profile: None,
+        },
+        origin: [0.0, 1.0, 0.0],
+        direction: [0.0, 0.0, 1.0],
+        leased: false,
+        server_shown: true,
+        spawn: None,
+        field: false,
+        feet: [0.0; 3],
+        volleys: 1,
+        projectiles: 2,
+        pellets: vec![[0.0, 0.0, 1.0]; 2],
+        lift: 0.0,
+        expiry_volley: None,
+    });
+    assert_eq!(script.flights.len(), 3);
+    let target = TargetPose {
+        feet: [0.0, 0.0, 1.0],
+        height: 2.0,
+        radius: 0.5,
+        eye: 1.55,
+        yaw: 0.0,
+        shapes: None,
+    };
+    let targets = [(OWNER | 2, target)];
+    let no_wall = |_, _, _, _, _| Ok(None);
+    let mut tracked = 0;
+    for (token, flight) in &mut script.flights {
+        let step = flight.advance(1000, &targets, no_wall).unwrap();
+        assert!(step.end.as_ref().unwrap().exploded);
+        if token.is_some() {
+            tracked += 1;
+            assert!(step.impacts.is_empty());
+            assert!(flight.own_blast(&targets[0].1, no_wall).unwrap().is_none());
+            assert_eq!(flight.blast_aura(&targets[0].1, no_wall).unwrap(), None);
+            assert_eq!(flight.blast_push(&targets[0].1, no_wall).unwrap(), None);
+        } else {
+            assert_eq!(step.impacts.len(), 1);
+            assert_eq!(step.impacts[0].damage, 40.0);
+            assert_eq!(
+                flight.blast_aura(&targets[0].1, no_wall).unwrap(),
+                Some(0x0530_0000_0000_0001)
+            );
+            assert!(flight.blast_push(&targets[0].1, no_wall).unwrap().is_some());
+        }
+    }
+    assert_eq!(tracked, 1);
+}
+
 /// A controller frame too big for a datagram (a Workshop match's, with
 /// its rules' player variables) goes in parts, each small enough for one;
 /// a lost part alone goes again, the frame counts as arrived once every
@@ -1275,11 +1398,28 @@ fn expiry_children_outlive_parent_aliases_without_duplicating_the_shot() {
 fn a_controller_frame_bigger_than_a_datagram_goes_in_parts() {
     let mut world = WorldDelivery::new(OWNER);
     world.started = Some(100);
+    let graphs = lucy_script::graph::GraphStore::from_json(
+        br#"{"version":1,"graphs":[],"bodies":{},"missing":[]}"#,
+    )
+    .unwrap();
+    let snapshot = lucy_script::vm::initialize(
+        &graphs,
+        OWNER,
+        Default::default(),
+        Vec::new(),
+        &mut lucy_script::vm::EmptyWorld,
+        lucy_script::vm::MAX_INIT_WORK,
+    )
+    .unwrap();
+    let codecs = lucy_script::codecs::CodecTable::client();
+    let projected = lucy_script::snapshot::SnapshotEncoder::new(&graphs, &codecs)
+        .project(&snapshot, lucy_script::snapshot::View::Owner)
+        .unwrap();
     let mut payload = lucy_core::bits::BitWriter::new();
     for byte in 0..3000u32 {
         payload.bits(u64::from(byte % 251), 8).unwrap();
     }
-    let chunk = world.controller.full(&payload).unwrap();
+    let chunk = world.controller.full(&payload, projected.clone()).unwrap();
     world.push(Record::script(chunk, false));
     let records: Vec<Arc<Record>> = world.queued.clone();
     assert_eq!(records.len(), 3);
@@ -1291,7 +1431,7 @@ fn a_controller_frame_bigger_than_a_datagram_goes_in_parts() {
     world.sent(&[0, 1, 2]);
     let mut next = lucy_core::bits::BitWriter::new();
     next.bits(1, 8).unwrap();
-    let next = world.controller.full(&next).unwrap();
+    let next = world.controller.full(&next, projected.clone()).unwrap();
     world.push(Record::script(next, false));
     assert!(eligible(&world).is_empty(), "the next frame waits");
 
@@ -1306,8 +1446,92 @@ fn a_controller_frame_bigger_than_a_datagram_goes_in_parts() {
     world.sent(&[0]);
     world.acknowledge(outcome(Arc::clone(&records[1]), true), Duration::ZERO);
     // The first frame arrived: the next may go.
-    assert!(!world.controller.arrived(1));
+    assert!(!world.controller.arrived(1).advanced);
     assert_eq!(eligible(&world), [0]);
+
+    // Lose the complete owner bootstrap before any ACK, not just one part.
+    // It must remain a full-frame retry: there is no sparse base yet.
+    let mut fresh = WorldDelivery::new(OWNER);
+    fresh.started = Some(100);
+    let encoder = lucy_script::snapshot::SnapshotEncoder::new(&graphs, &codecs);
+    let mut owner = projected;
+    owner.set_entity_variables([
+        (13161, Some(ScriptValue::Asset(0x02e0_0000_0000_006e))),
+        (7, Some(ScriptValue::Bool(false))),
+    ]);
+    let bootstrap = encoder
+        .queue_owner_full(&mut fresh.controller, &owner, 100, 16)
+        .unwrap();
+    fresh.push(Record::script(bootstrap, false));
+    let bootstrap = Arc::clone(&fresh.queued[0]);
+    fresh.sent(&[0]);
+    fresh.acknowledge(outcome(Arc::clone(&bootstrap), false), Duration::ZERO);
+    assert!(fresh.controller.base().is_none());
+    assert_eq!(eligible(&fresh), [0]);
+    assert!(Arc::ptr_eq(&fresh.queued[0], &bootstrap));
+    fresh.sent(&[0]);
+    fresh.acknowledge(outcome(bootstrap, true), Duration::ZERO);
+    assert!(fresh.controller.base().is_some());
+
+    // A lost sparse UI change is rebuilt cumulatively from the ACKed base,
+    // rather than becoming a full-list replacement or disappearing.
+    owner.set_entity_variable(7, Some(ScriptValue::Bool(true)));
+    let delta = encoder
+        .queue_delta(
+            &mut fresh.controller,
+            &owner,
+            DeltaKind::Correction(101),
+            16,
+        )
+        .unwrap()
+        .unwrap();
+    fresh.push(Record::script(delta, false));
+    let delta = Arc::clone(&fresh.queued[0]);
+    fresh.sent(&[0]);
+    fresh.acknowledge(outcome(Arc::clone(&delta), false), Duration::ZERO);
+    assert!(fresh.queued.is_empty());
+    let replacement = encoder
+        .queue_delta(
+            &mut fresh.controller,
+            &owner,
+            DeltaKind::Correction(102),
+            16,
+        )
+        .unwrap()
+        .unwrap();
+    let last = replacement.last;
+    fresh.push(Record::script(replacement, false));
+    assert!(!fresh.current(&delta));
+    assert_eq!(eligible(&fresh), [0]);
+    let replacement = Arc::clone(&fresh.queued[0]);
+    fresh.sent(&[0]);
+    fresh.acknowledge(outcome(replacement, true), Duration::ZERO);
+    assert_eq!(fresh.controller.base().unwrap().0, last);
+    assert!(
+        encoder
+            .queue_delta(
+                &mut fresh.controller,
+                &owner,
+                DeltaKind::Correction(103),
+                16
+            )
+            .unwrap()
+            .is_none()
+    );
+
+    // A new controller lifetime/layout starts full again without resetting
+    // either wire clock to zero or accepting the old lifetime's records.
+    let frame = fresh.controller.command_frame();
+    fresh.controller.reset_owner();
+    assert!(fresh.controller.base().is_none());
+    assert_eq!(fresh.controller.command_frame(), frame);
+    let restarted = encoder
+        .queue_owner_full(&mut fresh.controller, &owner, frame, 16)
+        .unwrap();
+    assert_eq!(restarted.last, last + 1);
+    assert_eq!(fresh.controller.command_frame(), frame + 1);
+    assert!(fresh.controller.retry(restarted.last));
+    assert!(!fresh.current(&delta));
 }
 
 #[test]
@@ -1316,6 +1540,9 @@ fn owner_health_waits_for_creation_and_discards_superseded_lifetimes() {
     use lucy_wire::entity::{ARMOUR_POOL, POOLS, pool, pool_component};
 
     let id = avatar(1, 1);
+    // Every cumulative health revision carries its life filter too: losing
+    // the first revived-health packet must not strand the body as DEAD.
+    let alive = filter_component(body_filter(body(id).team_bit, false));
     let mut world = WorldDelivery::new(OWNER);
     world.started = Some(100);
     world.body = Some(body(id));
@@ -1339,7 +1566,10 @@ fn owner_health_waits_for_creation_and_discards_superseded_lifetimes() {
     transport_outcome(&mut world, &mut egress, 0, true);
 
     let old = world.ready()[0].tracked();
-    assert_eq!(old.update.operation, Some(Operation::Update(vec![first])));
+    assert_eq!(
+        old.update.operation,
+        Some(Operation::Update(vec![first, alive.clone()]))
+    );
     world.sent(&[0]);
     let latest = pool_component([
         (0, pool(1, 0, 200.0, 120.0)),
@@ -1360,7 +1590,7 @@ fn owner_health_waits_for_creation_and_discards_superseded_lifetimes() {
     let latest_record = ready.tracked();
     assert_eq!(
         latest_record.update.operation,
-        Some(Operation::Update(vec![latest]))
+        Some(Operation::Update(vec![latest, alive]))
     );
 
     world.sent(&[ready.index]);

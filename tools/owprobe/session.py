@@ -95,9 +95,12 @@ def _terminate(pids, wait):
     handles = {}
     for pid in pids:
         handle = kernel32.OpenProcess(terminate_and_wait, False, pid)
-        if handle:
-            kernel32.TerminateProcess(handle, 1)
-            handles[pid] = handle
+        if not handle:
+            print(f"[owprobe] OpenProcess({pid}) failed: error {ctypes.get_last_error()}", flush=True)
+            continue
+        if not kernel32.TerminateProcess(handle, 1):
+            print(f"[owprobe] TerminateProcess({pid}) failed: error {ctypes.get_last_error()}", flush=True)
+        handles[pid] = handle
     end = time.monotonic() + wait
     left = []
     for pid, handle in handles.items():
@@ -308,12 +311,26 @@ class Session:
             except OSError:
                 pass
             self.probe = None
+        left = []
         if self.proc is not None or self.pid:
             pids = set(_pids_of(self.game.name)) - getattr(self, "_earlier", set())
             if self.pid:
                 pids.add(self.pid)
             started = time.monotonic()
             left = _terminate(pids, wait=30.0)
+            if left and self.job:
+                # TerminateProcess on the game is refused (error 5) in some sessions, yet the game always died
+                # once the session's Python exited: it is in this session's kill-on-close job, and ending the
+                # job needs no right on the game's own handle.
+                import ctypes
+                kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                if not kernel32.TerminateJobObject(ctypes.c_void_p(int(self.job)), 1):
+                    self.log(f"[owprobe] TerminateJobObject failed: error {ctypes.get_last_error()}")
+                left = _terminate(left, wait=30.0)
+            for _ in range(2):
+                if not left:
+                    break
+                left = _terminate(left, wait=30.0)
             if pids:
                 self.log(f"[owprobe] game {sorted(pids)} stopped in {time.monotonic() - started:.1f} s"
                          + (f"; still running: {left}" if left else ""))
@@ -333,6 +350,12 @@ class Session:
                 self.log(f"[owprobe] state kept: {self.state}")
             else:
                 shutil.rmtree(self.state, ignore_errors=True)
+        if left:
+            # Releasing now would let the next session launch beside this game (2026-11-29: Effects' game
+            # outlived its session and blocked StatusEffects'). The held lock frees itself once this process
+            # has exited and the game is gone (tools/gamelock.py's dead-holder recovery).
+            self.log(f"[owprobe] game {left} still running after 90 s: keeping the game locks")
+            return
         self._lock.release()
         self._release_team_lock()
 
@@ -497,9 +520,14 @@ class Session:
         self.probe.sampler(every=0)
         end = time.monotonic() + timeout
         next_portrait, selects = 0.0, 0
+        seen_select = False
         while time.monotonic() < end:
             shown = self.hero_select_shown()
-            picked = None if shown else self.picked_hero()
+            if shown:
+                seen_select = True
+            # H opens the screen asynchronously; the old locked hero is not
+            # the result of this pick until this invocation has seen it open.
+            picked = None if shown or not seen_select else self.picked_hero()
             if picked:
                 self.log(f"[owprobe] t={self.elapsed():.0f}s picked hero {picked:016X}")
                 if wanted is not None and picked & 0xFFFF_FFFF_FFFF != wanted:

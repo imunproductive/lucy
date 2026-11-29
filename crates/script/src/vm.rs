@@ -37,6 +37,7 @@ mod switches;
 mod targets;
 mod time_scale;
 mod timers;
+mod track;
 mod turn;
 mod view_limits;
 mod volleys;
@@ -75,6 +76,7 @@ use crate::{
     },
     graph::{Body, Graph, GraphStore, Node, asset_guid, member},
     timeline::{ButtonEdge, FRAME_MS, QueueFull, Timeline, button_edges, frame_start},
+    track::Track,
     vitals::PoolKind,
     wheel,
     wire::{Value, Variables},
@@ -289,6 +291,8 @@ pub struct TargetTagEffect {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TargetCandidate {
     pub entity: u32,
+    /// The actual native movement parent, not the entity's owner.
+    pub movement_parent: Option<u32>,
     /// Its team; none in a free-for-all, where a body is only its own ally.
     pub team: Option<u8>,
     pub dead: bool,
@@ -511,6 +515,13 @@ pub fn listed_relation(
         })
     };
     match relation {
+        EntityRelation::MovementParent => Some(
+            bodies
+                .iter()
+                .find(|body| body.entity == entity)
+                .and_then(|body| body.movement_parent)
+                .unwrap_or(0),
+        ),
         EntityRelation::Controller => bodies
             .iter()
             .find(|body| body.entity == entity)
@@ -872,6 +883,22 @@ pub trait World {
     /// (`STU_F7FD94F9`). None: unknown here.
     fn body_radius(&self, _site: Site, _entity: u32) -> Option<f64> {
         None
+    }
+
+    /// The immutable parametric track belonging to this entity.
+    fn track(&self, _site: Site, _entity: u32) -> Option<Arc<Track>> {
+        None
+    }
+
+    /// Its native distance along that track, including when the graph
+    /// binds no distance output (`2ABA`).
+    fn track_distance(&self, _site: Site, _entity: u32) -> Option<f64> {
+        None
+    }
+
+    /// Place an entity at a distance along its parametric track.
+    fn place_on_track(&mut self, _site: Site, _entity: u32, _distance: f64) -> bool {
+        false
     }
 
     /// The rate (radians a second, movement state `+0xD0`) of the turn
@@ -1674,6 +1701,10 @@ pub enum StateKind {
     /// listed value (`STU_77E13026`) or a played graph per target
     /// (`STU_CB4905E9`); its scope instances are [`State::scopes`].
     Scope,
+    /// A parametric mover (`STU_49FE0019`), last advanced at this time.
+    TrackMove {
+        last_ms: u64,
+    },
     /// A UX presenter (`STU_4BD2E886`, `vm/presenter.rs`): its fades and
     /// bit are [`State::presenter`].
     Presenter,
@@ -1740,6 +1771,12 @@ pub struct State {
     /// A target search's bodies, in the order they came in, while it runs
     /// (`vm/targets.rs`).
     pub tracked: Vec<TrackedTarget>,
+    /// The selected holder of a MessageIdle receiver, separately from its
+    /// complete holder list (the owner payload serializes this entity).
+    pub message_sender: Option<u32>,
+    /// TrackTargets' dropped bodies waiting out `m_93AB8C13`; timestamps
+    /// are when each body stopped passing the search.
+    pub dropped_targets: Vec<TrackedTarget>,
     watch_seen: Option<Value>,
     ending: bool,
     pending_change: bool,
@@ -1766,6 +1803,8 @@ impl State {
             chase: None,
             ability_cooldown: None,
             tracked: Vec::new(),
+            message_sender: None,
+            dropped_targets: Vec::new(),
             watch_seen: None,
             ending: false,
             pending_change: false,
@@ -3386,10 +3425,10 @@ struct Machine {
     /// The parameters each running targeted SendGameMessage state last
     /// sent ([`Vm::refresh_send_state`]).
     sent: BTreeMap<StateKey, Variables>,
-    /// The parameters each holder of a running collecting receiving state
-    /// (`m_39B47960` nonzero) sent, in the order the holders came in
-    /// ([`Vm::write_message_parameters`]).
-    collected: BTreeMap<StateKey, Vec<(u32, Arc<Variables>)>>,
+    /// Every receiving state's holders and their latest parameters, in
+    /// original registration order. A default-priority receiver selects
+    /// the first; collection mode exposes every row.
+    received: BTreeMap<StateKey, Vec<(u32, Arc<Variables>)>>,
 }
 
 struct Vm<'graph, 'world, 'machine, W: ?Sized> {
@@ -3791,6 +3830,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
     /// sender's health by it), as an applied aura's and a played script's
     /// entry take theirs.
     fn deliver_entry(&mut self, id: u16, node: &Node, sender: u32) -> Result<(), InitFault> {
+        let mut enter_receive = true;
         let path = if node.is_state() {
             let Some(raw) = node.state else { return Ok(()) };
             let key = StateKey { instance: id, raw };
@@ -3815,23 +3855,33 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             if !self.message_filter_admits(id, node) {
                 return Ok(());
             }
-            self.exit_subgraph(id, node, "m_33DA5163", 1)?;
             // The sender now holds it ([`Self::release_message`]).
             let since_ms = self.machine.now_ms;
             let state = self.state_mut(key).expect("active receiving state");
+            let previous = state.message_sender;
             if !state.tracked.iter().any(|held| held.entity == sender) {
                 state.tracked.push(TrackedTarget {
                     entity: sender,
                     since_ms,
                 });
             }
-            if collects(node) {
-                let parameters = self.parameters.clone().unwrap_or_default();
-                let rows = self.machine.collected.entry(key).or_default();
-                match rows.iter_mut().find(|(holder, _)| *holder == sender) {
-                    Some(row) => row.1 = parameters,
-                    None => rows.push((sender, parameters)),
-                }
+            state.message_sender = previous.or(Some(sender));
+            let selected = state.message_sender;
+            let parameters = self.parameters.clone().unwrap_or_default();
+            let rows = self.machine.received.entry(key).or_default();
+            match rows.iter_mut().find(|(holder, _)| *holder == sender) {
+                Some(row) => row.1 = parameters,
+                None => rows.push((sender, parameters)),
+            }
+            // CAAD40 keeps the earliest original registration at null
+            // priority. CAA770 updates a holder without changing its order.
+            // Explicit message priorities are not yet carried by the VM.
+            if !collects(node) && selected != Some(sender) {
+                return Ok(());
+            }
+            enter_receive = previous.is_none();
+            if enter_receive {
+                self.exit_subgraph(id, node, "m_33DA5163", 1)?;
             }
             ("m_452862E6", Some(key))
         } else {
@@ -3840,22 +3890,75 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             }
             ("m_outPlug", None)
         };
-        if !self.write_message_parameters(id, node, path.1)? {
-            return Ok(());
+        if let Some(key) = path.1 {
+            self.write_held_message(key, node, enter_receive)?;
+        } else if self.write_message_outputs(id, node, None)? {
+            self.follow(id, node, path.0, None, 0)?;
         }
-        let site = self.site(id, node);
-        if expr::valid_entity(sender) {
+        Ok(())
+    }
+
+    fn write_message_outputs(
+        &mut self,
+        id: u16,
+        node: &Node,
+        key: Option<StateKey>,
+    ) -> Result<bool, InitFault> {
+        if !self.write_message_parameters(id, node, key)? {
+            return Ok(false);
+        }
+        if self.sender.is_some() || node.is_state() {
             match expr::lvalue(field(&node.fields, "m_B60ABDA4")) {
-                Ok(Some(target)) => self.write(source_key(id, target), Value::Entity(sender))?,
+                Ok(Some(target)) => {
+                    self.write(
+                        source_key(id, target),
+                        Value::Entity(self.sender.unwrap_or(0)),
+                    )?;
+                }
                 Ok(None) => {}
                 Err(error) => {
-                    self.report(site, Issue::Expression(error));
-                    return Ok(());
+                    self.report(self.site(id, node), Issue::Expression(error));
+                    return Ok(false);
                 }
             }
         }
-        self.follow(id, node, path.0, path.1, 0)?;
-        Ok(())
+        Ok(true)
+    }
+
+    /// C614B0 changes outputs without going idle when another holder
+    /// survives the selected sender's release. Its receive plug re-enters
+    /// on that change only when m_586B4905 is set.
+    fn write_held_message(
+        &mut self,
+        key: StateKey,
+        node: &Node,
+        enter_receive: bool,
+    ) -> Result<(), InitFault> {
+        let sender = self.state(key).and_then(|state| state.message_sender);
+        let parameters = sender.and_then(|sender| {
+            self.machine
+                .received
+                .get(&key)?
+                .iter()
+                .find(|(holder, _)| *holder == sender)
+                .map(|(_, parameters)| Arc::clone(parameters))
+        });
+        let previous_parameters = std::mem::replace(&mut self.parameters, parameters);
+        let previous_sender = std::mem::replace(
+            &mut self.sender,
+            sender.filter(|sender| expr::valid_entity(*sender)),
+        );
+        let written = self
+            .write_message_outputs(key.instance, node, Some(key))
+            .and_then(|written| {
+                if written && enter_receive {
+                    self.follow(key.instance, node, "m_452862E6", Some(key), 0)?;
+                }
+                Ok(())
+            });
+        self.parameters = previous_parameters;
+        self.sender = previous_sender;
+        written
     }
 
     /// The message being delivered's parameters into the entry's outputs
@@ -3875,7 +3978,8 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
     ) -> Result<bool, InitFault> {
         let site = self.site(id, node);
         let collected = key
-            .and_then(|key| self.machine.collected.get(&key))
+            .filter(|_| collects(node))
+            .and_then(|key| self.machine.received.get(&key))
             .cloned();
         for field in array_field(&node.fields, "m_params") {
             if !field.is_object() {
@@ -4125,20 +4229,24 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 continue;
             }
             let state = self.state_mut(key).expect("active receiving state");
+            let selected_released = state.message_sender == Some(sender);
             state.tracked.retain(|held| held.entity != sender);
             let holders = state.tracked.len();
-            if let Some(rows) = self.machine.collected.get_mut(&key) {
+            state.message_sender = state.tracked.first().map(|held| held.entity);
+            if let Some(rows) = self.machine.received.get_mut(&key) {
                 rows.retain(|(holder, _)| *holder != sender);
             }
-            // A collecting receiver lists the holders left: none once the
-            // last one goes (the client's cached array is empty then).
-            if self.machine.collected.contains_key(&key) {
-                self.write_message_parameters(key.instance, node, Some(key))?;
+            if collects(node) || selected_released {
+                self.write_held_message(
+                    key,
+                    node,
+                    selected_released && holders != 0 && configured(node, "m_586B4905"),
+                )?;
             }
             if holders != 0 {
                 continue;
             }
-            self.machine.collected.remove(&key);
+            self.machine.received.remove(&key);
             self.exit_subgraph(key.instance, node, "m_452862E6", 1)?;
             self.follow(key.instance, node, "m_33DA5163", Some(key), 0)?;
         }
@@ -4184,17 +4292,18 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             if !named {
                 continue;
             }
-            if let Some(rows) = self.machine.collected.get_mut(&key)
+            if let Some(rows) = self.machine.received.get_mut(&key)
                 && let Some(row) = rows.iter_mut().find(|(holder, _)| *holder == sender)
             {
                 row.1 = Arc::clone(&parameters);
             }
-            self.parameters = Some(Arc::clone(&parameters));
-            self.sender = expr::valid_entity(sender).then_some(sender);
-            let written = self.write_message_parameters(key.instance, node, Some(key));
-            self.parameters = None;
-            self.sender = None;
-            written?;
+            if collects(node)
+                || self
+                    .state(key)
+                    .is_some_and(|state| state.message_sender == Some(sender))
+            {
+                self.write_held_message(key, node, false)?;
+            }
         }
         Ok(())
     }

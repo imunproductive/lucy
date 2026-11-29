@@ -102,7 +102,9 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
                     "script": {"overrides": [{"graph": 246,
                     "m_1EB5A024": [], "m_75408640": 0}], "extra": []}},
                     {"placeable": 341, "definition": "0x0400000000001307", "identifier": "0x0D80000000002962",
-                     "position": [5, 0, 5], "rotation": [0, 0, 0, 1], "scale": [3, 3, 3], "posed": true},
+                     "position": [5.0001, 0, 5], "rotation": [0, 0.7071068, 0, 0.7071068], "scale": [3, 3, 3],
+                     "posed": true, "state_placed": true,
+                     "script": {"overrides": [{"graph": 3378, "m_1EB5A024": [], "m_75408640": 0}]}},
                     {"placeable": 342, "definition": "0x0400000000001C90", "identifier": "0x0D80000000002962",
                      "position": [10, 0, 0], "rotation": [0, 0.7071068, 0, 0.7071068], "scale": [2, 1, 1],
                      "script": {"overrides": [{"graph": 4008, "m_1EB5A024": [], "m_75408640": 0}]}}],
@@ -124,7 +126,15 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
             {"id": 2, "parent": 0, "rotation": [0, 0, 0, 1], "scale": [1, 1, 1], "translation": [0, 1, 0]}],
             "clip": {"additive": true, "duration": 1.0, "fps": 30, "frames": 31, "tracks": [
                 {"bone": 1, "positions": [[0, 0, 0, 0], [30, 0, 3, 0]]}]}}
-        }}"#,
+        },
+        "door_animations": {"0x0400000000001307": {"bones": [
+            {"id": 1, "parent": null, "rotation": [0, 0, 0, 1], "scale": [1, 1, 1], "translation": [0, 0, 0]},
+            {"id": 2, "parent": 0, "rotation": [0, 0, 0, 1], "scale": [1, 1, 1], "translation": [0, 1, 0]}],
+            "open": {"duration": 2.0, "fps": 30, "frames": 61, "tracks": [
+                {"bone": 1, "positions": [[0, 0, 1, 0], [60, 0, -11, 0]]}]},
+            "close": {"duration": 2.0, "fps": 30, "frames": 61, "tracks": [
+                {"bone": 1, "positions": [[0, 0, -11, 0], [60, 0, 1, 0]]}]}
+        }}}"#,
     )
     .unwrap();
     let mut map = GameMap::practice_range();
@@ -200,17 +210,136 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
     for (axis, value) in again.translation.iter().enumerate() {
         assert!((value - expected[axis]).abs() < 1e-5, "{again:?}");
     }
-    // The door posed by its animation component keeps both shapes at the
-    // world origin, unscaled, its sphere too (no idle animation).
+    // The door with component 39 stands where its create puts it: on the
+    // 1/1024 m grid (x 5.0001 → 5), turned a quarter (yaw word 16384),
+    // unscaled (the state carries no scale; the map's 3 is left out).
+    let door = &data.placed_scripts(&map, &listed)[1];
+    assert!(door.mode_door);
+    assert!(crate::scene::placeable_movement(door, false).is_none());
+    assert_eq!(
+        crate::scene::placeable_movement(door, true)
+            .unwrap()
+            .position,
+        [5.0, 0.0, 5.0]
+    );
+    assert_eq!(
+        door.state_place,
+        Some(StatePlace {
+            position: [5.0, 0.0, 5.0],
+            yaw: 16384,
+            pitch: 0,
+            roll: 0,
+        })
+    );
     assert!(listed_bodies[1].moving().is_none());
     let shapes = listed_bodies[1].shapes().unwrap();
     assert_eq!(shapes.len(), 2);
+    // The capsule (radius 0.25, 1 m tall) and the sphere (radius 0.5, 1 m
+    // up) at x 5, the margins aside.
     let bounds = shapes[0].fat_bounds().unwrap();
-    assert!((bounds.low[0] - -0.25).abs() < 0.2 && (bounds.high[0] - 0.25).abs() < 0.2);
+    assert!((bounds.low[0] - 4.75).abs() < 0.2 && (bounds.high[0] - 5.25).abs() < 0.2);
     assert!((bounds.low[1] - -0.25).abs() < 0.2 && (bounds.high[1] - 1.25).abs() < 0.2);
     let bounds = shapes[1].fat_bounds().unwrap();
-    assert!((bounds.low[0] - -0.5).abs() < 0.2 && (bounds.high[0] - 0.5).abs() < 0.2);
     assert!((bounds.low[1] - 0.5).abs() < 0.2 && (bounds.high[1] - 1.5).abs() < 0.2);
+    // The animated part's collision follows the door clip, not the bind
+    // pose: shut, half sunk at 1 s, held open, then closed again. The
+    // capsule is not animated: it follows only the gated root.
+    use lucy_physics::contact::{mesh::ContactBounds, world::ContactWorld};
+    let door = listed_bodies[1].door().unwrap();
+    assert!(shapes.iter().all(|shape| shape.is_moving()));
+    assert!(shapes.iter().all(|shape| shape.platform().is_none()));
+    assert!(listed_bodies[1].ray_scene().unwrap().is_none());
+    let parts = listed_bodies[1].moving_ray_parts().unwrap();
+    assert_eq!(
+        parts
+            .iter()
+            .map(|(index, category, _)| (*index, *category))
+            .collect::<Vec<_>>(),
+        [(0, 0x80), (1, 0x1000)]
+    );
+    let world = Arc::new(
+        ContactWorld::new(Vec::new())
+            .unwrap()
+            .with_switched(vec![shapes])
+            .unwrap(),
+    );
+    let rays = crate::hitscan::PlaceableRays::new(
+        Arc::clone(&world),
+        Vec::new(),
+        parts
+            .into_iter()
+            .map(|(index, category, scene)| (0, listed_bodies[1].entity(), index, category, scene))
+            .collect(),
+    );
+    let empty = CollisionScene::placed_model(
+        &[],
+        CachePlacement {
+            model: 0,
+            group: 0,
+            translation: [0.0; 3],
+            rotation: ContactFrame::IDENTITY.rotation,
+            scale: [1.0; 3],
+        },
+    )
+    .unwrap();
+    let cast = |origin, animated| {
+        rays.cast_ray(&empty, None, origin, [0.0, 0.0, 1.0], 10.0, 0x18, animated)
+            .unwrap()
+    };
+    world.switch(0, true);
+    let upper = |y| ContactBounds {
+        low: [4.95, y - 0.02, 4.95],
+        high: [5.05, y + 0.02, 5.05],
+    };
+    assert_eq!(world.query(upper(1.4)), [1]);
+    for (clip, elapsed, height) in [
+        (DoorClip::Open, 1.0, -5.0),
+        (DoorClip::Open, 5.0, -11.0),
+        (DoorClip::Close, 1.0, -5.0),
+        (DoorClip::Close, 2.0, 1.0),
+    ] {
+        let frames = door.frames(
+            Some(DoorPlay {
+                clip,
+                start: 0.0,
+                elapsed,
+            }),
+            true,
+        );
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0], (0, listed_bodies[1].frame));
+        assert_eq!(frames[1].0, 1);
+        assert_eq!(frames[1].1.translation, [5.0, height - 1.0, 5.0]);
+        world.place(frames).unwrap();
+        assert_eq!(world.query(upper(height + 0.4)), [1]);
+        assert_eq!(
+            world.query(upper(1.4)),
+            if height == 1.0 { vec![1] } else { vec![] }
+        );
+    }
+    // Fixed category 0x80 geometry stops shots; the animated category
+    // 0x1000 sphere stops only script rays, both at the map root.
+    assert!(cast([5.0, 0.5, 3.0], false).is_some());
+    assert!(cast([5.0, 1.4, 3.0], false).is_none());
+    assert!(cast([5.0, 1.4, 3.0], true).is_some());
+    // With no own mode graph, both fixed and animated parts use the
+    // identity root. Existing holders see that change through the same Arc.
+    let frames = door.frames(None, false);
+    assert_eq!(frames[0], (0, ContactFrame::IDENTITY));
+    assert_eq!(frames[1].1.translation, [0.0; 3]);
+    world.place(frames).unwrap();
+    assert!(world.query(upper(1.4)).is_empty());
+    assert_eq!(
+        world.query(ContactBounds {
+            low: [-0.05, 0.7, -0.05],
+            high: [0.05, 0.8, 0.05],
+        }),
+        [0, 1]
+    );
+    assert!(cast([5.0, 0.5, 3.0], false).is_none());
+    assert!(cast([0.0, 0.5, -2.0], false).is_some());
+    assert!(cast([0.0, 1.4, -2.0], false).is_none());
+    assert!(cast([0.0, 1.4, -2.0], true).is_some());
     let shapes = listed_bodies[2].shapes().unwrap();
     assert_eq!(shapes.len(), 1);
     assert_eq!(shapes[0].geometry().mask(), 0x88);
@@ -314,25 +443,156 @@ fn the_range_platforms_walk_their_path_where_the_clients_physics_world_had_them(
     }
 }
 
+/// The client's six moving hull bodies with the Range doors held open
+/// (`D:/Temp/sd4/range2/initial_physics.json`, 2026-11-28). The body frame
+/// is the part's move composed with its node's rest place in the model.
+#[test]
+#[ignore = "requires the derived 104319 data"]
+fn the_range_doors_open_collision_matches_the_clients_physics_world() {
+    let data = MapAreaData::load(&lucy_testkit::runtime_dir().join("data")).unwrap();
+    let bodies = data.placeable_bodies(&GameMap::practice_range(), &BTreeSet::new());
+    let client = [
+        (358, [59.73828125, 36.1953125], [4.341678, -11.642448]),
+        (479, [41.5400390625, 31.177734375], [10.341679, -5.642448]),
+        (480, [52.07421875, 27.4521484375], [4.048710, -11.935417]),
+    ];
+    for (placeable, [x, z], [lintel, slab]) in client {
+        let body = bodies
+            .iter()
+            .find(|body| body.placeable.placeable == placeable)
+            .unwrap();
+        let door = body.door().unwrap();
+        let frames = door.frames(
+            Some(DoorPlay {
+                clip: DoorClip::Open,
+                start: 1.0,
+                elapsed: 0.0,
+            }),
+            true,
+        );
+        let animated: Vec<_> = frames
+            .into_iter()
+            .filter(|(part, _)| {
+                let shape = &body.model[*part as usize];
+                shape.category == ANIMATED && shape.bone.is_some()
+            })
+            .collect();
+        assert_eq!(animated.len(), 2);
+        for (part, frame) in animated {
+            let shape = &body.model[part as usize];
+            let expected = match shape.node {
+                0x36 => [x, lintel, z],
+                0x0D => [x, slab, z],
+                node => panic!("unexpected door node {node:X}"),
+            };
+            let posed = compose(frame, shape.node_place);
+            // Compare on the movement state's 1/1024 m position grid:
+            // the client's and server's f32 pose compositions differ.
+            let grid = |coordinate: f64| (coordinate * 1024.0).round() as i64;
+            assert_eq!(
+                posed.translation.map(f64::from).map(grid),
+                expected.map(grid),
+                "{placeable}/{part}: {posed:?}"
+            );
+        }
+    }
+}
+
+/// Both leaves of Anubis's tilted front door, closed and held open, from
+/// `D:/Temp/sd4/anubis4/{initial,round}_physics.json` (2026-11-28).
+/// Body 1088 is node 107 (+X at rest); body 1093 is node 106 (-X).
+#[test]
+#[ignore = "requires the derived 104319 data"]
+fn the_anubis_doors_closed_and_open_collision_matches_the_clients_physics_world() {
+    let runtime = lucy_testkit::runtime_dir();
+    let data = MapAreaData::load(&runtime.join("data")).unwrap();
+    let catalog = lucy_content::maps::MapCatalog::load(runtime.join("data")).unwrap();
+    let map = catalog
+        .game_map(
+            0x0800_0000_0000_005B,
+            crate::match_flow::ASSAULT,
+            "Assault",
+            false,
+            &[6, 6],
+        )
+        .unwrap();
+    let bodies = data.placeable_bodies(&map, &BTreeSet::new());
+    let body = bodies
+        .iter()
+        .find(|body| body.placeable.placeable == 1011)
+        .unwrap();
+    let door = body.door().unwrap();
+    let captured_turn = StatePlace::new(
+        [0.0; 3],
+        [-0.089_772_01, 0.910_224_56, 0.284_722_45, 0.286_993_62],
+    );
+    for (clip, left, right) in [
+        (
+            DoorClip::Close,
+            [2.8609166145324707, 2.7656257152557373, -20.87371253967285],
+            [3.68009877204895, 2.7656240463256836, -20.30011558532715],
+        ),
+        (
+            DoorClip::Open,
+            [0.4034914970397949, 2.7656307220458984, -22.594425201416016],
+            [6.137523651123047, 2.7656192779541016, -18.579402923583984],
+        ),
+    ] {
+        let frames = door.frames(
+            Some(DoorPlay {
+                clip,
+                start: 1.0,
+                elapsed: 0.0,
+            }),
+            true,
+        );
+        assert_eq!(frames.len(), 10);
+        for (part, frame) in frames {
+            let shape = &body.model[part as usize];
+            let expected = match shape.node {
+                107 => left,
+                106 => right,
+                node => panic!("unexpected door node {node:X}"),
+            };
+            let posed = compose(frame, shape.node_place);
+            // Position and angle words use the create's quantization.
+            let grid = |coordinate: f64| (coordinate * 1024.0).round() as i64;
+            assert_eq!(
+                posed.translation.map(f64::from).map(grid),
+                expected.map(grid),
+                "{clip:?}, part {part}"
+            );
+            let turn = StatePlace::new([0.0; 3], posed.rotation);
+            assert_eq!(
+                (turn.yaw, turn.pitch, turn.roll),
+                (captured_turn.yaw, captured_turn.pitch, captured_turn.roll),
+                "{clip:?}, part {part}"
+            );
+        }
+    }
+}
+
 /// A placeable whose transform comes from a movement state (Volskaya's lift
 /// `3CD8`, component 28 by component 34) stands where its create puts it:
-/// on the 1/1024 m grid, turned by its yaw word, unscaled; a turn not about
-/// y alone is refused.
+/// on the 1/1024 m grid, turned by its angle words, unscaled.
 #[test]
 fn a_state_placed_placeable_stands_where_its_create_puts_it() {
     let lift = StatePlace::new(
         [-64.685_005, -1.961_539_3, 53.190_575],
         [0.0, 0.269_654_36, 0.0, -0.962_957_14],
-    )
-    .unwrap();
+    );
     assert_eq!(
         lift,
         StatePlace {
             position: [-64.684_570_312_5, -1.961_914_062_5, 53.190_429_687_5],
             yaw: -5696,
+            pitch: 0,
+            roll: 0,
         }
     );
-    assert!(StatePlace::new([0.0; 3], [0.1, 0.0, 0.0, 0.995]).is_none());
+    // A quarter turn about z (tilted doors also need the Euler words).
+    let tilted = StatePlace::new([0.0; 3], [0.0, 0.0, 0.707_106_77, 0.707_106_77]);
+    assert_eq!((tilted.pitch, tilted.roll), (0, 16384));
     let data = MapAreaData::read(
         br#"{"maps": {
             "0x0800000000000001": {"server_placeables": [{"placeable": 341,
@@ -354,6 +614,8 @@ fn a_state_placed_placeable_stands_where_its_create_puts_it() {
         Some(StatePlace {
             position: [5.0, 0.0, 5.0],
             yaw: 16384,
+            pitch: 0,
+            roll: 0,
         })
     );
     // The capsule's 1 m along x, unscaled, turned a quarter about y: it
@@ -362,4 +624,80 @@ fn a_state_placed_placeable_stands_where_its_create_puts_it() {
     let bounds = shapes[0].fat_bounds().unwrap();
     assert!((bounds.low[0] - 4.75).abs() < 0.2 && (bounds.high[0] - 5.25).abs() < 0.2);
     assert!((bounds.low[2] - 3.75).abs() < 0.2 && (bounds.high[2] - 5.25).abs() < 0.2);
+}
+
+/// A rider sees the same grid positions the movement records carry at
+/// its delayed view time; the previous frame also supplies exit velocity.
+#[test]
+fn a_track_platform_interpolates_its_sent_positions_at_view_time() {
+    let mut motion = TrackMotion::new([1.0, 2.0, 3.0]);
+    motion.record(1.0, [1.0, 4.0, 3.0]);
+    motion.record(2.0, [1.0, 8.0, 3.0]);
+    assert_eq!(motion.at(-1.0), [1.0, 2.0, 3.0]);
+    assert_eq!(motion.at(0.5), [1.0, 3.0, 3.0]);
+    assert_eq!(motion.at(1.5), [1.0, 6.0, 3.0]);
+    assert_eq!(motion.at(3.0), [1.0, 8.0, 3.0]);
+    for frame in 3..=300 {
+        motion.record(f64::from(frame), [1.0, frame as f32, 3.0]);
+    }
+    assert_eq!(motion.positions.len(), TrackMotion::CAPACITY);
+    assert_eq!(motion.at(299.5), [1.0, 299.5, 3.0]);
+}
+
+/// A collision door without a clip still has a movable root. Other
+/// component-39 models and models without collision keep their placement.
+#[test]
+fn only_collision_doors_need_the_selected_modes_placement() {
+    let data = MapAreaData::read(
+        br#"{"maps": {
+            "0x0800000000000001": {"server_placeables": [
+                {"placeable": 1, "definition": "0x0400000000001307",
+                 "position": [5, 0, 7], "rotation": [0, 0, 0, 1], "scale": [3, 3, 3],
+                 "posed": true, "state_placed": true,
+                 "script": {"extra": [{"graph": 3378, "m_1EB5A024": [], "m_75408640": 0}]}},
+                {"placeable": 2, "definition": "0x0400000000001307",
+                 "position": [5, 0, 7], "rotation": [0, 0, 0, 1], "scale": [3, 3, 3],
+                 "posed": true, "state_placed": true},
+                {"placeable": 3, "definition": "0x0400000000001307",
+                 "position": [5, 0, 7], "rotation": [0, 0, 0, 1], "scale": [3, 3, 3],
+                 "state_placed": true,
+                 "script": {"extra": [{"graph": 3378, "m_1EB5A024": [], "m_75408640": 0}]}},
+                {"placeable": 4, "definition": "0x0400000000001308",
+                 "position": [5, 0, 7], "rotation": [0, 0, 0, 1], "scale": [3, 3, 3],
+                 "posed": true, "state_placed": true,
+                 "script": {"extra": [{"graph": 3378, "m_1EB5A024": [], "m_75408640": 0}]}}
+            ]}
+        }, "models": {
+            "0x0400000000001307": [{"kind": "sphere", "category": 1, "mask": 24,
+                "center": [0, 0, 0], "radius": 0.25}],
+            "0x0400000000001308": []
+        }}"#,
+    )
+    .unwrap();
+    let mut map = GameMap::practice_range();
+    map.map_guid = 0x0800_0000_0000_0001;
+    let none = BTreeSet::new();
+    let scripts = data.placed_scripts(&map, &none);
+    assert!(scripts[0].mode_door);
+    assert!(crate::scene::placeable_movement(&scripts[0], false).is_none());
+    assert!(crate::scene::placeable_movement(&scripts[0], true).is_some());
+    for script in &scripts[1..] {
+        assert!(!script.mode_door);
+        assert!(crate::scene::placeable_movement(script, false).is_some());
+    }
+    let bodies = data.placeable_bodies(&map, &none);
+    let door = bodies[0].door().unwrap();
+    let shapes = bodies[0].shapes().unwrap();
+    assert!(shapes[0].is_moving());
+    assert!(shapes[0].platform().is_none());
+    let origin = door.frames(None, false);
+    assert_eq!(origin, [(0, ContactFrame::IDENTITY)]);
+    let placed = door.frames(None, true);
+    assert_eq!(placed[0].1.translation, [5.0, 0.0, 7.0]);
+    // Neither root applies the map's scale of three.
+    assert_eq!(bodies[0].scale, [1.0; 3]);
+    assert!(bodies[0].ray_scene().unwrap().is_none());
+    assert_eq!(bodies[0].moving_ray_parts().unwrap()[0].1, 1);
+    assert!(!bodies[1].shapes().unwrap()[0].is_moving());
+    assert!(bodies[1].door().is_none());
 }

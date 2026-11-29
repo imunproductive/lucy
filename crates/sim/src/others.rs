@@ -746,13 +746,14 @@ impl Others {
         token: ProjectileToken,
         tick: u32,
         explode: bool,
+        drain: bool,
     ) {
         for observed in self
             .observed
             .iter_mut()
             .filter(|observed| observed.body == body && observed.token == token)
         {
-            observed.projectile.finish(tick, explode, false);
+            observed.projectile.finish(tick, explode, drain);
         }
     }
 
@@ -765,13 +766,14 @@ impl Others {
         token: ProjectileToken,
         tick: u32,
         exploded: Option<[f32; 3]>,
+        drain: bool,
     ) {
         for observed in self
             .observed
             .iter_mut()
             .filter(|observed| observed.body == body && observed.token == token)
         {
-            observed.projectile.finish_at(tick, exploded);
+            observed.projectile.finish_at(tick, exploded, drain);
         }
     }
 
@@ -1348,11 +1350,11 @@ impl Others {
         if seen.health == body.health {
             return Ok(());
         }
-        let mut components = vec![vitals.component()];
-        if vitals.death().is_some() {
-            let team = player_team_bit(map, other.team)?;
-            components.push(filter_component(body_filter(team, true)));
-        }
+        let team = player_team_bit(map, other.team)?;
+        let components = vec![
+            vitals.component(),
+            filter_component(body_filter(team, vitals.death().is_some())),
+        ];
         seen.health = body.health;
         output.records.push((
             EntityUpdate {
