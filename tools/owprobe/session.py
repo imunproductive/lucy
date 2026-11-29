@@ -461,6 +461,7 @@ class Session:
             # loads or tears hero select down (2026-11-29, SpawnDoors4 on Hanamura); a lost probe still raises.
             if "closed the connection" in str(error):
                 raise
+            self._hero_select = None  # refind the instance and its host next time
             return None
         hero = values.get(PICKED_HERO)
         if not isinstance(hero, dict) or hero.get("type") != 4:
