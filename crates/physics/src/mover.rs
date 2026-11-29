@@ -964,10 +964,7 @@ fn along_ground([x, z]: [f64; 2], [nx, ny, nz]: [f64; 3]) -> [f64; 3] {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        collections::BTreeSet,
-        fs::File,
-    };
+    use std::{collections::BTreeSet, fs::File};
 
     use sha2::{Digest, Sha256};
 
