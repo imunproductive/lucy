@@ -16,6 +16,14 @@ mod motions;
 mod rays;
 mod track;
 
+#[test]
+fn body_roles_contribute_only_the_hero_category() {
+    assert_eq!(body_category_bits(BodyRole::Hero), 0x4_0000);
+    for role in [BodyRole::TrainingBot, BodyRole::Actor] {
+        assert_eq!(body_category_bits(role), 0);
+    }
+}
+
 fn node(position: u16, class: &str, state: Option<u16>, mut fields: Json) -> Json {
     fields["m_2BBEEAB8"] = json!(state.is_some());
     fields["m_ADEB6E05"] = json!(
