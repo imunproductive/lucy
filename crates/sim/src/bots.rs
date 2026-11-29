@@ -614,6 +614,13 @@ impl Bot {
             .unwrap_or(BOT_MOVEMENT_SAMPLE)
     }
 
+    /// The live mover's stance in flight; native patrols walk standing.
+    pub(crate) fn crouched(&self) -> bool {
+        self.flight
+            .as_ref()
+            .is_some_and(|flight| flight.mover.crouched())
+    }
+
     /// Walk to `goal`, the point its script asks for now
     /// ([`crate::bot_script::BotScripts::move_goal`]), through the ticks up
     /// to `tick`: a new point sets it off from where it stands, once its

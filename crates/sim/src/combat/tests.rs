@@ -474,8 +474,10 @@ fn an_environment_kill_credits_the_last_knock_until_a_jump_or_a_landing() {
 fn shooters_hit_other_teams_and_everyone_in_a_free_for_all() {
     let target = |body, team, dead, hurt| PlayerSlot {
         target: PlayerTarget {
+            published_hero: None,
             body,
             team,
+            filter: crate::scene::body_filter(0x80_0000 << team, dead),
             pose: TargetPose {
                 feet: [0.0; 3],
                 height: 1.8,
@@ -484,6 +486,7 @@ fn shooters_hit_other_teams_and_everyone_in_a_free_for_all() {
                 yaw: 0.0,
                 shapes: None,
             },
+            eye_position: None,
             dead,
             health: Some([if hurt { 100.0 } else { 200.0 }, 200.0]),
             hardpoints: None,
@@ -578,9 +581,12 @@ fn target_searches_see_the_players_then_the_bots() {
         shapes: None,
     };
     let player = PlayerTarget {
+        published_hero: Some(Some(lucy_content::heroes::SOLDIER)),
         body: SHOOTER.source,
         team: 1,
+        filter: crate::scene::body_filter(0x100_0000, true),
         pose: pose.clone(),
+        eye_position: Some([1.0, 3.125, 3.0]),
         dead: true,
         health: None,
         hardpoints: None,
@@ -595,14 +601,17 @@ fn target_searches_see_the_players_then_the_bots() {
     assert_eq!(
         candidates[0],
         TargetCandidate {
+            published_hero: Some(Some(lucy_content::heroes::SOLDIER)),
             entity: SHOOTER.source,
             team: Some(1),
             dead: true,
+            filter: crate::scene::body_filter(0x100_0000, true),
             controller: Some(SHOOTER.source & !0xff),
             player: Some(SHOOTER.source & !0xff),
             ai: false,
             ai_control: None,
             feet: pose.feet,
+            eye_position: Some([1.0, 3.125, 3.0]),
             height: pose.height,
             radius: pose.radius,
             yaw: pose.yaw,
@@ -615,6 +624,7 @@ fn target_searches_see_the_players_then_the_bots() {
     );
     for (slot, (candidate, bot)) in candidates[1..].iter().zip(scene.bots()).enumerate() {
         let target = scene.bot_target(bot);
+        assert_eq!(candidate.published_hero, None);
         assert_eq!(
             (candidate.entity, candidate.team, candidate.dead),
             (bot.entity, Some(bot.spawn.team), bot.dead)
@@ -629,6 +639,13 @@ fn target_searches_see_the_players_then_the_bots() {
         assert_eq!(
             (candidate.feet, candidate.height, candidate.radius),
             (target.feet, target.height, target.radius)
+        );
+        let [x, y, z] = bot.position;
+        assert_eq!(
+            candidate.eye_position,
+            scene
+                .body_eyes(bot.spawn.body)
+                .map(|eyes| [x, y + eyes.standing, z])
         );
     }
 }
@@ -654,8 +671,10 @@ fn a_players_shot_on_another_player_carries_its_tags_and_way() {
         now: Duration::from_secs(4),
     };
     let player = |body, team, feet| PlayerTarget {
+        published_hero: None,
         body,
         team,
+        filter: crate::scene::body_filter(0x80_0000 << team, false),
         pose: TargetPose {
             feet,
             height: 1.8,
@@ -664,6 +683,7 @@ fn a_players_shot_on_another_player_carries_its_tags_and_way() {
             yaw: 0.0,
             shapes: None,
         },
+        eye_position: None,
         dead: false,
         health: None,
         hardpoints: None,
@@ -816,8 +836,10 @@ fn the_biotic_rifle_heals_hurt_allies_and_damages_enemies() {
     // An allied player's body in front: struck while hurt, for the match
     // to heal; passed through at full health.
     let player = |hurt| PlayerTarget {
+        published_hero: None,
         body: 0xa000_0201,
         team: 0,
+        filter: crate::scene::body_filter(0x80_0000, false),
         pose: TargetPose {
             feet: [x - 4.0, y, z],
             height: 1.8,
@@ -826,6 +848,7 @@ fn the_biotic_rifle_heals_hurt_allies_and_damages_enemies() {
             yaw: 0.0,
             shapes: None,
         },
+        eye_position: None,
         dead: false,
         health: Some([if hurt { 100.0 } else { 200.0 }, 200.0]),
         hardpoints: None,
@@ -932,8 +955,10 @@ fn a_projectile_deals_with_the_modifiers_of_its_launch() {
         party: None,
     };
     let player = |body, dealt| PlayerTarget {
+        published_hero: None,
         body,
         team: 0,
+        filter: crate::scene::body_filter(0x80_0000, false),
         pose: TargetPose {
             feet: [x - 20.0, y, z + 10.0],
             height: 1.8,
@@ -942,6 +967,7 @@ fn a_projectile_deals_with_the_modifiers_of_its_launch() {
             yaw: 0.0,
             shapes: None,
         },
+        eye_position: None,
         dead: false,
         health: None,
         hardpoints: None,
