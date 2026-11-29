@@ -43,6 +43,16 @@ impl TaggedEntity {
             1.0 - 2.0 * (x * x + y * y),
         ]
     }
+
+    /// The up row of its placement's world matrix, +y turned by rotation.
+    pub fn up(&self) -> [f64; 3] {
+        let [x, y, z, w] = self.rotation;
+        [
+            2.0 * (x * y - w * z),
+            1.0 - 2.0 * (x * x + z * z),
+            2.0 * (y * z + w * x),
+        ]
+    }
 }
 
 /// The map's tagged entities in one mode, in placeable order.
@@ -131,5 +141,19 @@ mod tests {
             Some(0x8000_0020)
         );
         assert!(tags.get(0x8000_0040).is_none());
+    }
+
+    #[test]
+    fn placement_up_uses_the_full_quaternion_not_just_heading() {
+        let entity = TaggedEntity {
+            entity: 0x8000_0010,
+            position: [0.0; 3],
+            // Unit quaternion: a 120-degree turn about (1, 1, 1).
+            // All terms are exact binary fractions; y becomes z.
+            rotation: [0.5; 4],
+            tags: BTreeSet::new(),
+        };
+        assert_eq!(entity.up(), [0.0, 0.0, 1.0]);
+        assert_eq!(entity.forward(), [1.0, 0.0, 0.0]);
     }
 }

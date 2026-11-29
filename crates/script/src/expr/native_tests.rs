@@ -510,6 +510,11 @@ fn facing_natives_read_the_body_yaw_and_pitch() {
         panic!("the side axis is a vector");
     };
     assert!(side[0].abs() < 1e-6 && side[1] == 0.0 && (side[2] + 1.0).abs() < 1e-6);
+    // D32169F6 is the model's up row, not aim up: pitch is ignored.
+    assert_eq!(
+        read("STU_D32169F6", &mut world),
+        Value::Vector([0.0, 1.0, 0.0])
+    );
     assert_eq!(read("STU_C8C4C20D", &mut world), Value::Float(90.0));
     world.facing.insert(BODY, [-32768, 0]);
     assert_eq!(read("STU_C8C4C20D", &mut world), Value::Float(-180.0));
@@ -519,6 +524,61 @@ fn facing_natives_read_the_body_yaw_and_pitch() {
     assert_eq!(
         evaluate(&query("STU_C8C4C20D", "m_entity", var(1)), &mut world),
         Err(EvalError::UnsupportedConfig("STU_C8C4C20D".into()))
+    );
+}
+
+#[test]
+fn canonical_entity_preserves_live_ids_and_reports_unknown_context() {
+    let mut world = World::default();
+    world.exists.push(OTHER);
+    let config = query("STU_1A3FA5B0", "m_entity", var(1));
+    for (value, expected) in [
+        (Value::Entity(OTHER), Ok(Value::Entity(OTHER))),
+        (Value::Entity(0), Ok(Value::Entity(0))),
+        (Value::Null, Ok(Value::Entity(0))),
+        (
+            Value::Entity(UNKNOWN),
+            Err(EvalError::UnsupportedConfig("STU_1A3FA5B0".into())),
+        ),
+    ] {
+        world.variables.insert(1, value);
+        assert_eq!(evaluate(&config, &mut world), expected);
+    }
+    struct Gone;
+    impl Context for Gone {
+        fn variable(&mut self, _: Variable) -> Value {
+            Value::Entity(OTHER)
+        }
+        fn entity_exists(&mut self, _: u32) -> Option<bool> {
+            Some(false)
+        }
+    }
+    assert_eq!(evaluate(&config, &mut Gone), Ok(Value::Entity(0)));
+}
+
+#[test]
+fn model_up_accepts_an_explicit_transform_and_rejects_unknown_entities() {
+    let mut world = World::default();
+    let config = query("STU_D32169F6", "m_entity", var(1));
+    world.variables.insert(1, Value::Entity(UNKNOWN));
+    assert_eq!(
+        evaluate(&config, &mut world),
+        Err(EvalError::UnsupportedConfig("STU_D32169F6".into()))
+    );
+    world.variables.insert(1, Value::Entity(0));
+    assert_eq!(evaluate(&config, &mut world), Ok(Value::Null));
+    struct Rotated;
+    impl Context for Rotated {
+        fn variable(&mut self, _: Variable) -> Value {
+            Value::Entity(OTHER)
+        }
+        fn entity_up(&mut self, entity: u32) -> Option<[f64; 3]> {
+            (entity == OTHER).then_some([0.0, 0.0, 1.0])
+        }
+    }
+    assert_eq!(
+        evaluate(&config, &mut Rotated),
+        Ok(Value::Vector([0.0, 0.0, 1.0]))
     );
 }
 

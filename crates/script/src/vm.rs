@@ -1014,6 +1014,12 @@ pub trait World {
         ))
     }
 
+    /// The up row of a body's upright model matrix. A world that exposes
+    /// placed transforms overrides this with their actual rotation.
+    fn entity_up(&self, site: Site, entity: u32) -> Option<[f64; 3]> {
+        self.entity_yaw(site, entity).map(|_| [0.0, 1.0, 0.0])
+    }
+
     /// The move-speed scale `entity`'s mover keeps (component 31 `+0x4D8`,
     /// the result of mover mod 0 its last move used; `STU_ED807E07`): 1.0
     /// for an entity without a mover. None: unknown here.

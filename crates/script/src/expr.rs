@@ -383,6 +383,12 @@ pub trait Context {
         ))
     }
 
+    /// A body's model up axis, not its pitched aim. Worlds with placed
+    /// transforms override the upright body-model answer.
+    fn entity_up(&mut self, entity: u32) -> Option<[f64; 3]> {
+        self.entity_yaw(entity).map(|_| [0.0, 1.0, 0.0])
+    }
+
     /// The move-speed scale of `entity`'s mover (`STU_ED807E07`); None:
     /// unknown.
     fn speed_scale(&mut self, _entity: u32) -> Option<f64> {
@@ -2727,6 +2733,23 @@ impl Evaluator<'_> {
                     _ => Value::Null,
                 }
             }
+            // Resolve an entity through the host and return its canonical
+            // identifier (BD99A0 -> C28750 -> A73C460); lookup failure
+            // writes entity zero, not a valid substitute.
+            "STU_1A3FA5B0" if native_shape(config, class, Some("m_entity")) => {
+                if let Some(value) = context.native(config) {
+                    return Ok(value);
+                }
+                match to_entity(&self.config(child(config, "m_entity"), context, nested)?) {
+                    Some(entity) if valid_entity(entity) => {
+                        let exists = context
+                            .entity_exists(entity)
+                            .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?;
+                        Value::Entity(if exists { entity } else { 0 })
+                    }
+                    _ => Value::Entity(0),
+                }
+            }
             // An entity's side axis (`Eval_STU_66F3B89E` 0x7FF789BF8460 →
             // 0x7FF789C2B5E0): the first row of its world matrix, which for
             // a posed body is up × forward of its model's pose (the yaw
@@ -2745,6 +2768,21 @@ impl Evaluator<'_> {
                             .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?;
                         Value::Vector(aim([yaw.wrapping_add(QUARTER_TURN), 0]))
                     }
+                    _ => Value::Null,
+                }
+            }
+            // BFE410 returns row +0x10 of C2B5E0's world matrix; unlike
+            // 66F3B89E's side row, this is the model's up axis.
+            "STU_D32169F6" if native_shape(config, class, Some("m_entity")) => {
+                if let Some(value) = context.native(config) {
+                    return Ok(value);
+                }
+                match to_entity(&self.config(child(config, "m_entity"), context, nested)?) {
+                    Some(entity) if valid_entity(entity) => Value::Vector(
+                        context
+                            .entity_up(entity)
+                            .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?,
+                    ),
                     _ => Value::Null,
                 }
             }
