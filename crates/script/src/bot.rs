@@ -1015,6 +1015,17 @@ impl BotBody {
     /// The bodies the body's target searches can find from now on, as the
     /// match placed them this tick.
     pub fn set_target_candidates(&mut self, candidates: &[TargetCandidate]) {
+        if let Some(body) = candidates
+            .iter()
+            .find(|body| body.entity == self.world.entity)
+        {
+            self.world.position = body.feet;
+            let yaw = (body.yaw * 65_536.0 / std::f64::consts::TAU).round_ties_even();
+            self.world.yaw = ((yaw + 32_768.0).rem_euclid(65_536.0) - 32_768.0) as i32;
+            if self.world.owner_position.is_some() {
+                self.world.owner_position = Some(body.feet);
+            }
+        }
         let targets = self.world.targets.get_or_insert_with(Vec::new);
         targets.clear();
         targets.extend_from_slice(candidates);
