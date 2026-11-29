@@ -931,7 +931,8 @@ impl BotBody {
         path: crate::weapons::HitFilterPath,
         candidate: u32,
     ) -> Result<bool, EvalError> {
-        self.component.passes_weapon_filter(shot, path, candidate, &mut self.world)
+        self.component
+            .passes_weapon_filter(shot, path, candidate, &mut self.world)
     }
 
     /// The volley count of the state a shot came from, which the other

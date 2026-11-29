@@ -65,7 +65,14 @@ fn repeated_rifle_hits_retire_and_respawn_only_the_hit_bot() {
     };
     assert!(
         combat
-            .hitscan(&mut scene, shot, SHOOTER, context, |_| false, |_, _, _| false)
+            .hitscan(
+                &mut scene,
+                shot,
+                SHOOTER,
+                context,
+                |_| false,
+                |_, _, _| false
+            )
             .unwrap()
             .is_none()
     );
@@ -76,8 +83,9 @@ fn repeated_rifle_hits_retire_and_respawn_only_the_hit_bot() {
                 shot,
                 Shooter { team: 1, ..SHOOTER },
                 context,
-                |_| { true }
-            , |_, _, _| false)
+                |_| { true },
+                |_, _, _| false
+            )
             .unwrap()
             .is_none()
     );
@@ -96,14 +104,22 @@ fn repeated_rifle_hits_retire_and_respawn_only_the_hit_bot() {
                 },
                 SHOOTER,
                 context,
-                |_| true
-            , |_, _, _| false)
+                |_| true,
+                |_, _, _| false
+            )
             .unwrap()
             .is_none()
     );
     for index in 0..5 {
         let result = combat
-            .hitscan(&mut scene, shot, SHOOTER, context, |_| true, |_, _, _| false)
+            .hitscan(
+                &mut scene,
+                shot,
+                SHOOTER,
+                context,
+                |_| true,
+                |_, _, _| false,
+            )
             .unwrap()
             .unwrap();
         let terminal = index == 4;
@@ -172,7 +188,14 @@ fn repeated_rifle_hits_retire_and_respawn_only_the_hit_bot() {
     }
     assert!(
         combat
-            .hitscan(&mut scene, shot, SHOOTER, context, |_| true, |_, _, _| false)
+            .hitscan(
+                &mut scene,
+                shot,
+                SHOOTER,
+                context,
+                |_| true,
+                |_, _, _| false
+            )
             .unwrap()
             .is_none()
     );
@@ -226,15 +249,28 @@ fn repeated_rifle_hits_retire_and_respawn_only_the_hit_bot() {
     combat.record_poses(&scene, &[], context.tick);
     assert!(
         combat
-            .hitscan(&mut scene, shot, SHOOTER, context, |_| true, |_, _, _| false)
+            .hitscan(
+                &mut scene,
+                shot,
+                SHOOTER,
+                context,
+                |_| true,
+                |_, _, _| false
+            )
             .unwrap()
             .is_none()
     );
     shot.command.frame = context.tick;
     assert!(
         combat
-            .hitscan(&mut scene, shot, SHOOTER, context, |visible| visible
-                == next, |_, _, _| false)
+            .hitscan(
+                &mut scene,
+                shot,
+                SHOOTER,
+                context,
+                |visible| visible == next,
+                |_, _, _| false
+            )
             .unwrap()
             .is_some()
     );
@@ -596,13 +632,25 @@ fn shooters_hit_other_teams_and_everyone_in_a_free_for_all() {
         modified: Vec::new(),
     };
     let bodies = |free_for_all, allies, hurt_only| -> Vec<u32> {
-        combat.player_candidates(SHOOTER, free_for_all, |slot| Some(slot.target.pose.clone()))
+        combat
+            .player_candidates(SHOOTER, free_for_all, |slot| Some(slot.target.pose.clone()))
             .filter(|candidate| {
-                let target = &combat.players.iter()
-                    .find(|slot| slot.target.body == candidate.entity).unwrap().target;
+                let target = &combat
+                    .players
+                    .iter()
+                    .find(|slot| slot.target.body == candidate.entity)
+                    .unwrap()
+                    .target;
                 let hit = HitDefinition {
-                    amount: 1.0, loadout: None, critical: 1.0, falloff: None,
-                    tags: DamageTags::NONE, allies, damage: true, filter: None, aura: None,
+                    amount: 1.0,
+                    loadout: None,
+                    critical: 1.0,
+                    falloff: None,
+                    tags: DamageTags::NONE,
+                    allies,
+                    damage: true,
+                    filter: None,
+                    aura: None,
                 };
                 hit.admits_relation(candidate.relation == TargetRelation::Enemy)
                     && (candidate.relation == TargetRelation::Enemy || !hurt_only || target.hurt())
@@ -611,11 +659,23 @@ fn shooters_hit_other_teams_and_everyone_in_a_free_for_all() {
             .collect()
     };
     assert_eq!(bodies(false, false, false), [0xa000_0301]);
-    assert_eq!(bodies(true, false, false), [0xa000_0201, 0xa000_0301, 0xa000_0501]);
+    assert_eq!(
+        bodies(true, false, false),
+        [0xa000_0201, 0xa000_0301, 0xa000_0501]
+    );
     assert_eq!(bodies(false, true, true), [0xa000_0301, 0xa000_0501]);
-    assert_eq!(bodies(false, true, false), [0xa000_0201, 0xa000_0301, 0xa000_0501]);
-    assert_eq!(bodies(true, true, true), [0xa000_0201, 0xa000_0301, 0xa000_0501]);
-    assert_eq!(bodies(true, true, false), [0xa000_0201, 0xa000_0301, 0xa000_0501]);
+    assert_eq!(
+        bodies(false, true, false),
+        [0xa000_0201, 0xa000_0301, 0xa000_0501]
+    );
+    assert_eq!(
+        bodies(true, true, true),
+        [0xa000_0201, 0xa000_0301, 0xa000_0501]
+    );
+    assert_eq!(
+        bodies(true, true, false),
+        [0xa000_0201, 0xa000_0301, 0xa000_0501]
+    );
 }
 
 /// The bodies the statescript's target searches find (`TrackTargets`):
@@ -772,7 +832,14 @@ fn a_players_shot_on_another_player_carries_its_tags_and_way() {
     };
     assert!(
         combat
-            .hitscan(&mut scene, shot, SHOOTER, context, |_| true, |_, _, _| false)
+            .hitscan(
+                &mut scene,
+                shot,
+                SHOOTER,
+                context,
+                |_| true,
+                |_, _, _| false
+            )
             .unwrap()
             .is_none(),
         "the enemy player stands in front of the bot"
@@ -978,7 +1045,14 @@ fn the_biotic_rifle_heals_hurt_allies_and_damages_enemies() {
         let context = ShotContext { tick, ..context };
         let predicate = rifle_predicate(&combat, &scene);
         if combat
-            .step_projectile(&mut scene, SHOOTER, &mut flight, context, &mut hits, predicate)
+            .step_projectile(
+                &mut scene,
+                SHOOTER,
+                &mut flight,
+                context,
+                &mut hits,
+                predicate,
+            )
             .unwrap()
             .is_some()
         {
@@ -1001,7 +1075,14 @@ fn the_biotic_rifle_heals_hurt_allies_and_damages_enemies() {
         let predicate = rifle_predicate(&combat, &scene);
         let context = ShotContext { tick, ..context };
         if combat
-            .step_projectile(&mut scene, SHOOTER, &mut flight, context, &mut hits, predicate)
+            .step_projectile(
+                &mut scene,
+                SHOOTER,
+                &mut flight,
+                context,
+                &mut hits,
+                predicate,
+            )
             .unwrap()
             .is_some()
         {
@@ -1011,7 +1092,10 @@ fn the_biotic_rifle_heals_hurt_allies_and_damages_enemies() {
     let [hit] = hits.try_into().ok().unwrap();
     assert_eq!((hit.bot, hit.healed, hit.remaining), (enemy_bot, 0.0, 0.0));
     assert!(hit.death.is_some());
-    assert_eq!(combat.targets[friendly].vitals.lock().unwrap().total(), full);
+    assert_eq!(
+        combat.targets[friendly].vitals.lock().unwrap().total(),
+        full
+    );
 }
 
 /// A projectile deals with its shooter's dealt modifiers as he held them
@@ -1122,7 +1206,14 @@ fn a_projectile_deals_with_the_modifiers_of_its_launch() {
         for tick in context.tick + 1..context.tick + 20 {
             let context = ShotContext { tick, ..context };
             let end = combat
-                .step_projectile(&mut scene, SHOOTER, &mut flight, context, &mut hits, |_, _, _| false)
+                .step_projectile(
+                    &mut scene,
+                    SHOOTER,
+                    &mut flight,
+                    context,
+                    &mut hits,
+                    |_, _, _| false,
+                )
                 .unwrap();
             if end.is_some() {
                 break;
@@ -1158,7 +1249,14 @@ fn a_projectile_deals_with_the_modifiers_of_its_launch() {
         ray_profile: None,
     };
     let hit = combat
-        .hitscan(&mut scene, shot, SHOOTER, context, |_| true, |_, _, _| false)
+        .hitscan(
+            &mut scene,
+            shot,
+            SHOOTER,
+            context,
+            |_| true,
+            |_, _, _| false,
+        )
         .unwrap()
         .unwrap();
     assert_eq!((hit.bot, hit.damage.unwrap().dealt), (enemy_bot, 91.0));
@@ -1179,9 +1277,16 @@ fn a_projectile_deals_with_the_modifiers_of_its_launch() {
 
 fn rifle_source() -> ShotEvent {
     ShotEvent {
-        entity: SHOOTER.source, instance: 1, graph: 0x0b94, raw_state: 0,
-        frame: 1000, time_ms: 16000, activation: 1, activation_ms: 16000,
-        ordinal: 0, spread: None,
+        entity: SHOOTER.source,
+        instance: 1,
+        graph: 0x0b94,
+        raw_state: 0,
+        frame: 1000,
+        time_ms: 16000,
+        activation: 1,
+        activation_ms: 16000,
+        ordinal: 0,
+        spread: None,
     }
 }
 
@@ -1191,7 +1296,10 @@ fn rifle_predicate(
     combat: &Combat,
     scene: &PreparedScene,
 ) -> impl FnMut(&ShotEvent, HitFilterPath, u32) -> bool + use<> {
-    use lucy_script::{graph::GraphStore, vm::{Component, MAX_INIT_WORK, Root, Site, World}};
+    use lucy_script::{
+        graph::GraphStore,
+        vm::{Component, MAX_INIT_WORK, Root, Site, World},
+    };
     use serde_json::json;
     struct Targets(Vec<TargetCandidate>);
     impl World for Targets {
@@ -1199,91 +1307,192 @@ fn rifle_predicate(
             Some(&self.0)
         }
         fn entity_team(&self, _site: Site, entity: u32) -> Option<i64> {
-            if entity == SHOOTER.source { return Some(i64::from(SHOOTER.team)); }
-            self.0.iter().find(|target| target.entity == entity)?.team.map(i64::from)
+            if entity == SHOOTER.source {
+                return Some(i64::from(SHOOTER.team));
+            }
+            self.0
+                .iter()
+                .find(|target| target.entity == entity)?
+                .team
+                .map(i64::from)
         }
         fn entity_filter_flags(&self, _site: Site, entity: u32) -> Option<u64> {
-            self.0.iter().find(|target| target.entity == entity).map(TargetCandidate::filter_word)
+            self.0
+                .iter()
+                .find(|target| target.entity == entity)
+                .map(TargetCandidate::filter_word)
         }
     }
-    let parameter = |id| json!({"$":"STU_919FD47C", "m_expression":{
+    let parameter = |id| {
+        json!({"$":"STU_919FD47C", "m_expression":{
         "m_opcodes":[13,0,0],"m_dynamicVars":[{"$":"STUConfigVarDynamic",
-        "m_identifier":id,"m_60DB8F99":0}]}});
+        "m_identifier":id,"m_60DB8F99":0}]}})
+    };
     let filter = json!({"$":"STUConfigVarFilter", "m_84065FD1":0x3fff_ffff,
         "m_condition":{"$":"STU_919FD47C", "m_expression":{
             "m_opcodes":[14,0,3,7,14,1,14,2,34,0]}, "m_configVars":[
                 {"$":"STU_A58C1E63","m_target":parameter(8),"m_source":parameter(10)},
                 {"$":"STU_32E6E4D8","m_entity":parameter(8)},
                 {"$":"STU_7D7D2470","m_entity":parameter(8)}]}});
-    let graphs = GraphStore::from_json(&serde_json::to_vec(&json!({
-        "version":1,"graphs":[{"index":0x0b94,"items":1,
-            "nodes":[{"pos":0,"class":"STUStatescriptStateWeaponVolley", "uid":0,
-                "rid":0,"remote":-1,"state":0,"client_only":false,"server_only":false,
-                "fields":{"m_2BBEEAB8":true,"m_6396149F":{"m_DBAC4DDB":filter}}}],
-            "states":[0],"entries":[],"remote":[],"sync_vars":[],"containers":{},
-            "unknown_nodes":[],"fields":{},"header":{"m_nodesBitCount":1,
-                "m_statesBitCount":1,"m_remoteSyncNodesBitCount":1,"m_syncVarsBitCount":1}}],
-        "bodies":{},"missing":[]
-    })).unwrap()).unwrap();
+    let graphs = GraphStore::from_json(
+        &serde_json::to_vec(&json!({
+            "version":1,"graphs":[{"index":0x0b94,"items":1,
+                "nodes":[{"pos":0,"class":"STUStatescriptStateWeaponVolley", "uid":0,
+                    "rid":0,"remote":-1,"state":0,"client_only":false,"server_only":false,
+                    "fields":{"m_2BBEEAB8":true,"m_6396149F":{"m_DBAC4DDB":filter}}}],
+                "states":[0],"entries":[],"remote":[],"sync_vars":[],"containers":{},
+                "unknown_nodes":[],"fields":{},"header":{"m_nodesBitCount":1,
+                    "m_statesBitCount":1,"m_remoteSyncNodesBitCount":1,"m_syncVarsBitCount":1}}],
+            "bodies":{},"missing":[]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
     let mut world = Targets(combat.target_candidates(scene));
-    let component = Component::start(Arc::new(graphs), SHOOTER.source, Variables::new(),
-        vec![Root::new(1, 0x0b94)], 1000, &mut world, MAX_INIT_WORK).unwrap();
-    move |shot, path, candidate| component.passes_weapon_filter(shot, path, candidate, &mut world).unwrap()
+    let component = Component::start(
+        Arc::new(graphs),
+        SHOOTER.source,
+        Variables::new(),
+        vec![Root::new(1, 0x0b94)],
+        1000,
+        &mut world,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    move |shot, path, candidate| {
+        component
+            .passes_weapon_filter(shot, path, candidate, &mut world)
+            .unwrap()
+    }
 }
 
 #[test]
 #[ignore = "requires a derived 104319 Practice Range scene"]
 fn zero_amount_healing_hits_deliver_aura_without_enemy_damage_or_combat_credit() {
     const AURA: u64 = 0x04a0_0000_0000_02c8;
-    let mut scene = SceneAssets::load(lucy_testkit::runtime_dir()).unwrap()
-        .prepare(GameMap::practice_range()).unwrap();
-    let friendly = scene.bots().iter().position(|bot| bot.spawn.team == 0).unwrap();
-    let enemy = scene.bots().iter().position(|bot| bot.spawn.team == 1).unwrap();
-    let [x,y,z] = scene.bots()[friendly].position;
-    scene.bots_mut()[enemy].position = [x+2.0,y,z];
+    let mut scene = SceneAssets::load(lucy_testkit::runtime_dir())
+        .unwrap()
+        .prepare(GameMap::practice_range())
+        .unwrap();
+    let friendly = scene
+        .bots()
+        .iter()
+        .position(|bot| bot.spawn.team == 0)
+        .unwrap();
+    let enemy = scene
+        .bots()
+        .iter()
+        .position(|bot| bot.spawn.team == 1)
+        .unwrap();
+    let [x, y, z] = scene.bots()[friendly].position;
+    scene.bots_mut()[enemy].position = [x + 2.0, y, z];
     let friendly_body = scene.bots()[friendly].entity;
     let mut combat = Combat::new(&scene);
-    let context = ShotContext { quanta:RETAIL_QUANTA,tick:1000,now:Duration::from_secs(4) };
-    combat.record_poses(&scene,&[],context.tick);
+    let context = ShotContext {
+        quanta: RETAIL_QUANTA,
+        tick: 1000,
+        now: Duration::from_secs(4),
+    };
+    combat.record_poses(&scene, &[], context.tick);
     let before = combat.targets[enemy].vitals.lock().unwrap().total();
     let shot = PosedHitscan {
         actor_radii: ActorRadii::default(),
         map_radius: 0.0,
-        shot:None,source:SHOOTER.source,origin:[x+10.0,y+1.2,z],
-        direction:[-1.0,0.0,0.0],command:Command { frame:1000,..Command::default() },
-        shot_frame:1000,reach:20.0,ray_profile:None,
-        hit:HitDefinition {
-            amount:0.0,loadout:None,critical:1.0,falloff:None,tags:DamageTags::NONE,
-            allies:true,damage:false,filter:None,aura:Some(AURA),
+        shot: None,
+        source: SHOOTER.source,
+        origin: [x + 10.0, y + 1.2, z],
+        direction: [-1.0, 0.0, 0.0],
+        command: Command {
+            frame: 1000,
+            ..Command::default()
+        },
+        shot_frame: 1000,
+        reach: 20.0,
+        ray_profile: None,
+        hit: HitDefinition {
+            amount: 0.0,
+            loadout: None,
+            critical: 1.0,
+            falloff: None,
+            tags: DamageTags::NONE,
+            allies: true,
+            damage: false,
+            filter: None,
+            aura: Some(AURA),
         },
     };
-    assert!(combat.hitscan(&mut scene,shot,SHOOTER,context,|_| true,|_,_,_| false).unwrap().is_none());
+    assert!(
+        combat
+            .hitscan(
+                &mut scene,
+                shot,
+                SHOOTER,
+                context,
+                |_| true,
+                |_, _, _| false
+            )
+            .unwrap()
+            .is_none()
+    );
     let auras = combat.take_auras();
-    assert_eq!(auras.len(),1);
-    assert_eq!((auras[0].body,auras[0].aura,auras[0].instigator),(friendly_body,AURA,SHOOTER.source));
+    assert_eq!(auras.len(), 1);
+    assert_eq!(
+        (auras[0].body, auras[0].aura, auras[0].instigator),
+        (friendly_body, AURA, SHOOTER.source)
+    );
     assert!(combat.take_tracked_stats().is_empty());
     assert!(combat.take_player_hits().is_empty());
     assert!(combat.take_messages().is_empty());
-    assert_eq!(combat.targets[enemy].vitals.lock().unwrap().total(),before);
+    assert_eq!(combat.targets[enemy].vitals.lock().unwrap().total(), before);
 
-    let mut flight = ProjectileFlight::new(ProjectileBallistics {
-        speed:125.0,lifetime:1.0,range:None,definition:None,direct:Some(shot.hit),
-        blast:None,actor_radii:ActorRadii::default(),body_continuations:0,
-        map_radius:0.0,gravity:0.0,stick:None,bounce:None,
-        landing:None,unmodelled:Vec::new(),ray_profile:None,
-    },shot.origin,shot.direction,Some(context.tick)).unwrap();
+    let mut flight = ProjectileFlight::new(
+        ProjectileBallistics {
+            speed: 125.0,
+            lifetime: 1.0,
+            range: None,
+            definition: None,
+            direct: Some(shot.hit),
+            blast: None,
+            actor_radii: ActorRadii::default(),
+            body_continuations: 0,
+            map_radius: 0.0,
+            gravity: 0.0,
+            stick: None,
+            bounce: None,
+            landing: None,
+            unmodelled: Vec::new(),
+            ray_profile: None,
+        },
+        shot.origin,
+        shot.direction,
+        Some(context.tick),
+    )
+    .unwrap();
     let mut hits = Vec::new();
     for tick in 1001..1020 {
-        if combat.step_projectile(&mut scene,SHOOTER,&mut flight,
-            ShotContext { tick,..context },&mut hits,|_,_,_| false).unwrap().is_some() {
+        if combat
+            .step_projectile(
+                &mut scene,
+                SHOOTER,
+                &mut flight,
+                ShotContext { tick, ..context },
+                &mut hits,
+                |_, _, _| false,
+            )
+            .unwrap()
+            .is_some()
+        {
             break;
         }
     }
     assert!(hits.is_empty());
     let auras = combat.take_auras();
-    assert_eq!(auras.len(),1);
-    assert_eq!((auras[0].body,auras[0].aura,auras[0].instigator),(friendly_body,AURA,SHOOTER.source));
+    assert_eq!(auras.len(), 1);
+    assert_eq!(
+        (auras[0].body, auras[0].aura, auras[0].instigator),
+        (friendly_body, AURA, SHOOTER.source)
+    );
     assert!(combat.take_tracked_stats().is_empty());
     assert!(combat.take_messages().is_empty());
-    assert_eq!(combat.targets[enemy].vitals.lock().unwrap().total(),before);
+    assert_eq!(combat.targets[enemy].vitals.lock().unwrap().total(), before);
 }

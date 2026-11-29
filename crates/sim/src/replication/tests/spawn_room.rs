@@ -493,9 +493,7 @@ fn blasted(
     tick: &mut u32,
 ) -> f64 {
     use crate::combat::apply_player_pushes;
-    use lucy_script::weapons::{
-        Blast, DamageTags, HitDefinition, Knockback, ProjectileBallistics,
-    };
+    use lucy_script::weapons::{Blast, DamageTags, HitDefinition, Knockback, ProjectileBallistics};
     let hit = |amount| HitDefinition {
         amount,
         loadout: None,
@@ -556,7 +554,14 @@ fn blasted(
         now: Duration::ZERO,
     };
     let end = combat
-        .step_projectile(scene, enemy, &mut flight, context, &mut Vec::new(), |_, _, _| false)
+        .step_projectile(
+            scene,
+            enemy,
+            &mut flight,
+            context,
+            &mut Vec::new(),
+            |_, _, _| false,
+        )
         .unwrap();
     assert!(
         end.is_some_and(|end| end.exploded),

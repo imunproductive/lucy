@@ -205,7 +205,9 @@ impl HitDefinition {
             tags: DamageTags::from_authored(modify, &mut evaluate),
             allies: config.get("m_50C84E9E").and_then(Json::as_u64) == Some(1),
             damage: modify.get("m_93CDFD2F").and_then(Json::as_u64) != Some(0),
-            filter: config.get("m_DBAC4DDB").filter(|filter| !filter.is_null())
+            filter: config
+                .get("m_DBAC4DDB")
+                .filter(|filter| !filter.is_null())
                 .map(|_| HitFilterPath::Direct),
             aura,
         }))
@@ -1047,7 +1049,8 @@ impl ProjectileBallistics {
     /// Whether it does damage where it hits or explodes (combat.py `_shoot`:
     /// `damaging`).
     pub fn damaging(&self) -> bool {
-        self.direct.is_some_and(|hit| hit.amount > 0.0 || hit.aura.is_some())
+        self.direct
+            .is_some_and(|hit| hit.amount > 0.0 || hit.aura.is_some())
             || self
                 .blast
                 .as_ref()
@@ -1537,7 +1540,8 @@ mod tests {
             "m_amount":{"$":"STUConfigVarFloat","m_value":3.5},"m_93CDFD2F":0,
             "m_277A4ECA":{"$":"STU_0E766B33","m_A76A8CF6":"0x04A00000000002C8"}}});
         let hit = HitDefinition::from_authored(&config, |value| evaluate(value, &mut EmptyContext))
-            .unwrap().unwrap();
+            .unwrap()
+            .unwrap();
         assert!(hit.allies);
         assert!(!hit.damage);
         assert_eq!(hit.filter, None);
@@ -1550,8 +1554,10 @@ mod tests {
         let mut filtered = config;
         filtered["m_DBAC4DDB"] = json!({"$":"STUConfigVarFilter","m_condition":{
             "$":"STU_AC829876"}});
-        let hit = HitDefinition::from_authored(&filtered, |value| evaluate(value, &mut EmptyContext))
-            .unwrap().unwrap();
+        let hit =
+            HitDefinition::from_authored(&filtered, |value| evaluate(value, &mut EmptyContext))
+                .unwrap()
+                .unwrap();
         // Parsing records a location, never probes an imaginary ally or
         // attempts to evaluate this deliberately incomplete native predicate.
         assert_eq!(hit.filter, Some(HitFilterPath::Direct));
@@ -1561,7 +1567,8 @@ mod tests {
     #[ignore = "requires the derived 104319 statescript catalog"]
     fn support_weapon_hits_retain_native_operation_and_filter() {
         let data = lucy_testkit::runtime_dir().join("data");
-        let graphs = crate::graph::GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap();
+        let graphs =
+            crate::graph::GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap();
         for (graph, state, amount, damage, filtered, aura) in [
             (0x0f76, 6, 3.5, false, false, Some(0x04a0_0000_0000_02c8)),
             (0x1932, 26, 20.0, false, true, None),
@@ -1575,9 +1582,20 @@ mod tests {
                 } else {
                     evaluate(value, &mut EmptyContext)
                 }
-            }).unwrap().unwrap();
-            assert_eq!((hit.amount, hit.damage, hit.allies, hit.filter.is_some(), hit.aura),
-                (amount, damage, true, filtered, aura), "graph {graph:04X}");
+            })
+            .unwrap()
+            .unwrap();
+            assert_eq!(
+                (
+                    hit.amount,
+                    hit.damage,
+                    hit.allies,
+                    hit.filter.is_some(),
+                    hit.aura
+                ),
+                (amount, damage, true, filtered, aura),
+                "graph {graph:04X}"
+            );
         }
     }
 
@@ -1588,33 +1606,76 @@ mod tests {
     #[ignore = "requires the derived 104319 statescript catalog"]
     fn ally_capable_volley_survey_preserves_authored_target_predicates() {
         let data = lucy_testkit::runtime_dir().join("data");
-        let graphs = crate::graph::GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap();
+        let graphs =
+            crate::graph::GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap();
         let mut striking = Vec::new();
         for index in graphs.graph_indexes() {
             let graph = graphs.graph(index).unwrap();
             for node in &graph.nodes {
                 for field in ["m_6396149F", "m_D2D11CE9"] {
-                    let Some(config) = node.field(field) else { continue; };
+                    let Some(config) = node.field(field) else {
+                        continue;
+                    };
                     let Ok(Some(hit)) = HitDefinition::from_authored(config, |value| {
                         evaluate(value, &mut EmptyContext)
-                    }) else { continue; };
+                    }) else {
+                        continue;
+                    };
                     if hit.allies {
-                        striking.push((index,node.pos,field,hit.damage,hit.filter,hit.ally_heal()));
+                        striking.push((
+                            index,
+                            node.pos,
+                            field,
+                            hit.damage,
+                            hit.filter,
+                            hit.ally_heal(),
+                        ));
                     }
                 }
             }
         }
-        striking.sort_by_key(|&(index,pos,..)| (index,pos));
-        assert_eq!(striking, [
-            (0x0b94,7,"m_6396149F",true,Some(HitFilterPath::Direct),70.0),
-            (0x0b94,88,"m_6396149F",true,Some(HitFilterPath::Direct),70.0),
-            (0x0b97,1,"m_6396149F",true,Some(HitFilterPath::Direct),0.0),
-            (0x0b9e,4,"m_6396149F",true,None,0.0),
-            (0x0f76,19,"m_6396149F",false,None,0.0),
-            (0x10e4,20,"m_6396149F",true,None,0.0),
-            (0x10e4,21,"m_6396149F",true,None,100.0),
-            (0x1932,58,"m_6396149F",false,Some(HitFilterPath::Direct),0.0),
-        ]);
+        striking.sort_by_key(|&(index, pos, ..)| (index, pos));
+        assert_eq!(
+            striking,
+            [
+                (
+                    0x0b94,
+                    7,
+                    "m_6396149F",
+                    true,
+                    Some(HitFilterPath::Direct),
+                    70.0
+                ),
+                (
+                    0x0b94,
+                    88,
+                    "m_6396149F",
+                    true,
+                    Some(HitFilterPath::Direct),
+                    70.0
+                ),
+                (
+                    0x0b97,
+                    1,
+                    "m_6396149F",
+                    true,
+                    Some(HitFilterPath::Direct),
+                    0.0
+                ),
+                (0x0b9e, 4, "m_6396149F", true, None, 0.0),
+                (0x0f76, 19, "m_6396149F", false, None, 0.0),
+                (0x10e4, 20, "m_6396149F", true, None, 0.0),
+                (0x10e4, 21, "m_6396149F", true, None, 100.0),
+                (
+                    0x1932,
+                    58,
+                    "m_6396149F",
+                    false,
+                    Some(HitFilterPath::Direct),
+                    0.0
+                ),
+            ]
+        );
     }
 
     /// The direct hits' critical multipliers in the install, by graph and

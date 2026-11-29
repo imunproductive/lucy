@@ -1441,7 +1441,11 @@ impl PreparedScene {
         Self::target_bot(&self.movers, &self.hitboxes, bot)
     }
 
-    fn target_bot(movers: &MoverCatalog, hitboxes: &HitboxCatalog, bot: &Bot) -> crate::hitscan::TargetPose {
+    fn target_bot(
+        movers: &MoverCatalog,
+        hitboxes: &HitboxCatalog,
+        bot: &Bot,
+    ) -> crate::hitscan::TargetPose {
         let settings = movers.for_body(Some(bot.spawn.body));
         crate::hitscan::TargetPose {
             feet: bot.position,
@@ -1537,8 +1541,14 @@ impl PreparedScene {
         shape: MapShape,
     ) -> Result<Option<WallHit>, lucy_physics::collision::index::IndexError> {
         Self::query_projectile(
-            &self.rays, &self.placeable_rays, &self.ray_profiles,
-            origin, direction, reach, profile, shape,
+            &self.rays,
+            &self.placeable_rays,
+            &self.ray_profiles,
+            origin,
+            direction,
+            reach,
+            profile,
+            shape,
         )
     }
 
@@ -1559,8 +1569,9 @@ impl PreparedScene {
         let hitboxes = &self.hitboxes;
         (
             move |origin, direction, reach, profile, shape| {
-                Self::query_projectile(rays, placeables, profiles,
-                    origin, direction, reach, profile, shape)
+                Self::query_projectile(
+                    rays, placeables, profiles, origin, direction, reach, profile, shape,
+                )
             },
             &mut self.bot_scripts,
             &self.bots,
@@ -1581,8 +1592,7 @@ impl PreparedScene {
     ) -> Result<Option<WallHit>, lucy_physics::collision::index::IndexError> {
         let mask = profiles.map_mask(profile);
         let hit = match shape {
-            MapShape::Ray => placeables
-                .cast_ray(rays, None, origin, direction, reach, mask, false),
+            MapShape::Ray => placeables.cast_ray(rays, None, origin, direction, reach, mask, false),
             MapShape::ProjectilePoint => placeables
                 .cast_ray_including_origin(rays, None, origin, direction, reach, mask, false),
             MapShape::Sphere(radius) => {

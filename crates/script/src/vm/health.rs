@@ -193,7 +193,12 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
     /// a finished plug happens to be connected or any target was struck:
     /// Jump Pack `010A` st3 must retire even on an empty landing, while
     /// quick melee `0043` st4 authors 0 and keeps polling its sweep.
-    fn strike_new_targets(&mut self, key: StateKey, node: &Node, period: f64) -> Result<bool, InitFault> {
+    fn strike_new_targets(
+        &mut self,
+        key: StateKey,
+        node: &Node,
+        period: f64,
+    ) -> Result<bool, InitFault> {
         let now = self.machine.now_ms;
         let targets = self.listed_entities(key, node, "m_FA3ECC43");
         let state = self.state_mut(key).expect("active ModifyHealth");
@@ -216,7 +221,6 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         }
         Ok(finishes)
     }
-
 
     /// The bodies the node's field `name` names now (an entity or an
     /// array), each once.

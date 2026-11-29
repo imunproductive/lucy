@@ -1284,9 +1284,7 @@ fn expiry_children_outlive_parent_aliases_without_duplicating_the_shot() {
 fn a_tracked_pellet_flight_keeps_its_explosion_without_duplicating_damage_or_auras() {
     use crate::hitscan::TargetPose;
     use lucy_script::vm::ShotEvent;
-    use lucy_script::weapons::{
-        Blast, DamageTags, HitDefinition, Knockback, ProjectileBallistics,
-    };
+    use lucy_script::weapons::{Blast, DamageTags, HitDefinition, Knockback, ProjectileBallistics};
 
     let id = avatar(1, 1);
     let mut world = WorldDelivery::new(OWNER);
@@ -1378,7 +1376,9 @@ fn a_tracked_pellet_flight_keeps_its_explosion_without_duplicating_damage_or_aur
     let no_wall = |_, _, _, _, _| Ok(None);
     let mut tracked = 0;
     for (token, flight) in &mut script.flights {
-        let step = flight.advance(1000, &targets, |_, _| true, no_wall).unwrap();
+        let step = flight
+            .advance(1000, &targets, |_, _| true, no_wall)
+            .unwrap();
         assert!(step.end.as_ref().unwrap().exploded);
         if token.is_some() {
             tracked += 1;

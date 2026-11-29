@@ -930,7 +930,8 @@ mod tests {
             direct
                 .resolve(
                     &enemies(targets.clone()),
-                    |_| true, |origin, direction, distance, _| {
+                    |_| true,
+                    |origin, direction, distance, _| {
                         world
                             .cast_ray(origin, direction, distance, MOVER)
                             .map(|hit| {
@@ -1020,9 +1021,17 @@ mod tests {
         };
         // Neither point cast meets a body. Equal enemy/ally tangent hits
         // retain the enemy pass, not the first actor in candidate order.
-        let selected = contact(origin, direction, 20.0, radii, 0.0, &targets, &[], |_| true, |_| {
-            Ok(None)
-        })
+        let selected = contact(
+            origin,
+            direction,
+            20.0,
+            radii,
+            0.0,
+            &targets,
+            &[],
+            |_| true,
+            |_| Ok(None),
+        )
         .unwrap()
         .unwrap();
         assert!(matches!(selected, (4.0, Contact::Body { entity: 2, .. })));
@@ -1035,7 +1044,8 @@ mod tests {
             0.75,
             &targets,
             &[],
-            |_| true, |radius| Ok(Some(wall(if radius == 0.0 { 10.0 } else { 3.75 }))),
+            |_| true,
+            |radius| Ok(Some(wall(if radius == 0.0 { 10.0 } else { 3.75 }))),
         )
         .unwrap()
         .unwrap();
@@ -1044,9 +1054,17 @@ mod tests {
             (3.75, Contact::Map { radius: 0.75, .. })
         ));
         // A point-map hit ties an expanded actor's travel+radius too.
-        let selected = contact(origin, direction, 20.0, radii, 0.0, &targets, &[], |_| true, |_| {
-            Ok(Some(wall(4.5)))
-        })
+        let selected = contact(
+            origin,
+            direction,
+            20.0,
+            radii,
+            0.0,
+            &targets,
+            &[],
+            |_| true,
+            |_| Ok(Some(wall(4.5))),
+        )
         .unwrap()
         .unwrap();
         assert!(matches!(selected, (4.5, Contact::Map { radius: 0.0, .. })));
@@ -1067,7 +1085,8 @@ mod tests {
             0.75,
             &targets,
             &[],
-            |_| true, |radius| {
+            |_| true,
+            |radius| {
                 casts.push(radius);
                 Ok(None)
             },
@@ -1096,16 +1115,24 @@ mod tests {
                 relation: TargetRelation::Enemy,
             };
             assert!(
-                shot.resolve(std::slice::from_ref(&target), |_| true, |_, _, _, _| Ok(None))
-                    .unwrap()
-                    .is_none()
+                shot.resolve(
+                    std::slice::from_ref(&target),
+                    |_| true,
+                    |_, _, _, _| Ok(None)
+                )
+                .unwrap()
+                .is_none()
             );
             target.relation = TargetRelation::Ally;
             assert_eq!(
-                shot.resolve(std::slice::from_ref(&target), |_| true, |_, _, _, _| Ok(None))
-                    .unwrap()
-                    .unwrap()
-                    .entity,
+                shot.resolve(
+                    std::slice::from_ref(&target),
+                    |_| true,
+                    |_, _, _, _| Ok(None)
+                )
+                .unwrap()
+                .unwrap()
+                .entity,
                 4
             );
         }
@@ -1219,8 +1246,12 @@ mod tests {
     }
 
     fn first(shot: &HitscanShot, targets: &[(u32, TargetPose)]) -> Option<Impact> {
-        shot.resolve(&enemies(targets.iter().cloned()), |_| true, |_, _, _, _| Ok(None))
-            .unwrap()
+        shot.resolve(
+            &enemies(targets.iter().cloned()),
+            |_| true,
+            |_, _, _, _| Ok(None),
+        )
+        .unwrap()
     }
 
     #[test]
@@ -1425,7 +1456,8 @@ mod tests {
             )
             .resolve(
                 &enemies([(bot.entity, target.clone())]),
-                |_| true, |origin, direction, length, _| {
+                |_| true,
+                |origin, direction, length, _| {
                     scene
                         .hitscan_wall(origin, direction, length, None)
                         .map(|hit| hit.map(wall))
@@ -1482,9 +1514,11 @@ mod tests {
         };
         let shoot = |pose: &TargetPose, origin: Vec3, direction: Vec3| {
             HitscanShot::along(origin, direction, 180.0, RIFLE, ActorRadii::default(), 0.0)
-                .resolve(&enemies([(bot.entity, pose.clone())]), |_| true, |_, _, _, _| {
-                    Ok(None)
-                })
+                .resolve(
+                    &enemies([(bot.entity, pose.clone())]),
+                    |_| true,
+                    |_, _, _, _| Ok(None),
+                )
                 .unwrap()
         };
         let under = point(0.0, -8.0, 0.15);
@@ -1764,7 +1798,10 @@ mod tests {
                 [0.0, 0.0, 1.0],
                 20.0,
                 RIFLE,
-                ActorRadii { enemy: radius, ally: radius },
+                ActorRadii {
+                    enemy: radius,
+                    ally: radius,
+                },
                 0.0,
             );
             let bodies = enemies([
@@ -1773,29 +1810,43 @@ mod tests {
                 (3, standing(8.0, 1.0)),
             ]);
             let mut queried = Vec::new();
-            let impact = shot.resolve(&bodies, |entity| {
-                queried.push(entity);
-                entity == 2
-            }, |_, _, _, _| Ok(None)).unwrap().unwrap();
+            let impact = shot
+                .resolve(
+                    &bodies,
+                    |entity| {
+                        queried.push(entity);
+                        entity == 2
+                    },
+                    |_, _, _, _| Ok(None),
+                )
+                .unwrap()
+                .unwrap();
             assert_eq!(queried, [1, 2]);
             assert_eq!(impact.entity, 2);
             assert_eq!(impact.damage, 20.0);
             let aura_only = HitscanShot::along(
-                shot.origin, shot.direction, shot.reach,
+                shot.origin,
+                shot.direction,
+                shot.reach,
                 HitDefinition {
-                    amount: 0.0, damage: false, allies: true,
-                    aura: Some(0x04a0_0000_0000_02c8), ..RIFLE
+                    amount: 0.0,
+                    damage: false,
+                    allies: true,
+                    aura: Some(0x04a0_0000_0000_02c8),
+                    ..RIFLE
                 },
-                shot.actor_radii, 0.0,
+                shot.actor_radii,
+                0.0,
             );
             let ally = ActorTarget {
                 entity: 2,
                 pose: standing(lateral, 4.0),
                 relation: TargetRelation::Ally,
             };
-            let impact = aura_only.resolve(
-                &[ally], |_| true, |_, _, _, _| Ok(None),
-            ).unwrap().unwrap();
+            let impact = aura_only
+                .resolve(&[ally], |_| true, |_, _, _, _| Ok(None))
+                .unwrap()
+                .unwrap();
             assert_eq!((impact.damage, impact.heal), (0.0, 0.0));
         }
     }

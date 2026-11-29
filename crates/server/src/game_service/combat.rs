@@ -141,9 +141,18 @@ impl RoomState {
                                 team,
                                 bot: false,
                             };
-                            if let Ok(Some(hit)) = peer.world.with_weapon_query(frame, |visible, accepts| {
-                                combat.hitscan(&mut world.scene, shot, shooter, context, visible, accepts)
-                            }) {
+                            if let Ok(Some(hit)) =
+                                peer.world.with_weapon_query(frame, |visible, accepts| {
+                                    combat.hitscan(
+                                        &mut world.scene,
+                                        shot,
+                                        shooter,
+                                        context,
+                                        visible,
+                                        accepts,
+                                    )
+                                })
+                            {
                                 hits.push(hit);
                             }
                         }
@@ -501,7 +510,12 @@ impl RoomState {
             return;
         }
         let bot_hits = {
-            let Room { players, world, mode, .. } = &mut self.room;
+            let Room {
+                players,
+                world,
+                mode,
+                ..
+            } = &mut self.room;
             let world = world.as_mut().expect("room with a world");
             let targets: Vec<_> = room_peers(&mut self.peers, &self.seats, players.len())
                 .into_iter()
@@ -633,18 +647,26 @@ impl RoomState {
             };
             let world = room.world.as_mut().expect("room with a world");
             let mut hits = Vec::new();
-            let _ = peer.world.advance_projectiles(tick, |source, flight, runtime| {
-                let combat = world
-                    .combat
-                    .get_or_insert_with(|| Combat::new(&world.scene));
-                let shooter = Shooter {
-                    source,
-                    team,
-                    bot: false,
-                };
-                combat.step_projectile(&mut world.scene, shooter, flight, context, &mut hits,
-                    |shot, path, entity| runtime.passes_weapon_filter(shot, path, entity))
-            });
+            let _ = peer
+                .world
+                .advance_projectiles(tick, |source, flight, runtime| {
+                    let combat = world
+                        .combat
+                        .get_or_insert_with(|| Combat::new(&world.scene));
+                    let shooter = Shooter {
+                        source,
+                        team,
+                        bot: false,
+                    };
+                    combat.step_projectile(
+                        &mut world.scene,
+                        shooter,
+                        flight,
+                        context,
+                        &mut hits,
+                        |shot, path, entity| runtime.passes_weapon_filter(shot, path, entity),
+                    )
+                });
             struck.push((connection, hits));
         }
         for (connection, hits) in struck {

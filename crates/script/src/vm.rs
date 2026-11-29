@@ -2485,7 +2485,8 @@ impl Component {
             world,
             |node, context| {
                 context.weapon_source = Some(shot.entity);
-                let filter = path.config(node)
+                let filter = path
+                    .config(node)
                     .ok_or(EvalError::MalformedConfig("weapon hit filter"))?;
                 expr::passes_filter_as_candidate(filter, candidate, context)
             },
@@ -2727,7 +2728,7 @@ impl Component {
             .foreign_watchers
             .keys()
             .filter(|&&(entity, id)| {
-                !value(previous, entity, id).identical(&value(current, entity, id))
+                !value(previous, entity, id).identical(value(current, entity, id))
             })
             .copied()
             .collect();

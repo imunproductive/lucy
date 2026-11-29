@@ -993,7 +993,8 @@ impl BodyScript {
                         projectile.origin,
                         crate::weapon_spread::lifted(pellet, projectile.lift),
                         None,
-                    ).map(|mut flight| {
+                    )
+                    .map(|mut flight| {
                         flight.set_source(projectile.shot);
                         flight
                     })
@@ -4499,7 +4500,11 @@ impl WorldDelivery {
         frame: u32,
         query: impl FnOnce(
             &dyn Fn(u32) -> bool,
-            &mut dyn FnMut(&lucy_script::vm::ShotEvent, lucy_script::weapons::HitFilterPath, u32) -> bool,
+            &mut dyn FnMut(
+                &lucy_script::vm::ShotEvent,
+                lucy_script::weapons::HitFilterPath,
+                u32,
+            ) -> bool,
         ) -> R,
     ) -> R {
         let started = self.started.is_some();
@@ -4507,16 +4512,18 @@ impl WorldDelivery {
         let sights = &self.bot_sights;
         let script = &mut self.body_script;
         let visible = |entity| {
-            started && created.contains(&entity) && matches!(
-                sights.get(&entity),
-                Some(&BotSight::Shown(from))
-                    if from.is_none_or(|from| (frame.wrapping_sub(from) as i32) > 0)
-            )
+            started
+                && created.contains(&entity)
+                && matches!(
+                    sights.get(&entity),
+                    Some(&BotSight::Shown(from))
+                        if from.is_none_or(|from| (frame.wrapping_sub(from) as i32) > 0)
+                )
         };
         let mut filter = |shot: &lucy_script::vm::ShotEvent, path, candidate| {
-            script.as_mut().is_some_and(|script| {
-                script.runtime.passes_weapon_filter(shot, path, candidate)
-            })
+            script
+                .as_mut()
+                .is_some_and(|script| script.runtime.passes_weapon_filter(shot, path, candidate))
         };
         query(&visible, &mut filter)
     }
@@ -6155,8 +6162,11 @@ impl WorldDelivery {
     pub fn advance_projectiles(
         &mut self,
         tick: u32,
-        mut step: impl FnMut(u32, &mut ProjectileFlight, &mut dyn OwnerBodyRuntime)
-            -> io::Result<Option<FlightEnd>>,
+        mut step: impl FnMut(
+            u32,
+            &mut ProjectileFlight,
+            &mut dyn OwnerBodyRuntime,
+        ) -> io::Result<Option<FlightEnd>>,
     ) -> io::Result<()> {
         // His own explosion pushes him only where it could hurt him
         // ([`Self::can_be_damaged`]), and cancels the credit of another's

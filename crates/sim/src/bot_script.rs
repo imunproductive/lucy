@@ -832,7 +832,8 @@ impl BotScripts {
         path: lucy_script::weapons::HitFilterPath,
         candidate: u32,
     ) -> bool {
-        let Some(script) = self.slot(shot.entity)
+        let Some(script) = self
+            .slot(shot.entity)
             .and_then(|slot| self.slots.get_mut(slot))
             .and_then(Option::as_mut)
         else {

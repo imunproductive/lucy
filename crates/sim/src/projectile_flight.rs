@@ -380,11 +380,15 @@ impl ProjectileFlight {
         self.ballistics.damaging()
     }
     pub fn credits_damage(&self) -> bool {
-        self.ballistics.direct.is_some_and(|hit| hit.damage && hit.amount > 0.0)
-            || self.ballistics.blast.as_ref()
+        self.ballistics
+            .direct
+            .is_some_and(|hit| hit.damage && hit.amount > 0.0)
+            || self
+                .ballistics
+                .blast
+                .as_ref()
                 .is_some_and(|blast| blast.hit.damage && blast.hit.amount > 0.0)
     }
-
 
     /// One of its impacts struck an enemy, critically or not; it hit with
     /// any, critically with any critical one.
@@ -682,7 +686,9 @@ impl ProjectileFlight {
                         disposition,
                     });
                     if !bounced {
-                        self.hit(distance, met, sticking, continuing, targets, accepts, wall, step)?;
+                        self.hit(
+                            distance, met, sticking, continuing, targets, accepts, wall, step,
+                        )?;
                         if !continuing || sticking {
                             return Ok((time - spent).max(0.0));
                         }
@@ -1357,7 +1363,8 @@ mod tests {
             0.1,
             &[],
             &[],
-            |_| true, |radius| query([0.0, 1.0, 0.0], [0.0, 0.0, 1.0], 2.0, radius),
+            |_| true,
+            |radius| query([0.0, 1.0, 0.0], [0.0, 0.0, 1.0], 2.0, radius),
         )
         .unwrap()
         .unwrap();
@@ -1382,17 +1389,24 @@ mod tests {
             )
             .unwrap();
             let end = flight
-                .advance(1001, &[], |_, _| true, |_, _, _, _, shape| {
-                    Ok(Some(WallHit {
-                        distance: f64::from(match shape {
-                            MapShape::ProjectilePoint => coordinate,
-                            MapShape::Sphere(_) => coordinate - 0.1,
-                            MapShape::Ray => panic!("a blast-free projectile casts no sight ray"),
-                        }),
-                        point: [0.0, 1.0, f64::from(coordinate)],
-                        normal: [0.0, 0.0, -1.0],
-                    }))
-                })
+                .advance(
+                    1001,
+                    &[],
+                    |_, _| true,
+                    |_, _, _, _, shape| {
+                        Ok(Some(WallHit {
+                            distance: f64::from(match shape {
+                                MapShape::ProjectilePoint => coordinate,
+                                MapShape::Sphere(_) => coordinate - 0.1,
+                                MapShape::Ray => {
+                                    panic!("a blast-free projectile casts no sight ray")
+                                }
+                            }),
+                            point: [0.0, 1.0, f64::from(coordinate)],
+                            normal: [0.0, 0.0, -1.0],
+                        }))
+                    },
+                )
                 .unwrap()
                 .end
                 .unwrap();
@@ -1542,7 +1556,11 @@ mod tests {
     fn an_expiry_burst_keeps_command_frame_separate_from_clipped_age() {
         let mut shell = scrap_shell(1000);
         shell.advance(1000, &[], |_, _| true, no_wall).unwrap();
-        let end = shell.advance(1020, &[], |_, _| true, no_wall).unwrap().end.unwrap();
+        let end = shell
+            .advance(1020, &[], |_, _| true, no_wall)
+            .unwrap()
+            .end
+            .unwrap();
         let physical = lifetime_motion(60.0, 0.15, 9).1;
         assert!((end.travelled - physical).abs() < 1e-12);
         let mut children: Vec<_> = shell.take_expiry_children().collect();
@@ -1569,7 +1587,13 @@ mod tests {
         for child in &mut children {
             assert_eq!(child.last_tick, Some(1009));
             let expected = linear_motion(child.position(), child.velocity, 11, 0.0).2;
-            assert!(child.advance(1020, &[], |_, _| true, no_wall).unwrap().end.is_none());
+            assert!(
+                child
+                    .advance(1020, &[], |_, _| true, no_wall)
+                    .unwrap()
+                    .end
+                    .is_none()
+            );
             assert_eq!(child.frame_age, 11);
             assert_eq!(child.flown, expected);
         }
@@ -1647,11 +1671,21 @@ mod tests {
         };
         shell.launch(|| vec![boost.clone()]);
         for tick in frame..frame + 9 {
-            assert!(shell.advance(tick, &[], |_, _| true, no_wall).unwrap().end.is_none());
+            assert!(
+                shell
+                    .advance(tick, &[], |_, _| true, no_wall)
+                    .unwrap()
+                    .end
+                    .is_none()
+            );
             assert_eq!(shell.take_expiry_children().count(), 0);
         }
         let tick = frame + 9;
-        let end = shell.advance(tick, &[], |_, _| true, no_wall).unwrap().end.unwrap();
+        let end = shell
+            .advance(tick, &[], |_, _| true, no_wall)
+            .unwrap()
+            .end
+            .unwrap();
         // Creation counts toward the deadline without moving. Eight
         // complete physical steps, then the ninth frame's f32 remainder.
         let (point, physical, _) = lifetime_motion(60.0, 0.15, 9);
@@ -1718,16 +1752,22 @@ mod tests {
             // does a later boost replace the parent's captured modifiers.
             child.launch(|| panic!("a child must inherit the launch capture"));
             assert_eq!(
-                child.advance(tick, &enemies(&target), |_, _| true, no_wall).unwrap(),
+                child
+                    .advance(tick, &enemies(&target), |_, _| true, no_wall)
+                    .unwrap(),
                 FlightStep::default()
             );
             // The burst is now at8.04 m, not9: the body at10.5 m is
             // beyond one 1.28 m child step, but within its second step.
             assert_eq!(
-                child.advance(tick + 1, &enemies(&target), |_, _| true, no_wall).unwrap(),
+                child
+                    .advance(tick + 1, &enemies(&target), |_, _| true, no_wall)
+                    .unwrap(),
                 FlightStep::default()
             );
-            let step = child.advance(tick + 2, &enemies(&target), |_, _| true, no_wall).unwrap();
+            let step = child
+                .advance(tick + 2, &enemies(&target), |_, _| true, no_wall)
+                .unwrap();
             assert_eq!(step.impacts.len(), 1);
             damage += step.impacts[0].damage;
         }
@@ -1740,7 +1780,9 @@ mod tests {
         let targets = [(7, target(0.0, 5.0))];
         let hit = (1000..1010)
             .find_map(|tick| {
-                let step = shell.advance(tick, &enemies(&targets), |_, _| true, no_wall).unwrap();
+                let step = shell
+                    .advance(tick, &enemies(&targets), |_, _| true, no_wall)
+                    .unwrap();
                 step.end.map(|end| (tick, step.impacts, end))
             })
             .unwrap();
@@ -1749,7 +1791,9 @@ mod tests {
         assert!(hit.2.travelled < 0.15);
         assert_eq!(shell.take_expiry_children().count(), 0);
         assert_eq!(
-            shell.advance(hit.0 + 100, &[], |_, _| true, no_wall).unwrap(),
+            shell
+                .advance(hit.0 + 100, &[], |_, _| true, no_wall)
+                .unwrap(),
             FlightStep::default()
         );
         assert_eq!(shell.take_expiry_children().count(), 0);
@@ -1969,18 +2013,25 @@ mod tests {
         let mut flight =
             ProjectileFlight::new(helix(), [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], None).unwrap();
         assert_eq!(
-            flight.advance(1000, &enemies(&targets), |_, _| true, no_wall).unwrap(),
+            flight
+                .advance(1000, &enemies(&targets), |_, _| true, no_wall)
+                .unwrap(),
             FlightStep::default()
         );
         assert_eq!(
             flight
-                .advance(1000, &enemies(&targets), |_, _| true, |_, _, _, _, _| panic!(
-                    "duplicate tick"
-                ))
+                .advance(
+                    1000,
+                    &enemies(&targets),
+                    |_, _| true,
+                    |_, _, _, _, _| panic!("duplicate tick")
+                )
                 .unwrap(),
             FlightStep::default()
         );
-        let step = flight.advance(1004, &enemies(&targets), |_, _| true, no_wall).unwrap();
+        let step = flight
+            .advance(1004, &enemies(&targets), |_, _| true, no_wall)
+            .unwrap();
         let end = step.end.as_ref().unwrap();
         assert_eq!(end.point, [0.0, 1.0, 2.5]);
         let physical = straight_contact([0.0, 1.0, 0.0], 50.0, 3, 2.5).1;
@@ -1994,9 +2045,12 @@ mod tests {
         );
         assert_eq!(
             flight
-                .advance(1005, &enemies(&targets), |_, _| true, |_, _, _, _, _| panic!(
-                    "already ended"
-                ))
+                .advance(
+                    1005,
+                    &enemies(&targets),
+                    |_, _| true,
+                    |_, _, _, _, _| panic!("already ended")
+                )
                 .unwrap(),
             FlightStep::default()
         );
@@ -2012,7 +2066,9 @@ mod tests {
             let mut flight =
                 ProjectileFlight::new(ballistics, [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], Some(1000))
                     .unwrap();
-            let step = flight.advance(1004, &enemies(&targets), |_, _| true, no_wall).unwrap();
+            let step = flight
+                .advance(1004, &enemies(&targets), |_, _| true, no_wall)
+                .unwrap();
             let end = step.end.as_ref().unwrap();
             assert_eq!(end.point, [0.0, 1.0, 2.5]);
             assert!((end.travelled - physical).abs() < 1e-12);
@@ -2095,7 +2151,8 @@ mod tests {
                 .advance(
                     1001,
                     &enemies(&[(1, target(0.0, 1.0)), (2, target(0.0, 1.5))]),
-                    |_, _| true, no_wall,
+                    |_, _| true,
+                    no_wall,
                 )
                 .unwrap();
             assert!(step.end.is_some(), "{name}");
@@ -2228,7 +2285,9 @@ mod tests {
         let mut flight =
             ProjectileFlight::new(rocket.clone(), [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], Some(1000))
                 .unwrap();
-        let step = flight.advance(1004, &enemies(&targets), |_, _| true, no_wall).unwrap();
+        let step = flight
+            .advance(1004, &enemies(&targets), |_, _| true, no_wall)
+            .unwrap();
         let end = step.end.as_ref().unwrap();
         // The centres are 0.7 m apart where they meet: 0.6 across, so
         // sqrt(0.49 - 0.36) along the flight before the body's axis.
@@ -2248,7 +2307,12 @@ mod tests {
         let mut walled =
             ProjectileFlight::new(rocket, [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], Some(1000)).unwrap();
         let step = walled
-            .advance(1004, &enemies(&[(1, target(0.0, 2.8))]), |_, _| true, cast(&world))
+            .advance(
+                1004,
+                &enemies(&[(1, target(0.0, 2.8))]),
+                |_, _| true,
+                cast(&world),
+            )
             .unwrap();
         // C85FD1 backs the centre 5 mm off the point hit without
         // changing its witness or collision time.
@@ -2265,7 +2329,12 @@ mod tests {
             ProjectileFlight::new(helix(), [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], Some(1000)).unwrap();
         passing.pass_bodies();
         let step = passing
-            .advance(1006, &enemies(&[(1, target(0.0, 3.0))]), |_, _| true, cast(&world))
+            .advance(
+                1006,
+                &enemies(&[(1, target(0.0, 3.0))]),
+                |_, _| true,
+                cast(&world),
+            )
             .unwrap();
         // CECE40 admits the next frame's tiny positive point hit:
         // after five native f32 steps, z=3.999999761581421. Its
@@ -2287,7 +2356,8 @@ mod tests {
             .advance(
                 1002,
                 &enemies(&[(1, target(0.0, 3.0)), (2, target(1.2, 0.2))]),
-                |_, _| true, cast(&world),
+                |_, _| true,
+                cast(&world),
             )
             .unwrap();
         assert_eq!(
@@ -2309,7 +2379,8 @@ mod tests {
                 .advance(
                     1002,
                     &enemies(&[(1, target(0.0, 3.0)), (2, target(1.2, 0.2))]),
-                    |_, _| true, cast(&world),
+                    |_, _| true,
+                    cast(&world),
                 )
                 .unwrap();
             let end = step.end.as_ref().unwrap();
@@ -2328,7 +2399,12 @@ mod tests {
         let mut flight =
             ProjectileFlight::new(short.clone(), [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], None).unwrap();
         let step = flight
-            .advance(1000, &enemies(&[(1, target(0.0, 1.0))]), |_, _| true, no_wall)
+            .advance(
+                1000,
+                &enemies(&[(1, target(0.0, 1.0))]),
+                |_, _| true,
+                no_wall,
+            )
             .unwrap();
         let end = step.end.as_ref().unwrap();
         // C82C80 clips first; C85500 then fractions the shortened chord.
@@ -2340,7 +2416,12 @@ mod tests {
         let mut flight =
             ProjectileFlight::new(short, [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], None).unwrap();
         let step = flight
-            .advance(1000, &enemies(&[(1, target(1.0, 1.0))]), |_, _| true, no_wall)
+            .advance(
+                1000,
+                &enemies(&[(1, target(1.0, 1.0))]),
+                |_, _| true,
+                no_wall,
+            )
             .unwrap();
         let end = step.end.as_ref().unwrap();
         let (point, partial, _) = lifetime_motion(50.0, 0.026, 1);
@@ -2360,7 +2441,12 @@ mod tests {
             FlightStep::default()
         );
         let step = flight
-            .advance(1001, &enemies(&[(1, target(0.0, 1.0))]), |_, _| true, no_wall)
+            .advance(
+                1001,
+                &enemies(&[(1, target(0.0, 1.0))]),
+                |_, _| true,
+                no_wall,
+            )
             .unwrap();
         let end = step.end.unwrap();
         assert_eq!((end.point, end.travelled), ([0.0, 1.0, 0.0], 0.0));
@@ -2432,14 +2518,20 @@ mod tests {
             Some(1000),
         )
         .unwrap();
-        let end = flight.advance(1010, &[], |_, _| true, cast(&floor())).unwrap().end;
+        let end = flight
+            .advance(1010, &[], |_, _| true, cast(&floor()))
+            .unwrap()
+            .end;
         assert!((end.unwrap().point[1] - 0.005).abs() < 1e-6);
 
         let spent = Bounce { count: 0, ..moira };
         let mut flight =
             ProjectileFlight::new(orb(spent), [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], Some(1000))
                 .unwrap();
-        let end = flight.advance(1010, &[], |_, _| true, cast(&wall)).unwrap().end;
+        let end = flight
+            .advance(1010, &[], |_, _| true, cast(&wall))
+            .unwrap()
+            .end;
         assert!((end.unwrap().point[2] - f64::from(2.0_f32 - 0.005)).abs() < 1e-6);
     }
 
@@ -2461,7 +2553,9 @@ mod tests {
             let mut flight =
                 ProjectileFlight::new(rocket, [0.0, 1.55, 0.0], [0.0, -1.0, 0.0], Some(1000))
                     .unwrap();
-            let step = flight.advance(1002, &[], |_, _| true, cast(&floor())).unwrap();
+            let step = flight
+                .advance(1002, &[], |_, _| true, cast(&floor()))
+                .unwrap();
             assert!((step.end.unwrap().point[1] - f64::from(0.005_f32)).abs() < 1e-9);
             flight.own_blast(&own, cast(&floor())).unwrap().unwrap()
         };
@@ -2512,7 +2606,13 @@ mod tests {
         };
         let mut flight =
             ProjectileFlight::new(short, [0.0, 1.55, 0.0], [0.0, 0.0, 1.0], None).unwrap();
-        assert!(flight.advance(1000, &[], |_, _| true, no_wall).unwrap().end.is_some());
+        assert!(
+            flight
+                .advance(1000, &[], |_, _| true, no_wall)
+                .unwrap()
+                .end
+                .is_some()
+        );
         assert_eq!(flight.own_blast(&own, no_wall).unwrap(), None);
     }
 
@@ -2532,7 +2632,10 @@ mod tests {
         let mut tick = 1000;
         while end.is_none() {
             tick += 3;
-            end = flight.advance(tick, &[], |_, _| true, cast(&ground)).unwrap().end;
+            end = flight
+                .advance(tick, &[], |_, _| true, cast(&ground))
+                .unwrap()
+                .end;
         }
         let end = end.unwrap();
         // Thirty-four complete gravity-first frames precede the floor
@@ -2700,7 +2803,8 @@ mod tests {
                 .advance(
                     tick,
                     &enemies(&[(1, bot.clone()), (2, behind.clone())]),
-                    |_, _| true, no_wall,
+                    |_, _| true,
+                    no_wall,
                 )
                 .unwrap();
             assert!(step.end.is_none());
@@ -2723,7 +2827,8 @@ mod tests {
                 .advance(
                     tick,
                     &enemies(&[(1, bot.clone()), (2, behind.clone()), (3, near)]),
-                    |_, _| true, |_, _, _, profile, shape| {
+                    |_, _| true,
+                    |_, _, _, profile, shape| {
                         // Only its explosion's exact point sight rays.
                         assert_eq!(profile, Some(BLAST_SIGHT_PROFILE));
                         assert_eq!(shape, MapShape::Ray);
@@ -2768,7 +2873,9 @@ mod tests {
         let mut flight =
             ProjectileFlight::new(ballistics, [0.0, 1.0, 0.0], [0.0, -1.0, 0.0], Some(1000))
                 .unwrap();
-        let step = flight.advance(1001, &[], |_, _| true, cast(&world)).unwrap();
+        let step = flight
+            .advance(1001, &[], |_, _| true, cast(&world))
+            .unwrap();
         assert!(step.end.is_some() && step.impacts.is_empty());
         assert_eq!(step.end.as_ref().unwrap().point, [0.0; 3]);
         let [contact] = step.contacts.as_slice() else {
@@ -2810,7 +2917,9 @@ mod tests {
             Some(1000),
         )
         .unwrap();
-        let offset = offset_flight.advance(1001, &[], |_, _| true, cast(&world)).unwrap();
+        let offset = offset_flight
+            .advance(1001, &[], |_, _| true, cast(&world))
+            .unwrap();
         assert_eq!(offset.contacts[0].centre, [0.0, f64::from(0.005_f32), 0.0]);
         // C88EDF normal add, followed by C88F86 restored-velocity add.
         assert_eq!(
@@ -2835,7 +2944,11 @@ mod tests {
             ProjectileFlight::new(ballistics, [0.0, 1.0, 0.0], [0.0, -1.0, 0.0], Some(1000))
                 .unwrap();
         assert_eq!(
-            flight.advance(1001, &[], |_, _| true, cast(&world)).unwrap().contacts[0].disposition,
+            flight
+                .advance(1001, &[], |_, _| true, cast(&world))
+                .unwrap()
+                .contacts[0]
+                .disposition,
             ContactDisposition::Stick
         );
         for tick in 1002..1005 {
@@ -2864,8 +2977,11 @@ mod tests {
         .unwrap();
         let bot = (1, target(0.0, 3.0));
         let bots = [bot.clone(), (2, target(1.5, 0.0))];
-        let mut steps =
-            (1000..1200).map(|tick| flight.advance(tick, &enemies(&bots), |_, _| true, cast(&world)).unwrap());
+        let mut steps = (1000..1200).map(|tick| {
+            flight
+                .advance(tick, &enemies(&bots), |_, _| true, cast(&world))
+                .unwrap()
+        });
         let step = steps
             .find(|step| step.end.is_some() || !step.impacts.is_empty())
             .unwrap();
@@ -2906,7 +3022,12 @@ mod tests {
         let step = (1000..1100)
             .map(|tick| {
                 flight
-                    .advance(tick, &enemies(std::slice::from_ref(&bot)), |_, _| true, no_wall)
+                    .advance(
+                        tick,
+                        &enemies(std::slice::from_ref(&bot)),
+                        |_, _| true,
+                        no_wall,
+                    )
                     .unwrap()
             })
             .find(|step| step.end.is_some())
@@ -2962,7 +3083,11 @@ mod tests {
             .unwrap();
             let body = [(1, target(0.0, ahead))];
             let step = (1000..1100)
-                .map(|tick| flight.advance(tick, &enemies(&body), |_, _| true, no_wall).unwrap())
+                .map(|tick| {
+                    flight
+                        .advance(tick, &enemies(&body), |_, _| true, no_wall)
+                        .unwrap()
+                })
                 .find(|step| step.end.is_some())
                 .unwrap();
             let [(1, damage)] = damage(&step)[..] else {
@@ -3034,7 +3159,11 @@ mod tests {
                     .unwrap();
             let targets = [(1, target(1.0, 27.5))];
             let step = (1001..1100)
-                .map(|tick| flight.advance(tick, &enemies(&targets), |_, _| true, no_wall).unwrap())
+                .map(|tick| {
+                    flight
+                        .advance(tick, &enemies(&targets), |_, _| true, no_wall)
+                        .unwrap()
+                })
                 .find(|step| step.end.is_some())
                 .unwrap();
             assert_eq!(damage(&step), [(1, 80.0)]);
@@ -3094,7 +3223,11 @@ mod tests {
         )
         .unwrap();
         let step = (1001..1700)
-            .map(|tick| flight.advance(tick, &[], |_, _| true, cast(&floor())).unwrap())
+            .map(|tick| {
+                flight
+                    .advance(tick, &[], |_, _| true, cast(&floor()))
+                    .unwrap()
+            })
             .find(|step| step.end.is_some())
             .unwrap();
         let end = step.end.unwrap();
@@ -3292,7 +3425,13 @@ mod tests {
             // frames and stops physical simulation at expiry frame9.
             let mut catchup =
                 ProjectileFlight::new(ballistics, [0.0; 3], [0.0, 0.0, 1.0], Some(1000)).unwrap();
-            assert_eq!(catchup.advance(1020, &[], |_, _| true, no_wall).unwrap().end, Some(end));
+            assert_eq!(
+                catchup
+                    .advance(1020, &[], |_, _| true, no_wall)
+                    .unwrap()
+                    .end,
+                Some(end)
+            );
             assert_eq!(catchup.frame_age, 9);
             assert_eq!(catchup.last_tick, Some(1009));
             assert_eq!(
@@ -3311,7 +3450,7 @@ mod tests {
             (3, target(8.0, 1.0)),
         ]);
         bodies[1].relation = crate::hitscan::TargetRelation::Ally;
-        for amount in [0.0,3.5] {
+        for amount in [0.0, 3.5] {
             let mut definition = hit(amount);
             definition.damage = false;
             definition.allies = true;
@@ -3319,14 +3458,20 @@ mod tests {
             let mut ballistics = helix();
             ballistics.direct = Some(definition);
             ballistics.blast = None;
-            let mut flight = ProjectileFlight::new(ballistics,[0.0,1.0,0.0],
-                [0.0,0.0,1.0],Some(1000)).unwrap();
+            let mut flight =
+                ProjectileFlight::new(ballistics, [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], Some(1000))
+                    .unwrap();
             assert!(flight.damaging(), "a zero-amount aura still needs a flight");
             assert!(!flight.credits_damage());
-            let step = flight.advance(1010,&bodies,|hit,entity| {
-                hit.unwrap().admits_relation(entity == 1)
-            },no_wall).unwrap();
-            assert_eq!(step.direct_auras,[(2,AURA)]);
+            let step = flight
+                .advance(
+                    1010,
+                    &bodies,
+                    |hit, entity| hit.unwrap().admits_relation(entity == 1),
+                    no_wall,
+                )
+                .unwrap();
+            assert_eq!(step.direct_auras, [(2, AURA)]);
             let [contact] = step.contacts.as_slice() else {
                 panic!("only the eligible ally is a physical contact: {step:?}");
             };
@@ -3336,15 +3481,27 @@ mod tests {
             if amount == 0.0 {
                 assert!(step.impacts.is_empty());
             } else {
-                let [impact] = step.impacts[..] else { panic!("{step:?}"); };
-                assert_eq!((impact.entity,impact.damage,impact.heal),(2,0.0,3.5));
+                let [impact] = step.impacts[..] else {
+                    panic!("{step:?}");
+                };
+                assert_eq!((impact.entity, impact.damage, impact.heal), (2, 0.0, 3.5));
             }
-            assert!(flight.advance(1011,&bodies,|_,_| true,no_wall).unwrap().direct_auras.is_empty());
+            assert!(
+                flight
+                    .advance(1011, &bodies, |_, _| true, no_wall)
+                    .unwrap()
+                    .direct_auras
+                    .is_empty()
+            );
         }
         let mut zero_damage = helix();
         zero_damage.direct.as_mut().unwrap().amount = 0.0;
         zero_damage.blast = None;
-        let flight = ProjectileFlight::new(zero_damage,[0.0,1.0,0.0],[0.0,0.0,1.0],None).unwrap();
-        assert!(!flight.credits_damage(), "zero amount gives no ordinary weapon credit");
+        let flight =
+            ProjectileFlight::new(zero_damage, [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], None).unwrap();
+        assert!(
+            !flight.credits_damage(),
+            "zero amount gives no ordinary weapon credit"
+        );
     }
 }

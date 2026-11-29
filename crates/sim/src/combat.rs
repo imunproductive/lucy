@@ -1067,27 +1067,28 @@ impl Combat {
             Vec::new()
         };
         if bodies {
-            candidates.extend(
-                self.player_candidates(shooter, free_for_all, |slot| {
-                    slot.history.at(view, slot.target.pose.clone())
-                }),
-            );
-            candidates.extend(
-                scene.bots().iter().zip(&self.targets).filter_map(|(bot, target)| {
+            candidates.extend(self.player_candidates(shooter, free_for_all, |slot| {
+                slot.history.at(view, slot.target.pose.clone())
+            }));
+            candidates.extend(scene.bots().iter().zip(&self.targets).filter_map(
+                |(bot, target)| {
                     if bot.dead || bot.entity == shooter.source || !visible(bot.entity) {
                         return None;
                     }
-                    target.history.at(view, scene.bot_target(bot)).map(|pose| ActorTarget {
-                        entity: bot.entity,
-                        pose,
-                        relation: if free_for_all || bot.spawn.team != shooter.team {
-                            TargetRelation::Enemy
-                        } else {
-                            TargetRelation::Ally
-                        },
-                    })
-                }),
-            );
+                    target
+                        .history
+                        .at(view, scene.bot_target(bot))
+                        .map(|pose| ActorTarget {
+                            entity: bot.entity,
+                            pose,
+                            relation: if free_for_all || bot.spawn.team != shooter.team {
+                                TargetRelation::Enemy
+                            } else {
+                                TargetRelation::Ally
+                            },
+                        })
+                },
+            ));
         }
         let traced = tracing::enabled!(target: "lucy::hits", tracing::Level::DEBUG);
         if traced {
@@ -1152,7 +1153,11 @@ impl Combat {
             self.count_shot(shooter, struck);
         }
         if let Some(aura) = ray.hit.aura {
-            self.auras.push(AuraHit { body: impact.entity, aura, instigator: shooter.source });
+            self.auras.push(AuraHit {
+                body: impact.entity,
+                aura,
+                instigator: shooter.source,
+            });
         }
         Ok(self.apply_impact(
             scene, shooter, shot_frame, world_tick, context, &impact, None,
@@ -1519,9 +1524,7 @@ impl Combat {
         let free_for_all = scene.map().free_for_all;
         let mut candidates = Vec::with_capacity(self.players.len() + scene.bots().len());
         candidates.extend(
-            self.player_candidates(shooter, free_for_all, |slot| {
-                Some(slot.target.pose.clone())
-            }),
+            self.player_candidates(shooter, free_for_all, |slot| Some(slot.target.pose.clone())),
         );
         let first_bot = candidates.len();
         candidates.extend(
@@ -1561,31 +1564,37 @@ impl Combat {
         let source = flight.source();
         let step = {
             let (wall, bot_scripts, bots, _) = scene.projectile_rays_and_bots();
-            flight.advance(
-                context.tick,
-                &candidates,
-                |hit, entity| {
-                    let enemy = target_enemy(&self.players, bots, shooter, free_for_all, entity);
-                    let Some(hit) = hit else {
-                        return enemy;
-                    };
-                    hit.admits_relation(enemy)
-                        && hit.filter.is_none_or(|path| {
-                            source.is_some_and(|source| {
-                                if shooter.bot {
-                                    bot_scripts.passes_weapon_filter(&source, path, entity)
-                                } else {
-                                    accepts(&source, path, entity)
-                                }
+            flight
+                .advance(
+                    context.tick,
+                    &candidates,
+                    |hit, entity| {
+                        let enemy =
+                            target_enemy(&self.players, bots, shooter, free_for_all, entity);
+                        let Some(hit) = hit else {
+                            return enemy;
+                        };
+                        hit.admits_relation(enemy)
+                            && hit.filter.is_none_or(|path| {
+                                source.is_some_and(|source| {
+                                    if shooter.bot {
+                                        bot_scripts.passes_weapon_filter(&source, path, entity)
+                                    } else {
+                                        accepts(&source, path, entity)
+                                    }
+                                })
                             })
-                        })
-                },
-                wall,
-            ).map_err(io::Error::other)?
+                    },
+                    wall,
+                )
+                .map_err(io::Error::other)?
         };
-        self.auras.extend(step.direct_auras.iter().map(|&(body, aura)| AuraHit {
-            body, aura, instigator: shooter.source,
-        }));
+        self.auras
+            .extend(step.direct_auras.iter().map(|&(body, aura)| AuraHit {
+                body,
+                aura,
+                instigator: shooter.source,
+            }));
         for impact in &step.impacts {
             tracing::debug!(
                 target: "lucy::hits",
@@ -2913,9 +2922,15 @@ fn target_enemy(
     free_for_all: bool,
     entity: u32,
 ) -> bool {
-    let team = players.iter().find(|slot| slot.target.body == entity)
+    let team = players
+        .iter()
+        .find(|slot| slot.target.body == entity)
         .map(|slot| slot.target.team)
-        .or_else(|| bots.iter().find(|bot| bot.entity == entity).map(|bot| bot.spawn.team));
+        .or_else(|| {
+            bots.iter()
+                .find(|bot| bot.entity == entity)
+                .map(|bot| bot.spawn.team)
+        });
     entity != shooter.source && team.is_some_and(|team| free_for_all || team != shooter.team)
 }
 
@@ -2930,7 +2945,6 @@ fn bot_hurtable(scene: &PreparedScene, entity: u32, shooter: Shooter, free_for_a
         .effects(entity)
         .is_some_and(|effects| effects.invulnerable())
 }
-
 
 #[cfg(test)]
 mod tests;

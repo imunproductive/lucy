@@ -494,7 +494,10 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         path: lucy_script::weapons::HitFilterPath,
         candidate: u32,
     ) -> bool {
-        match self.component.passes_weapon_filter(shot, path, candidate, &mut self.world) {
+        match self
+            .component
+            .passes_weapon_filter(shot, path, candidate, &mut self.world)
+        {
             Ok(passes) => passes,
             Err(error) => {
                 tracing::debug!(target: "lucy::hits", ?shot, candidate, ?path,
