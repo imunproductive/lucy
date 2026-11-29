@@ -6,6 +6,7 @@
 //! release builds do.
 
 use super::*;
+use lucy_content::heroes::GENJI;
 use lucy_script::{
     snapshot::{ProjectedSnapshot, View},
     stream::{BodyStream, ChangeKey, DeltaKind, OWNER_SETTLE_FRAMES},
@@ -21,7 +22,6 @@ use std::collections::BTreeSet;
 const TRACER: u64 = 0x02e0_0000_0000_0003;
 const PHARAH: u64 = 0x02e0_0000_0000_0008;
 const ECHO: u64 = 0x02e0_0000_0000_0206;
-const GENJI: u64 = 0x02e0_0000_0000_0029;
 /// Shift and E on the command (logical buttons 35 and 36).
 const BLINK: u32 = 0x08;
 const RECALL: u32 = 0x10;
@@ -497,7 +497,7 @@ fn pull_from_the_spawn(
     walk: Option<[f64; 3]>,
     after: u32,
 ) -> Pulled {
-    use lucy_physics::mover::{Behaviour, MoveKey, MoveTo, PathWalk, Speed};
+    use lucy_physics::mover::{Behaviour, BehaviourRequest, MoveKey, MoveTo, PathWalk, Speed};
     const WIDOWMAKER: u64 = 0x02e0_0000_0000_000a;
     let assets = SceneAssets::load(lucy_testkit::runtime_dir()).unwrap();
     let scene = assets.prepare(GameMap::practice_range()).unwrap();
@@ -535,29 +535,67 @@ fn pull_from_the_spawn(
     let mut poses = Vec::new();
     let mut frame = 0;
     let mut run = |mover: &mut lucy_physics::mover::Mover,
-                   behaviour: Option<(MoveKey, &Behaviour)>| loop {
+                   behaviour: Option<(MoveKey, &Behaviour)>,
+                   mut ending: Option<BehaviourRequest<'_>>| loop {
         frame += 1;
-        let outcome = mover
-            .step_pose_to(rays, command(frame), DT, behaviour)
+        let active = behaviour.map(|(key, params)| BehaviourRequest {
+            key,
+            params,
+            priority: 0.0,
+            start_frame: None,
+            end_frame: None,
+        });
+        mover
+            .step_pose_requests(
+                rays,
+                command(frame),
+                DT,
+                active.into_iter().chain(ending.take()),
+            )
             .unwrap();
         poses.push(mover.pose());
-        if let Some(end) = outcome {
-            break (end, frame);
+        if let Some((_, end)) = mover.move_ends().first() {
+            break (*end, frame);
         }
     };
-    let (end, driven) = run(&mut mover, Some((key(1, 2), &pull)));
+    let (end, driven) = run(&mut mover, Some((key(1, 2), &pull)), None);
     let velocity = mover.pose().velocity;
-    let walked = walk.map_or(0, |point| {
-        let walk = Behaviour::PathWalk(PathWalk {
+    let walk = walk.map(|point| {
+        Behaviour::PathWalk(PathWalk {
             point,
             seconds: f64::from(0.2_f32),
-        });
-        run(&mut mover, Some((key(30, 46), &walk))).1 - driven
+        })
+    });
+    // These captured ordinary state exits call slot5 on the next pose.
+    // Omitting a request means event7 destruction, which is not that exit.
+    let ended_pull = BehaviourRequest {
+        key: key(1, 2),
+        params: &pull,
+        priority: 0.0,
+        start_frame: Some(1),
+        end_frame: Some(driven + 1),
+    };
+    let walked = walk.as_ref().map_or(0, |walk| {
+        run(&mut mover, Some((key(30, 46), walk)), Some(ended_pull)).1 - driven
     });
     let mut frame = driven + walked;
-    for _ in 0..after {
+    let ending = walk.as_ref().map_or(ended_pull, |walk| BehaviourRequest {
+        key: key(30, 46),
+        params: walk,
+        priority: 0.0,
+        start_frame: Some(driven + 1),
+        end_frame: Some(frame + 1),
+    });
+    for after_frame in 0..after {
         frame += 1;
-        mover.step_pose_to(rays, command(frame), DT, None).unwrap();
+        mover
+            .step_pose_requests(
+                rays,
+                command(frame),
+                DT,
+                (after_frame == 0).then_some(ending).into_iter(),
+            )
+            .unwrap();
         poses.push(mover.pose());
     }
     Pulled {
@@ -2637,6 +2675,10 @@ fn soldier_jumps_and_walks_off_a_range_platform_as_his_client_did() {
 #[ignore = "needs the Overwatch 1.74 install"]
 fn genjis_double_jump_runs_the_authored_single_pose_velocity_action() {
     let mut genji = Player::spawn(GENJI);
+    assert!(
+        genji.pose_waits(),
+        "Genji receives every owner movement record"
+    );
     genji.step(Command {
         buttons: JUMP,
         ..Command::default()
@@ -2676,6 +2718,71 @@ fn genjis_double_jump_runs_the_authored_single_pose_velocity_action() {
     assert_eq!(genji.velocity()[1], 8.719_726_562_5);
     genji.step(Command::default());
     assert_eq!(genji.velocity()[1], 8.439_453_125);
+    // Owner records must not disappear when a short server-motion window
+    // would expire. The history's 250ms tail is 16 poses at16ms; exercise
+    // one pose beyond it, without inventing an ability-specific window.
+    for _ in 0..=u64::from(RECORD_TAIL_MS).div_ceil(FRAME_MS) {
+        genji.step(Command::default());
+        assert!(genji.pose_waits(), "the owner gets the airborne pose");
+    }
+
+    genji.idle(120, 0);
+    assert_eq!(
+        genji.world.mover.as_ref().unwrap().pose().flags & 0x80000c,
+        0
+    );
+    assert_eq!(
+        genji.graph_variable(0x0157, 1843),
+        Some(&ScriptValue::Bool(false))
+    );
+
+    // Begin a long ordinary fall above the same map. 0157 must not rearm
+    // its extra jump on a timer: only landing (or its priority gate) does.
+    let [x, _, z] = genji.position();
+    genji
+        .world
+        .mover
+        .as_mut()
+        .unwrap()
+        .teleport([x, 150.0, z], None);
+    genji.idle(10, 0);
+    genji.press(JUMP, 0);
+    assert_eq!(genji.velocity()[1], 9.0);
+    for _ in 0..200 {
+        genji.step(Command::default());
+        assert_ne!(
+            genji.world.mover.as_ref().unwrap().pose().flags & 0x80000c,
+            0
+        );
+        assert_eq!(
+            genji.graph_variable(0x0157, 1843),
+            Some(&ScriptValue::Bool(true))
+        );
+        assert!(genji.pose_waits());
+    }
+    // B416A0 applies quadratic drag before B42100 gravity; terminal30 is
+    // not a hard cap. Starting at9, iterate200 times with dt=.016:
+    // d= y<0 ? -17.5*abs(y)/900*y*.016 :0;
+    // y=grid(f32(y+min(abs(d),abs(y))-.28)), grid(v)=floor(v*1024+.5)/1024.
+    // This gives-27.537109375. A rejected press still advances two poses
+    // (press then release), giving-27.6240234375, not a second jump.
+    assert_eq!(genji.velocity()[1], -27.537_109_375);
+    genji.press(JUMP, 0);
+    assert_eq!(genji.velocity()[1], -27.624_023_437_5);
+    assert_eq!(
+        genji.graph_variable(0x0157, 1843),
+        Some(&ScriptValue::Bool(true))
+    );
+    genji.idle(240, 0);
+    assert_eq!(
+        genji.world.mover.as_ref().unwrap().pose().flags & 0x80000c,
+        0
+    );
+    assert_eq!(
+        genji.graph_variable(0x0157, 1843),
+        Some(&ScriptValue::Bool(false))
+    );
+    assert!(genji.pose_waits());
 }
 
 /// `01DB` rid66 sets character-collision modifier22 to0 while Swift

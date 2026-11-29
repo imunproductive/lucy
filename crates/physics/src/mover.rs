@@ -104,7 +104,7 @@ use crate::{
         VectorModifier, VectorModifierTimeline, VelocityChange, VelocityElement, narrow,
     },
     mover::posture::{
-        CROUCHED, FELL, IN_AIR, JUMPED, NOT_GROUND_UNDER, Posture, PostureStep, TOUCHING, snap,
+        CROUCHED, IN_AIR, JUMPED, NOT_GROUND_UNDER, Posture, PostureStep, TOUCHING, snap,
     },
     mover::settings::MoverSettings,
     nav::Navigation,
@@ -416,11 +416,10 @@ impl Mover {
         self.vector_modifiers.track(frame, active);
     }
 
-    /// Add `velocity` to the body's at its next posed frame, as a knockback
-    /// (leafall903/ORPHEUS (MIT) `heavy_assault.py` `_push`): each part in
-    /// float32, and an upward push of a body on the ground takes it off
-    /// (FELL, its air ticks from 0), so the frame flies it instead of
-    /// holding it to the ground. Pushes before that frame add up.
+    /// Queue native knockback for the next posed frame's late velocity
+    /// stage, after ordinary friction/gravity and velocity modifiers.
+    /// An eligible upward delta takes off then, with air ticks from zero.
+    /// Pushes before that frame add up.
     pub fn push(&mut self, velocity: [f64; 3]) {
         if !velocity.iter().all(|part| part.is_finite()) {
             return;
@@ -439,25 +438,22 @@ impl Mover {
         self.scheduled_pushes.insert(index, (frame, velocity));
     }
 
-    fn take_push(&mut self, frame: u32) {
+    fn take_push(&mut self, frame: u32, mut velocity: [f64; 3]) -> [f64; 3] {
         while self
             .scheduled_pushes
             .front()
             .is_some_and(|(at, _)| *at <= frame)
         {
-            let (_, velocity) = self.scheduled_pushes.pop_front().unwrap();
-            self.push(velocity);
+            let (_, impulse) = self.scheduled_pushes.pop_front().unwrap();
+            self.push(impulse);
         }
         let Some(push) = self.push.take() else {
-            return;
+            return velocity;
         };
-        for (velocity, part) in self.pose.velocity.iter_mut().zip(push) {
-            *velocity = f64::from((*velocity + part) as f32);
+        for (component, part) in velocity.iter_mut().zip(push) {
+            *component = f64::from((*component + part) as f32);
         }
-        if push[1] > 0.0 && self.posture.flags & IN_AIR == 0 {
-            self.posture.flags |= FELL;
-            self.posture.air_ticks = 0;
-        }
+        velocity
     }
 
     /// One element of a statescript velocity action for the next pose
@@ -539,9 +535,10 @@ impl Mover {
     /// `behaviour` (a state's [`Behaviour`]) a `MoveTo` drives the body's
     /// velocity toward its target instead of following the input, a path
     /// walk sets it along its path; a new key begins a new behaviour, none
-    /// drops the running one. The result is the behaviour's end at the
-    /// frame it ends (`None` while it runs, and on frames after its end
-    /// before the state lets it go). A dash or rewind the body's graphs
+    /// destroys the running row without its native end hook. Scheduled state
+    /// ends use [`BehaviourRequest::end_frame`] with [`Mover::step_pose_requests`].
+    /// The result is the behaviour's completion at the frame it completes.
+    /// A dash or rewind the body's graphs
     /// started ([`Mover::dash`], [`Mover::rewind`]) takes the pose before
     /// either.
     pub fn step_pose_to(
@@ -556,6 +553,7 @@ impl Mover {
             params,
             priority: 0.0,
             start_frame: None,
+            end_frame: None,
         });
         self.step_pose_requests(rays, command, dt, request.into_iter())?;
         Ok(self.move_ends().first().map(|(_, end)| *end))
@@ -912,7 +910,9 @@ mod tests {
             lateral_seconds: 0.048,
             ..move_to([1000.0, 0.0, 0.0])
         };
-        mover.push([0.0, 0.0, 3.0]);
+        // Existing lateral velocity is input to MoveTo; a newly queued
+        // impulse is instead added after its velocity hook.
+        mover.pose.velocity = [0.0, 0.0, 3.0];
         let mut across = Vec::new();
         for frame in 1..=4 {
             mover
@@ -928,10 +928,10 @@ mod tests {
         assert_eq!(across, [2.0, 1.0, 0.0, 0.0]);
     }
 
-    /// A key the mover hasn't seen begins a new move; no request lets the
-    /// move go and the pose runs as usual (here: falls).
+    /// A key the mover hasn't seen begins a new move; a scheduled end lets
+    /// the move go at its exclusive stop frame and the pose runs as usual.
     #[test]
-    fn a_new_key_begins_a_move_and_none_lets_it_go() {
+    fn a_new_key_begins_a_move_and_its_scheduled_end_lets_it_go() {
         let rays = TriangleIndex::new([]).unwrap();
         let mut mover = mover_in(Vec::new());
         let params = Behaviour::MoveTo(move_to([0.0, 0.0, 5.0]));
@@ -939,7 +939,21 @@ mod tests {
             .step_pose_to(&rays, idle(1), 0.016, Some((MOVE, &params)))
             .unwrap();
         assert_eq!(mover.pose().velocity, [0.0, 0.0, 5.0]);
-        mover.step_pose_to(&rays, idle(2), 0.016, None).unwrap();
+        mover
+            .step_pose_requests(
+                &rays,
+                idle(2),
+                0.016,
+                [BehaviourRequest {
+                    key: MOVE,
+                    priority: 0.0,
+                    start_frame: None,
+                    end_frame: Some(2),
+                    params: &params,
+                }]
+                .into_iter(),
+            )
+            .unwrap();
         assert!(
             !mover
                 .native
@@ -1093,9 +1107,9 @@ mod tests {
         let [x, y, z] = mover.pose.position;
         let probe = mover
             .probe
-            .probe(
+            .probe_in(
                 rays,
-                mover.body.world(),
+                mover.body.query_world(),
                 &settings,
                 ProbePose {
                     feet: [x + sx, y + sy, z + sz],
@@ -1159,7 +1173,9 @@ mod tests {
             .move_body(rays, velocity, normal, grounded, dt, carry)
             .unwrap();
         let accumulated = mover.posture.fall;
-        mover.posture.finish_fall(settings.gravity_scale, vertical);
+        mover
+            .posture
+            .finish_fall(settings.gravity_scale, vertical, posture::project_fall);
         let projection = mover.posture.fall_projection.as_ref().unwrap();
         assert_eq!(projection.vertical, vertical);
         assert_eq!(projection.accumulated.to_bits(), accumulated.to_bits());

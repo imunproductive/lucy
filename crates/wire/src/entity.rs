@@ -549,8 +549,8 @@ pub struct MoveToRecord {
     pub phase: u8,
 }
 
-/// Kind 3's prediction state (`0x7FF789B71250` reader). The three frames
-/// are encoded relative to the enclosing movement record's frame.
+/// Kind 3's prediction state (`0x7FF789B71250` reader). Its three clocks
+/// are relative to the enclosing decoder's base, not base - frame_back.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WallClimbRecord {
     pub normal: [f32; 3],
@@ -679,7 +679,7 @@ fn write_nav_path(out: &mut BitWriter, record: &NavPathRecord) -> Result<(), Bit
 fn write_wall_climb(
     out: &mut BitWriter,
     record: &WallClimbRecord,
-    frame: u32,
+    base: u32,
 ) -> Result<(), BitError> {
     out.bit(true);
     out.bit(true); // No reference record (B6CE90).
@@ -690,7 +690,7 @@ fn write_wall_climb(
         }
     }
     for value in [record.phase_frame, record.start_frame, record.facing_frame] {
-        delta(out, i64::from(value.wrapping_sub(frame) as i32), &[4, 10])?;
+        delta(out, i64::from(value.wrapping_sub(base) as i32), &[4, 10])?;
     }
     delta(out, i64::from(record.identifier), &[3, 10])?;
     out.bit(record.normal != [0.0; 3]);
@@ -903,7 +903,7 @@ pub fn write_movement(
     }
     out.bits(0, 2)?; // Flags 0x1000, 0x400000.
     match &state.wall_climb {
-        Some(record) => write_wall_climb(out, record, frame.unwrap_or(0))?,
+        Some(record) => write_wall_climb(out, record, base.unwrap_or(0))?,
         None => out.bit(false),
     }
     out.bit(state.turn_rate.is_some());

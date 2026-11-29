@@ -67,10 +67,13 @@ pub(super) struct Frame {
     pub velocity: Vec3,
     pub input: MotionInput,
     pub raw_throttles: [i8; 2],
+    /// ADAA70's owner geometry mask; zero when component25 is absent.
+    pub category: u16,
     pub airborne: bool,
     pub radius: f32,
     pub midpoint: f32,
     pub settings: MoverSettings,
+    pub base_forward: f32,
     pub frame: u32,
     pub dt: f32,
 }
@@ -202,7 +205,7 @@ impl Run {
                 0.0
             };
             let end = add(origin, scale(direction, reach));
-            if let Some(hit) = cast(world, origin, end, cast_radius, true)? {
+            if let Some(hit) = cast(world, origin, end, cast_radius, body.category, true)? {
                 if hit.normal[1] < p.wall_cosine {
                     if let Some(normal) = unit([hit.normal[0], 0.0, hit.normal[2]]) {
                         let elevated = active
@@ -211,6 +214,7 @@ impl Run {
                                 add(origin, [0.0, rise, 0.0]),
                                 add(end, [0.0, rise, 0.0]),
                                 0.0,
+                                body.category,
                                 true,
                             )?
                             .is_some_and(|above| above.normal[1] < p.wall_cosine);
@@ -236,8 +240,10 @@ impl Run {
             return Ok(false);
         };
         let previous = [record.normal[0], 0.0, record.normal[2]];
-        let normal =
-            unit(scale(add(previous, sum), 1.0 / (count as f32 + 1.0))).unwrap_or(first_normal);
+        // B5B3D0 weights the previous normal by 0.5, then DIVPS by
+        // count+1 before normalizing. It does not multiply by a reciprocal.
+        let average = add(scale(previous, 0.5), sum).map(|axis| axis / (count as f32 + 1.0));
+        let normal = unit(average).unwrap_or(first_normal);
         if active {
             if dot(normal, wish_direction) < -p.facing_cosine {
                 record.facing_frame = body.frame;
@@ -269,6 +275,7 @@ impl Run {
             origin,
             sub(origin, scale(normal, near + near)),
             radius,
+            body.category,
             true,
         )?
         .is_none()
@@ -302,7 +309,10 @@ impl Run {
             0.0
         };
         self.gap = (distance - radius).max(0.0);
-        self.hit = Some(hit);
+        // B5B3D0 -> B4A250 stores this average in the contact scratch;
+        // B49FA0 uses it as the friction plane, before the second
+        // normalization used by the prediction record above.
+        self.hit = Some(SceneCastHit { normal, ..hit });
         Ok(true)
     }
 
@@ -356,13 +366,18 @@ impl Run {
             // B5FF70 truncates the phase-start adjustment in frame units.
             let ticks =
                 ((((1.0 - share) * p.slowdown_inverse) * body.dt) / 16_000.0 * 1_000_000.0) as u32;
-            record.phase_frame = record.phase_frame.wrapping_sub(ticks);
+            // B60204 compares the unsigned adjustment to the phase frame,
+            // clearing it to zero instead of wrapping on underflow.
+            record.phase_frame = record.phase_frame.saturating_sub(ticks);
             elapsed = seconds(body.frame, record.phase_frame);
         }
         let mut velocity = body.velocity;
         match record.phase {
             2 => {
-                velocity = add(velocity, scale(record.normal, (-self.gap * 35.0) * body.dt));
+                velocity = add(
+                    velocity,
+                    scale(scale(scale(record.normal, -self.gap), 35.0), body.dt),
+                );
                 velocity[1] = velocity[1].max(p.minimum_up);
                 if elapsed >= p.startup || velocity[1] < 0.0 {
                     self.phase(record, 3, body.frame);
@@ -375,18 +390,23 @@ impl Run {
                     self.phase(record, 6, body.frame);
                     return None;
                 }
-                if record.phase != 5 && elapsed <= p.gravity_after {
-                    let horizontal = [velocity[0], 0.0, velocity[2]];
-                    let speed = length(horizontal);
+                if !body.airborne && elapsed <= p.gravity_after {
+                    // B5AA00 -> B49FA0 builds a2+48 by removing the
+                    // wall-normal velocity, not the world's vertical part.
+                    // B423E0 then applies grounded B43090 friction to that
+                    // tangent, preserving momentum toward/away from the wall.
+                    let normal = self.hit.expect("an active wall has contact scratch").normal;
+                    let tangent = sub(velocity, scale(normal, dot(body.velocity, normal)));
+                    let speed = length(tangent);
                     let base =
                         body.settings.decel_ground_base as f32 * body.settings.run_forward as f32;
                     let excess = (speed - body.settings.decel_ground_base_speed as f32).max(0.0)
                         * body.settings.decel_ground_per_speed as f32
-                        * body.settings.run_forward as f32;
-                    let slow = (body.dt * (base + excess)).min(speed);
-                    if speed > 0.0 && slow > 0.0 {
-                        let direction = unit(horizontal).unwrap_or([0.0; 3]);
-                        velocity = sub(velocity, scale(direction, slow));
+                        * body.base_forward;
+                    let slow = speed.min((excess + base) * body.dt);
+                    if squared(tangent) >= TINY {
+                        let direction = unit(scale(tangent, -1.0)).unwrap_or([0.0; 3]);
+                        velocity = add(velocity, scale(direction, slow));
                     }
                 }
                 let amount = if record.phase == 3 {
@@ -424,7 +444,10 @@ impl Run {
                     velocity[1] +=
                         ((body.dt * -(10.0 * body.settings.gravity_scale as f32)) * share) * share;
                 }
-                velocity = add(velocity, scale(record.normal, (-self.gap * 35.0) * body.dt));
+                velocity = add(
+                    velocity,
+                    scale(scale(scale(record.normal, -self.gap), 35.0), body.dt),
+                );
                 if record.phase == 3 {
                     velocity[1] = velocity[1].max(p.minimum_up);
                     if elapsed >= p.ramp {
@@ -467,7 +490,10 @@ pub fn normalize_direction(vector: Vec3) -> Vec3 {
 pub(super) fn length(v: Vec3) -> f32 {
     let squared = squared(v);
     if squared > TINY {
-        squared * inverse_root(squared)
+        // 4F3520 uses the correctly rounded reciprocal sqrt, unlike the
+        // RSQRTPS estimate used by vector normalization and 674460.
+        let inverse = 1.0 / squared.sqrt();
+        squared * ((3.0 - squared * (inverse * inverse)) * (inverse * 0.5))
     } else {
         0.0
     }
@@ -494,13 +520,17 @@ pub(super) fn cast(
     start: Vec3,
     end: Vec3,
     radius: f32,
+    category: u16,
     hit_initial_overlap: bool,
 ) -> Result<Option<SceneCastHit>, PointSetSize> {
+    // B575C0/B57730 both use scene flags0x1081. That header word is
+    // independent of this geometry mask (fixed24 for ledge; owner mask
+    // from ADAA70 for wall acquisition).
     world.scene_cast(SceneCast {
         start,
         end,
         radius,
-        category: 0x1081,
+        category,
         hit_initial_overlap,
     })
 }

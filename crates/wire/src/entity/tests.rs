@@ -356,7 +356,7 @@ fn wall_climb_record_preserves_phase_relative_frames_identifier_and_normal() {
         assert!(bits.bit().unwrap());
         assert_eq!(bits.bits(8).unwrap(), value);
     }
-    // B71250 uses signed4/10-bit deltas against the movement frame.
+    // B71250 uses signed4/10-bit deltas against the decoder's base.
     assert!(bits.bit().unwrap() && bits.bit().unwrap());
     assert_eq!(bits.bits(4).unwrap(), 14);
     assert!(bits.bit().unwrap() && !bits.bit().unwrap() && bits.bit().unwrap());
@@ -372,6 +372,64 @@ fn wall_climb_record_preserves_phase_relative_frames_identifier_and_normal() {
     );
     assert_eq!(bits.bits(24).unwrap(), 0x00ff_fc00);
     assert_eq!(bits.position(), out.bit_len());
+
+    // B6CE90 passes the enclosing decode context to B71250, whose
+    // default clocks are context+8. With a delayed record, decoding still
+    // adds that base, not base-frame_back (r8 F5224 exposed a +2 shift).
+    // Include wraparound and the untouched UINT_MAX facing sentinel.
+    for (base, back) in [(100_u32, 0), (102, 2), (1, 3), (u32::MAX, 2)] {
+        let frame = base.wrapping_sub(back);
+        let wall = WallClimbRecord {
+            phase: 4,
+            side: 2,
+            phase_frame: frame.wrapping_sub(2),
+            start_frame: frame.wrapping_sub(10),
+            facing_frame: u32::MAX,
+            identifier: 0x4ea,
+            normal: [0.0, 0.0, -1.0],
+        };
+        let mut state = Movement {
+            frame: Some(frame),
+            flags: WALL_CLIMB,
+            wall_climb: Some(wall),
+            ..Movement::default()
+        };
+        let mut encoded = BitWriter::new();
+        write_movement(&mut encoded, &state, Some(back), Some(base), None).unwrap();
+        state.wall_climb = None;
+        let mut plain = BitWriter::new();
+        write_movement(&mut plain, &state, Some(back), Some(base), None).unwrap();
+        let mut bits = BitReader::new(encoded.as_bytes());
+        let mut reference = BitReader::new(plain.as_bytes());
+        (0..plain.bit_len())
+            .find(|_| bits.bit().unwrap() != reference.bit().unwrap())
+            .expect("wall block presence differs");
+        assert!(bits.bit().unwrap(), "no reference wall record");
+        for value in [wall.phase, wall.side] {
+            assert!(bits.bit().unwrap());
+            assert_eq!(bits.bits(8).unwrap(), u64::from(value));
+        }
+        let mut clock = || {
+            if !bits.bit().unwrap() {
+                return base;
+            }
+            let width = if bits.bit().unwrap() {
+                4
+            } else if bits.bit().unwrap() {
+                10
+            } else {
+                32
+            };
+            let encoded = bits.bits(width).unwrap() as u32;
+            let signed = ((encoded as i32) << (32 - width)) >> (32 - width);
+            base.wrapping_add(signed as u32)
+        };
+        assert_eq!(
+            [clock(), clock(), clock()],
+            [wall.phase_frame, wall.start_frame, wall.facing_frame],
+            "base {base}, frame_back {back}"
+        );
+    }
 }
 
 #[test]

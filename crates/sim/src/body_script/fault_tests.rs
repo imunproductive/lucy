@@ -144,8 +144,8 @@ impl OwnerBodyRuntime for ProbedBody {
         self.body.take_messages()
     }
 
-    fn move_requests(&self) -> Vec<MoveRequest> {
-        self.body.move_requests()
+    fn take_move_requests(&mut self, frame: u32) -> Vec<MoveRequest> {
+        self.body.take_move_requests(frame)
     }
 
     fn finish_move(&mut self, request: MoveRequest, arrived: bool, frame: u32) -> io::Result<()> {

@@ -296,9 +296,14 @@ impl VelocityStep<'_> {
         let angle = f64::from(self.input.yaw) * TURN;
         let axes = [angle.sin(), angle.cos()];
         let speeds = Speeds::new(self.settings, self.crouched);
-        let velocity = self.friction(previous);
+        let mut velocity = self.horizontal_friction(previous);
+        if self.ground != Ground::Standing {
+            // Steering and the horizontal cap preserve Y; drag and gravity
+            // retain their native binary32 rounding points.
+            velocity[1] = native_vertical(self, velocity);
+        }
         let wish = speeds.wish(self.input, axes);
-        let [mut x, mut y, mut z] = self.steer(velocity, wish);
+        let [mut x, y, mut z] = self.steer(velocity, wish);
         let squared = x * x + z * z;
         let speed = if squared > EPSILON {
             squared.sqrt()
@@ -311,20 +316,12 @@ impl VelocityStep<'_> {
             x = x / speed * allowed;
             z = z / speed * allowed;
         }
-        if self.ground != Ground::Standing {
-            // B42100 adds gravity after drag/steering, with separate f32
-            // products and addition.
-            let gravity = -10.0_f32 * self.settings.gravity_scale as f32;
-            let increment = gravity * self.dt as f32;
-            y = f64::from(y as f32 + increment);
-        }
         [x, y, z]
     }
 
-    fn friction(&self, [mut x, mut y, mut z]: [f64; 3]) -> [f64; 3] {
+    fn horizontal_friction(&self, [mut x, y, mut z]: [f64; 3]) -> [f64; 3] {
         let data = self.settings;
-        let grounded = self.ground == Ground::Standing;
-        let (base, base_speed, per_speed) = if grounded {
+        let (base, base_speed, per_speed) = if self.ground == Ground::Standing {
             (
                 data.decel_ground_base,
                 data.decel_ground_base_speed,
@@ -344,43 +341,6 @@ impl VelocityStep<'_> {
         if speed * speed > EPSILON && slow > 0.0 {
             x -= x / speed * slow;
             z -= z / speed * slow;
-        }
-        if !grounded {
-            let signed_y = y as f32;
-            let terminal = if signed_y <= 0.0 {
-                data.terminal_velocity as f32
-            } else {
-                data.terminal_velocity_up as f32
-            };
-            if terminal > 1.1920929e-5_f32 {
-                // B416A0: retain every rounding point, including the
-                // full-velocity length and the separate clamp multiply.
-                let gravity = 10.0_f32 * data.gravity_scale as f32;
-                let terminal_squared = terminal * terminal;
-                let ratio = gravity / terminal_squared;
-                let coefficient = -(ratio * signed_y).abs();
-                let projection_drag = coefficient * signed_y;
-                let mut drag = projection_drag * self.dt as f32;
-                let drag_squared = drag * drag;
-                let drag_length = if drag_squared > 1.1754944e-36_f32 {
-                    air_length(drag_squared)
-                } else {
-                    0.0
-                };
-                let (vx, vz) = (x as f32, z as f32);
-                let velocity_squared = (signed_y * signed_y + vx * vx) + vz * vz;
-                // 4F3520's <= predicate differs from the drag's > for NaN.
-                let velocity_length = if velocity_squared <= 1.1754944e-36_f32 {
-                    0.0
-                } else {
-                    air_length(velocity_squared)
-                };
-                if drag_length > velocity_length {
-                    let scale = velocity_length / drag_length;
-                    drag *= scale;
-                }
-                y = f64::from(signed_y + drag);
-            }
         }
         [x, y, z]
     }
@@ -417,6 +377,55 @@ impl VelocityStep<'_> {
         }
         [x + (nx - cx), y, z + (nz - cz)]
     }
+}
+
+fn native_drag(step: &VelocityStep<'_>, [x, y, z]: [f64; 3]) -> f64 {
+    let data = step.settings;
+    let signed_y = y as f32;
+    let terminal = if signed_y <= 0.0 {
+        data.terminal_velocity as f32
+    } else {
+        data.terminal_velocity_up as f32
+    };
+    let mut result = y;
+    if terminal > 1.1920929e-5_f32 {
+        // B416A0 retains each rounding point, including the full-velocity
+        // length and the separate clamp multiply.
+        let gravity = 10.0_f32 * data.gravity_scale as f32;
+        let terminal_squared = terminal * terminal;
+        let ratio = gravity / terminal_squared;
+        let coefficient = -(ratio * signed_y).abs();
+        let projection_drag = coefficient * signed_y;
+        let mut drag = projection_drag * step.dt as f32;
+        let drag_squared = drag * drag;
+        let drag_length = if drag_squared > 1.1754944e-36_f32 {
+            air_length(drag_squared)
+        } else {
+            0.0
+        };
+        let (vx, vz) = (x as f32, z as f32);
+        let velocity_squared = (signed_y * signed_y + vx * vx) + vz * vz;
+        // 4F3520's <= predicate differs from the drag's > for NaN.
+        let velocity_length = if velocity_squared <= 1.1754944e-36_f32 {
+            0.0
+        } else {
+            air_length(velocity_squared)
+        };
+        if drag_length > velocity_length {
+            drag *= velocity_length / drag_length;
+        }
+        result = f64::from(signed_y + drag);
+    }
+    result
+}
+
+fn native_vertical(step: &VelocityStep<'_>, velocity: [f64; 3]) -> f64 {
+    let y = native_drag(step, velocity) as f32;
+    // B42100's separate gravity product/addition. Horizontal steering and
+    // capping do not read or change Y, so both stay shared with test models.
+    let gravity = -10.0_f32 * step.settings.gravity_scale as f32;
+    let increment = gravity * step.dt as f32;
+    f64::from(y + increment)
 }
 
 // B416A0 / 4F3520 scalar sqrt, reciprocal and Newton correction, not the
@@ -784,13 +793,16 @@ mod tests {
             };
             let previous = [0.0, -2.607421875, 0.0];
             // F5125: B416A0's return and the exact captured B4F530 input.
-            assert_eq!(step.friction(previous)[1], -2.605306625366211);
+            assert_eq!(
+                native_drag(&step, step.horizontal_friction(previous)),
+                -2.605306625366211
+            );
             assert_eq!(step.advance(previous)[1], -2.8853065967559814);
             assert_eq!(step.advance(previous), reference::native(&step, previous));
 
             // Zero upward terminal disables drag, not gravity.
             let ascent = [0.0, 6.0, 0.0];
-            assert_eq!(step.friction(ascent)[1], 6.0);
+            assert_eq!(native_drag(&step, step.horizontal_friction(ascent)), 6.0);
             assert_eq!(step.advance(ascent), reference::native(&step, ascent));
             for terminal in [
                 0.0_f32,
@@ -818,14 +830,20 @@ mod tests {
                         [0.0, 0.0, 0.0],
                     ] {
                         assert_eq!(
-                            step.friction(previous)[1],
+                            native_drag(&step, step.horizontal_friction(previous)),
                             reference::native_drag(&step, previous)
                         );
                         assert_eq!(step.advance(previous), reference::native(&step, previous));
                         if terminal <= 1.1920929e-5_f32 {
-                            assert_eq!(step.friction(previous)[1], previous[1]);
+                            assert_eq!(
+                                native_drag(&step, step.horizontal_friction(previous)),
+                                previous[1]
+                            );
                         } else if gravity != 0.0 && previous[1] < 0.0 {
-                            assert!(step.friction(previous)[1] > previous[1]);
+                            assert!(
+                                native_drag(&step, step.horizontal_friction(previous))
+                                    > previous[1]
+                            );
                         }
                     }
                 }
@@ -842,7 +860,7 @@ mod tests {
                 ..step
             };
             let previous = [3.0, -2.607421875, 4.0];
-            let clamped = step.friction(previous)[1];
+            let clamped = native_drag(&step, step.horizontal_friction(previous));
             assert_eq!(clamped, reference::native_drag(&step, previous));
             // Native length 5.639029026031494, clamp scale
             // 0.047396220266819, then drag 5.639029502868652.
@@ -850,7 +868,10 @@ mod tests {
             assert!(clamped > 0.0);
         }
         let standing = VelocityStep { input, ..step };
-        assert_eq!(standing.friction([0.0, -2.607421875, 0.0])[1], -2.607421875);
+        assert_eq!(
+            standing.horizontal_friction([0.0, -2.607421875, 0.0])[1],
+            -2.607421875
+        );
         assert_eq!(standing.advance([0.0, -2.607421875, 0.0])[1], -2.607421875);
     }
 

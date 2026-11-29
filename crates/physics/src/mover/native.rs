@@ -8,6 +8,8 @@ pub struct Request<'a> {
     pub key: MoveKey,
     pub priority: f32,
     pub start_frame: Option<u32>,
+    /// B45560's exclusive stop frame; None uses the native MAX sentinel.
+    pub end_frame: Option<u32>,
     pub params: &'a Behaviour,
 }
 
@@ -25,6 +27,7 @@ pub(super) struct Row {
     pub key: MoveKey,
     pub priority: f32,
     pub start_frame: u32,
+    pub end_frame: Option<u32>,
     pub run: Run,
     /// B58FC0 stores the incoming handled flag at object+372.
     pub posture_claimed: bool,
@@ -89,6 +92,7 @@ impl Row {
             key,
             priority: request.priority,
             start_frame: request.start_frame.unwrap_or(frame),
+            end_frame: request.end_frame,
             run,
             posture_claimed: false,
         })
@@ -125,6 +129,10 @@ impl Rows {
             {
                 let previous = &self.rows[index];
                 let start_frame = request.start_frame.unwrap_or(previous.start_frame);
+                if frame < start_frame && frame < request.end_frame.unwrap_or(u32::MAX) {
+                    self.rows.remove(index);
+                    continue;
+                }
                 if previous.kind() != request.params.kind() || previous.start_frame != start_frame {
                     // B3E9F0 only replaces an identical native identity:
                     // instance, compiled node RID, AND activation.
@@ -144,8 +152,11 @@ impl Rows {
                     }
                     row.priority = request.priority;
                     row.key = request.key;
+                    row.end_frame = request.end_frame;
                 }
-            } else {
+            } else if frame >= request.start_frame.unwrap_or(frame)
+                || frame >= request.end_frame.unwrap_or(u32::MAX)
+            {
                 self.insert(Row::start(request, mover, frame)?);
             }
         }
@@ -153,9 +164,11 @@ impl Rows {
         // making its active-row view. Ends must not be batched first:
         // a later ended row can clear a buffer an earlier active row uses.
         for row in &mut self.rows {
-            let held = requests.clone().any(|request| {
+            let present = requests.clone().any(|request| {
                 same_native_identity(request.key, row.key) && request.params.kind() == row.kind()
             });
+            let held =
+                present && frame >= row.start_frame && frame < row.end_frame.unwrap_or(u32::MAX);
             if held {
                 match &mut row.run {
                     Run::MoveTo(run) if !self.move_to_present && run.flag() != 0 => {
@@ -191,7 +204,7 @@ impl Rows {
                     }
                     _ => {}
                 }
-            } else {
+            } else if present && frame >= row.end_frame.unwrap_or(u32::MAX) {
                 match &row.run {
                     Run::MoveTo(run) if self.move_to_present && run.flag() != 0 => {
                         mover.pose.velocity = run.let_go(mover.pose.velocity).map(snap);
@@ -213,10 +226,17 @@ impl Rows {
                     _ => {}
                 }
             }
+            // B4C090 runs entry+8 -> ACE860 -> the behavior's deleting
+            // destructor (MoveTo B51F50, wall B520A0), not end slot5.
+            // Those free owned memory without clearing prediction flags
+            // or records, and without applying the ordinary exit clamp.
         }
         self.rows.retain(|row| {
             requests.clone().any(|request| {
-                same_native_identity(request.key, row.key) && request.params.kind() == row.kind()
+                same_native_identity(request.key, row.key)
+                    && request.params.kind() == row.kind()
+                    && frame >= row.start_frame
+                    && frame < row.end_frame.unwrap_or(u32::MAX)
             })
         });
         self.ends.reserve(self.rows.len());
@@ -279,6 +299,7 @@ mod tests {
             },
             priority,
             start_frame: Some(start_frame),
+            end_frame: None,
             params: &params,
         };
         let requests = [
@@ -312,7 +333,7 @@ mod tests {
 mod activation_tests {
     use super::*;
     #[test]
-    fn a_new_activation_is_a_distinct_native_row_and_runs_the_prior_end() {
+    fn reentry_keeps_activation_rows_and_distinguishes_destroy_from_scheduled_end() {
         let world = Arc::new(ContactWorld::new(vec![]).unwrap());
         let mut mover = Mover::new(MoverSettings::default(), world, [0.0; 3], 0, 0x18).unwrap();
         let params = Behaviour::WallClimb(wall_climb::WallClimb::default());
@@ -325,6 +346,7 @@ mod activation_tests {
             },
             priority: 2.0,
             start_frame: Some(1),
+            end_frame: None,
             params: &params,
         };
         let mut rows = Rows::default();
@@ -344,8 +366,65 @@ mod activation_tests {
         assert_eq!(rows.rows[0].key.activation, 0);
         assert_eq!(
             (rows.wall.phase, rows.wall.identifier, rows.wall.start_frame),
-            (1, 0, 2)
+            (4, 0x4ea, 1)
         );
+
+        // Reentry while an ordinary end is pending keeps both activation
+        // identities. B45560's exclusive stop4 calls slot5 at frame4.
+        let retired = Request {
+            end_frame: Some(4),
+            ..next
+        };
+        let again = Request {
+            key: MoveKey {
+                activation: 1,
+                ..first.key
+            },
+            start_frame: Some(3),
+            ..first
+        };
+        rows.wall.phase = 6;
+        rows.wall.identifier = 0x4ea;
+        rows.sync(&mut mover, [again, retired].into_iter(), 3)
+            .unwrap();
+        assert_eq!(rows.rows.len(), 2);
+        assert_eq!(rows.rows[0].key, retired.key);
+        assert_eq!(rows.rows[1].key, again.key);
+        assert_eq!((rows.wall.phase, rows.wall.identifier), (6, 0x4ea));
+        rows.sync(&mut mover, [again, retired].into_iter(), 4)
+            .unwrap();
+        assert_eq!(rows.rows.len(), 1);
+        assert_eq!(rows.rows[0].key, again.key);
+        assert_eq!(
+            (rows.wall.phase, rows.wall.identifier, rows.wall.start_frame),
+            (1, 0, 4)
+        );
+        // Event7 removes the entry now; unlike the ordinary end above it
+        // cannot call the wall's slot5 or clear the shared record/flag.
+        rows.wall.phase = 6;
+        let record = rows.wall;
+        rows.sync(&mut mover, std::iter::empty(), 4).unwrap();
+        assert!(rows.rows.is_empty());
+        rows.publish(&mut mover.pose);
+        assert_eq!(mover.pose.flags & 0x80, 0x80);
+        assert_eq!(mover.pose.wall_climb, Some(record));
+        // B4C9D0's end test is independent of its active/start test. A
+        // retired registration delivered after a gap must run slot5 even
+        // when it never began and its start is still in the future.
+        let never_began = Request {
+            key: MoveKey {
+                activation: 2,
+                ..again.key
+            },
+            start_frame: Some(100),
+            end_frame: Some(4),
+            ..again
+        };
+        rows.sync(&mut mover, [never_began].into_iter(), 4).unwrap();
+        assert!(rows.rows.is_empty());
+        rows.publish(&mut mover.pose);
+        assert_eq!(mover.pose.flags & 0x80, 0);
+        assert_eq!(mover.pose.wall_climb, None);
     }
 
     #[test]
@@ -362,11 +441,102 @@ mod activation_tests {
             },
             priority: 2.0,
             start_frame: Some(0),
+            end_frame: None,
             params: &params,
         };
         let mut rows = Rows::default();
+        // Native's missing-stop sentinel is MAX, so frameMAX is not active
+        // even with an explicit start0. At wrap, start0 remains exactly0.
         rows.sync(&mut mover, [request].into_iter(), u32::MAX)
             .unwrap();
+        assert!(rows.rows.is_empty());
+        rows.sync(&mut mover, [request].into_iter(), 0).unwrap();
         assert_eq!(rows.rows[0].start_frame, 0);
+    }
+
+    #[test]
+    fn scheduled_state_end_uses_the_native_exclusive_bound_and_unsigned_wrap() {
+        for frame in [5970, u32::MAX - 1] {
+            let world = Arc::new(ContactWorld::new(vec![]).unwrap());
+            let mut mover = Mover::new(MoverSettings::default(), world, [0.0; 3], 0, 0x18).unwrap();
+            let params = Behaviour::WallClimb(wall_climb::WallClimb::default());
+            let request = Request {
+                key: MoveKey {
+                    instance: 1,
+                    raw_state: 3,
+                    node_rid: 9,
+                    activation: u16::MAX,
+                },
+                priority: 2.0,
+                start_frame: Some(frame.wrapping_sub(10)),
+                end_frame: None,
+                params: &params,
+            };
+            let mut rows = Rows::default();
+            rows.sync(&mut mover, [request].into_iter(), frame).unwrap();
+            rows.wall.phase = 6;
+            rows.wall.identifier = 0x4ea;
+            let record = rows.wall;
+            let retired = Request {
+                end_frame: Some(frame.wrapping_add(1)),
+                ..request
+            };
+            rows.sync(&mut mover, [retired].into_iter(), frame).unwrap();
+            assert_eq!(rows.rows.len(), 1);
+            let row = &rows.rows[0];
+            assert_eq!(row.key, request.key);
+            assert_eq!(row.priority, request.priority);
+            assert_eq!(row.start_frame, request.start_frame.unwrap());
+            assert_eq!(row.end_frame, retired.end_frame);
+            assert!(matches!(&row.run, Run::Wall(_)));
+            rows.publish(&mut mover.pose);
+            assert_eq!(mover.pose.flags & 0x80, 0x80);
+            assert_eq!(mover.pose.wall_climb, Some(record));
+            // B45560 copies ownerF+1 unchanged. B4C9D0 uses current<end
+            // for participation and current>=end for slot5:5971 clears.
+            rows.sync(&mut mover, [retired].into_iter(), frame + 1)
+                .unwrap();
+            assert!(rows.rows.is_empty());
+            rows.publish(&mut mover.pose);
+            assert_eq!(mover.pose.flags & 0x80, 0);
+            assert_eq!(mover.pose.wall_climb, None);
+            // Re-delivery of an expired registration cannot participate.
+            rows.sync(&mut mover, [retired].into_iter(), frame + 1)
+                .unwrap();
+            assert!(rows.rows.is_empty());
+        }
+        let world = Arc::new(ContactWorld::new(vec![]).unwrap());
+        let mut mover = Mover::new(MoverSettings::default(), world, [0.0; 3], 0, 0x18).unwrap();
+        let params = Behaviour::WallClimb(wall_climb::WallClimb::default());
+        let request = Request {
+            key: MoveKey {
+                instance: 1,
+                raw_state: 3,
+                node_rid: 9,
+                activation: 0,
+            },
+            priority: 2.0,
+            start_frame: Some(u32::MAX - 10),
+            end_frame: None,
+            params: &params,
+        };
+        let mut rows = Rows::default();
+        rows.sync(&mut mover, [request].into_iter(), u32::MAX - 1)
+            .unwrap();
+        rows.wall.phase = 6;
+        // C40B30's wrapping MAX+1 produces stop0. The literal unsigned
+        // native current>=stop comparison ends it immediately atMAX.
+        let wrapped = Request {
+            end_frame: Some(0),
+            ..request
+        };
+        rows.sync(&mut mover, [wrapped].into_iter(), u32::MAX)
+            .unwrap();
+        assert!(rows.rows.is_empty());
+        rows.publish(&mut mover.pose);
+        assert_eq!(mover.pose.flags & 0x80, 0);
+        assert_eq!(mover.pose.wall_climb, None);
+        rows.sync(&mut mover, [wrapped].into_iter(), 0).unwrap();
+        assert!(rows.rows.is_empty());
     }
 }

@@ -57,11 +57,12 @@ pub struct Posture {
     fall_added: Option<f32>,
 }
 
-/// Inputs before grid quantization, for the corpus's independent fall models.
-/// None of this observation state exists in production builds.
-#[cfg(test)]
+/// Pre-grid inputs shared by native and independent test projection arithmetic.
+/// Only tests retain the inputs after a frame; production uses them on the stack.
 pub(super) struct FallProjection {
+    #[cfg(test)]
     pub accumulated: f32,
+    #[cfg(test)]
     pub added: Option<f32>,
     pub gravity_scale: f64,
     pub vertical: f64,
@@ -345,51 +346,61 @@ impl Posture {
         }
     }
 
-    /// Update the gravity portion after the contact solver projects velocity.
-    ///
-    /// `0x7FF789B4F530` normalizes the accumulated fall, projects the new
-    /// velocity onto it, then scales that unit vector by the projection.
-    /// Keep both float32 products: the native unit vector is not exactly
-    /// +/-1. Its `rsqrtps` estimate is CPU-specific, so a server and client
-    /// with different estimates can still disagree in the last bits.
-    pub fn finish_fall(&mut self, gravity_scale: f64, vertical: f64) {
+    /// Finalize the gravity portion with the selected projection arithmetic.
+    pub(super) fn finish_fall(
+        &mut self,
+        gravity_scale: f64,
+        vertical: f64,
+        project: impl FnOnce(f32, &FallProjection) -> f32,
+    ) {
+        let input = FallProjection {
+            #[cfg(test)]
+            accumulated: self.fall,
+            #[cfg(test)]
+            added: self.fall_added.take(),
+            gravity_scale,
+            vertical,
+            landed: self.landed,
+            airborne: self.flags & IN_AIR != 0,
+        };
+        self.fall = project(self.fall, &input);
         #[cfg(test)]
         {
-            self.fall_projection = Some(FallProjection {
-                accumulated: self.fall,
-                added: self.fall_added.take(),
-                gravity_scale,
-                vertical,
-                landed: self.landed,
-                airborne: self.flags & IN_AIR != 0,
-            });
+            self.fall_projection = Some(input);
         }
-        let squared = self.fall * self.fall;
-        let inverse = if squared > TINY_SQUARED {
-            let estimate = reciprocal_sqrt_estimate(squared);
-            (3.0 - (estimate * estimate) * squared) * (estimate * 0.5)
-        } else {
-            return;
-        };
-        let length = squared * inverse;
-        if length.abs() > TINY {
-            if self.landed {
-                self.fall = 0.0;
-            } else if self.flags & IN_AIR != 0 {
-                let gravity = (-WORLD_GRAVITY * gravity_scale) as f32;
-                let vertical = vertical as f32;
-                if gravity * vertical < 0.0 {
-                    self.fall = 0.0;
-                } else {
-                    let unit = self.fall * inverse;
-                    let projection = vertical * unit;
-                    if projection < length {
-                        self.fall = unit * projection;
-                    }
-                }
+    }
+}
+
+/// B4F530 normalizes the accumulated fall, projects the contact-constrained
+/// velocity onto it, then scales that unit vector by the projection.
+/// Keep both float32 products: the native unit vector is not exactly +/-1.
+/// Hardware rsqrt estimates can still differ between the server and client.
+pub(super) fn project_fall(fall: f32, input: &FallProjection) -> f32 {
+    let squared = fall * fall;
+    let inverse = if squared > TINY_SQUARED {
+        let estimate = reciprocal_sqrt_estimate(squared);
+        (3.0 - (estimate * estimate) * squared) * (estimate * 0.5)
+    } else {
+        return fall;
+    };
+    let length = squared * inverse;
+    if length.abs() > TINY {
+        if input.landed {
+            return 0.0;
+        } else if input.airborne {
+            let gravity = (-WORLD_GRAVITY * input.gravity_scale) as f32;
+            let vertical = input.vertical as f32;
+            if gravity * vertical < 0.0 {
+                return 0.0;
+            }
+            let unit = fall * inverse;
+            let projection = vertical * unit;
+            if projection < length {
+                return unit * projection;
             }
         }
     }
+    fall
 }
 
 struct SpringAnchor {
@@ -490,15 +501,15 @@ mod tests {
             let inverse = (3.0 - (r * r) * squared) * (r * 0.5);
             let unit = fall * inverse;
             let expected = unit * (vertical * unit);
-            posture.finish_fall(1.75, f64::from(vertical));
+            posture.finish_fall(1.75, f64::from(vertical), project_fall);
             assert_eq!(posture.fall.to_bits(), expected.to_bits(), "{fall}");
 
-            posture.finish_fall(1.75, 1.0);
+            posture.finish_fall(1.75, 1.0, project_fall);
             assert_eq!(posture.fall, 0.0, "upward velocity clears the fall");
             posture.fall = fall;
             posture.flags = 0;
             posture.landed = true;
-            posture.finish_fall(1.75, 0.0);
+            posture.finish_fall(1.75, 0.0, project_fall);
             assert_eq!(posture.fall, 0.0, "landing clears the fall");
         }
     }
@@ -525,7 +536,7 @@ mod tests {
             // bits without substituting the other CPU's rsqrt table.
             unit * (vertical * unit)
         };
-        posture.finish_fall(1.75, f64::from(vertical));
+        posture.finish_fall(1.75, f64::from(vertical), project_fall);
         assert_eq!(posture.fall.to_bits(), expected.to_bits());
     }
 }

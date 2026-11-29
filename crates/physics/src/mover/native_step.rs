@@ -12,8 +12,6 @@ impl Mover {
         dt: f64,
         requests: impl Iterator<Item = Request<'a>> + Clone,
     ) -> Result<(), HullContactError> {
-        // B4B1D0 applies queued impulses before B4C9D0's row lifecycle.
-        self.take_push(command.frame);
         let mut rows = std::mem::take(&mut self.native);
         let result = rows
             .sync(self, requests, command.frame)
@@ -68,15 +66,18 @@ impl Mover {
         } else {
             self.base.stand_pogo
         } as f32;
+        let base_forward = self.base.run_forward as f32;
         let frame = |mover: &Mover| wall_climb::Frame {
             feet: mover.pose.position.map(|v| v as f32),
             velocity: mover.pose.velocity.map(|v| v as f32),
             input,
             raw_throttles: [command.right, command.forward],
+            category: mover.category,
             airborne: mover.posture.flags & IN_AIR != 0,
             radius,
             midpoint,
             settings,
+            base_forward,
             frame: command.frame,
             dt: dt as f32,
         };
@@ -263,7 +264,11 @@ impl Mover {
                             velocity = value.map(f64::from);
                             handled = true;
                         }
-                        if phase != 6 && rows.wall.phase == 6 {
+                        // B5FF70 takes off on exhaustion; B60DB0 also
+                        // calls B5FDB0 -> AD0370 when a grounded phase6
+                        // rearms. That release is not an ordinary landing.
+                        if phase != 6 && rows.wall.phase == 6 || phase == 6 && rows.wall.phase == 1
+                        {
                             self.posture.take_off();
                         }
                     }
@@ -298,6 +303,11 @@ impl Mover {
             if !handled && ground != Ground::Standing {
                 self.posture.apply_fall(settings.gravity_scale, dt);
             }
+            // Native own impulses are added after ordinary velocity/mods
+            // and fall, before takeoff and the slot16 displacement hooks.
+            // Run11's first pushed record is [0,5,-20], air ticks0:
+            // applying it at pose entry incorrectly drags/gravitates it.
+            velocity = self.take_push(command.frame, velocity);
             if narrow(velocity[1] - before[1]) > TAKE_OFF {
                 self.posture.take_off();
             }
@@ -312,16 +322,15 @@ impl Mover {
                 }
             }
             if !moved {
-                // Scalar 27 changes capsule displacement time only, not
-                // behavior velocity, gravity, or the spring update.
+                // Scalar27 scales common displacement only (B4DFF6),
+                // including MoveTo, not ordinary velocity or Rise's slot16.
                 let move_dt =
                     (dt as f32) * (active.intent(MOVE_TIME_SCALE, 1.0).clamp(0.0, 100.0) as f32);
                 if driven {
                     let [x, y, z] = velocity.map(|axis| axis as f32);
-                    let delta = move_dt;
                     let movement = self
                         .body
-                        .move_capsule([x * delta, y * delta, z * delta], delta)?;
+                        .move_capsule([x * move_dt, y * move_dt, z * move_dt], move_dt)?;
                     let velocity = clip_velocity([x, y, z], movement.planes).map(f64::from);
                     let (position, touching) = (movement.position, movement.touching);
                     self.place(rays, position, touching);
@@ -338,7 +347,8 @@ impl Mover {
                     )?;
                 }
             }
-            self.posture.finish_fall(settings.gravity_scale, vertical);
+            self.posture
+                .finish_fall(settings.gravity_scale, vertical, posture::project_fall);
             // Slot18 completion is independent of the slot11 winner.
             for row in &mut rows.rows {
                 let end = match &mut row.run {

@@ -227,7 +227,7 @@ fn hover_blocks_distinguish_absent_damping_from_an_empty_value() {
         .unwrap();
         for frame in 0..3 {
             component.advance_frame(frame, &mut EmptyWorld).unwrap();
-            let requests = component.move_requests();
+            let requests = component.take_move_requests(frame);
             assert_eq!(requests.len(), 1);
             assert_eq!(
                 requests[0].params,
@@ -237,5 +237,55 @@ fn hover_blocks_distinguish_absent_damping_from_an_empty_value() {
                 })
             );
         }
+        let baked = component.take_move_requests(2)[0];
+        component.end_state(1, 0, true, &mut EmptyWorld).unwrap();
+        component.advance_frame(3, &mut EmptyWorld).unwrap();
+        assert_eq!(
+            component.take_move_requests(3),
+            [MoveRequest {
+                end_frame: Some(3),
+                ..baked
+            }]
+        );
+        assert!(component.take_move_requests(3).is_empty());
+        component.advance_frame(4, &mut EmptyWorld).unwrap();
+        assert!(component.take_move_requests(4).is_empty());
+    }
+}
+
+#[test]
+fn blink_action_is_delivered_once_without_a_retired_state_row() {
+    let graphs = store(vec![graph(
+        42,
+        vec![
+            entry(&[(1, "m_inPlug")]),
+            node(
+                1,
+                "STU_A807207A",
+                None,
+                json!({
+                    "m_6A79BD98":float(7.5),
+                    "m_162A28FA":float(0.1),
+                }),
+            ),
+        ],
+        json!([]),
+        json!([0]),
+    )]);
+    let mut component = start(Arc::new(graphs), 5970, &mut EmptyWorld);
+    // STU float configs are authored binary32, then widened by the VM.
+    assert_eq!(
+        component.take_motions(),
+        [Motion::Dash {
+            distance: 7.5,
+            seconds: f64::from(0.1_f32)
+        }]
+    );
+    assert!(component.take_motions().is_empty());
+    assert!(component.take_move_requests(5970).is_empty());
+    for frame in [5971, 5972] {
+        component.advance_frame(frame, &mut EmptyWorld).unwrap();
+        assert!(component.take_motions().is_empty());
+        assert!(component.take_move_requests(frame).is_empty());
     }
 }

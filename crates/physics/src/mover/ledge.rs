@@ -90,6 +90,7 @@ impl Run {
                 origin,
                 add(origin, scale(direction, radius + p.reach)),
                 0.0,
+                0x18,
                 false,
             )? {
                 if hit.normal[1] < p.wall_cosine {
@@ -127,6 +128,7 @@ impl Run {
                 crown,
                 add(crown, [0.0, height + p.high, 0.0]),
                 0.0,
+                0x18,
                 false,
             )?
             .is_some()
@@ -135,7 +137,7 @@ impl Run {
             return Ok(false);
         }
         let inside = sub(top, scale(normal, radius + p.inset));
-        if cast(world, top, inside, 0.0, false)?.is_some() {
+        if cast(world, top, inside, 0.0, 0x18, false)?.is_some() {
             prediction.state = 2;
             return Ok(false);
         }
@@ -144,6 +146,7 @@ impl Run {
             inside,
             sub(inside, [0.0, p.high - p.low, 0.0]),
             0.0,
+            0x18,
             false,
         )?
         else {
@@ -169,7 +172,7 @@ impl Run {
         while from[1] < target {
             from[1] += 0.05;
             to[1] += 0.05;
-            let Some(hit) = cast(world, from, to, 0.0, false)? else {
+            let Some(hit) = cast(world, from, to, 0.0, 0x18, false)? else {
                 break;
             };
             point = hit.point;
@@ -269,18 +272,21 @@ mod tests {
                     key: wall_key,
                     priority: 2.0,
                     start_frame: Some(1),
+                    end_frame: None,
                     params: &wall,
                 }),
                 with_move.then_some(BehaviourRequest {
                     key: move_key,
                     priority: 0.0,
                     start_frame: Some(1),
+                    end_frame: None,
                     params: &movement,
                 }),
                 Some(BehaviourRequest {
                     key: ledge_key,
                     priority: 1.0,
                     start_frame: Some(1),
+                    end_frame: None,
                     params: &ledge,
                 }),
             ];

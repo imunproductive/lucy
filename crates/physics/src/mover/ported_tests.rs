@@ -917,56 +917,50 @@ fn gravitys_part_of_the_velocity_follows_the_fall() {
     assert_eq!(body.mover.pose().fall, 0.0); // the landing hands it to the body
 }
 
-/// No Python test: a knockback ([`Mover::push`], after leafall903/ORPHEUS
-/// (MIT) `heavy_assault.py` `_push`). Pushed 6 m/s up from the floor (a
-/// Helix Rocket at Soldier: 76's feet) the body leaves the ground at the
-/// next posed frame, not the one before, and flies as a jump at the jump
-/// speed (6 m/s) does, then lands. Pushes before a frame add up, and one
-/// along the ground slides the body without lifting it.
+/// Native self-push run11: the first impulse record is [0,5,-20], air
+/// ticks0. It is not a jump: gravity/friction precede the impulse. The
+/// following airborne frame applies gravity once (upward terminal0), and
+/// 1/1024 position/velocity grids preserve the exact values below.
 #[test]
-fn a_push_lifts_the_body_at_its_next_frame_and_it_flies_as_a_jump() {
-    let mut jumped = Body::soldier([0.0, 1.0, 0.0], None);
-    let mut pushed = Body::soldier([0.0, 1.0, 0.0], None);
-    jumped.walk(5, stand(0));
-    pushed.walk(5, stand(0));
-    pushed.mover.push([0.0, 3.0, 0.0]);
-    pushed.mover.push([0.0, 3.0, 0.0]);
-    assert!(!pushed.airborne());
-    jumped.walk(
-        1,
-        Command {
-            buttons: JUMP,
-            ..stand(5)
-        },
-    );
-    pushed.walk(1, stand(5));
-    assert!(pushed.airborne());
-    assert_eq!(pushed.flags() & (FELL | JUMPED), FELL);
-    assert!(pushed.position()[1] > 1.0);
-    let mut top: f64 = 0.0;
-    for tick in 6..80 {
-        jumped.walk(1, stand(tick));
-        pushed.walk(1, stand(tick));
-        assert!(
-            (pushed.position()[1] - jumped.position()[1]).abs() <= 2.0 * STEP,
-            "tick {tick}: {:?} {:?}",
-            pushed.position(),
-            jumped.position()
-        );
-        top = top.max(pushed.position()[1]);
+fn a_queued_push_uses_the_late_velocity_stage_at_its_due_frame() {
+    for scheduled in [false, true] {
+        let mut pushed = Body::soldier([0.0, 1.0, 0.0], None);
+        pushed.walk(5, stand(0));
+        let due = if scheduled { 8 } else { 5 };
+        if scheduled {
+            pushed.mover.push_at(due, [0.0, 5.0, -20.0]);
+            pushed.walk(3, stand(5));
+            assert_eq!(pushed.velocity(), [0.0; 3]);
+            assert_eq!(pushed.position(), [0.0, 1.0, 0.0]);
+        } else {
+            pushed.mover.push([0.0, 2.0, -8.0]);
+            pushed.mover.push([0.0, 3.0, -12.0]);
+        }
+        assert!(!pushed.airborne());
+        pushed.walk(1, stand(due));
+        assert!(pushed.airborne());
+        assert_eq!(pushed.flags() & (FELL | JUMPED), FELL);
+        assert_eq!(pushed.mover.pose().air_ticks, 0);
+        assert_eq!(pushed.velocity(), [0.0, 5.0, -20.0]);
+        // snap(1 +5×.016), snap(-20×.016).
+        assert_eq!(pushed.position(), [0.0, 1.080078125, -0.3203125]);
+        pushed.walk(1, stand(due + 1));
+        // snap(5 -10×1.75×.016): not a repeated impulse and no
+        // first-frame gravity loss. Upward terminal0 disables air drag.
+        assert_eq!(pushed.velocity()[1], 4.7197265625);
+        assert_eq!(pushed.mover.pose().air_ticks, 1);
+        pushed.walk(80, stand(due + 2));
+        assert_eq!(pushed.position()[1], 1.0);
+        assert!(!pushed.airborne());
     }
-    // v² / 2g: 36 / (2 × 10 × 1.75) m.
-    assert!(close(top - 1.0, 36.0 / 35.0, 0.05), "{top}");
-    assert_eq!(pushed.position()[1], 1.0);
-    assert!(!pushed.airborne());
 
     let mut slid = Body::soldier([0.0, 1.0, 0.0], None);
     slid.walk(5, stand(0));
     slid.mover.push([4.0, 0.0, 0.0]);
     slid.walk(1, stand(5));
     assert!(!slid.airborne());
-    assert!(slid.position()[0] > 0.0 && slid.velocity()[0] > 0.0);
-    assert_eq!(slid.position()[1], 1.0);
+    assert_eq!(slid.velocity(), [4.0, 0.0, 0.0]);
+    assert_eq!(slid.position(), [0.064453125, 1.0, 0.0]);
 }
 
 fn speed_mod(operation: Operation, value: f64) -> Modifier {

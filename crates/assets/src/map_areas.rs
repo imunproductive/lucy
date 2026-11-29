@@ -120,7 +120,7 @@ use crate::{
     },
     guid_hex,
     hitboxes::Skeleton,
-    map_chunk::{COLLISION, Entity, StuV1, areas, chunk_kind, guid_of, name_index, short},
+    map_chunk::{COLLISION, StuV1, areas, chunk_kind, guid_of, name_index, short},
     props::{self, Shape},
 };
 
@@ -784,7 +784,7 @@ struct Models {
 fn placeable_shapes(
     install: &Install,
     models: &mut Models,
-    entity: &Entity<'_>,
+    entity: &crate::map_chunk::Entity<'_>,
     moving: bool,
     posed: bool,
     state_placed: bool,

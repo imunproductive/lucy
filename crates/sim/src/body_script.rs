@@ -824,8 +824,8 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         self.world.take_environment_credits()
     }
 
-    fn move_requests(&self) -> Vec<MoveRequest> {
-        self.component.move_requests()
+    fn take_move_requests(&mut self, frame: u32) -> Vec<MoveRequest> {
+        self.component.take_move_requests(frame)
     }
 
     /// match.py `body_command`: the move's end is due at the frame's time.

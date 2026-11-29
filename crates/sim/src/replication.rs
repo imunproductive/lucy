@@ -49,7 +49,7 @@ use crate::{
 };
 use lucy_content::{
     hero_settings::{HeroSetting, HeroSettings, SENT_SETTINGS, SettingDefault, script_settings},
-    heroes::{ANA, DOOMFIST, Hero, SOLDIER, WIDOWMAKER},
+    heroes::{ANA, DOOMFIST, GENJI, Hero, SOLDIER, WIDOWMAKER},
     parameters::{ClientGameMessage, HeroSelectRequest, OPEN_OR_CLOSE, PICK_HERO, ParameterValue},
 };
 use lucy_core::tick::{MAX_LEASE_FRAME, TICK_PERIOD};
@@ -217,12 +217,13 @@ fn clock_flags(lead: i32) -> u8 {
 /// rollback, a corner contact turning a few millimetres into a metre);
 /// Practice Range runs ended 0.7-1.5 m off uncorrected and at 0.000 m
 /// corrected. His Rocket Punch's dash is server-only (`0D06` st42), so his
-/// client follows it from these records.
-/// The other heroes stay out until
-/// the server runs all of their movement (`docs/notes/behavior.md`, "Owner
-/// corrections"); they get their body's records only in windows
-/// ([`server_shows_owner_movement`]).
-const CORRECTED_HEROES: [u64; 4] = [SOLDIER, ANA, WIDOWMAKER, DOOMFIST];
+/// client follows it from these records. Genji is corrected now that his
+/// graph-driven jumps, wall/ledge motion and character-collision modifier
+/// run on the server. A zero correction-gate return without an owner record
+/// is not a prediction comparison. Other heroes stay out until the server
+/// runs all of their movement (`docs/notes/behavior.md`, "Owner corrections");
+/// they get their body's records only in windows ([`server_shows_owner_movement`]).
+const CORRECTED_HEROES: [u64; 5] = [SOLDIER, ANA, WIDOWMAKER, DOOMFIST, GENJI];
 
 /// How long an uncorrected hero's owner still gets his body's records after
 /// the movement that needed them (upstream `SERVER_MOTION_TAIL_US`,
@@ -635,8 +636,9 @@ pub trait OwnerBodyRuntime: Send {
         Vec::new()
     }
 
-    /// The active `MoveTo` states' targets (match.py `_step_body_pose`).
-    fn move_requests(&self) -> Vec<MoveRequest> {
+    /// Hand native state rows to a committed posed tick, consuming expired
+    /// end notifications only after delivery to the mover.
+    fn take_move_requests(&mut self, _frame: u32) -> Vec<MoveRequest> {
         Vec::new()
     }
 
@@ -6782,7 +6784,7 @@ impl WorldDelivery {
                 // B4B1D0 visits every active row per hook, in native priority
                 // order. A prior handled result is input to later handlers,
                 // not permission to drop their graph states.
-                let requests = script.runtime.move_requests();
+                let requests = script.runtime.take_move_requests(command.frame);
                 mover.step_pose_requests(
                     rays,
                     command,
@@ -6798,6 +6800,7 @@ impl WorldDelivery {
                             },
                             priority: request.priority,
                             start_frame: Some(request.start_frame),
+                            end_frame: request.end_frame,
                             params: &request.params,
                         }),
                 )?;
@@ -6812,6 +6815,11 @@ impl WorldDelivery {
                                 && request.activation == key.activation
                         })
                         .expect("a native completion belongs to a held state");
+                    // Retired rows may still produce native hook results.
+                    // They must not finish a new activation in the same slot.
+                    if request.end_frame.is_some() {
+                        return Ok(());
+                    }
                     script
                         .runtime
                         .finish_move(*request, *end == MoveEnd::Arrived, command.frame)
