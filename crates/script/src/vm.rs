@@ -1033,6 +1033,13 @@ pub trait World {
         None
     }
 
+    /// The queried entity's own component 75/123 resource
+    /// ([`expr::Context::entity_hero`]). Some(None): known absent; None:
+    /// unknown. TargetCandidate does not carry these component facts.
+    fn entity_hero(&self, _site: Site, _entity: u32) -> Option<Option<u64>> {
+        None
+    }
+
     /// None means this relationship is unsupported for the supplied entity.
     /// By default what the listed bodies tell ([`listed_relation`]).
     fn related_entity(&mut self, site: Site, relation: EntityRelation, entity: u32) -> Option<u32> {

@@ -290,6 +290,13 @@ pub trait Context {
         None
     }
 
+    /// `STU_93DCDDFD`: the resource in the queried entity's own component
+    /// 75, else 123; never its possessor's or creator's hero. Some(None):
+    /// known no resource/components; None: component metadata is unknown.
+    fn entity_hero(&mut self, _entity: u32) -> Option<Option<u64>> {
+        None
+    }
+
     /// Whether `controller` may play `hero` (`STU_9AE5FC4C`); None: the
     /// world can't tell.
     fn hero_available(&mut self, _controller: u32, _hero: u64) -> Option<bool> {
@@ -2122,6 +2129,28 @@ impl Evaluator<'_> {
                 )
             }
             "STU_B5A0CAF0" => context.owner(),
+            // Eval_STU_93DCDDFD 0x7FF789BEF220: own component 75 +0xD0,
+            // else 123 +0xD0, else zero (ControllerWorld.md / KillFeed.md).
+            // Evaluate the entity in this instance's real context, including
+            // dynamic variables and nested primary-possessor queries.
+            "STU_93DCDDFD" => {
+                let unsupported = || EvalError::UnsupportedConfig(class.into());
+                if !native_fields(config, &["m_entity", "m_resourceKey"])
+                    || !child(config, "m_resourceKey").is_null()
+                {
+                    return Err(unsupported());
+                }
+                let entity = to_entity(&self.config(child(config, "m_entity"), context, nested)?)
+                    .ok_or_else(unsupported)?;
+                if !valid_entity(entity) {
+                    return Ok(Value::Null);
+                }
+                context
+                    .entity_hero(entity)
+                    .ok_or_else(unsupported)?
+                    .filter(|&hero| hero != 0)
+                    .map_or(Value::Null, Value::Asset)
+            }
             "STU_25ECB55F" => {
                 let unsupported = || EvalError::UnsupportedConfig(class.into());
                 if !native_fields(config, &["m_entity", "m_88B0050A"]) {
