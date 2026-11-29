@@ -368,7 +368,15 @@ fn movement_camera_registration_is_strict_and_projects_until_its_graph_ends_it()
         assert_eq!(state.kind, StateKind::Plain);
         for view in [View::Owner, View::Observer] {
             let projected = encoder.project(snapshot, view).unwrap();
-            assert!(projected.state_payload(1, 0).unwrap().is_empty());
+            if view == View::Owner {
+                let state = projected.state(1, 0).unwrap();
+                assert!(state.active);
+                assert_eq!(state.activation, 1);
+                assert!(projected.state_payload(1, 0).unwrap().is_empty());
+            } else {
+                // The native marker has no remote-sync slot.
+                assert!(projected.state(1, 0).is_none());
+            }
             encoder.full(&projected).unwrap();
         }
     }
@@ -379,6 +387,7 @@ fn movement_camera_registration_is_strict_and_projects_until_its_graph_ends_it()
     assert!(snapshot.assumptions.is_empty());
     for view in [View::Owner, View::Observer] {
         let projected = encoder.project(snapshot, view).unwrap();
+        assert!(projected.state(1, 0).is_none());
         encoder.full(&projected).unwrap();
     }
 }
