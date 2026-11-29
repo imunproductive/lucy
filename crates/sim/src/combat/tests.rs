@@ -999,7 +999,10 @@ fn the_biotic_rifle_heals_hurt_allies_and_damages_enemies() {
     let [hit] = hits.try_into().ok().unwrap();
     assert_eq!((hit.bot, hit.healed, hit.remaining), (enemy_bot, 0.0, 0.0));
     assert!(hit.death.is_some());
-    assert_eq!(combat.targets[friendly].vitals.lock().unwrap().total(), full);
+    assert_eq!(
+        combat.targets[friendly].vitals.lock().unwrap().total(),
+        full
+    );
 }
 
 /// A projectile deals with its shooter's dealt modifiers as he held them
