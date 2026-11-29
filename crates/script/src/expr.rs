@@ -339,6 +339,23 @@ pub trait Context {
         self.entity_facing(entity).map(|[yaw, _]| yaw)
     }
 
+    /// The component root, a native model node, or an authored hardpoint.
+    /// The default knows only position/yaw: it cannot invent a skeleton frame.
+    fn entity_transform(
+        &mut self,
+        entity: u32,
+        bone: Option<u32>,
+        hardpoint: Option<u64>,
+    ) -> Option<EntityTransform> {
+        if bone.is_some_and(|bone| bone != 0) || hardpoint.is_some() {
+            return None;
+        }
+        Some(EntityTransform::from_position_yaw(
+            self.entity_position(entity)?,
+            self.entity_yaw(entity)?,
+        ))
+    }
+
     /// The move-speed scale of `entity`'s mover (`STU_ED807E07`); None:
     /// unknown.
     fn speed_scale(&mut self, _entity: u32) -> Option<f64> {
@@ -2251,13 +2268,15 @@ impl Evaluator<'_> {
                 };
                 let identifier = 0x0d80_0000_0000_254b;
                 let own = context.for_code(entity, identifier);
-                let value = own.filter(|value| !matches!(value, Value::Null)).or_else(|| {
-                    context
-                        .related_entity(EntityRelation::Owner, entity)
-                        .filter(|&owner| valid_entity(owner))
-                        .and_then(|owner| context.for_code(owner, identifier))
-                        .filter(|value| !matches!(value, Value::Null))
-                });
+                let value = own
+                    .filter(|value| !matches!(value, Value::Null))
+                    .or_else(|| {
+                        context
+                            .related_entity(EntityRelation::Owner, entity)
+                            .filter(|&owner| valid_entity(owner))
+                            .and_then(|owner| context.for_code(owner, identifier))
+                            .filter(|value| !matches!(value, Value::Null))
+                    });
                 Value::Float(value.map_or(1.0, |value| rounded(to_float(&value))))
             }
             // TeamIndex (1B860F0): the authored signed 32-bit team, -1 kept; a

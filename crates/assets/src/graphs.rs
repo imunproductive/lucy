@@ -1200,7 +1200,10 @@ fn body_record(asset: &Asset, hero: Json, name: Json) -> Result<(Map<String, Jso
     record.insert("graphs".into(), Json::Array(graphs));
     record.insert("manager".into(), manager);
     record.insert("weapons".into(), Json::Array(weapons));
-    record.insert("pet".into(), component(asset, "STUPetComponent")?.is_some().into());
+    record.insert(
+        "pet".into(),
+        component(asset, "STUPetComponent")?.is_some().into(),
+    );
     Ok((record, used.into_iter().collect()))
 }
 
@@ -1238,9 +1241,7 @@ fn spawned_definitions(record: &Json) -> BTreeSet<u64> {
     let mut entities = BTreeSet::new();
     for node in record["nodes"].as_array().into_iter().flatten() {
         let fields: &[&str] = match node["class"].as_str() {
-            Some("STUStatescriptStateWeaponVolley") => {
-                &["m_projectileEntity", "m_49CBA3BC"]
-            }
+            Some("STUStatescriptStateWeaponVolley") => &["m_projectileEntity", "m_49CBA3BC"],
             Some("STU_B6E3C77D" | "STUStatescriptStatePet") => &["m_entityDefinition"],
             Some("STUStatescriptActionCreateEntity" | "STUStatescriptStateCreateEntity") => {
                 &["m_entityDef"]
@@ -1676,9 +1677,8 @@ mod tests {
 
     #[test]
     fn created_definitions_include_native_pets_and_both_volley_outcomes() {
-        let definition = |id| {
-            json!({"$": "STU_8556841E", "m_entityDef": format!("0x040000000000{id:04X}")})
-        };
+        let definition =
+            |id| json!({"$": "STU_8556841E", "m_entityDef": format!("0x040000000000{id:04X}")});
         let record = json!({"nodes": [
             {"class": "STU_B6E3C77D", "fields": {
                 "m_entityDefinition": definition(0x01c3)

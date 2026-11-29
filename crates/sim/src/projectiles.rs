@@ -314,7 +314,8 @@ impl PendingProjectile {
     /// `bound` + RELEASE_MARGIN after its first confirmation went
     /// (projectiles.py `_step`).
     fn due(&self, create: &LeasedCreate) -> Option<u32> {
-        self.physical[usize::from(create.index)].flown
+        self.physical[usize::from(create.index)]
+            .flown
             .map(|(end, _)| end.saturating_add(create.frame.saturating_sub(self.shot.frame)))
             .or_else(|| {
                 self.created_at.map(|created| {
@@ -443,6 +444,9 @@ impl ProjectileDelivery {
     }
 }
 
+/// One alias's outgoing script frame: update, token, entity, last frame, serial.
+pub(crate) type OwnerProjectileFrame = (EntityUpdate, ProjectileToken, u32, u32, u64);
+
 /// One owner body generation's confirmation state. Keep it with the body
 /// stream and retire it when that body is replaced or loses authority.
 pub struct OwnerProjectiles {
@@ -526,11 +530,15 @@ impl OwnerProjectiles {
         projectiles: u8,
     ) -> Option<ProjectileToken> {
         let projectiles = projectiles.max(1);
-        self.leases.entity(definition, shot.frame, projectiles - 1)?;
+        self.leases
+            .entity(definition, shot.frame, projectiles - 1)?;
         let token = self.admit(shot, definition, flight_bound_ticks)?;
         if let Some(pending) = self.pending.last_mut() {
             pending.projectiles = projectiles;
-            pending.physical.resize(usize::from(pending.projectiles), PhysicalProjectile::default());
+            pending.physical.resize(
+                usize::from(pending.projectiles),
+                PhysicalProjectile::default(),
+            );
         }
         Some(token)
     }
@@ -655,11 +663,18 @@ impl OwnerProjectiles {
 
     /// Original native volley context; reports and aliases never replace it.
     pub(crate) fn shot(&self, token: ProjectileToken) -> Option<ShotEvent> {
-        self.pending.iter().find(|pending| pending.token == token).map(|pending| pending.shot)
+        self.pending
+            .iter()
+            .find(|pending| pending.token == token)
+            .map(|pending| pending.shot)
     }
 
     pub(crate) fn set_frame(&mut self, token: ProjectileToken, index: u8, frame: &PlacedFrame) {
-        let Some(pending) = self.pending.iter_mut().find(|pending| pending.token == token) else {
+        let Some(pending) = self
+            .pending
+            .iter_mut()
+            .find(|pending| pending.token == token)
+        else {
             return;
         };
         let Some(physical) = pending.physical.get_mut(usize::from(index)) else {
@@ -668,7 +683,11 @@ impl OwnerProjectiles {
         if physical.ended {
             return;
         }
-        if physical.frame.as_ref().is_none_or(|current| current.serial != frame.serial) {
+        if physical
+            .frame
+            .as_ref()
+            .is_none_or(|current| current.serial != frame.serial)
+        {
             physical.frame = Some(frame.clone());
         }
         for (&entity, create) in &mut pending.creates {
@@ -678,11 +697,14 @@ impl OwnerProjectiles {
         }
     }
 
-    pub(crate) fn take_frames(&mut self) -> io::Result<Vec<(EntityUpdate, ProjectileToken, u32, u32, u64)>> {
+    pub(crate) fn take_frames(&mut self) -> io::Result<Vec<OwnerProjectileFrame>> {
         let mut out = Vec::new();
         for pending in &mut self.pending {
             for (&entity, create) in &mut pending.creates {
-                if create.arrived && !create.retired && !pending.physical[usize::from(create.index)].ended {
+                if create.arrived
+                    && !create.retired
+                    && !pending.physical[usize::from(create.index)].ended
+                {
                     if let Some((update, last, serial)) = take_copy_frame(&mut create.script)? {
                         out.push((update, pending.token, entity, last, serial));
                     }
@@ -693,17 +715,29 @@ impl OwnerProjectiles {
     }
 
     pub(crate) fn frame_current(&self, token: ProjectileToken, entity: u32, serial: u64) -> bool {
-        self.pending.iter().filter(|pending| pending.token == token).any(|pending| {
-            pending.creates.get(&entity).is_some_and(|create| !create.retired
-                && !pending.physical[usize::from(create.index)].ended
-                && create.script.as_ref().is_some_and(|script| script.frame.serial == serial))
-        })
+        self.pending
+            .iter()
+            .filter(|pending| pending.token == token)
+            .any(|pending| {
+                pending.creates.get(&entity).is_some_and(|create| {
+                    !create.retired
+                        && !pending.physical[usize::from(create.index)].ended
+                        && create
+                            .script
+                            .as_ref()
+                            .is_some_and(|script| script.frame.serial == serial)
+                })
+            })
     }
 
     pub(crate) fn frame_arrived(&mut self, token: ProjectileToken, entity: u32, last: u32) {
-        if let Some(script) = self.pending.iter_mut().find(|pending| pending.token == token)
+        if let Some(script) = self
+            .pending
+            .iter_mut()
+            .find(|pending| pending.token == token)
             .and_then(|pending| pending.creates.get_mut(&entity))
-            .and_then(|create| create.script.as_mut()) {
+            .and_then(|create| create.script.as_mut())
+        {
             script.stream.arrived(last);
         }
     }
@@ -730,7 +764,13 @@ impl OwnerProjectiles {
     /// round trip after that. Where the flights differ (a bot that walks, or
     /// stands where the client doesn't show it yet), the release can come
     /// first; its explosion then plays where the server's exploded.
-    pub fn flight_ended(&mut self, token: ProjectileToken, index: u8, tick: u32, exploded: Option<Vec3>) {
+    pub fn flight_ended(
+        &mut self,
+        token: ProjectileToken,
+        index: u8,
+        tick: u32,
+        exploded: Option<Vec3>,
+    ) {
         let Some(pending) = self
             .pending
             .iter_mut()
@@ -801,8 +841,11 @@ impl OwnerProjectiles {
                 }
                 let (arrived, physical_index, position) =
                     (create.arrived, create.index, pending.explosion_at(create));
-                let impacts = u32::from(pending.physical[usize::from(physical_index)].flown
-                    .is_none_or(|(_, point)| point.is_some()));
+                let impacts = u32::from(
+                    pending.physical[usize::from(physical_index)]
+                        .flown
+                        .is_none_or(|(_, point)| point.is_some()),
+                );
                 pending.creates[index].retired = true;
                 occupied.remove(&entity);
                 out.push(ProjectileDelivery::Destroy {
@@ -820,8 +863,13 @@ impl OwnerProjectiles {
             // them) ends DELIVERY_GRACE after its flight, with nothing to
             // destroy.
             for (index, physical) in pending.physical.iter_mut().enumerate() {
-                let unconfirmable = !pending.creates.values().any(|create| usize::from(create.index) == index)
-                    && physical.flown.is_some_and(|(end, _)| tick >= end.saturating_add(DELIVERY_GRACE));
+                let unconfirmable = !pending
+                    .creates
+                    .values()
+                    .any(|create| usize::from(create.index) == index)
+                    && physical
+                        .flown
+                        .is_some_and(|(end, _)| tick >= end.saturating_add(DELIVERY_GRACE));
                 if (retired[index] || unconfirmable) && !physical.ended {
                     physical.ended = true;
                     events.push(ProjectileEvent::Ended {
@@ -847,7 +895,12 @@ impl OwnerProjectiles {
         for pending in &self.pending {
             retire(pending, &mut self.occupied, &mut out);
             if pending.field.is_none() {
-                for (index, _) in pending.physical.iter().enumerate().filter(|(_, physical)| !physical.ended) {
+                for (index, _) in pending
+                    .physical
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, physical)| !physical.ended)
+                {
                     self.events.push(ProjectileEvent::Ended {
                         token: pending.token,
                         index: index as u8,
@@ -861,8 +914,17 @@ impl OwnerProjectiles {
         out
     }
 
-    pub(crate) fn cancel(&mut self, token: ProjectileToken, index: u8, out: &mut Vec<ProjectileDelivery>) {
-        let Some(pending_index) = self.pending.iter().position(|pending| pending.token == token) else {
+    pub(crate) fn cancel(
+        &mut self,
+        token: ProjectileToken,
+        index: u8,
+        out: &mut Vec<ProjectileDelivery>,
+    ) {
+        let Some(pending_index) = self
+            .pending
+            .iter()
+            .position(|pending| pending.token == token)
+        else {
             return;
         };
         let pending = &mut self.pending[pending_index];
@@ -874,14 +936,23 @@ impl OwnerProjectiles {
         }
         physical.canceled = true;
         if !physical.ended && pending.field.is_none() {
-            self.events.push(ProjectileEvent::Ended { token, index, explode: false, drain: false });
+            self.events.push(ProjectileEvent::Ended {
+                token,
+                index,
+                explode: false,
+                drain: false,
+            });
         }
         physical.ended = true;
         for (&entity, create) in &mut pending.creates {
             if create.index == index && !create.retired {
                 create.retired = true;
                 self.occupied.remove(&entity);
-                out.push(ProjectileDelivery::Destroy { token, entity, release: None });
+                out.push(ProjectileDelivery::Destroy {
+                    token,
+                    entity,
+                    release: None,
+                });
             }
         }
         if pending.physical.iter().all(|physical| physical.canceled) {
@@ -937,11 +1008,14 @@ fn confirm(
                 LeasedCreate {
                     frame,
                     index,
-                    script: pending.physical[usize::from(index)].frame.as_ref().map(|frame| CopyScript {
-                        stream: Stream::new(entity),
-                        frame: frame.clone(),
-                        sent: None,
-                    }),
+                    script: pending.physical[usize::from(index)]
+                        .frame
+                        .as_ref()
+                        .map(|frame| CopyScript {
+                            stream: Stream::new(entity),
+                            frame: frame.clone(),
+                            sent: None,
+                        }),
                     arrived: false,
                     retired: false,
                 },
@@ -1395,7 +1469,9 @@ impl ObservedProjectile {
     ) -> io::Result<Self> {
         let volleys = volleys & 0xff;
         if entities.is_empty() || entities.len() > usize::from(u8::MAX) {
-            return Err(invalid("a projectile volley needs 1..=255 canonical entities"));
+            return Err(invalid(
+                "a projectile volley needs 1..=255 canonical entities",
+            ));
         }
         let record = projectile_wire::ShotRecord {
             frame: shot.frame,
@@ -1415,18 +1491,21 @@ impl ObservedProjectile {
         };
         Ok(Self {
             body,
-            copies: entities.into_iter().map(|entity| ObservedEntity {
-                entity,
-                deadline,
-                ended: None,
-                pending_create: true,
-                creation_arrived: false,
-                finished: false,
-                release_impacts: None,
-                release_at: projectile_wire::HIDDEN_POSITION,
-                retired: false,
-                script: None,
-            }).collect(),
+            copies: entities
+                .into_iter()
+                .map(|entity| ObservedEntity {
+                    entity,
+                    deadline,
+                    ended: None,
+                    pending_create: true,
+                    creation_arrived: false,
+                    finished: false,
+                    release_impacts: None,
+                    release_at: projectile_wire::HIDDEN_POSITION,
+                    retired: false,
+                    script: None,
+                })
+                .collect(),
             definition,
             frame: shot.frame,
             instance: shot.instance,
@@ -1447,13 +1526,19 @@ impl ObservedProjectile {
     /// `_show_others`: the create goes at once when the viewer's stream has
     /// a baseline, else it waits for one in `advance`.
     pub fn open(&mut self, stream_has_base: bool) -> Vec<ObservedOut> {
-        self.copies.iter_mut().filter_map(|copy| {
-            if !stream_has_base || !copy.pending_create || copy.retired {
-                return None;
-            }
-            copy.pending_create = false;
-            Some(ObservedOut::Create(projectile_wire::confirmation(copy.entity, self.definition)))
-        }).collect()
+        self.copies
+            .iter_mut()
+            .filter_map(|copy| {
+                if !stream_has_base || !copy.pending_create || copy.retired {
+                    return None;
+                }
+                copy.pending_create = false;
+                Some(ObservedOut::Create(projectile_wire::confirmation(
+                    copy.entity,
+                    self.definition,
+                )))
+            })
+            .collect()
     }
 
     pub fn body(&self) -> u32 {
@@ -1461,7 +1546,9 @@ impl ObservedProjectile {
     }
 
     pub fn creation_current(&self, entity: u32) -> bool {
-        self.copies.iter().any(|copy| copy.entity == entity && !copy.retired)
+        self.copies
+            .iter()
+            .any(|copy| copy.entity == entity && !copy.retired)
     }
 
     pub fn launch_current(&self) -> bool {
@@ -1518,7 +1605,11 @@ impl ObservedProjectile {
     }
 
     pub fn deadline(&self) -> u32 {
-        self.copies.iter().map(|copy| copy.deadline).min().expect("nonempty volley")
+        self.copies
+            .iter()
+            .map(|copy| copy.deadline)
+            .min()
+            .expect("nonempty volley")
     }
 
     pub fn launched(&self) -> bool {
@@ -1526,7 +1617,11 @@ impl ObservedProjectile {
     }
 
     pub fn creation_arrived(&mut self, entity: u32) {
-        if let Some(copy) = self.copies.iter_mut().find(|copy| copy.entity == entity && !copy.retired) {
+        if let Some(copy) = self
+            .copies
+            .iter_mut()
+            .find(|copy| copy.entity == entity && !copy.retired)
+        {
             copy.creation_arrived = true;
         }
     }
@@ -1542,7 +1637,11 @@ impl ObservedProjectile {
     /// The first terminal end fixes the copy clock and release state; later
     /// graph/owner retirement reports cannot restart that physical flight.
     pub fn finish(&mut self, index: u8, tick: u32, explode: bool, drain: bool) {
-        if let Some(copy) = self.copies.get_mut(usize::from(index)).filter(|copy| !copy.finished) {
+        if let Some(copy) = self
+            .copies
+            .get_mut(usize::from(index))
+            .filter(|copy| !copy.finished)
+        {
             copy.finished = true;
             copy.ended = Some(tick);
             copy.release_impacts = (explode || drain).then_some(u32::from(explode));
@@ -1558,7 +1657,11 @@ impl ObservedProjectile {
     /// there, not out of sight. Assumption: the client's own impact, when
     /// it had one, plays at its own point as for the other copies.
     pub fn finish_at(&mut self, index: u8, tick: u32, exploded: Option<[f32; 3]>, drain: bool) {
-        if self.copies.get(usize::from(index)).is_none_or(|copy| copy.finished) {
+        if self
+            .copies
+            .get(usize::from(index))
+            .is_none_or(|copy| copy.finished)
+        {
             return;
         }
         self.finish(index, tick, exploded.is_some(), drain);
@@ -1572,7 +1675,11 @@ impl ObservedProjectile {
     /// The server's latest frame of the projectile entity's graphs (a
     /// Biotic Orb's, [`crate::spawned`]); [`Self::take_frames`] sends it.
     pub(crate) fn set_frame(&mut self, index: u8, frame: &PlacedFrame) {
-        let Some(copy) = self.copies.get_mut(usize::from(index)).filter(|copy| !copy.finished && !copy.retired) else {
+        let Some(copy) = self
+            .copies
+            .get_mut(usize::from(index))
+            .filter(|copy| !copy.finished && !copy.retired)
+        else {
             return;
         };
         set_copy_frame(&mut copy.script, copy.entity, frame);
@@ -1591,12 +1698,24 @@ impl ObservedProjectile {
     }
 
     pub(crate) fn frame_current(&self, entity: u32, frame: u64) -> bool {
-        self.copies.iter().any(|copy| copy.entity == entity && !copy.finished && !copy.retired
-            && copy.script.as_ref().is_some_and(|script| script.frame.serial == frame))
+        self.copies.iter().any(|copy| {
+            copy.entity == entity
+                && !copy.finished
+                && !copy.retired
+                && copy
+                    .script
+                    .as_ref()
+                    .is_some_and(|script| script.frame.serial == frame)
+        })
     }
 
     pub(crate) fn frame_arrived(&mut self, entity: u32, last: u32) {
-        if let Some(script) = self.copies.iter_mut().find(|copy| copy.entity == entity).and_then(|copy| copy.script.as_mut()) {
+        if let Some(script) = self
+            .copies
+            .iter_mut()
+            .find(|copy| copy.entity == entity)
+            .and_then(|copy| copy.script.as_mut())
+        {
             script.stream.arrived(last);
         }
     }
@@ -1617,7 +1736,9 @@ impl ObservedProjectile {
         let mut out = Vec::new();
         for copy in self.copies.iter_mut().filter(|copy| !copy.retired) {
             let flown = match (self.launch_sent, copy.ended) {
-                (Some(sent), Some(ended)) => tick >= sent.saturating_add(ended.saturating_sub(self.started)),
+                (Some(sent), Some(ended)) => {
+                    tick >= sent.saturating_add(ended.saturating_sub(self.started))
+                }
                 _ => false,
             };
             if source_live && tick < copy.deadline && !flown {
@@ -1629,10 +1750,17 @@ impl ObservedProjectile {
                 out.push(ObservedOut::CancelLaunch);
             }
             if !copy.pending_create {
-                let ch2 = copy.release_impacts.filter(|_| source_live && self.launch_arrived).map(|impacts| {
-                    projectile_wire::release(tick.wrapping_add(RELEASE_AHEAD), impacts, copy.release_at)
+                let ch2 = copy
+                    .release_impacts
+                    .filter(|_| source_live && self.launch_arrived)
+                    .map(|impacts| {
+                        projectile_wire::release(
+                            tick.wrapping_add(RELEASE_AHEAD),
+                            impacts,
+                            copy.release_at,
+                        )
                         .expect("a zero- or one-impact release fits its fields")
-                });
+                    });
                 out.push(ObservedOut::Destroy(EntityUpdate {
                     entity: copy.entity,
                     operation: Some(Operation::Destroy),
@@ -1646,9 +1774,14 @@ impl ObservedProjectile {
             return out;
         }
         out.extend(self.open(stream_has_base));
-        if !self.launch_queued && self.launch_sent.is_none()
-            && self.copies.iter().all(|copy| copy.creation_arrived && !copy.retired)
-            && volley_arrived {
+        if !self.launch_queued
+            && self.launch_sent.is_none()
+            && self
+                .copies
+                .iter()
+                .all(|copy| copy.creation_arrived && !copy.retired)
+            && volley_arrived
+        {
             self.launch_queued = true;
             self.launch_sent = Some(tick);
             out.push(ObservedOut::Launch(self.launch.clone()));
@@ -1661,19 +1794,29 @@ fn set_copy_frame(script: &mut Option<CopyScript>, entity: u32, frame: &PlacedFr
     match script {
         Some(script) if script.frame.serial != frame.serial => script.frame = frame.clone(),
         Some(_) => {}
-        None => *script = Some(CopyScript {
-            stream: Stream::new(entity),
-            frame: frame.clone(),
-            sent: None,
-        }),
+        None => {
+            *script = Some(CopyScript {
+                stream: Stream::new(entity),
+                frame: frame.clone(),
+                sent: None,
+            })
+        }
     }
 }
 
-fn take_copy_frame(script: &mut Option<CopyScript>) -> io::Result<Option<(EntityUpdate, u32, u64)>> {
-    let Some(script) = script.as_mut().filter(|script| script.sent != Some(script.frame.serial)) else {
+fn take_copy_frame(
+    script: &mut Option<CopyScript>,
+) -> io::Result<Option<(EntityUpdate, u32, u64)>> {
+    let Some(script) = script
+        .as_mut()
+        .filter(|script| script.sent != Some(script.frame.serial))
+    else {
         return Ok(None);
     };
-    let chunk = script.stream.full(&script.frame.bits).map_err(io::Error::other)?;
+    let chunk = script
+        .stream
+        .full(&script.frame.bits)
+        .map_err(io::Error::other)?;
     script.sent = Some(script.frame.serial);
     Ok(Some((chunk.update, chunk.last, script.frame.serial)))
 }
@@ -1851,7 +1994,14 @@ impl ServerCopies {
                 match copy.projectile.take_frames() {
                     Ok(frames) => {
                         for (update, last, frame) in frames {
-                            records.push((update, SeenDelivery::Frame { serial, last, frame }));
+                            records.push((
+                                update,
+                                SeenDelivery::Frame {
+                                    serial,
+                                    last,
+                                    frame,
+                                },
+                            ));
                         }
                     }
                     Err(error) => eprintln!("server projectile frames failed ({error})"),
@@ -1864,10 +2014,14 @@ impl ServerCopies {
 
     pub(crate) fn current(&self, delivery: SeenDelivery, entity: u32) -> bool {
         match delivery {
-            SeenDelivery::Create { serial } => self.copies.iter().any(|copy|
-                copy.serial == serial && copy.projectile.creation_current(entity)),
-            SeenDelivery::Launch { serial } => self.copies.iter().any(|copy|
-                copy.serial == serial && copy.projectile.launch_current()),
+            SeenDelivery::Create { serial } => self
+                .copies
+                .iter()
+                .any(|copy| copy.serial == serial && copy.projectile.creation_current(entity)),
+            SeenDelivery::Launch { serial } => self
+                .copies
+                .iter()
+                .any(|copy| copy.serial == serial && copy.projectile.launch_current()),
             SeenDelivery::Destroy { serial } => self.destroys.get(&entity) == Some(&serial),
             SeenDelivery::Frame { serial, frame, .. } => self
                 .copies
@@ -2210,27 +2364,55 @@ mod tests {
         let frame = 1000;
         let shot = shot(frame);
         let leases = ProjectileLeases::new(0, frame, [(HELIX, 3)]).unwrap();
-        let ids: Vec<_> = (0..3).map(|index| leases.entity(HELIX, frame, index).unwrap()).collect();
-        let aliases: Vec<_> = (0..3).map(|index| leases.entity(HELIX, frame + 3, index).unwrap()).collect();
+        let ids: Vec<_> = (0..3)
+            .map(|index| leases.entity(HELIX, frame, index).unwrap())
+            .collect();
+        let aliases: Vec<_> = (0..3)
+            .map(|index| leases.entity(HELIX, frame + 3, index).unwrap())
+            .collect();
         let mut tracker = OwnerProjectiles::new(BODY, leases);
-        assert!(tracker.admit_volley(shot, HELIX, 20, 4).is_none(), "incomplete lease cannot admit a volley");
+        assert!(
+            tracker.admit_volley(shot, HELIX, 20, 4).is_none(),
+            "incomplete lease cannot admit a volley"
+        );
         let token = tracker.admit_volley(shot, HELIX, 20, 3).unwrap();
         assert!(tracker.admit_volley(shot, HELIX, 20, 3).is_none());
         for (index, &entity) in ids.iter().enumerate() {
             assert_eq!(tracker.canonical_entity(token, index as u8), Some(entity));
         }
         assert_eq!(tracker.canonical_entity(token, 3), None);
-        let confirm = |entity| ProjectileDelivery::Confirm { token, entity, definition: HELIX };
-        assert_eq!(tracker.advance(frame), ids.iter().copied().map(confirm).collect::<Vec<_>>());
-        tracker.owner_sent(2, frame + 3, |_, _| Some((shot.activation, shot.activation_ms)), |_, _| true);
+        let confirm = |entity| ProjectileDelivery::Confirm {
+            token,
+            entity,
+            definition: HELIX,
+        };
+        assert_eq!(
+            tracker.advance(frame),
+            ids.iter().copied().map(confirm).collect::<Vec<_>>()
+        );
+        tracker.owner_sent(
+            2,
+            frame + 3,
+            |_, _| Some((shot.activation, shot.activation_ms)),
+            |_, _| true,
+        );
         tracker.owner_arrival(2, true);
-        assert_eq!(tracker.advance(frame + 3), aliases.iter().copied().map(confirm).collect::<Vec<_>>());
+        assert_eq!(
+            tracker.advance(frame + 3),
+            aliases.iter().copied().map(confirm).collect::<Vec<_>>()
+        );
         for (index, (&entity, &alias)) in ids.iter().zip(&aliases).enumerate() {
-            if index != 2 { tracker.create_arrived(token, entity); }
+            if index != 2 {
+                tracker.create_arrived(token, entity);
+            }
             tracker.create_arrived(token, alias);
             assert_eq!(tracker.canonical_entity(token, index as u8), Some(entity));
         }
-        let destroy = |entity, tick, point| ProjectileDelivery::Destroy { token, entity, release: release(tick, 1, point) };
+        let destroy = |entity, tick, point| ProjectileDelivery::Destroy {
+            token,
+            entity,
+            release: release(tick, 1, point),
+        };
         for index in 0..3 {
             let due = frame + 4 + index as u32 * 5;
             tracker.flight_ended(token, index as u8, due, Some(LANDED));
@@ -2238,16 +2420,30 @@ mod tests {
                 assert!(tracker.advance(due).is_empty());
                 assert!(tracker.take_events().is_empty());
                 tracker.create_arrived(token, ids[index]);
-                assert_eq!(tracker.advance(due + 1), [destroy(ids[index], due + 1, LANDED)]);
+                assert_eq!(
+                    tracker.advance(due + 1),
+                    [destroy(ids[index], due + 1, LANDED)]
+                );
             } else {
                 assert_eq!(tracker.advance(due), [destroy(ids[index], due, LANDED)]);
             }
-            assert_eq!(tracker.take_events(), [ProjectileEvent::Ended { token, index: index as u8, explode: true, drain: true }]);
+            assert_eq!(
+                tracker.take_events(),
+                [ProjectileEvent::Ended {
+                    token,
+                    index: index as u8,
+                    explode: true,
+                    drain: true
+                }]
+            );
             for &sibling in ids.iter().skip(index + 1) {
                 assert!(tracker.confirmation_current(token, sibling));
             }
             assert!(tracker.advance(due + 2).is_empty());
-            assert_eq!(tracker.advance(due + 3), [destroy(aliases[index], due + 3, HIDDEN)]);
+            assert_eq!(
+                tracker.advance(due + 3),
+                [destroy(aliases[index], due + 3, HIDDEN)]
+            );
             assert!(tracker.take_events().is_empty());
         }
         assert!(tracker.retire().is_empty());
@@ -2435,7 +2631,8 @@ mod tests {
             tracker.create_arrived(token, alias);
             tracker.flight_ended(token, 0, 1000, point);
             let destroy = |entity, tick, position: Option<Vec3>| ProjectileDelivery::Destroy {
-                token, entity,
+                token,
+                entity,
                 // Native normal completion always carries its count,
                 // including zero for quiet completion (006ec273).
                 release: release(tick, u32::from(point.is_some()), position.unwrap_or(HIDDEN)),
@@ -2451,7 +2648,10 @@ mod tests {
             assert_eq!(
                 tracker.take_events(),
                 [ProjectileEvent::Ended {
-                    token, index: 0, explode: point.is_some(), drain: true,
+                    token,
+                    index: 0,
+                    explode: point.is_some(),
+                    drain: true,
                 }]
             );
             assert!(tracker.advance(1002).is_empty());
@@ -2482,7 +2682,9 @@ mod tests {
         assert_eq!(
             out,
             [ProjectileDelivery::Destroy {
-                token, entity, release: release(due, 1, HIDDEN),
+                token,
+                entity,
+                release: release(due, 1, HIDDEN),
             }]
         );
         assert_release(&out[0].update().unwrap(), due, 1, HIDDEN);
@@ -2507,13 +2709,20 @@ mod tests {
             }
             assert_eq!(
                 out,
-                [ProjectileDelivery::Destroy { token, entity, release: None }]
+                [ProjectileDelivery::Destroy {
+                    token,
+                    entity,
+                    release: None
+                }]
             );
             assert_eq!(out[0].update().unwrap().ch2, None);
             assert_eq!(
                 tracker.take_events(),
                 [ProjectileEvent::Ended {
-                    token, index: 0, explode: false, drain: false,
+                    token,
+                    index: 0,
+                    explode: false,
+                    drain: false,
                 }]
             );
         }
@@ -2953,10 +3162,26 @@ mod tests {
             panic!("one create per physical projectile");
         };
         let mut other_viewer = ServerCopies::default();
-        assert_eq!(created, other_viewer.show(&fired, true, 1000), "every viewer gets the supplied canonical IDs");
+        assert_eq!(
+            created,
+            other_viewer.show(&fired, true, 1000),
+            "every viewer gets the supplied canonical IDs"
+        );
         let source = Some((body, None));
-        copies.set_frame(ProjectileActorKey { shot: (body, token), index: 0 }, &frame(1, 0b101));
-        copies.set_frame(ProjectileActorKey { shot: (body, token), index: 0 }, &frame(2, 0b001));
+        copies.set_frame(
+            ProjectileActorKey {
+                shot: (body, token),
+                index: 0,
+            },
+            &frame(1, 0b101),
+        );
+        copies.set_frame(
+            ProjectileActorKey {
+                shot: (body, token),
+                index: 0,
+            },
+            &frame(2, 0b001),
+        );
         assert!(frames(copies.advance(1001, source)).is_empty());
 
         assert!(!copies.delivered(create, SEEN_FIRST, true));
@@ -2970,11 +3195,23 @@ mod tests {
             frames(copies.advance(1002, source)),
             [(stream.full(&frame(2, 0b001).bits).unwrap().update, latest)]
         );
-        copies.set_frame(ProjectileActorKey { shot: (body, token), index: 0 }, &frame(2, 0b001));
+        copies.set_frame(
+            ProjectileActorKey {
+                shot: (body, token),
+                index: 0,
+            },
+            &frame(2, 0b001),
+        );
         assert!(frames(copies.advance(1003, source)).is_empty());
         assert!(copies.current(latest, SEEN_FIRST));
 
-        copies.set_frame(ProjectileActorKey { shot: (body, token), index: 0 }, &frame(3, 0b011));
+        copies.set_frame(
+            ProjectileActorKey {
+                shot: (body, token),
+                index: 0,
+            },
+            &frame(3, 0b011),
+        );
         assert!(!copies.delivered(latest, SEEN_FIRST, false));
         let newer = SeenDelivery::Frame {
             serial: 1,
@@ -2987,18 +3224,45 @@ mod tests {
         );
         assert!(!copies.delivered(newer, SEEN_FIRST, true));
 
-        copies.finish(ProjectileActorKey { shot: (body, token), index: 0 }, 1005, None, false);
-        copies.set_frame(ProjectileActorKey { shot: (body, token), index: 0 }, &frame(4, 0b111));
+        copies.finish(
+            ProjectileActorKey {
+                shot: (body, token),
+                index: 0,
+            },
+            1005,
+            None,
+            false,
+        );
+        copies.set_frame(
+            ProjectileActorKey {
+                shot: (body, token),
+                index: 0,
+            },
+            &frame(4, 0b111),
+        );
         assert!(frames(copies.advance(1005, source)).is_empty());
         // Ending index zero neither invalidates the sibling create nor routes
         // that sibling's graph frame to the ended canonical entity.
         assert!(copies.current(sibling_create, SEEN_FIRST + 1));
         copies.delivered(sibling_create, SEEN_FIRST + 1, true);
-        copies.set_frame(ProjectileActorKey { shot: (body, token), index: 1 }, &frame(7, 0b100));
+        copies.set_frame(
+            ProjectileActorKey {
+                shot: (body, token),
+                index: 1,
+            },
+            &frame(7, 0b100),
+        );
         let sibling = frames(copies.advance(1006, source));
         assert_eq!(sibling.len(), 1);
         assert_eq!(sibling[0].0.entity, SEEN_FIRST + 1);
-        assert_eq!(sibling[0].1, SeenDelivery::Frame { serial: 1, last: 1, frame: 7 });
+        assert_eq!(
+            sibling[0].1,
+            SeenDelivery::Frame {
+                serial: 1,
+                last: 1,
+                frame: 7
+            }
+        );
         assert!(!copies.current(sibling[0].1, SEEN_FIRST));
         assert!(copies.current(sibling[0].1, SEEN_FIRST + 1));
     }
@@ -3006,30 +3270,74 @@ mod tests {
     fn copy_frame(serial: u64, value: u64) -> PlacedFrame {
         let mut bits = BitWriter::new();
         bits.bits(value, 3).unwrap();
-        PlacedFrame { serial, bits: Arc::new(bits) }
+        PlacedFrame {
+            serial,
+            bits: Arc::new(bits),
+        }
     }
 
     #[test]
     fn an_observed_volley_launches_one_full_list_and_ends_each_copy_independently() {
         let ids = vec![SEEN_FIRST, SEEN_FIRST + 1, SEEN_FIRST + 2];
-        let mut seen = ObservedProjectile::new(BODY, ids.clone(), HELIX, &shot(1000), 1,
-            [1.0, 2.0, 3.0], [0.0, 0.0, 1.0], 1000, 2000).unwrap();
-        assert_eq!(seen.open(true), ids.iter().map(|&entity| ObservedOut::Create(projectile_wire::confirmation(entity, HELIX))).collect::<Vec<_>>());
+        let mut seen = ObservedProjectile::new(
+            BODY,
+            ids.clone(),
+            HELIX,
+            &shot(1000),
+            1,
+            [1.0, 2.0, 3.0],
+            [0.0, 0.0, 1.0],
+            1000,
+            2000,
+        )
+        .unwrap();
+        assert_eq!(
+            seen.open(true),
+            ids.iter()
+                .map(|&entity| ObservedOut::Create(projectile_wire::confirmation(entity, HELIX)))
+                .collect::<Vec<_>>()
+        );
         seen.creation_arrived(ids[2]);
         seen.creation_arrived(ids[0]);
-        assert!(seen.advance(1004, true, true, true).is_empty(), "all creates must arrive before the one launch");
+        assert!(
+            seen.advance(1004, true, true, true).is_empty(),
+            "all creates must arrive before the one launch"
+        );
         seen.creation_arrived(ids[1]);
         let out = seen.advance(1005, true, true, true);
-        let [ObservedOut::Launch(update)] = out.as_slice() else { panic!("one launch: {out:?}") };
-        let record = projectile_wire::ShotRecord { frame: 1000, instance: 11, state: 30,
-            activation: 2, ordinal: 0, volleys: 1, origin: [1.0, 2.0, 3.0], direction: [0.0, 0.0, 1.0], entities: &ids };
-        assert_eq!(update.ch2.as_ref().unwrap().as_bytes(), projectile_wire::shot_events(&[record]).unwrap().as_bytes());
-        assert!(seen.advance(1006, true, true, true).is_empty(), "never repeat the volley");
+        let [ObservedOut::Launch(update)] = out.as_slice() else {
+            panic!("one launch: {out:?}")
+        };
+        let record = projectile_wire::ShotRecord {
+            frame: 1000,
+            instance: 11,
+            state: 30,
+            activation: 2,
+            ordinal: 0,
+            volleys: 1,
+            origin: [1.0, 2.0, 3.0],
+            direction: [0.0, 0.0, 1.0],
+            entities: &ids,
+        };
+        assert_eq!(
+            update.ch2.as_ref().unwrap().as_bytes(),
+            projectile_wire::shot_events(&[record]).unwrap().as_bytes()
+        );
+        assert!(
+            seen.advance(1006, true, true, true).is_empty(),
+            "never repeat the volley"
+        );
         seen.launch_arrived();
         seen.set_frame(0, &copy_frame(1, 0b101));
         seen.set_frame(1, &copy_frame(2, 0b010));
         let frames = seen.take_frames().unwrap();
-        assert_eq!(frames.iter().map(|(update, last, serial)| (update.entity, *last, *serial)).collect::<Vec<_>>(), [(ids[0], 1, 1), (ids[1], 1, 2)]);
+        assert_eq!(
+            frames
+                .iter()
+                .map(|(update, last, serial)| (update.entity, *last, *serial))
+                .collect::<Vec<_>>(),
+            [(ids[0], 1, 1), (ids[1], 1, 2)]
+        );
         assert!(seen.frame_current(ids[0], 1));
         assert!(!seen.frame_current(ids[1], 1));
         seen.frame_arrived(ids[0], 1);
@@ -3042,7 +3350,9 @@ mod tests {
         assert_eq!(seen.deadline(), 1010 + DELIVERY_GRACE);
         seen.finish(2, 1012, false, false);
         let canceled = seen.advance(1012, true, true, true);
-        let [ObservedOut::Destroy(update)] = canceled.as_slice() else { panic!("only canceled physical copy: {canceled:?}") };
+        let [ObservedOut::Destroy(update)] = canceled.as_slice() else {
+            panic!("only canceled physical copy: {canceled:?}")
+        };
         assert_eq!(update.entity, ids[2]);
         assert_eq!(update.ch2, None);
         assert!(!seen.creation_current(ids[2]));
@@ -3050,19 +3360,29 @@ mod tests {
         seen.set_frame(0, &copy_frame(3, 0b111));
         seen.set_frame(1, &copy_frame(3, 0b111));
         let frames = seen.take_frames().unwrap();
-        assert_eq!(frames.iter().map(|(update, _, serial)| (update.entity, *serial)).collect::<Vec<_>>(), [(ids[1], 3)]);
+        assert_eq!(
+            frames
+                .iter()
+                .map(|(update, _, serial)| (update.entity, *serial))
+                .collect::<Vec<_>>(),
+            [(ids[1], 3)]
+        );
         seen.finish_at(1, 1014, Some(LANDED.map(|value| value as f32)), true);
         assert!(seen.advance(1014, true, true, true).is_empty());
         seen.finish_at(1, 1015, None, true);
         // One launch at 1005; durations 10 and 14 -> exact ends 1015 and 1019.
         let quiet = seen.advance(1015, true, true, true);
-        let [ObservedOut::Destroy(update)] = quiet.as_slice() else { panic!("quiet only: {quiet:?}") };
+        let [ObservedOut::Destroy(update)] = quiet.as_slice() else {
+            panic!("quiet only: {quiet:?}")
+        };
         assert_eq!(update.entity, ids[0]);
         assert_release(update, 1015, 0, HIDDEN);
         assert!(seen.creation_current(ids[1]));
         assert!(seen.advance(1018, true, true, true).is_empty());
         let explosive = seen.advance(1019, true, true, true);
-        let [ObservedOut::Destroy(update), ObservedOut::Done] = explosive.as_slice() else { panic!("last physical copy: {explosive:?}") };
+        let [ObservedOut::Destroy(update), ObservedOut::Done] = explosive.as_slice() else {
+            panic!("last physical copy: {explosive:?}")
+        };
         assert_eq!(update.entity, ids[1]);
         assert_release(update, 1019, 1, LANDED);
     }
@@ -3072,43 +3392,124 @@ mod tests {
         let frame = 1000;
         let shot = shot(frame);
         let leases = ProjectileLeases::new(0, frame, [(HELIX, 2)]).unwrap();
-        let ids: Vec<_> = (0..2).map(|index| leases.entity(HELIX, frame, index).unwrap()).collect();
-        let aliases: Vec<_> = (0..2).map(|index| leases.entity(HELIX, frame + 3, index).unwrap()).collect();
+        let ids: Vec<_> = (0..2)
+            .map(|index| leases.entity(HELIX, frame, index).unwrap())
+            .collect();
+        let aliases: Vec<_> = (0..2)
+            .map(|index| leases.entity(HELIX, frame + 3, index).unwrap())
+            .collect();
         let mut tracker = OwnerProjectiles::new(BODY, leases);
         let token = tracker.admit_volley(shot, HELIX, 80, 2).unwrap();
         tracker.set_frame(token, 0, &copy_frame(1, 0b101));
         assert_eq!(tracker.advance(frame).len(), 2);
-        for &entity in &ids { tracker.create_arrived(token, entity); }
+        for &entity in &ids {
+            tracker.create_arrived(token, entity);
+        }
         let frames = tracker.take_frames().unwrap();
-        assert_eq!(frames.iter().map(|(update, got, entity, last, serial)| (update.entity, *got, *entity, *last, *serial)).collect::<Vec<_>>(), [(ids[0], token, ids[0], 1, 1)]);
+        assert_eq!(
+            frames
+                .iter()
+                .map(|(update, got, entity, last, serial)| (
+                    update.entity,
+                    *got,
+                    *entity,
+                    *last,
+                    *serial
+                ))
+                .collect::<Vec<_>>(),
+            [(ids[0], token, ids[0], 1, 1)]
+        );
         tracker.frame_arrived(token, ids[0], 1);
         assert!(tracker.frame_current(token, ids[0], 1));
         assert!(!tracker.frame_current(token, ids[1], 1));
-        tracker.owner_sent(2, frame + 3, |_, _| Some((shot.activation, shot.activation_ms)), |_, _| true);
+        tracker.owner_sent(
+            2,
+            frame + 3,
+            |_, _| Some((shot.activation, shot.activation_ms)),
+            |_, _| true,
+        );
         tracker.owner_arrival(2, true);
         assert_eq!(tracker.advance(frame + 3).len(), 2);
-        for &entity in &aliases { tracker.create_arrived(token, entity); }
+        for &entity in &aliases {
+            tracker.create_arrived(token, entity);
+        }
         let frames = tracker.take_frames().unwrap();
-        assert_eq!(frames.iter().map(|(update, _, _, last, serial)| (update.entity, *last, *serial)).collect::<Vec<_>>(), [(aliases[0], 1, 1)]);
+        assert_eq!(
+            frames
+                .iter()
+                .map(|(update, _, _, last, serial)| (update.entity, *last, *serial))
+                .collect::<Vec<_>>(),
+            [(aliases[0], 1, 1)]
+        );
         tracker.set_frame(token, 1, &copy_frame(2, 0b010));
         let frames = tracker.take_frames().unwrap();
-        assert_eq!(frames.iter().map(|(update, _, _, _, serial)| (update.entity, *serial)).collect::<Vec<_>>(), [(ids[1], 2), (aliases[1], 2)]);
+        assert_eq!(
+            frames
+                .iter()
+                .map(|(update, _, _, _, serial)| (update.entity, *serial))
+                .collect::<Vec<_>>(),
+            [(ids[1], 2), (aliases[1], 2)]
+        );
         let mut canceled = Vec::new();
         tracker.cancel(token, 0, &mut canceled);
-        assert_eq!(canceled, [ProjectileDelivery::Destroy { token, entity: ids[0], release: None }, ProjectileDelivery::Destroy { token, entity: aliases[0], release: None }]);
-        assert_eq!(tracker.take_events(), [ProjectileEvent::Ended { token, index: 0, explode: false, drain: false }]);
+        assert_eq!(
+            canceled,
+            [
+                ProjectileDelivery::Destroy {
+                    token,
+                    entity: ids[0],
+                    release: None
+                },
+                ProjectileDelivery::Destroy {
+                    token,
+                    entity: aliases[0],
+                    release: None
+                }
+            ]
+        );
+        assert_eq!(
+            tracker.take_events(),
+            [ProjectileEvent::Ended {
+                token,
+                index: 0,
+                explode: false,
+                drain: false
+            }]
+        );
         assert!(!tracker.frame_current(token, aliases[0], 1));
         assert!(tracker.frame_current(token, aliases[1], 2));
         tracker.cancel(token, 0, &mut Vec::new());
         assert!(tracker.take_events().is_empty());
         tracker.flight_ended(token, 1, frame + 4, None);
         let own = tracker.advance(frame + 4);
-        assert_eq!(own, [ProjectileDelivery::Destroy { token, entity: ids[1], release: release(frame + 4, 0, HIDDEN) }]);
+        assert_eq!(
+            own,
+            [ProjectileDelivery::Destroy {
+                token,
+                entity: ids[1],
+                release: release(frame + 4, 0, HIDDEN)
+            }]
+        );
         assert_release(&own[0].update().unwrap(), frame + 4, 0, HIDDEN);
-        assert_eq!(tracker.take_events(), [ProjectileEvent::Ended { token, index: 1, explode: false, drain: true }]);
+        assert_eq!(
+            tracker.take_events(),
+            [ProjectileEvent::Ended {
+                token,
+                index: 1,
+                explode: false,
+                drain: true
+            }]
+        );
         assert!(tracker.advance(frame + 6).is_empty());
         let alias = tracker.advance(frame + 7);
-        assert_eq!(alias, [ProjectileDelivery::Destroy { token, entity: aliases[1], release: release(frame + 7, 0, HIDDEN) }]);
+        assert_eq!(
+            alias,
+            [ProjectileDelivery::Destroy {
+                token,
+                entity: aliases[1],
+                release: release(frame + 7, 0, HIDDEN)
+            }]
+        );
         assert_release(&alias[0].update().unwrap(), frame + 7, 0, HIDDEN);
         assert!(tracker.retire().is_empty());
     }
@@ -3123,11 +3524,18 @@ mod tests {
             tracker.advance(1000);
             tracker.create_arrived(token, entity);
             let due = if completed { 1002 } else { 1026 };
-            if completed { tracker.flight_ended(token, 0, due, None); }
+            if completed {
+                tracker.flight_ended(token, 0, due, None);
+            }
             assert!(tracker.advance(due - 1).is_empty());
             let out = tracker.advance(due);
             assert_eq!(out.len(), 1);
-            assert_release(&out[0].update().unwrap(), due, u32::from(!completed), HIDDEN);
+            assert_release(
+                &out[0].update().unwrap(),
+                due,
+                u32::from(!completed),
+                HIDDEN,
+            );
         }
         for acknowledged in [false, true] {
             let leases = ProjectileLeases::new(0, 1000, [(HELIX, 1)]).unwrap();
@@ -3135,13 +3543,24 @@ mod tests {
             let mut tracker = OwnerProjectiles::new(BODY, leases);
             let token = tracker.admit(shot(1000), HELIX, 20).unwrap();
             tracker.advance(1000);
-            if acknowledged { tracker.create_arrived(token, entity); }
+            if acknowledged {
+                tracker.create_arrived(token, entity);
+            }
             tracker.flight_ended(token, 0, 1002, None);
-            let out = if acknowledged { tracker.retire() } else {
+            let out = if acknowledged {
+                tracker.retire()
+            } else {
                 assert!(tracker.advance(1002 + DELIVERY_GRACE - 1).is_empty());
                 tracker.advance(1002 + DELIVERY_GRACE)
             };
-            assert_eq!(out, [ProjectileDelivery::Destroy { token, entity, release: None }]);
+            assert_eq!(
+                out,
+                [ProjectileDelivery::Destroy {
+                    token,
+                    entity,
+                    release: None
+                }]
+            );
             assert_eq!(out[0].update().unwrap().ch2, None);
         }
         // Explicit cancellation as the first terminal end retires immediately
@@ -3161,10 +3580,23 @@ mod tests {
         let mut retiring = OwnerProjectiles::new(BODY, leases);
         let token = retiring.admit_volley(shot(1000), HELIX, 20, 2).unwrap();
         assert!(retiring.retire().is_empty());
-        assert_eq!(retiring.take_events(), [
-            ProjectileEvent::Ended { token, index: 0, explode: false, drain: false },
-            ProjectileEvent::Ended { token, index: 1, explode: false, drain: false },
-        ]);
+        assert_eq!(
+            retiring.take_events(),
+            [
+                ProjectileEvent::Ended {
+                    token,
+                    index: 0,
+                    explode: false,
+                    drain: false
+                },
+                ProjectileEvent::Ended {
+                    token,
+                    index: 1,
+                    explode: false,
+                    drain: false
+                },
+            ]
+        );
         assert!(retiring.retire().is_empty());
         assert!(retiring.take_events().is_empty());
 
@@ -3173,11 +3605,15 @@ mod tests {
             seen.open(true);
             seen.creation_arrived(SEEN_FIRST);
             seen.advance(1001, true, true, true);
-            if !source_live { seen.launch_arrived(); }
+            if !source_live {
+                seen.launch_arrived();
+            }
             seen.finish(0, 1005, false, true);
             let out = seen.advance(1006, source_live, true, true);
             let index = usize::from(source_live);
-            if source_live { assert_eq!(out[0], ObservedOut::CancelLaunch); }
+            if source_live {
+                assert_eq!(out[0], ObservedOut::CancelLaunch);
+            }
             assert_eq!(destroy(&out[index]).ch2, None);
             assert_eq!(out[index + 1], ObservedOut::Done);
         }

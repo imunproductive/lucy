@@ -12,7 +12,10 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, atomic::{AtomicU32, Ordering}},
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
 };
 
 use serde_json::Value as Json;
@@ -40,6 +43,9 @@ use lucy_physics::mover::{
     trial::TrialMove,
 };
 use lucy_wire::entity::{GAME_MODE_ENTITY, Movement};
+
+/// Shared native component-1 translation velocities, keyed by source entity.
+pub type EntityTranslationVelocities = Arc<[(u32, [f64; 3])]>;
 
 /// The hero body graphs that raise the body's voice reactions: `01CA` and
 /// `14B1`, the two subgraphs `004B` st27 chooses between by `06A3.025`
@@ -84,7 +90,10 @@ pub fn allocate_entity() -> Option<u32> {
             return None;
         }
         match NEXT_ENTITY.compare_exchange_weak(
-            next, next + 1, Ordering::Relaxed, Ordering::Relaxed,
+            next,
+            next + 1,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
         ) {
             Ok(entity) => return Some(entity),
             Err(current) => next = current,
@@ -174,7 +183,7 @@ pub struct PlayerWorld {
     /// Native component1+0x1D0 vectors, at this command's frame, keyed by
     /// source entity. `STU_A851EEDD` reads the movement parent's vector;
     /// a known parent absent from this table stays unknown.
-    pub entity_translation_velocities: Option<Arc<[(u32, [f64; 3])]>>,
+    pub entity_translation_velocities: Option<EntityTranslationVelocities>,
     /// How the body treats graph content the VM doesn't implement; by
     /// default as every script does ([`Unknowns::for_build`]).
     pub unknowns: Unknowns,
@@ -494,7 +503,8 @@ impl World for PlayerWorld {
         }
         let entity = allocate_entity()?;
         creation.position.get_or_insert(self.position);
-        self.created_entities.insert(entity, creation.position.unwrap_or(self.position));
+        self.created_entities
+            .insert(entity, creation.position.unwrap_or(self.position));
         self.entity_changes.push(EntityChange::Create {
             entity,
             source: site,
@@ -954,7 +964,9 @@ impl World for PlayerWorld {
         let parent = if entity == self.entity {
             self.movement.parent.map_or(0, |parent| parent.entity)
         } else {
-            self.listed(entity).and_then(|body| body.movement_parent).unwrap_or(0)
+            self.listed(entity)
+                .and_then(|body| body.movement_parent)
+                .unwrap_or(0)
         };
         if !valid_entity(parent) {
             return Some([0.0; 3]);
@@ -1408,24 +1420,40 @@ mod tests {
             node: None,
         };
         let definition = 0x0400_0000_0000_1f0e;
-        let anchor = world.create_entity(site, EntityCreation {
-            definition, ..EntityCreation::default()
-        }).unwrap();
+        let anchor = world
+            .create_entity(
+                site,
+                EntityCreation {
+                    definition,
+                    ..EntityCreation::default()
+                },
+            )
+            .unwrap();
         assert_eq!(world.entity_position(site, anchor), Some([1.0, 2.0, 3.0]));
         assert_eq!(world.entity_exists(site, anchor), Some(true));
-        assert_eq!(world.take_entity_changes(), [EntityChange::Create {
-            entity: anchor,
-            source: site,
-            creation: EntityCreation {
-                definition, position: Some([1.0, 2.0, 3.0]), ..EntityCreation::default()
-            },
-            hero: 0, team: 1, owner: CONTROLLER,
-        }]);
+        assert_eq!(
+            world.take_entity_changes(),
+            [EntityChange::Create {
+                entity: anchor,
+                source: site,
+                creation: EntityCreation {
+                    definition,
+                    position: Some([1.0, 2.0, 3.0]),
+                    ..EntityCreation::default()
+                },
+                hero: 0,
+                team: 1,
+                owner: CONTROLLER,
+            }]
+        );
         assert!(world.destroy_entity(site, anchor));
         assert!(!world.destroy_entity(site, anchor));
         assert_eq!(world.entity_position(site, anchor), None);
         assert_eq!(world.take_entity_changes(), [EntityChange::Destroy(anchor)]);
-        assert_eq!(world.parent_translation_velocity(site, BODY), Some([0.0; 3]));
+        assert_eq!(
+            world.parent_translation_velocity(site, BODY),
+            Some([0.0; 3])
+        );
         world.movement.parent = Some(lucy_wire::entity::MovementParent {
             entity: 0x8000_0011,
             node: 0,
@@ -1442,7 +1470,10 @@ mod tests {
             (0xa000_0103, [0.0; 3]),
             (CONTROLLER, [0.0; 3]),
         ] {
-            assert_eq!(world.parent_translation_velocity(site, entity), Some(velocity));
+            assert_eq!(
+                world.parent_translation_velocity(site, entity),
+                Some(velocity)
+            );
         }
         for (entity, parent) in [
             (BODY, 0x8000_0011),
@@ -1497,14 +1528,25 @@ mod tests {
 
     #[test]
     fn published_actor_existence_follows_membership_not_health_or_creator_cache() {
-        let graphs = GraphStore::from_json(
-            br#"{"version":1,"graphs":[],"bodies":{},"missing":[]}"#,
-        ).unwrap();
+        let graphs =
+            GraphStore::from_json(br#"{"version":1,"graphs":[],"bodies":{},"missing":[]}"#)
+                .unwrap();
         let mut world = PlayerWorld::new(Arc::new(graphs), CONTROLLER, BODY, 0, 0, 0);
-        let site = Site { entity: BODY, instance: 1, graph: 1, node: None };
-        let actor = world.create_entity(site, EntityCreation {
-            definition: 0x0400_0000_0000_1234, ..EntityCreation::default()
-        }).unwrap();
+        let site = Site {
+            entity: BODY,
+            instance: 1,
+            graph: 1,
+            node: None,
+        };
+        let actor = world
+            .create_entity(
+                site,
+                EntityCreation {
+                    definition: 0x0400_0000_0000_1234,
+                    ..EntityCreation::default()
+                },
+            )
+            .unwrap();
         assert_eq!(world.entity_exists(site, actor), Some(true));
         world.take_entity_changes();
         let published: Arc<[(u32, Variables)]> = Arc::from([(actor, Variables::new())]);
