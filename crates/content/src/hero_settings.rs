@@ -404,12 +404,14 @@ mod tests {
         const DVA: u64 = 0x02e0_0000_0000_007a;
         // 054/0126's actual defaults, read by retained mech roots
         // 02CC rid56/st27 and 047E rid54/st33, not missing/null settings.
-        assert!(script_settings(DVA)
-            .filter(|setting| setting.hero == DVA)
-            .copied()
-            .eq([
-                setting(0x007a, 0x1fef, SettingDefault::Bool(false)),
-                setting(0x007a, 0x2fe3, SettingDefault::Bool(false)),
-            ]));
+        assert!(
+            script_settings(DVA)
+                .filter(|setting| setting.hero == DVA)
+                .copied()
+                .eq([
+                    setting(0x007a, 0x1fef, SettingDefault::Bool(false)),
+                    setting(0x007a, 0x2fe3, SettingDefault::Bool(false)),
+                ])
+        );
     }
 }
