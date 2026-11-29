@@ -552,6 +552,27 @@ Add one entry per check: date, commit, client build and locale, hero, map, exact
 - **Discord clears after a real Training Bot dies** (2026-11-29, Effects; `refs/reports/Effects.md` section16). The foreign typed-health snapshot lets the original orb graph's health/death guard run before an invalid target can leave an origin effect. In the real Practice Range, native target80008802 is acquired in `0176` #1606/#7131e and both return to0 after rifle-orb fire kills it (the screenshot shows the Training Bot kill feed). The557-frame capture has zero lost records and zero accepted corrections. The shared Harmony guard has exact unit coverage but no separate friendly-bot-death game witness.
 - **Native actor existence (Deployables; source regression, not yet game-checked).** Player/actor, placed, mode and controller worlds use the same published entity snapshot, including actors with no scalar variables; missing valid entities returnfalse, independently of health. Membership birth/removal invalidates E72F6348's native dependency without a scalar edit. Creator position caches retain only published or still-pending creations. The mode's existing incremental objective updates keep their settle ordering and do not replace the full entity-membership snapshot. Native proof and exact expectation changes: `refs/reports/Deployables.md`, canonical native-entity existence.
 - **Mei Cryo shell creation/lifetime/reuse (Deployables, release game check).** Session `D:/Temp/owprobe-lucy-mkmnbuid` (`D:/Temp/deployables/mei1`) verified hero02E00000000000DD. `05FE` published8F000000 in#512e, with components1/28/47/72 present at1.312/1.687s and absent at8.25s and later; a second cast17.39s after input published8F000001 with those components present. Component51 was absent (cosmetic shell). Accepted correction returns0, lost records0. No Cryo healing/invulnerability or Blizzard-contact claim.
+## Peer ground support (2026-11-29)
+
+The ordinary ground probe now sees the same living, visible opposing mover
+proxies as character contacts. This applies to every hero, players and
+Training Bots; it does not use damage/shot capsules. Centre rays query the
+native round cap and missed-centre disc sweeps query the capsule through the
+existing shape caster. A peer hit enters the normal ground/spring transitions
+and has no fabricated platform parent. A zero shape-descriptor owner is not
+a zero query-hit owner: the native contact resolves the bot entity, and the
+native platform-owner component checks still apply.
+Research and native addresses: `D:/Work/Coding/refs/reports/PeerGroundSupport.md`.
+
+Release check (`peer-ground-pharah5`, code `8fcbc8bc48`): actual Pharah walked
+to Training Bot `80008805`, boosted onto its curved cap, stayed grounded for
+two 5-second windows, then walked off. Those settled windows have 604/604
+sampled grounded-state agreements and 0/745 accepted native correction gates.
+The server's held height is one 1/1024 m quantum lower; this is not an exact
+all-coordinate pose claim. The boost has 4/153 accepted gates, and walk-off
+has one sampled ground-state boundary disagreement (0/163 accepted gates).
+Those bounded residuals and the failed Workshop staging are in loose ends.
+
 ## Native world-frame query
 
 `World::entity_transform` and the expression context share one query for a component root, native model node, or hardpoint. The default derives only the root from the existing position and yaw callbacks: absent node and node0 resolve that root; a nonzero node or hardpoint remains unknown until its world supplies the posed model frame. The VM context marks the query as a native read and delegates it to the world. This API alone does not claim skeletal animation or actor attachment is implemented.
