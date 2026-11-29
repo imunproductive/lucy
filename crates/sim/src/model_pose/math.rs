@@ -143,6 +143,10 @@ pub fn rotate(q: Quaternion, v: [f32; 4]) -> [f32; 4] {
 /// Normal and additive samples use IDENTICAL math: the asset flag/command flag
 /// match belongs to the caller. In particular no rest subtraction is performed.
 /// Start with Sqt::ZERO and call `finish_sample` after the final sample.
+#[expect(
+    clippy::assign_op_pattern,
+    reason = "E60910 preserves sample-before-accumulator SIMD operand order"
+)]
 pub fn accumulate_sample(dst: &mut Sqt, src: Sqt, weight: f32) {
     let subtract = dot_yxzw(src.rotation, dst.rotation) <= -f32::EPSILON;
     for i in 0..4 {
@@ -201,6 +205,10 @@ pub fn blend_additive(dst: &mut Sqt, src: Sqt, weight: f32) {
     add_full(dst, delta);
 }
 
+#[expect(
+    clippy::assign_op_pattern,
+    reason = "B19C80 full additive mode preserves source-before-destination MULPS order"
+)]
 pub fn add_full(dst: &mut Sqt, src: Sqt) {
     let rotated = rotate(dst.rotation, src.translation);
     for (i, translated) in rotated.into_iter().enumerate() {
@@ -802,6 +810,10 @@ pub fn matrix_columns(sqt: Sqt) -> MatrixColumns {
 }
 
 /// Opcode7 adds XYZ with an explicitly zero W lane, retaining translation W.
+#[expect(
+    clippy::assign_op_pattern,
+    reason = "Opcode7 preserves source-before-destination ADDPS, including the fourth lane"
+)]
 pub fn add_translation(pose: &mut Sqt, delta: [f32; 3]) {
     for (i, value) in [delta[0], delta[1], delta[2], 0.0].into_iter().enumerate() {
         pose.translation[i] = value + pose.translation[i];
@@ -814,6 +826,14 @@ mod tests {
 
     fn bits(v: [f32; 4]) -> [u32; 4] {
         v.map(f32::to_bits)
+    }
+
+    pub(super) fn native_axis_fixture(magnitude: f32) -> f32 {
+        // RSQRTPS seeds differ by CPU; retain exact native Newton arithmetic.
+        // The SIMD bridge independently checks the intrinsic's raw result.
+        let squared = magnitude * magnitude;
+        let seed = reciprocal_sqrt_estimate(squared);
+        magnitude * ((3.0 - (seed * seed) * squared) * (0.5 * seed))
     }
 
     #[test]
@@ -858,9 +878,11 @@ mod tests {
     fn normalization_has_two_distinct_zero_contracts() {
         assert_eq!(normalize([0.0; 4]), IDENTITY_ROTATION);
         assert!(nlerp([0.0; 4], [0.0; 4], 0.5).into_iter().all(f32::is_nan));
-        // 503AA0's RSQRTPS(1)=0x3f7ff000 seed and one Newton step.
-        #[cfg(target_arch = "x86_64")]
-        assert_eq!(bits(normalize(IDENTITY_ROTATION)), [0, 0, 0, 0x3f7f_ffff]);
+        // 503AA0 uses this CPU's RSQRTPS seed, not a universal0x3f7ff000.
+        assert_eq!(
+            bits(normalize(IDENTITY_ROTATION)),
+            [0, 0, 0, native_axis_fixture(1.0).to_bits()]
+        );
     }
 
     #[test]
@@ -1021,11 +1043,11 @@ mod tests {
         {
             assert_eq!(
                 bits(direction_delta([0.0, 0.0, 1.0, 0.0], [0.0, 0.0, -1.0, 0.0])),
-                [0, 0x3f7f_ffff, 0x8000_0000, 0]
+                [0, native_axis_fixture(1.0).to_bits(), 0x8000_0000, 0]
             );
             assert_eq!(
                 bits(direction_delta([1.0, 0.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 0.0])),
-                [0, 0xbf7f_ffff, 0, 0]
+                [0, (-native_axis_fixture(1.0)).to_bits(), 0, 0]
             );
         }
         assert_eq!(direction_delta([0.0; 4], [0.0; 4]), IDENTITY_ROTATION);
@@ -1073,7 +1095,10 @@ mod gradient_and_direction_fixtures {
         )
         .unwrap();
         assert_eq!(dst[0].rotation, [0.0, 0.0, 1.0, 0.0]);
-        assert_eq!(dst[1].rotation.map(f32::to_bits), [0, 0, 0xbf7f_ffff, 0]);
+        assert_eq!(
+            dst[1].rotation.map(f32::to_bits),
+            [0, 0, (-tests::native_axis_fixture(1.0)).to_bits(), 0]
+        );
     }
 
     #[test]
@@ -1091,7 +1116,10 @@ mod gradient_and_direction_fixtures {
             MaskedBlend::Normal,
         )
         .unwrap();
-        assert_eq!(dst[0].rotation.map(f32::to_bits), [0, 0, 0, 0x3f7f_ffff]);
+        assert_eq!(
+            dst[0].rotation.map(f32::to_bits),
+            [0, 0, 0, tests::native_axis_fixture(2.0).to_bits()]
+        );
     }
 
     #[test]
@@ -1112,9 +1140,10 @@ mod gradient_and_direction_fixtures {
     #[test]
     fn direction_ik_changes_only_rotation_and_does_not_renormalize_local() {
         let original = Sqt {
+            // A forbidden final normalize would destroy this nonunit magnitude.
+            rotation: [0.0, 0.0, 0.0, 0.5],
             scale: [2.0, 3.0, 4.0, 5.0],
             translation: [6.0, 7.0, 8.0, 0.0],
-            ..Sqt::IDENTITY
         };
         let mut pose = [original];
         direction_ik_toward(
@@ -1129,7 +1158,7 @@ mod gradient_and_direction_fixtures {
         .unwrap();
         assert_eq!(
             pose[0].rotation,
-            [0.0, f32::from_bits(0x3f7f_ffff), 0.0, 0.0]
+            [0.0, tests::native_axis_fixture(1.0) * 0.5, 0.0, 0.0]
         );
         assert_eq!(pose[0].scale, original.scale);
         assert_eq!(pose[0].translation, original.translation);

@@ -404,6 +404,10 @@ impl YawState {
             self.progress = 0.0;
         }
     }
+    #[expect(
+        clippy::assign_op_pattern,
+        reason = "A673E90 preserves the native source-before-retained-value ADDSS operand order"
+    )]
     fn continue_segment(&mut self, threshold: f32, dt: f32) {
         if let Some((direction, mut progress)) = self.requested_segment(threshold) {
             if self.direction == direction {
@@ -497,6 +501,10 @@ impl YawState {
             self.continue_segment(self.limit, 0.0);
         }
     }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "A673250 keeps the independent native turn-control inputs explicit"
+    )]
     fn update(
         &mut self,
         target: f32,
@@ -841,6 +849,10 @@ impl ImpactState {
             since_update: 1000.0,
         }
     }
+    #[expect(
+        clippy::assign_op_pattern,
+        reason = "B1E530 preserves the native decay-factor-before-retained-value MULSS order"
+    )]
     fn update(&mut self, dt: f32) {
         self.impulse = if self.impulse <= 0.01 {
             0.0
@@ -1265,6 +1277,10 @@ impl Biped {
 }
 
 fn inverse_rotate(q: [f32; 4], v: [f32; 4]) -> [f32; 4] {
+    #[expect(
+        clippy::eq_op,
+        reason = "Native SIMD cross product subtracts its W products, including non-finite propagation"
+    )]
     fn cross(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
         [
             a[1] * b[2] - a[2] * b[1],
@@ -1279,6 +1295,10 @@ fn inverse_rotate(q: [f32; 4], v: [f32; 4]) -> [f32; 4] {
 
 impl BaseFrame {
     // B1EB10 and B20A70, including their different dt-zero branches.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "B1EB10 keeps movement, clock, mode flags and history inputs distinct"
+    )]
     fn update<A: NativeAngles>(
         &mut self,
         m: &MovementInput,
@@ -1378,18 +1398,13 @@ impl BaseFrame {
         } else {
             long_idle = self.elapsed(0, quantum) > 0.1;
         }
-        let world_heading;
         if dt <= EPS {
             self.local_heading = wrap_pi(self.velocity_heading - self.rotation_yaw);
-            world_heading = self.velocity_heading;
-            self.world_heading = world_heading;
+            self.world_heading = self.velocity_heading;
         } else if dot(local, local) > EPS {
             let difference = wrap_pi(angles.atan2(local[0], local[2])? - self.local_heading);
             self.local_heading = wrap_pi(difference * min(1.0, dt * 16.0) + self.local_heading);
-            world_heading = wrap_pi(self.rotation_yaw + self.local_heading);
-            self.world_heading = world_heading;
-        } else {
-            world_heading = self.world_heading;
+            self.world_heading = wrap_pi(self.rotation_yaw + self.local_heading);
         }
         self.combined_input = add(scale(planar, input_magnitude * 0.2), input);
         let squared = dot(self.combined_input, self.combined_input);
@@ -1751,6 +1766,10 @@ impl BipedFrame {
             }
         }
     }
+    #[expect(
+        clippy::assign_op_pattern,
+        reason = "B1FCB0/B20410 preserve increment-before-retained-phase ADDSS order"
+    )]
     fn update_locomotion<L: LocomotionEvaluation>(
         &mut self,
         input: &UpdateInput<'_>,
@@ -2115,6 +2134,65 @@ fn normalize_bounded(mut angle: f32) -> f32 {
     angle
 }
 
+/// Decoded B221E0 boundary. The parent owns B1C230's movement animation-block
+/// codec and B1CD30(key229); neither is reinterpreted from pointers here.
+#[derive(Clone, Copy, Debug)]
+pub struct RecordInput<'a> {
+    pub movement: &'a MovementInput,
+    pub replace_current_base: bool,
+    pub selected_category_229: u64,
+    /// None is the ACTUAL absent record bit and stores FLT_MAX, not zero.
+    pub normalized_yaw: Option<f32>,
+    pub tick_quantum_us: u64,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecordParameters {
+    pub frame: u32,
+    /// E600F0 keys [0x80000009,24,229,0x800005DA], exact u64 cells.
+    pub values: [u64; 4],
+}
+impl Biped {
+    pub fn ingest_record<A: NativeAngles>(
+        &mut self,
+        input: RecordInput<'_>,
+        angles: &mut A,
+    ) -> Result<RecordParameters, BipedError> {
+        if input.tick_quantum_us == 0 {
+            return Err(BipedError::InvalidTickQuantum);
+        }
+        let mut base = BaseFrame::new(0.0);
+        base.update(
+            input.movement,
+            0.0,
+            false,
+            false,
+            true,
+            u32::MAX,
+            input.tick_quantum_us,
+            angles,
+        )?;
+        if input.replace_current_base {
+            self.current.base = base;
+        }
+        let mut heading = 0;
+        base.lookup(9, input.tick_quantum_us, &mut heading);
+        let yaw = input.normalized_yaw.unwrap_or(f32::MAX);
+        self.history.push(RecordedYaw {
+            frame: input.movement.frame,
+            normalized_yaw: yaw,
+        });
+        Ok(RecordParameters {
+            frame: input.movement.frame,
+            values: [
+                heading,
+                base.category,
+                input.selected_category_229,
+                u64::from(yaw.to_bits()),
+            ],
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2193,7 +2271,8 @@ mod tests {
         let first = wrap_pi(1.0) - 0.5;
         assert_eq!(s.progress.to_bits(), first.to_bits());
         s.update_target(1.0, 0.25, false);
-        assert_eq!(s.progress.to_bits(), (first + 0.25).to_bits());
+        // A673E90 re-wraps the residual:0x3f00000a adds0x35200000 carry before dt.
+        assert_eq!(s.progress.to_bits(), 0x3f40_0005);
         s.update_target(1.0, 0.5, false);
         assert_eq!(s.direction, 0);
         assert_eq!(s.progress.to_bits(), 1.0_f32.to_bits());
@@ -2330,7 +2409,8 @@ mod tests {
         // Wrapped delta=+1/4 rather than-7/4; B24120 leaves the final sum
         // unwrapped until its comparison/correction step.
         assert_eq!(h.sample(102).unwrap().0.to_bits(), 1.0_f32.to_bits());
-        assert_eq!(h.sample(22), Some((0.0, true)));
+        // Native interpolates the sparse21→100 segment: (22-21)/(100-21)*0.875.
+        assert_eq!(h.sample(22), Some(((1.0_f32 / 79.0) * 0.875, true)));
         for frame in 105..130 {
             assert!(h.push(RecordedYaw {
                 frame,
@@ -2375,64 +2455,5 @@ mod tests {
         requests.rows[3].alias = 0;
         assert_eq!(frame.snap_flags(&c, Some(&requests)), (false, false, false));
         assert!(!frame.snap_latch);
-    }
-}
-
-/// Decoded B221E0 boundary. The parent owns B1C230's movement animation-block
-/// codec and B1CD30(key229); neither is reinterpreted from pointers here.
-#[derive(Clone, Copy, Debug)]
-pub struct RecordInput<'a> {
-    pub movement: &'a MovementInput,
-    pub replace_current_base: bool,
-    pub selected_category_229: u64,
-    /// None is the ACTUAL absent record bit and stores FLT_MAX, not zero.
-    pub normalized_yaw: Option<f32>,
-    pub tick_quantum_us: u64,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RecordParameters {
-    pub frame: u32,
-    /// E600F0 keys [0x80000009,24,229,0x800005DA], exact u64 cells.
-    pub values: [u64; 4],
-}
-impl Biped {
-    pub fn ingest_record<A: NativeAngles>(
-        &mut self,
-        input: RecordInput<'_>,
-        angles: &mut A,
-    ) -> Result<RecordParameters, BipedError> {
-        if input.tick_quantum_us == 0 {
-            return Err(BipedError::InvalidTickQuantum);
-        }
-        let mut base = BaseFrame::new(0.0);
-        base.update(
-            input.movement,
-            0.0,
-            false,
-            false,
-            true,
-            u32::MAX,
-            input.tick_quantum_us,
-            angles,
-        )?;
-        if input.replace_current_base {
-            self.current.base = base;
-        }
-        let mut heading = 0;
-        base.lookup(9, input.tick_quantum_us, &mut heading);
-        let yaw = input.normalized_yaw.unwrap_or(f32::MAX);
-        self.history.push(RecordedYaw {
-            frame: input.movement.frame,
-            normalized_yaw: yaw,
-        });
-        Ok(RecordParameters {
-            frame: input.movement.frame,
-            values: [
-                heading,
-                base.category,
-                input.selected_category_229,
-                u64::from(yaw.to_bits()),
-            ],
-        })
     }
 }

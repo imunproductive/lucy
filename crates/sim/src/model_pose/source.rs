@@ -918,7 +918,11 @@ fn pose<'a>(raw: &Raw<'a>, value: &'a Value, width: usize) -> Result<Pose, Sourc
         .map(|channels| -> Result<_, SourceError> {
             let channels = channels.require(0x7C02B6CA)?;
             Ok(PoseChannels {
-                ids: channels.array("m_5B170D24")?.iter().map(number).collect()?,
+                ids: channels
+                    .array("m_5B170D24")?
+                    .iter()
+                    .map(number)
+                    .collect::<Result<Box<[_]>, _>>()?,
                 values: uints(channels.field("m_DC716AAF")?)?.into_boxed_slice(),
                 field_696e73ad: channels.uint("m_696E73AD")?,
             })
@@ -1281,7 +1285,7 @@ impl<'a, 'b> Compiler<'a, 'b> {
                     .map(|value| {
                         i8::try_from(integer(value)?).map_err(|_| invalid("quantized interval"))
                     })
-                    .collect()?,
+                    .collect::<Result<Box<[_]>, _>>()?,
                 children: bytes(object.field("m_540E2FC8")?)?,
                 parameter: object.byte("m_A9B79DE6")?,
                 span: object.byte("m_FEA5D1BB")?,

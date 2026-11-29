@@ -36,6 +36,10 @@ fn mul(a: Vector, x: f32) -> Vector {
 fn dot(a: Vector, b: Vector) -> f32 {
     (a[1] * b[1] + a[0] * b[0]) + a[2] * b[2]
 }
+#[expect(
+    clippy::eq_op,
+    reason = "Native SIMD cross product retains the W-lane subtraction and its non-finite propagation"
+)]
 fn cross(a: Vector, b: Vector) -> Vector {
     [
         a[1] * b[2] - a[2] * b[1],
@@ -919,7 +923,10 @@ impl ImpactDecay {
             let squared = progress * progress;
             self.amount *= 1.0
                 - max(
-                    min((squared * squared) * (dt * self.decay_rate), 0.999_000_01),
+                    min(
+                        (squared * squared) * (dt * self.decay_rate),
+                        f32::from_bits(0x3f7f_be77),
+                    ),
                     0.001,
                 );
         }

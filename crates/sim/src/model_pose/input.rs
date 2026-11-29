@@ -77,7 +77,10 @@ impl UpdateFlags {
 }
 impl ControllerFacts {
     pub fn update_flags(self, dt: f32, events: &EventState) -> UpdateFlags {
-        let skipped = self.flags_96 & 1 != 0 || !(dt >= 0.000_011_920_929);
+        let skipped = self.flags_96 & 1 != 0
+            || dt
+                .partial_cmp(&0.000_011_920_929)
+                .is_none_or(|order| order.is_lt());
         let frozen = skipped || self.flags_96 & 2 != 0;
         UpdateFlags {
             stop_detection: self.field_56 == 0,
@@ -138,6 +141,10 @@ impl EventState {
 }
 /// B1B800 is an impulse RAISE operation, not B1E530's optional drive branch.
 /// The same canonical primary impact record must be shared with biped.
+#[expect(
+    clippy::assign_op_pattern,
+    reason = "B1B800 preserves delta-before-retained-amount ADDSS operand order"
+)]
 pub fn raise_impact(value: &mut ImpactDecay, drive: f32) {
     let target = drive * value.impulse_scale;
     if target > value.impulse {
@@ -435,6 +442,10 @@ pub enum OwnEntityFacts {
 }
 impl SpecializedState {
     /// 572560 AFTER B237E0. has_component1 is the genuine component lookup.
+    #[expect(
+        clippy::assign_op_pattern,
+        reason = "B1D760 preserves the native delta-before-retained-angular-value ADDSS order"
+    )]
     pub fn after_update<A: WrapperAngles>(
         &mut self,
         dt: f32,
@@ -648,16 +659,19 @@ fn native_asin(x: f32) -> f32 {
     if exp >= -1 {
         a = root;
     }
-    let r = ((((-0.013_381_929 - z * 0.003_961_374_5) * z - 0.056_529_868) * z + 0.184_161_6) * z)
+    let r = ((((-0.013_381_929 - z * 0.003_961_374_5) * z - f32::from_bits(0x3d67_8bdd)) * z
+        + 0.184_161_6)
+        * z)
         / (1.104_969_6 - z * 0.836_411_3);
     let result = if exp < -1 {
         r * a + a
     } else {
         let truncated = f32::from_bits(root.to_bits() & 0xffff_0000);
         let correction = (z - truncated * truncated) / (truncated + root);
-        0.785_398_1
+        // The native high part is one ULP below FRAC_PI_4.
+        f32::from_bits(0x3f49_0fda)
             - (((root * 2.0) * r - (0.000_000_075_497_894 - correction * 2.0))
-                - (0.785_398_1 - truncated * 2.0))
+                - (f32::from_bits(0x3f49_0fda) - truncated * 2.0))
     };
     result.copysign(x)
 }
@@ -1038,9 +1052,11 @@ mod tests {
     }
     #[test]
     fn specialized_lookup_is_current_only_and_preserves_high_word() {
-        let mut s = SpecializedState::default();
-        s.standing_age = 2.0;
-        s.slope = -0.25;
+        let s = SpecializedState {
+            standing_age: 2.0,
+            slope: -0.25,
+            ..SpecializedState::default()
+        };
         let mut bits = 0xfeed_face_0000_0000;
         assert!(s.lookup(1085, &mut bits));
         assert_eq!(bits, 0xfeed_face_4000_0000);

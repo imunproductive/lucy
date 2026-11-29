@@ -332,7 +332,7 @@ pub fn prepare_state_anim(
             if (1..=5).contains(&metadata.channel_override) {
                 channel = metadata.channel_override as usize;
             }
-            if metadata.duration_adjustment_frames.abs() > 0.0040000002 {
+            if metadata.duration_adjustment_frames.abs() > f32::from_bits(0x3b83_126f) {
                 request_duration = (request_duration
                     + (metadata.duration_adjustment_frames * MIN_DURATION)
                         .min(request_duration.max(1.0)))
@@ -636,7 +636,8 @@ impl Channel {
                     }
                 } else {
                     if (entry.flags & 0x40 != 0 && entry.phase >= entry.endpoint * 0.5)
-                        || (entry.flags & 0x80 != 0 && entry.phase >= entry.endpoint * 0.33000001)
+                        || (entry.flags & 0x80 != 0
+                            && entry.phase >= entry.endpoint * f32::from_bits(0x3ea8_f5c3))
                         || (entry.flags & 0x100 != 0 && entry.phase >= entry.endpoint * 0.25)
                     {
                         entry.release(resources);
@@ -762,6 +763,10 @@ impl RequestBank {
 
     /// ACA570/B27B60. An update is another admission with alias/category/flags
     /// reuse, not a state-id overwrite. Reused entries keep their pause state.
+    #[expect(
+        clippy::assign_op_pattern,
+        reason = "B27B60 preserves remainder-before-retained-rate MULSS operand order"
+    )]
     pub fn start_or_update(
         &mut self,
         request: PreparedRequest,
@@ -857,7 +862,10 @@ impl RequestBank {
         entry.phase = request.phase;
         entry.endpoint = request.endpoint;
         entry.custom_xyz = request.custom_xyz;
-        if request.flags & LOOP == 0 && request.phase > EPSILON && request.phase < 0.99988079 {
+        if request.flags & LOOP == 0
+            && request.phase > EPSILON
+            && request.phase < f32::from_bits(0x3f7f_f830)
+        {
             entry.rate = (1.0 - request.phase) * entry.rate;
         }
         entry.linked_handle = RequestHandle::INVALID;
