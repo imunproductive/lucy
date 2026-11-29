@@ -323,7 +323,9 @@ class Session:
                 # once the session's Python exited: it is in this session's kill-on-close job, and ending the
                 # job needs no right on the game's own handle.
                 import ctypes
-                ctypes.WinDLL("kernel32").TerminateJobObject(ctypes.c_void_p(int(self.job)), 1)
+                kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                if not kernel32.TerminateJobObject(ctypes.c_void_p(int(self.job)), 1):
+                    self.log(f"[owprobe] TerminateJobObject failed: error {ctypes.get_last_error()}")
                 left = _terminate(left, wait=30.0)
             for _ in range(2):
                 if not left:
