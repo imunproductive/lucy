@@ -435,7 +435,7 @@ fn native_creation_preserves_controller_source_axes_and_output_scope() {
             json!({
                 "m_entityDefinition":{"$":"STU_8556841E","m_entityDef":"0x0400000000000932"},
                 "m_D749D7D8":{"$":"STU_B5A0CAF0"},
-                "m_AA26E7DD":var(40, false),
+                "m_AA26E7DD":var(40, true),
                 "m_position":{"$":"STU_B5A0CAF0"},
                 "m_552BADA4":{"$":"STUConfigVarVec3","m_value":{"X":0.0,"Y":1.0,"Z":0.0}},
                 "m_AD8E614B":{"$":"STUConfigVarVec3","m_value":{"X":1.0,"Y":0.0,"Z":0.0}},

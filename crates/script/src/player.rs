@@ -1528,7 +1528,7 @@ mod tests {
                     position: Some([1.0, 2.0, 3.0]),
                     ..EntityCreation::default()
                 },
-                hero: 0,
+                hero: HERO,
                 team: 1,
                 owner: CONTROLLER,
             }]
