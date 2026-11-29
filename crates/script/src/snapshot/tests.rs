@@ -1726,6 +1726,10 @@ fn a_full_observer_off_switch_preserves_the_following_instance_variables() {
             off.bit(true); // X: present
             off.bit(false); // inactive non-StEC: no payload
             wire.states.insert(0, off);
+        } else {
+            // Graph43 declares #100 as presence slot0, not a trailing id.
+            let value = wire.variables.swap_remove(&100).unwrap();
+            wire.presence.insert(0, value);
         }
         expected.push(wire);
     }
