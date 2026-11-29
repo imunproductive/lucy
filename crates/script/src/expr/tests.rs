@@ -899,7 +899,9 @@ fn a_tag_query_with_only_a_filter_lists_the_entities_that_pass_it() {
     let mut tag_only = json!({"$": "STUConfigVarFilter", "m_84065FD1": 0,
         "m_1E14CCA8": 0, "m_4EA686DB": 0, "m_27CF71D5": 0,
         "m_66747E7D": 0, "m_89831602": 0, "m_8B2A4DF3": tag_config(MERCY)});
-    assert!(!FilterMasks::words(&tag_only).passes_none());
+    // ADAAE0 itself still rejects the empty masks; only C1DA20 bypasses it.
+    assert!(FilterMasks::words(&tag_only).passes_none());
+    assert!(!FilterMasks::words(&tag_only).passes(1, true, false));
     assert_eq!(
         passes_filter_as_candidate(&tag_only, 4, &mut Match),
         Ok(true)

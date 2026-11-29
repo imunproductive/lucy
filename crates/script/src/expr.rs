@@ -1270,25 +1270,23 @@ impl FilterMasks {
 
     /// Whether the masks read the entity's filter word.
     fn read_word(&self) -> bool {
-        !self.is_empty() && (self.any != ALL_KINDS || self.all != 0 || self.none != 0)
+        self.any != ALL_KINDS || self.all != 0 || self.none != 0
     }
 
     pub(crate) fn relations(&self) -> bool {
         self.include | self.require | self.exclude != 0
     }
 
-    /// Whether an active mask stage has no any-of mask or include word.
+    /// Whether nothing can pass the primitive mask test: no any-of mask
+    /// and no include word. The full filter may skip an empty mask stage.
     pub(crate) fn passes_none(&self) -> bool {
-        !self.is_empty() && self.any == 0 && self.include == 0
+        self.any == 0 && self.include == 0
     }
 
     /// The client's test: `word` the entity's filter word (unread when
     /// [`Self::read_word`] is false), `friendly` and `searcher` its
     /// relation to the evaluating entity (unread without relation words).
     pub(crate) fn passes(&self, word: u64, friendly: bool, searcher: bool) -> bool {
-        if self.is_empty() {
-            return true;
-        }
         let relation = |bits: u64| {
             (bits & FRIENDLY != 0 && friendly)
                 || (bits & HOSTILE != 0 && !friendly)
@@ -3678,6 +3676,9 @@ fn masks_facts(
     context: &mut impl Context,
 ) -> Result<(Option<bool>, bool), EvalError> {
     let flags = context.entity_filter_flags(entity);
+    if masks.is_empty() {
+        return Ok((Some(true), flags.is_some()));
+    }
     let mut has_fact = flags.is_some();
     let mut unknown = masks.read_word() && flags.is_none();
     let (friendly, searcher) = if masks.relations() {
