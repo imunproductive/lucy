@@ -914,6 +914,7 @@ fn body(id: BodyId) -> Body {
     Body {
         id,
         hero: 7,
+        hero_resource: Some(7),
         filter: crate::scene::body_filter(0x80_0000, false),
         skin: SkinTheme::default(),
         team_bit: 0x80_0000,
@@ -979,7 +980,7 @@ struct SyntheticOwner {
     component: Component,
     graphs: Arc<GraphStore>,
     codecs: CodecTable,
-    modifiers: BTreeMap<ModifierKey, Modifier>,
+    modifiers: MovementModifiers,
     failed: Arc<AtomicBool>,
     health_update: Arc<Mutex<Option<WorldComponent>>>,
 }
@@ -1009,7 +1010,7 @@ impl OwnerBodyRuntime for SyntheticOwner {
         self.health_update.lock().unwrap().take()
     }
 
-    fn movement_modifiers(&self) -> Option<&BTreeMap<ModifierKey, Modifier>> {
+    fn movement_modifiers(&self) -> Option<&MovementModifiers> {
         Some(&self.modifiers)
     }
 }
@@ -1040,14 +1041,18 @@ fn synthetic_owner(entity: u32, frame: u32, failed: Arc<AtomicBool>) -> Syntheti
         component,
         graphs,
         codecs: CodecTable::from_json(r#"{"classes":{}}"#).unwrap(),
-        modifiers: BTreeMap::new(),
+        modifiers: MovementModifiers::default(),
         failed,
         health_update: Arc::default(),
     }
 }
 
 fn activate_script(world: &mut WorldDelivery, id: BodyId, hero: u64, failed: Arc<AtomicBool>) {
-    let body = Body { hero, ..body(id) };
+    let body = Body {
+        hero,
+        hero_resource: Some(hero),
+        ..body(id)
+    };
     world.body = Some(body);
     world.bound = None;
     world
@@ -1867,12 +1872,117 @@ fn read_ack(payload: &[u8]) -> u32 {
 }
 
 #[test]
+fn own_projectile_impulse_waits_for_native_posed_command_boundary() {
+    let mut world = WorldDelivery::new(OWNER);
+    let id = avatar(1, 1);
+    activate_script(
+        &mut world,
+        id,
+        0x02e0_0000_0000_0008,
+        Arc::new(AtomicBool::new(false)),
+    );
+    let settings = MoverSettings {
+        gravity_scale: 0.0,
+        decel_ground_base: 0.0,
+        decel_ground_per_speed: 0.0,
+        decel_air_base: 0.0,
+        decel_air_per_speed: 0.0,
+        ..MoverSettings::default()
+    };
+    let mut mover = Mover::new(
+        settings,
+        Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+        [0.0; 3],
+        0,
+        0x18,
+    )
+    .unwrap();
+    let rays = TriangleIndex::new([]).unwrap();
+    let command = |frame| Command {
+        frame,
+        ..Command::default()
+    };
+    mover
+        .step_pose_to(&rays, command(4678), 0.016, None)
+        .unwrap();
+    world.mover = Some(mover);
+    let mut flight = ProjectileFlight::new(
+        lucy_script::weapons::ProjectileBallistics {
+            speed: 50.0,
+            lifetime: 2.0,
+            range: None,
+            definition: None,
+            direct: None,
+            blast: None,
+            radius: 0.0,
+            map_radius: 0.0,
+            gravity: 0.0,
+            fuse: None,
+            bounce: None,
+            landing: None,
+            unmodelled: Vec::new(),
+            ray_profile: None,
+        },
+        [0.0; 3],
+        [0.0, 0.0, 1.0],
+        None,
+    )
+    .unwrap();
+    flight.set_owner_frame(4677);
+    world
+        .body_script
+        .as_mut()
+        .unwrap()
+        .flights
+        .push((None, flight));
+    let mut hit_callbacks = 0;
+    world
+        .advance_projectiles(4681, |source, flight| {
+            assert_eq!(source, id.entity);
+            hit_callbacks += 1;
+            // Room dispatch begins at4680, independently of shot4677.
+            // Two physical steps imply owner impact4679, not room4681.
+            for tick in [4680, 4681] {
+                flight
+                    .advance(tick, &[], |_, _, _, _, _| Ok(None))
+                    .map_err(io::Error::other)?;
+            }
+            assert_eq!(flight.owner_impact_frame(), Some(4679));
+            Ok(Some(FlightEnd {
+                point: [0.0; 3],
+                exploded: true,
+                travelled: 0.022586,
+                knockback: Some([0.0, 5.0, -20.0]),
+            }))
+        })
+        .unwrap();
+    assert_eq!(hit_callbacks, 1, "the room-clock hit is not postponed");
+    let mover = world.mover.as_mut().unwrap();
+    mover
+        .step_pose_to(&rays, command(4679), 0.016, None)
+        .unwrap();
+    assert_eq!(mover.pose().velocity, [0.0; 3]);
+    // Native queue4679 is consumed by command4680, not by4679. With
+    // gravity/friction disabled the captured impulse is exact, once.
+    for frame in [4680, 4681] {
+        mover
+            .step_pose_to(&rays, command(frame), 0.016, None)
+            .unwrap();
+        assert_eq!(mover.pose().velocity, [0.0, 5.0, -20.0]);
+    }
+}
+
+#[test]
 fn owner_correction_respects_create_budget_and_failed_transport() {
+    owner_correction_for_hero(SOLDIER);
+}
+
+fn owner_correction_for_hero(hero: u64) {
     let mut world = WorldDelivery::new(OWNER);
     let id = avatar(1, 1);
     world.started = Some(100);
     let failed = Arc::new(AtomicBool::new(false));
-    activate_script(&mut world, id, SOLDIER, Arc::clone(&failed));
+    activate_script(&mut world, id, hero, Arc::clone(&failed));
     world.input.processed = Some(125);
     let history = world
         .body_script

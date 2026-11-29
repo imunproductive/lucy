@@ -474,9 +474,17 @@ fn verified_body_starts_fresh_instances_and_advances_only_its_own_retail_clock()
     );
     assert_eq!(snapshot.instances[&3].variables[&28], Value::Integer(1));
     assert_eq!(snapshot.variables[&1732], Value::Float(200.0));
-    assert_eq!(first.movement_modifiers().map(BTreeMap::len), Some(0));
+    assert_eq!(
+        first.movement_modifiers().map(MovementModifiers::is_empty),
+        Some(true)
+    );
     assert_eq!(first.world.position(spawn.entity), spawn.pose.position);
     assert_eq!(first.world.movement, spawn.pose);
+    let [x, y, z] = spawn.pose.position;
+    assert_eq!(
+        first.eye_position(),
+        Some([x, y + factory.combat.eyes.standing, z])
+    );
     assert_eq!(second.snapshot().unwrap().entity, spawn.entity + 1);
 
     let site = Site {
@@ -514,6 +522,11 @@ fn verified_body_starts_fresh_instances_and_advances_only_its_own_retail_clock()
     let sample = sample_movement_flags(&posed).expect("a regular posed movement record");
     assert_eq!(first.world.movement, posed);
     assert_eq!(first.world.movement_sample(site), Some(sample));
+    let [x, y, z] = posed.position;
+    assert_eq!(
+        first.eye_position(),
+        Some([x, y + factory.combat.eyes.height(mover.crouched()), z])
+    );
     assert_eq!(first.component.now_ms(), 102 * FRAME_MS - 1);
     assert_eq!(second.component.now_ms(), 101 * FRAME_MS - 1);
     let gap = Command {
@@ -569,6 +582,8 @@ fn verified_body_starts_fresh_instances_and_advances_only_its_own_retail_clock()
         .unwrap();
     assert_eq!(first.world.throttles, [0, 0]);
     assert_eq!(first.component.now_ms(), 202 * FRAME_MS - 1);
+    first.world.eye_height = None;
+    assert_eq!(first.eye_position(), None);
 }
 
 #[test]
@@ -1871,6 +1886,7 @@ fn an_emote_choice_runs_the_emote_graphs() {
                 .movement_modifiers(world)
                 .unwrap()
                 .unwrap()
+                .scalars
                 .into_iter()
                 .filter(|(key, _)| key.instance == emote_instance)
                 .map(|(_, modifier)| (modifier.index, modifier.operation, modifier.value))
@@ -2177,6 +2193,7 @@ fn a_dead_body_counts_its_respawn_down_in_the_mode_body_script() {
     let killer = 0xa000_0201;
     let killer_controller = 0xa000_0200;
     runtime.set_target_candidates(&[TargetCandidate {
+        published_hero: None,
         entity: killer,
         team: Some(1),
         dead: false,
@@ -2186,6 +2203,7 @@ fn a_dead_body_counts_its_respawn_down_in_the_mode_body_script() {
         ai: true,
         ai_control: None,
         feet: [0.0, 0.0, 6.0],
+        eye_position: None,
         height: 1.8,
         radius: 0.4,
         yaw: 0.0,
@@ -2594,6 +2612,7 @@ fn the_charge_graph_charges_soldier_s_ultimate() {
     assert_eq!(charge_of(&runtime), 10.0);
 
     let body = |entity, team| TargetCandidate {
+        published_hero: None,
         entity,
         team: Some(team),
         dead: false,
@@ -2603,6 +2622,7 @@ fn the_charge_graph_charges_soldier_s_ultimate() {
         ai: true,
         ai_control: None,
         feet: [0.0; 3],
+        eye_position: None,
         height: 1.8,
         radius: 0.4,
         yaw: 0.0,
@@ -2684,6 +2704,7 @@ fn doomfists_passive_grants_temporary_shields_that_drain() {
     const BEST_DEFENSE: u32 = 0x0ddd;
     let (mut runtime, spawn) = charge_body(DOOMFIST, None);
     runtime.set_target_candidates(&[TargetCandidate {
+        published_hero: None,
         entity: ENEMY,
         team: Some(1),
         dead: false,
@@ -2693,6 +2714,7 @@ fn doomfists_passive_grants_temporary_shields_that_drain() {
         ai: false,
         ai_control: None,
         feet: [0.0; 3],
+        eye_position: None,
         height: 1.8,
         radius: 0.4,
         yaw: 0.0,
@@ -3025,6 +3047,7 @@ fn anas_ultimate_puts_nano_boost_on_the_ally_in_her_sights() {
 /// A standing body in a body's target search.
 fn standing(entity: u32, team: u8, controller: u32, feet: [f64; 3]) -> TargetCandidate {
     TargetCandidate {
+        published_hero: None,
         entity,
         team: Some(team),
         dead: false,
@@ -3034,6 +3057,7 @@ fn standing(entity: u32, team: u8, controller: u32, feet: [f64; 3]) -> TargetCan
         ai: false,
         ai_control: None,
         feet,
+        eye_position: None,
         height: 1.8,
         radius: 0.4,
         yaw: 0.0,
@@ -3042,6 +3066,22 @@ fn standing(entity: u32, team: u8, controller: u32, feet: [f64; 3]) -> TargetCan
         hardpoints: None,
         spawned: Vec::new(),
         movement_parent: None,
+    }
+}
+
+#[test]
+fn published_hero_metadata_reaches_the_existing_body_world_snapshot() {
+    const CASTER: u32 = 0xa000_0201;
+    let (factory, spawn) = fixture_body_factory();
+    let mut runtime = factory.start(spawn).unwrap();
+    for published_hero in [None, Some(None), Some(Some(SOLDIER))] {
+        let mut candidate = standing(CASTER, 0, 0xa000_0200, [0.0; 3]);
+        candidate.published_hero = published_hero;
+        runtime.set_target_candidates(&[candidate]);
+        let published = runtime.world.targets.as_deref().unwrap();
+        assert_eq!(published.len(), 1);
+        assert_eq!(published[0].entity, CASTER);
+        assert_eq!(published[0].published_hero, published_hero);
     }
 }
 
@@ -3269,6 +3309,7 @@ fn the_biotic_field_aura_heals_the_body_through_its_own_graph() {
     const FIELD: u32 = 0xa008_0000;
     let (mut runtime, spawn) = charge_body(SOLDIER, None);
     runtime.set_target_candidates(&[TargetCandidate {
+        published_hero: None,
         entity: spawn.entity,
         team: Some(0),
         dead: false,
@@ -3278,6 +3319,7 @@ fn the_biotic_field_aura_heals_the_body_through_its_own_graph() {
         ai: false,
         ai_control: None,
         feet: [0.0; 3],
+        eye_position: None,
         height: 1.8,
         radius: 0.4,
         yaw: 0.0,
@@ -3347,6 +3389,7 @@ fn the_healing_orbs_aura_heals_an_ally_for_its_thrower() {
     const ORB: u32 = 0xa00f_0000;
     let (mut runtime, spawn) = charge_body(SOLDIER, None);
     let body = |entity: u32, controller: u32, spawned| TargetCandidate {
+        published_hero: None,
         entity,
         team: Some(0),
         dead: false,
@@ -3356,6 +3399,7 @@ fn the_healing_orbs_aura_heals_an_ally_for_its_thrower() {
         ai: false,
         ai_control: None,
         feet: [0.0; 3],
+        eye_position: None,
         height: 1.8,
         radius: 0.4,
         yaw: 0.0,

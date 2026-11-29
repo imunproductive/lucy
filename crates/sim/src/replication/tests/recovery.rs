@@ -22,6 +22,10 @@ impl OwnerBodyRuntime for Faulting {
         self.inner.filter_word()
     }
 
+    fn eye_position(&self) -> Option<[f64; 3]> {
+        self.inner.eye_position()
+    }
+
     fn encoder(&self) -> SnapshotEncoder<'_> {
         self.inner.encoder()
     }
@@ -49,7 +53,7 @@ impl OwnerBodyRuntime for Faulting {
         self.inner.projectile_leases()
     }
 
-    fn movement_modifiers(&self) -> Option<&BTreeMap<ModifierKey, Modifier>> {
+    fn movement_modifiers(&self) -> Option<&MovementModifiers> {
         self.inner.movement_modifiers()
     }
 

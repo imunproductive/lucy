@@ -11,7 +11,9 @@
 //! copied to comp59 +0x70 and +0x3E0 = frame + 1. On its next tick
 //! (0x7FF78970F660) the client takes its predicted state of that frame
 //! (history vt+0x60 / vt+0x58, frame checked at 0x7FF78970FA0D) and compares
-//! with 0x7FF789B73E00 in mode 2: every field exactly, all but +384. Equal:
+//! with 0x7FF789B73E00 in mode 2: selected fields exactly. Its
+//! 0x7FF789B6D640 helper compares both feet and velocity; the gravity
+//! contribution (+832) is also compared, but bookkeeping (+384) is not. Equal:
 //! only bookkeeping (0x7FF789ACE870 drops mods that ended before it), +0x3E0 =
 //! 0. Different or no prediction: comp59 +0x60 = 1; if the body's +12
 //! discontinuity counter equals the server's, it takes the server's state and

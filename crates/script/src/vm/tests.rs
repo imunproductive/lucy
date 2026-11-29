@@ -18,6 +18,40 @@ mod motions;
 mod rays;
 mod track;
 
+#[test]
+fn body_roles_contribute_only_the_authored_character_categories() {
+    // Hook/Whip require4000 for characters; Duplicate additionally requires40000.
+    assert_eq!(body_category_bits(BodyRole::Hero), 0x4_4000);
+    assert_eq!(body_category_bits(BodyRole::TrainingBot), 0x4000);
+    assert_eq!(body_category_bits(BodyRole::Actor), 0);
+    for role in [BodyRole::Hero, BodyRole::TrainingBot, BodyRole::Actor] {
+        assert_eq!(body_category_bits(role) & 0x1_0041, 0);
+    }
+}
+
+#[test]
+fn character_categories_keep_hook_and_whip_obstacles_separate() {
+    let hero = 0x1_0041 | body_category_bits(BodyRole::Hero);
+    let bot = 0x1_0041 | body_category_bits(BodyRole::TrainingBot);
+    let obstacle = 0x1_0000 | body_category_bits(BodyRole::Actor);
+    let logical_actor = body_category_bits(BodyRole::Actor);
+    assert_eq!(
+        [hero, bot, obstacle, logical_actor],
+        [0x5_4041, 0x1_4041, 0x1_0000, 0]
+    );
+    for character in [hero, bot] {
+        // 01C8/17 and1259/11: any64, all4000, exclude dead/shielded.
+        assert_ne!(character & 0x40, 0);
+        assert_eq!(character & 0x4000, 0x4000);
+        assert_eq!(character & 0x94, 0);
+        // Their independent obstacle rays exclude kind1 characters.
+        assert_ne!(character & 1, 0);
+    }
+    assert_eq!(obstacle & 1, 0);
+    assert_ne!(obstacle & 0x1_4080, 0);
+    assert_eq!(logical_actor & 0x1_4080, 0);
+}
+
 fn node(position: u16, class: &str, state: Option<u16>, mut fields: Json) -> Json {
     fields["m_2BBEEAB8"] = json!(state.is_some());
     fields["m_ADEB6E05"] = json!(
@@ -2383,6 +2417,7 @@ fn isolated_soldier_sprint_ability_matches_the_authored_toggle_and_modifier_stat
             .collect_movement_modifiers()
             .unwrap();
         let modifiers: Vec<_> = projected
+            .scalars
             .iter()
             .map(|(key, modifier)| {
                 (
@@ -5302,6 +5337,7 @@ const SECOND_ENEMY: u32 = 0xa000_0302;
 
 fn body(entity: u32, team: u8, feet: [f64; 3]) -> TargetCandidate {
     TargetCandidate {
+        published_hero: None,
         entity,
         team: Some(team),
         dead: false,
@@ -5311,6 +5347,7 @@ fn body(entity: u32, team: u8, feet: [f64; 3]) -> TargetCandidate {
         ai: false,
         ai_control: None,
         feet,
+        eye_position: None,
         height: 1.8,
         radius: 0.4,
         yaw: 0.0,
@@ -5784,6 +5821,38 @@ fn the_native_movement_parent_is_not_the_owner_or_controller() {
     }
 }
 
+/// A supported native search publishes an empty array, not an unset output,
+/// even with slot 55's custom-seconds property. Slam's transition reads that
+/// array before its instantaneous health attempt can finish.
+#[test]
+fn a_target_search_with_custom_seconds_publishes_its_empty_outputs() {
+    for custom in [
+        json!({"$":"STUConfigVarInt","m_value":1}),
+        json!({"$":"STUConfigVarInt","m_value":2}),
+        json!({"$":"STUConfigVarInt","m_value":5}),
+        var(900, false),
+    ] {
+        let mut world = Bodies(vec![body(SEARCHER, 0, [0.0; 3])]);
+        let component = Component::start(
+            Arc::new(search_fixture(
+                allies_filter(),
+                json!({"m_2A0FB8BB":custom}),
+            )),
+            SEARCHER,
+            Variables::new(),
+            vec![Root::new(1, 42)],
+            0,
+            &mut world,
+            MAX_INIT_WORK,
+        )
+        .unwrap();
+        let (tracked, output, count, _) = found(&component);
+        assert!(tracked.is_empty());
+        assert_eq!(output, Value::Array(vec![]));
+        assert_eq!(count, Value::Integer(0));
+    }
+}
+
 /// A search with `m_DD792FF0` 3 searches at its begin, then only every 12
 /// frames, at frames 10, 22, 34, …: the client's gate (`0x7FF789BB9460`)
 /// takes the frames where `(frame + h) as i32 % 12 == 0`, `h` = FNV-1a of
@@ -5793,10 +5862,10 @@ fn the_native_movement_parent_is_not_the_owner_or_controller() {
 /// it walks off.
 #[test]
 fn a_target_search_runs_on_its_rate_frames_and_keeps_bodies_without_recheck() {
-    let run = |recheck: u64| {
+    let run = |recheck: u64, custom: Json| {
         let graphs = Arc::new(search_fixture(
             allies_filter(),
-            json!({"m_DD792FF0":3, "m_32AFE9AA":recheck}),
+            json!({"m_DD792FF0":3, "m_32AFE9AA":recheck, "m_2A0FB8BB":custom}),
         ));
         let mut world = Bodies(vec![
             body(SEARCHER, 0, [0.0; 3]),
@@ -5819,23 +5888,32 @@ fn a_target_search_runs_on_its_rate_frames_and_keeps_bodies_without_recheck() {
         world.0[1].feet = [40.0, 0.0, 0.0];
         world.0[2].feet = [9.5, 0.0, 0.0];
         let mut seen = Vec::new();
-        for frame in 1..=22 {
+        // 313 × 16 ms = 5008 ms: also cross the custom value's five seconds.
+        // Slot 55 does not expire the state or replace the enum's cadence.
+        for frame in 1..=313 {
             component.advance_frame(frame, &mut world).unwrap();
             seen.push((frame, found(&component).0));
         }
+        assert!(component.snapshot().unwrap().instances[&1].states[&0].active);
         seen.dedup_by(|later, earlier| later.1 == earlier.1);
         seen
     };
-    assert_eq!(
-        run(1),
-        [(1, vec![ALLY]), (10, vec![FAR_ALLY])],
-        "tested again"
-    );
-    assert_eq!(
-        run(0),
-        [(1, vec![ALLY]), (10, vec![ALLY, FAR_ALLY])],
-        "kept"
-    );
+    for custom in [
+        Json::Null,
+        json!({"$":"STUConfigVarInt","m_value":5}),
+        var(900, false),
+    ] {
+        assert_eq!(
+            run(1, custom.clone()),
+            [(1, vec![ALLY]), (10, vec![FAR_ALLY])],
+            "tested again"
+        );
+        assert_eq!(
+            run(0, custom),
+            [(1, vec![ALLY]), (10, vec![ALLY, FAR_ALLY])],
+            "kept"
+        );
+    }
 }
 
 #[test]
@@ -7643,4 +7721,78 @@ fn weapon_hit_filters_read_live_health_relationship_and_actor_masks() {
     .unwrap();
     assert!(heal.admits_relation(false));
     assert!(!heal.admits_relation(true));
+}
+
+#[test]
+fn a_computed_target_eye_reads_the_explicit_point_through_the_vm() {
+    let eye = [1.0, 3.125, 5.0];
+    let mut target = body(ENEMY, 1, [10.0, 20.0, 30.0]);
+    target.eye_position = Some(eye);
+    let mut world = Bodies(vec![target]);
+    let site = Site {
+        entity: SEARCHER,
+        instance: 1,
+        graph: 42,
+        node: None,
+    };
+    assert_eq!(world.eye(site, ENEMY), None);
+    assert_eq!(world.entity_eye_position(site, ENEMY), Some(eye));
+    assert_eq!(world.entity_eye_position(site, SECOND_ENEMY), None);
+    let fixture = graph(
+        42,
+        vec![
+            node(
+                0,
+                "STUStatescriptEntryGameMessage",
+                None,
+                json!({
+                    "m_gameMessage":{"m_gameMessage":"0x0240000000001234"},
+                    "m_outPlug":plug(&[(1,"m_inPlug")], &[]),
+                }),
+            ),
+            node(
+                1,
+                "STUStatescriptActionSetVar",
+                None,
+                json!({
+                    "m_out_Var":var(100,true),
+                    "m_value":{"$":"STU_21A13145","m_entity":var(92,true)},
+                }),
+            ),
+        ],
+        json!([]),
+        json!([0]),
+    );
+    let mut component = Component::start(
+        Arc::new(store(vec![fixture])),
+        SEARCHER,
+        Variables::from([(92, Value::Entity(ENEMY))]),
+        vec![Root::new(1, 42)],
+        0,
+        &mut world,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    component
+        .queue_message(1, 0x0240_0000_0000_1234, Variables::new())
+        .unwrap();
+    component.run_now(&mut world).unwrap();
+    let snapshot = component.snapshot().unwrap();
+    assert_eq!(snapshot.variables[&100], Value::Vector(eye));
+    assert!(snapshot.initialization_complete());
+    let moved_eye = [2.0, 4.25, 6.0];
+    world.0[0].eye_position = Some(moved_eye);
+    component
+        .queue_message(1, 0x0240_0000_0000_1234, Variables::new())
+        .unwrap();
+    component.run_now(&mut world).unwrap();
+    assert_eq!(
+        component.snapshot().unwrap().variables[&100],
+        Value::Vector(moved_eye)
+    );
+    world.0[0].eye_position = None;
+    assert_eq!(world.entity_eye_position(site, ENEMY), None);
+    world.0[0].entity = SEARCHER;
+    world.0[0].eye_position = Some(eye);
+    assert_eq!(world.entity_eye_position(site, SEARCHER), None);
 }

@@ -124,6 +124,13 @@
 //!   on the frames where `(frame + h) as i32 % n == 0`, `h` the FNV-1a hash
 //!   of the four bytes of the entity id xor the node's `m_871A8203` (its
 //!   rid). The spawn rooms' `0D62` searches use 3 (12 frames).
+//! - `m_2A0FB8BB` belongs to the separate slot-55 float getter
+//!   (`0x7FF789BA0540`): its custom value, or the enum's seconds, divided
+//!   by slot 65 (1.0 in the concrete retail implementation). Neither the
+//!   begin/search nor the update gate reads it. It does not override the
+//!   search cadence or finish the state; the graph still owns its end.
+//!   Its presentation/debug purpose is inferred, not a decoded caller
+//!   contract (`refs/reports/Effects.md` section 14).
 //! - `m_32AFE9AA`: each search tests the found bodies again and drops
 //!   those that no longer pass; without it a found body stays until the
 //!   state ends (quick melee: each body struck once a swing).
@@ -220,14 +227,6 @@ const UNMODELLED: &[&str] = &[
     "m_B3A77CD0",
     "m_16BDE607",
     "m_8862A75D",
-    "m_48837057",
-    "m_294660A6",
-    "m_229DD034",
-    "m_BA6C9F75",
-    "m_9E1426F6",
-    "m_E8474EE8",
-    "m_C1B724B2",
-    "m_2A0FB8BB",
 ];
 
 /// The filter's fields the server doesn't model.
@@ -347,6 +346,11 @@ enum Measure {
     Crosshair,
     /// `STU_AD7331B0`: how far the body is from the search's centre.
     Distance,
+    /// `STU_E3EF9AFE`: distance from an authored screen-space point.
+    ScreenPoint {
+        point: [f64; 3],
+        flatten_depth: bool,
+    },
 }
 
 /// One term of a score: its measure mapped from `[min, max]` onto `[0, 1]`
@@ -397,21 +401,41 @@ enum Sighting {
     Guessed(bool),
 }
 
+#[derive(Default)]
+struct SightPoints {
+    explicit: Vec<[f64; 3]>,
+    middle: Option<[f64; 3]>,
+    chest_listed: bool,
+}
+
 impl Sight {
     /// Whether `body` is in sight; None: the map can't answer.
-    fn sees(&self, map: &dyn MapRays, body: &TargetCandidate) -> Option<Sighting> {
+    fn sees(
+        &self,
+        map: &dyn MapRays,
+        body: &TargetCandidate,
+        points: &SightPoints,
+    ) -> Option<Sighting> {
         let [x, y, z] = body.feet;
         let up = |share: f64| [x, y + body.height * share, z];
         let hardpoint = |id| body.hardpoint_at(id, body.feet, body.yaw);
         let known = body.hardpoints.is_some();
-        if let Some(chest) = hardpoint(SIGHT_CHEST).filter(|_| !body.dead)
+        for &point in &points.explicit {
+            if self.clear(map, point)? {
+                return Some(Sighting::Known(true));
+            }
+        }
+        if let Some(chest) = hardpoint(SIGHT_CHEST).filter(|_| !body.dead && !points.chest_listed)
             && self.clear(map, chest)?
         {
             return Some(Sighting::Known(true));
         }
-        let low = up(SIGHT_LOW);
+        let low = points.middle.unwrap_or_else(|| up(SIGHT_LOW));
         if self.clear(map, low)? {
             return Some(Sighting::Known(true));
+        }
+        if points.middle.is_some() {
+            return Some(Sighting::Known(false));
         }
         let upper = hardpoint(SIGHT_UPPER);
         if self.clear(map, upper.unwrap_or_else(|| up(SIGHT_HIGH)))? {
@@ -903,14 +927,16 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 .collect(),
         };
         if !search.scoring.is_empty() {
-            let view = if search
-                .scoring
-                .iter()
-                .any(|term| matches!(term.measure, Measure::Crosshair))
-            {
+            let view = if search.scoring.iter().any(|term| {
+                matches!(
+                    term.measure,
+                    Measure::Crosshair | Measure::ScreenPoint { .. }
+                )
+            }) {
                 Some(
                     self.world
                         .eye(site, site.entity)
+                        .map(Projection::new)
                         .ok_or(Gap::Field(SCORING))?,
                 )
             } else {
@@ -918,7 +944,12 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             };
             found.scores = bodies
                 .iter()
-                .map(|body| (body.entity, score(&search.scoring, body, centre, view)))
+                .map(|body| {
+                    (
+                        body.entity,
+                        score(&search.scoring, body, centre, view.as_ref()),
+                    )
+                })
                 .collect();
             let mut ranked = std::mem::take(&mut found.entities);
             ranked.sort_by(|a, b| found.score(*a).total_cmp(&found.score(*b)));
@@ -974,62 +1005,10 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 return found;
             }
         };
-        // The search's own sight lines (`m_47AB1887`, `STU_97368A55`
-        // `m_start`/`m_end` with the body as every parameter; the search
-        // hands them to `0x7FF789BB3570` from `+0xE8`): Meteor Strike's
-        // `0C51` st10 from 0.5 m over his feet to 0.5 m over each body's.
-        // Assumption: they take the place of the body rays, and a body is
-        // seen when one of them meets nothing of the map.
-        let lines = array_field(&node.fields, SIGHT_LINES);
-        if !lines.is_empty() {
-            let mut ends = Vec::new();
-            for &entity in &found {
-                let outer = self.candidate.replace(Value::Entity(entity));
-                let each: Vec<_> = lines
-                    .iter()
-                    .map(|line| {
-                        let start = self.evaluate_quietly(id, node, field(line, "m_start"));
-                        let end = self.evaluate_quietly(id, node, field(line, "m_end"));
-                        match (start, end) {
-                            (Some(Value::Vector(start)), Some(Value::Vector(end))) => {
-                                Some((start, end))
-                            }
-                            _ => None,
-                        }
-                    })
-                    .collect();
-                self.candidate = outer;
-                ends.push((entity, each));
-            }
-            let Some(map) = self.world.map_rays() else {
-                self.assume(site, &format!("{CLASS} {SIGHT}"), "no line-of-sight test");
-                return found;
-            };
-            let mut unknown = false;
-            let seen = ends
-                .into_iter()
-                .filter(|(_, each)| {
-                    each.iter().any(|line| {
-                        let clear = line.and_then(|(start, end)| sight.clear_line(map, start, end));
-                        unknown |= clear.is_none();
-                        clear == Some(true)
-                    })
-                })
-                .map(|(entity, _)| entity)
-                .collect();
-            if unknown {
-                self.assume(
-                    site,
-                    &format!("{CLASS} {SIGHT_LINES}"),
-                    "a line it can't cast hides the body",
-                );
-            }
-            return seen;
-        }
-        let Some(map) = self.world.map_rays() else {
+        if self.world.map_rays().is_none() {
             self.assume(site, &format!("{CLASS} {SIGHT}"), "no line-of-sight test");
             return found;
-        };
+        }
         let sweep = is_set(field(&node.fields, SIGHT_SWEEP));
         let mut seen = Vec::new();
         let mut assumed = Vec::new();
@@ -1038,7 +1017,36 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 .iter()
                 .find(|body| body.entity == entity)
                 .expect("a found body is listed");
-            let visible = match sight.sees(map, body) {
+            let outer = self.candidate.replace(Value::Entity(entity));
+            let lines = self.sight_lines(id, node, &sight);
+            let points = if matches!(lines, Ok(None)) {
+                self.sight_points(id, node, body)
+            } else {
+                Ok(SightPoints::default())
+            };
+            self.candidate = outer;
+            match lines {
+                Ok(Some(visible)) => {
+                    if visible {
+                        seen.push(entity);
+                    }
+                    continue;
+                }
+                Ok(None) => {}
+                Err(name) => {
+                    assumed.push((name, "a sight line it can't evaluate hides the body"));
+                    continue;
+                }
+            }
+            let points = match points {
+                Ok(points) => points,
+                Err(name) => {
+                    assumed.push((name, "a sight point it can't evaluate hides the body"));
+                    continue;
+                }
+            };
+            let map = self.world.map_rays().expect("map checked above");
+            let visible = match sight.sees(map, body, &points) {
                 None => {
                     assumed.push((SIGHT, "no line-of-sight test"));
                     true
@@ -1063,6 +1071,123 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             self.assume(site, &format!("{CLASS} {name}"), answer);
         }
         seen
+    }
+
+    /// `BB4450`: clear authored lines see the target; blocked lines fall
+    /// back to ordinary body rays unless the authored switch requires them.
+    fn sight_lines(
+        &mut self,
+        id: u16,
+        node: &Node,
+        sight: &Sight,
+    ) -> Result<Option<bool>, &'static str> {
+        let lines = array_field(&node.fields, SIGHT_LINES);
+        if lines.is_empty() {
+            return Ok(None);
+        }
+        for line in lines {
+            let offset = field(line, "m_83BE3F26");
+            let relative = !offset.is_null();
+            let config = if relative {
+                offset
+            } else {
+                field(line, "m_start")
+            };
+            let start = match self.evaluate_quietly(id, node, config) {
+                Some(Value::Vector(point)) => {
+                    if relative {
+                        std::array::from_fn(|axis| sight.origin[axis] + point[axis])
+                    } else {
+                        point
+                    }
+                }
+                _ => return Err(SIGHT_LINES),
+            };
+            let end = match self.evaluate_quietly(id, node, field(line, "m_end")) {
+                Some(Value::Vector(point)) => point,
+                _ => return Err(SIGHT_LINES),
+            };
+            let gate = relative && self.search_bool(id, node, "m_C1B724B2")?;
+            let map = self.world.map_rays().ok_or(SIGHT)?;
+            if gate
+                && !sight
+                    .clear_line(map, sight.origin, start)
+                    .ok_or(SIGHT_LINES)?
+            {
+                continue;
+            }
+            if sight.clear_line(map, start, end).ok_or(SIGHT_LINES)? {
+                return Ok(Some(true));
+            }
+        }
+        Ok(self.search_bool(id, node, "m_E8474EE8")?.then_some(false))
+    }
+
+    fn search_bool(
+        &mut self,
+        id: u16,
+        node: &Node,
+        name: &'static str,
+    ) -> Result<bool, &'static str> {
+        let config = field(&node.fields, name);
+        if config.is_null() {
+            return Ok(false);
+        }
+        self.evaluate_quietly(id, node, config)
+            .map(|value| truthy(&value))
+            .ok_or(name)
+    }
+
+    /// Candidate-relative sight operands (`BBE3B0` -> `BB3570`).
+    fn sight_points(
+        &mut self,
+        id: u16,
+        node: &Node,
+        body: &TargetCandidate,
+    ) -> Result<SightPoints, &'static str> {
+        let mut result = SightPoints::default();
+        if self.search_bool(id, node, "m_294660A6")? {
+            result.middle = Some(match field(&node.fields, "m_48837057") {
+                Json::Null => [0.0; 3],
+                config => match self.evaluate_quietly(id, node, config) {
+                    Some(Value::Vector(point)) => point,
+                    _ => return Err("m_48837057"),
+                },
+            });
+        }
+        for name in ["m_229DD034", "m_BA6C9F75", "m_9E1426F6"] {
+            let config = field(&node.fields, name);
+            if config.is_null() {
+                continue;
+            }
+            let value = self.evaluate_quietly(id, node, config).ok_or(name)?;
+            let values = match &value {
+                Value::Array(values) => values.as_slice(),
+                Value::Null => &[],
+                value => std::slice::from_ref(value),
+            };
+            for value in values {
+                match (name, value) {
+                    ("m_229DD034", Value::Asset(hardpoint)) => {
+                        result.chest_listed |= *hardpoint == SIGHT_CHEST;
+                        if let Some(point) = body.hardpoint_at(*hardpoint, body.feet, body.yaw) {
+                            result.explicit.push(point);
+                        }
+                    }
+                    ("m_BA6C9F75", Value::Vector(point)) => result.explicit.push(*point),
+                    ("m_9E1426F6", Value::Vector([x, y, z])) => {
+                        let (sin, cos) = body.yaw.sin_cos();
+                        result.explicit.push([
+                            body.feet[0] + x * cos + z * sin,
+                            body.feet[1] + y,
+                            body.feet[2] + z * cos - x * sin,
+                        ]);
+                    }
+                    _ => return Err(name),
+                }
+            }
+        }
+        Ok(result)
     }
 
     /// The line of sight's origin, ray profile and side rays, or the field
@@ -1365,6 +1490,15 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 return Ok(());
             }
             Some("STU_2FD4C482") => Measure::Crosshair,
+            Some("STU_E3EF9AFE") => {
+                match self.evaluate_quietly(id, node, field(config, "m_B3C3FC65")) {
+                    Some(Value::Vector(point)) => Measure::ScreenPoint {
+                        point,
+                        flatten_depth: is_set(field(config, "m_D860501E")),
+                    },
+                    _ => return Err(Gap::Field(SCORING)),
+                }
+            }
             Some("STU_AD7331B0") => Measure::Distance,
             _ => return Err(Gap::Field(SCORING)),
         };
@@ -1636,7 +1770,7 @@ fn score(
     terms: &[ScoreTerm],
     body: &TargetCandidate,
     centre: [f64; 3],
-    view: Option<([f64; 3], [i32; 2])>,
+    view: Option<&Projection>,
 ) -> f64 {
     terms
         .iter()
@@ -1646,7 +1780,16 @@ fn score(
                     let offset = sub(body.feet, centre);
                     dot(offset, offset).sqrt()
                 }
-                Measure::Crosshair => match view.and_then(|view| crosshair_distance(body, view)) {
+                Measure::Crosshair | Measure::ScreenPoint { .. } => match view.and_then(|view| {
+                    let (anchor, flatten_depth) = match term.measure {
+                        Measure::ScreenPoint {
+                            point,
+                            flatten_depth,
+                        } => (point, flatten_depth),
+                        _ => ([0.5, 0.5, 0.0], false),
+                    };
+                    crosshair_distance(body, view, anchor, flatten_depth)
+                }) {
                     Some(distance) => distance * std::f64::consts::SQRT_2,
                     None => return UNSCORED,
                 },
@@ -1656,42 +1799,62 @@ fn score(
         .sum()
 }
 
-/// How far the crosshair is from a body's box on the searcher's screen
-/// (`0x7FF789BA6E10` with `STU_2FD4C482`): the view from its eye along its
-/// aim with a 90° field both ways (`0x7FF78A9884E0`), the screen from 0 to
-/// 1 each way, the crosshair in its middle; the box spans the projections
-/// of the body's feet a radius to the view's left and of its top a radius
-/// to the right. None when either point is behind the eye. Assumption: the
-/// viewport the client projects into (`0x7FF78A987F80`, `+0x1F0`) is that
-/// unit square; only the order of the scores matters, and the term weighs
-/// against the distance's 1 %.
-fn crosshair_distance(
-    body: &TargetCandidate,
-    (eye, [yaw, pitch]): ([f64; 3], [i32; 2]),
-) -> Option<f64> {
-    let (yaw_sin, yaw_cos) = (f64::from(yaw) * TURN).sin_cos();
-    let (pitch_sin, pitch_cos) = (f64::from(pitch) * TURN).sin_cos();
-    // A positive pitch looks down.
-    let forward = [yaw_sin * pitch_cos, -pitch_sin, yaw_cos * pitch_cos];
-    let right = [yaw_cos, 0.0, -yaw_sin];
-    let up = [yaw_sin * pitch_sin, pitch_cos, yaw_cos * pitch_sin];
-    let project = |point: [f64; 3]| {
-        let offset = sub(point, eye);
-        let depth = dot(offset, forward);
-        (depth > 0.0).then(|| {
+/// The native query camera's zero flags select orthographic mode 2
+/// (`A9837F0`/`A988530` -> `A996840`), with the unit viewport.
+struct Projection {
+    eye: [f64; 3],
+    forward: [f64; 3],
+    right: [f64; 3],
+    up: [f64; 3],
+}
+
+impl Projection {
+    const NEAR: f64 = 0.1_f32 as f64;
+    const DEPTH_RANGE: f64 = (2000.0_f32 - 0.1_f32) as f64;
+
+    fn new((eye, [yaw, pitch]): ([f64; 3], [i32; 2])) -> Self {
+        let (yaw_sin, yaw_cos) = (f64::from(yaw) * TURN).sin_cos();
+        let (pitch_sin, pitch_cos) = (f64::from(pitch) * TURN).sin_cos();
+        Self {
+            eye,
+            forward: [yaw_sin * pitch_cos, -pitch_sin, yaw_cos * pitch_cos],
+            right: [yaw_cos, 0.0, -yaw_sin],
+            up: [yaw_sin * pitch_sin, pitch_cos, yaw_cos * pitch_sin],
+        }
+    }
+
+    fn project(&self, point: [f64; 3]) -> Option<[f64; 3]> {
+        let offset = sub(point, self.eye);
+        let depth = dot(offset, self.forward);
+        (depth >= f64::from(10.0 * f32::EPSILON)).then(|| {
             [
-                0.5 + 0.5 * dot(offset, right) / depth,
-                0.5 - 0.5 * dot(offset, up) / depth,
+                0.5 + 0.5 * dot(offset, self.right),
+                0.5 - 0.5 * dot(offset, self.up),
+                (depth - Self::NEAR) / Self::DEPTH_RANGE,
             ]
         })
-    };
+    }
+}
+
+/// `BA6E10`: distance from the authored screen point to the projected
+/// model box. Only `E3EF9AFE.m_D860501E` flattens its depth.
+fn crosshair_distance(
+    body: &TargetCandidate,
+    view: &Projection,
+    anchor: [f64; 3],
+    flatten_depth: bool,
+) -> Option<f64> {
     let [x, y, z] = body.feet;
-    let low = project(along(body.feet, right, -body.radius))?;
-    let high = project(along([x, y + body.height, z], right, body.radius))?;
-    let squared: f64 = (0..2)
+    let mut low = view.project(along(body.feet, view.right, -body.radius))?;
+    let mut high = view.project(along([x, y + body.height, z], view.right, body.radius))?;
+    if flatten_depth {
+        low[2] = 0.0;
+        high[2] = 0.0;
+    }
+    let squared: f64 = (0..3)
         .map(|axis| {
-            let nearest = 0.5_f64.clamp(low[axis].min(high[axis]), low[axis].max(high[axis]));
-            (0.5 - nearest).powi(2)
+            let nearest = anchor[axis].clamp(low[axis].min(high[axis]), low[axis].max(high[axis]));
+            (anchor[axis] - nearest).powi(2)
         })
         .sum();
     Some(squared.sqrt())

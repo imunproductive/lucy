@@ -39,7 +39,10 @@ use lucy_script::{
     graph::GraphStore,
     map_tags::MapTags,
     mode::EVERY_ENTITY,
-    placed::{DummyChange, EntityVolumes, MADE_FIRST, MADE_SPAN, MapEntityWorld, NextDummy},
+    placed::{
+        DummyChange, EntityReferences, EntityVolumes, MADE_FIRST, MADE_SPAN, MapEntityWorld,
+        NextDummy,
+    },
     snapshot::{ProjectedSnapshot, SnapshotEncoder, View},
     stream::{ScriptChunk, Stream, StreamError},
     vm::{
@@ -88,6 +91,8 @@ pub struct PlacedScripts {
     placed: Vec<Arc<PlacedScript>>,
     /// The map's tagged entities in the mode, for the tag queries.
     map_tags: Arc<MapTags>,
+    /// Authored map entity IDs for the placed scripts' config bindings.
+    references: EntityReferences,
     /// The map's collision, for the scripts' ray casts.
     map_rays: Arc<dyn MapRays>,
     /// The areas of the map's rooms and capture points.
@@ -120,6 +125,7 @@ impl PlacedScripts {
         mode_random: f32,
         placed: Vec<Arc<PlacedScript>>,
         map_tags: Arc<MapTags>,
+        references: EntityReferences,
         map_rays: Arc<dyn MapRays>,
         volumes: Arc<dyn EntityVolumes>,
     ) -> Self {
@@ -131,6 +137,7 @@ impl PlacedScripts {
             mode_random,
             placed,
             map_tags,
+            references,
             map_rays,
             volumes,
             world: None,
@@ -192,7 +199,11 @@ impl PlacedScripts {
                         })
                         .collect(),
                 );
-                world.place(self.placed.iter().map(|placed| placed.placement()));
+                world.place(
+                    self.placed
+                        .iter()
+                        .map(|placed| placed.placement(&self.references)),
+                );
                 world
             }
         };
@@ -806,6 +817,7 @@ mod tests {
             world.pickups().any(|pickup| pickup.entity == pack)
         };
         range.scene.set_placed_target_candidates(&[TargetCandidate {
+            published_hero: None,
             entity: BODY,
             team: Some(0),
             dead: false,
@@ -815,6 +827,7 @@ mod tests {
             ai: false,
             ai_control: None,
             feet: [x, y, z],
+            eye_position: None,
             height: 1.8,
             radius: 0.4,
             yaw: 0.0,
@@ -1009,6 +1022,7 @@ mod tests {
             .unwrap();
         let [x, y, z] = console.position;
         range.scene.set_placed_target_candidates(&[TargetCandidate {
+            published_hero: None,
             entity: BODY,
             team: Some(0),
             dead: false,
@@ -1018,6 +1032,7 @@ mod tests {
             ai: false,
             ai_control: None,
             feet: [x + 1.0, y, z],
+            eye_position: None,
             height: 2.0,
             radius: 0.4,
             yaw: 0.0,
@@ -1225,6 +1240,7 @@ mod tests {
             range.mode.held()
         );
         let body = |entity: u32, team: u8, dead: bool, feet: [f64; 3]| TargetCandidate {
+            published_hero: None,
             entity,
             team: Some(team),
             dead,
@@ -1234,6 +1250,7 @@ mod tests {
             ai: false,
             ai_control: None,
             feet,
+            eye_position: None,
             height: 2.0,
             radius: 0.4,
             yaw: 0.0,
@@ -1353,8 +1370,9 @@ mod tests {
             0,
         );
         world.set_tracks(BTreeMap::from([(LIFT, Arc::clone(&track))]));
-        world.place([definition.placement()]);
+        world.place([definition.placement(&scene.placed_scripts().references)]);
         let mut rider = TargetCandidate {
+            published_hero: None,
             entity: 0xa000_0101,
             team: Some(0),
             dead: false,
@@ -1364,6 +1382,7 @@ mod tests {
             ai: false,
             ai_control: None,
             feet: definition.position,
+            eye_position: None,
             height: 1.8,
             radius: 0.4,
             yaw: 0.0,

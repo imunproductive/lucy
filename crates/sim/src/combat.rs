@@ -573,11 +573,15 @@ pub struct BotReplacement {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlayerTarget {
     pub body: u32,
+    /// Explicit live birth publication; outer None is unproven metadata.
+    pub published_hero: Option<Option<u64>>,
     /// The authoritative current component26 word, also sent to clients.
     pub filter: u64,
     pub movement_parent: Option<u32>,
     pub team: u8,
     pub pose: TargetPose,
+    /// The body runtime's canonical eye point; no capsule/hero fallback.
+    pub eye_position: Option<[f64; 3]>,
     pub dead: bool,
     /// Immutable values from the body's authoritative pools, retaining each
     /// native scope and kind. None: unknown.
@@ -796,6 +800,7 @@ impl Combat {
         let candidate =
             |entity, team, dead, filter, controller, ai, pose: &TargetPose, tags, health| {
                 TargetCandidate {
+                    published_hero: None,
                     entity,
                     team: (!free_for_all).then_some(team),
                     dead,
@@ -805,6 +810,7 @@ impl Combat {
                     ai,
                     ai_control: None,
                     feet: pose.feet,
+                    eye_position: None,
                     height: pose.height,
                     radius: pose.radius,
                     yaw: pose.yaw,
@@ -822,11 +828,13 @@ impl Combat {
                 let player = target.body & !0xff;
                 let controller = target.ai.map_or(player, |ai| ai.entity);
                 TargetCandidate {
+                    published_hero: target.published_hero,
                     player: Some(player),
                     ai_control: target.ai,
                     spawned: self.spawned.owned_by(target.body),
                     hardpoints: target.hardpoints.clone(),
                     movement_parent: target.movement_parent,
+                    eye_position: target.eye_position,
                     ..candidate(
                         target.body,
                         target.team,
@@ -850,6 +858,10 @@ impl Combat {
                 TargetCandidate {
                     hardpoints: scene.body_hardpoints(bot.spawn.body),
                     movement_parent: bot.movement_parent(),
+                    eye_position: scene.body_eyes(bot.spawn.body).map(|eyes| {
+                        let [x, y, z] = bot.position;
+                        [x, y + eyes.height(bot.crouched()), z]
+                    }),
                     ..candidate(
                         bot.entity,
                         bot.spawn.team,
