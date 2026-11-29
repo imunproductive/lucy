@@ -13,7 +13,7 @@ impl Mover {
         requests: impl Iterator<Item = Request<'a>> + Clone,
     ) -> Result<(), HullContactError> {
         // B4B1D0 applies queued impulses before B4C9D0's row lifecycle.
-        self.take_push();
+        self.take_push(command.frame);
         let mut rows = std::mem::take(&mut self.native);
         let result = rows
             .sync(self, requests, command.frame)
@@ -37,14 +37,14 @@ impl Mover {
         let once = std::mem::take(&mut self.once);
         let mut changes = std::mem::take(&mut self.velocity_changes);
         changes.sort_by(|(left, _), (right, _)| left.total_cmp(right));
-        let changes: Vec<_> = changes.into_iter().map(|(_, change)| change).collect();
         let active = self.modifiers.at(command.frame).with_once(&once);
+        let active_vectors = self.vector_modifiers.at(command.frame);
         let settings = active.settings(&self.base);
         self.body
             .set_character_collision(f64::from(settings.character_collision) > 0.000_011_920_929);
         self.speed_scale = active.speed_scale();
         self.knockback_scale = active.intent(KNOCKBACK_SCALE, 1.0).max(0.0);
-        let mut input = MotionInput::new(&command, &active);
+        let mut input = MotionInput::new(&command, &active, &active_vectors);
         // Slot7: Turn does not consult the prior handled flag.
         let mut turn_yaw = self.pose.yaw;
         for row in &mut rows.rows {
@@ -141,9 +141,9 @@ impl Mover {
             let start = self.ride_in_world(dt as f32);
             let [sx, sy, sz] = start.shift.map(f64::from);
             let [x, y, z] = self.pose.position;
-            let probe = self.probe.probe(
+            let probe = self.probe.probe_in(
                 rays,
-                self.body.world(),
+                self.body.query_world(),
                 &settings,
                 ProbePose {
                     feet: [x + sx, y + sy, z + sz],
@@ -193,6 +193,16 @@ impl Mover {
                             dt,
                         );
                         handled = true;
+                    }
+                    Run::Hover(hover) => {
+                        let previous = velocity.map(|axis| axis as f32);
+                        let advanced = hover.advance(previous, dt as f32);
+                        velocity = advanced.map(f64::from);
+                        // Kind 6's slot 11 returns false: take off before
+                        // ordinary friction/gravity, after the spring update.
+                        if advanced[1] - previous[1] > TAKE_OFF as f32 {
+                            self.posture.take_off();
+                        }
                     }
                     Run::Path(run) if rows.nav_present => {
                         match run.step(
@@ -276,8 +286,12 @@ impl Mover {
             // Kind1's slot13 suppresses the common velocity modifiers while
             // its shared phase still drives, regardless of who wrote slot11.
             if !rows.driving() {
-                velocity = change_velocity(
+                let parent_velocity = self
+                    .riding
+                    .map_or([0.0; 3], |riding| riding.carry.map(f64::from));
+                velocity = active_vectors.velocity(
                     active.limit_velocity(velocity, settings.jump_speed),
+                    parent_velocity,
                     &changes,
                 );
             }
@@ -298,9 +312,13 @@ impl Mover {
                 }
             }
             if !moved {
+                // Scalar 27 changes capsule displacement time only, not
+                // behavior velocity, gravity, or the spring update.
+                let move_dt = (dt as f32)
+                    * (active.intent(MOVE_TIME_SCALE, 1.0).clamp(0.0, 100.0) as f32);
                 if driven {
                     let [x, y, z] = velocity.map(|axis| axis as f32);
-                    let delta = dt as f32;
+                    let delta = move_dt;
                     let movement = self
                         .body
                         .move_capsule([x * delta, y * delta, z * delta], delta)?;
@@ -310,7 +328,9 @@ impl Mover {
                     self.pose.velocity = velocity.map(snap);
                     vertical = velocity[1];
                 } else {
-                    vertical = self.move_body(rays, velocity, normal, grounded, dt, carry)?;
+                    vertical = self.move_body(
+                        rays, velocity, normal, grounded, f64::from(move_dt), carry,
+                    )?;
                 }
             }
             self.posture.finish_fall(settings.gravity_scale, vertical);

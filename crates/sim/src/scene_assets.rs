@@ -40,7 +40,7 @@ use crate::{
     objectives::CaptureBox,
     placed_script::PlacedScripts,
     pools::PoolCatalog,
-    projectile_flight::WallHit,
+    projectile_flight::{MapShape, WallHit},
     replication::OwnerBodyRuntime,
     scene::{PlayerAppearance, initial_world, mode_ui, placeable_components, placeable_movement},
     spawned::SpawnGraphs,
@@ -719,6 +719,7 @@ impl SceneAssets {
             mode_random,
             server_placeables.clone(),
             Arc::clone(&map_tags),
+            self.map_areas.entity_references(&map, identifiers),
             map_rays,
             Arc::clone(&volumes),
         );
@@ -1088,6 +1089,11 @@ impl PreparedScene {
     /// gives none.
     pub fn body_hardpoints(&self, body: u64) -> Option<Arc<Hardpoints>> {
         self.hitboxes.hardpoints(body)
+    }
+
+    /// The body's derived first-person profile, without fallback-hero eyes.
+    pub(crate) fn body_eyes(&self, body: u64) -> Option<lucy_content::heroes::Eyes> {
+        self.eyes.get(body)
     }
 
     pub fn heroes(&self) -> &HeroCatalog {
@@ -1522,35 +1528,50 @@ impl PreparedScene {
         reach: f64,
         profile: Option<u64>,
     ) -> Result<Option<f64>, lucy_physics::collision::index::IndexError> {
-        self.projectile_wall(origin, direction, reach, profile)
+        self.projectile_wall(origin, direction, reach, profile, MapShape::Ray)
             .map(|hit| hit.map(|hit| hit.distance))
     }
 
-    /// [`Self::hitscan_wall`] with the normal of the surface it meets, which
-    /// a bouncing projectile leaves by (`crate::projectile_flight`).
+    /// [`Self::hitscan_wall`] with the obstacle witness and normal, using
+    /// the requested legacy ray, native projectile point or sphere policy.
     pub(crate) fn projectile_wall(
         &self,
         origin: [f64; 3],
         direction: [f64; 3],
         reach: f64,
         profile: Option<u64>,
+        shape: MapShape,
     ) -> Result<Option<WallHit>, lucy_physics::collision::index::IndexError> {
-        self.placeable_rays
-            .cast_ray(
-                &self.rays,
-                None,
-                origin,
-                direction,
-                reach,
-                self.ray_profiles.map_mask(profile),
-                false,
-            )
-            .map(|hit| {
-                hit.map(|hit| WallHit {
-                    distance: hit.distance,
-                    normal: hit.normal,
-                })
+        let mask = self.ray_profiles.map_mask(profile);
+        let hit = match shape {
+            MapShape::Ray => self
+                .placeable_rays
+                .cast_ray(&self.rays, None, origin, direction, reach, mask, false),
+            MapShape::ProjectilePoint => self
+                .placeable_rays
+                .cast_ray_including_origin(&self.rays, None, origin, direction, reach, mask, false),
+            MapShape::Sphere(radius) => {
+                let start = origin.map(|component| component as f32);
+                let end = std::array::from_fn(|k| (origin[k] + direction[k] * reach) as f32);
+                return self
+                    .placeable_rays
+                    .sweep_sphere(&self.rays, None, start, end, radius as f32, mask, false)
+                    .map(|hit| {
+                        hit.map(|hit| WallHit {
+                            distance: f64::from(hit.fraction) * reach,
+                            point: hit.point.map(f64::from),
+                            normal: hit.normal.map(f64::from),
+                        })
+                    });
+            }
+        };
+        hit.map(|hit| {
+            hit.map(|hit| WallHit {
+                distance: hit.distance,
+                point: hit.point,
+                normal: hit.normal,
             })
+        })
     }
 
     /// Whether a shot or a projectile's sweep of the volley's ray profile
@@ -2282,14 +2303,17 @@ mod tests {
         };
         let [x, y, z] = spawn.pose.position;
         let body = |entity, team, dx: f64| TargetCandidate {
+            published_hero: None,
             entity,
             team: Some(team),
             dead: false,
+            filter: crate::scene::body_filter(0x80_0000 << team, false),
             controller: None,
             player: None,
             ai: false,
             ai_control: None,
             feet: [x + dx, y, z],
+            eye_position: None,
             height: 1.8,
             radius: 0.4,
             yaw: 0.0,
@@ -2391,14 +2415,17 @@ mod tests {
         let [x, y, z] = spawn.pose.position;
         // Yaw 0 looks along +z.
         let body = |entity, team, [dx, dz]: [f64; 2]| TargetCandidate {
+            published_hero: None,
             entity,
             team: Some(team),
             dead: false,
+            filter: crate::scene::body_filter(0x80_0000 << team, false),
             controller: None,
             player: None,
             ai: false,
             ai_control: None,
             feet: [x + dx, y, z + dz],
+            eye_position: None,
             height: 1.8,
             radius: 0.4,
             yaw: 0.0,
@@ -2512,9 +2539,12 @@ mod tests {
         let enemies: Vec<u32> = (2..6).map(|slot| 0xa000_0001 | slot << 8).collect();
         let [x, y, z] = spawn.pose.position;
         let player = |body, team, [dx, dz]: [f64; 2]| PlayerTarget {
+            published_hero: None,
             body,
             team,
+            filter: crate::scene::body_filter(0x80_0000 << team, false),
             pose: scene.player_target(hero, [x + dx, y, z + dz], 0, false),
+            eye_position: None,
             dead: false,
             health: None,
             hardpoints: None,
@@ -2807,9 +2837,12 @@ mod tests {
             .set_entity_variables(&Variables::from([(342, ScriptValue::Float(2310.0))]))
             .unwrap();
         let me = PlayerTarget {
+            published_hero: None,
             body: spawn.entity,
             team: 0,
+            filter: crate::scene::body_filter(0x80_0000, false),
             pose: scene.player_target(hero, feet, yaw, false),
+            eye_position: None,
             dead: false,
             health: None,
             hardpoints: scene.body_hardpoints(hero.body),

@@ -7,14 +7,17 @@ impl<W: World + ?Sized> InstanceContext<'_, W> {
         if !self.reads.contains(&key) {
             self.reads.push(key);
         }
-        // A volley's outputs are volatile bindings (StartFiring binds them
-        // with the flag `+0x29` set: `0x7FF78AA83310`/`0x7FF78AA831F0`
-        // argument 6), so the client's read of the variable puts the reader
-        // on its instance's update list (`0x7FF78AA82AD0`).
+        // Time-varying outputs carry the client's volatile binding flag
+        // (+0x29). A Stack inherits it from the values its expression read.
         if self.machine.links.get(&key).is_some_and(|entries| {
-            entries
-                .iter()
-                .any(|entry| matches!(entry.output, LinkValue::Volley(_)))
+            entries.iter().any(|entry| match entry.output {
+                LinkValue::Volley(_) | LinkValue::Chase | LinkValue::Cooldown => true,
+                LinkValue::Fixed(_) => {
+                    self.machine.snapshot.instances[&entry.state.instance].states[&entry.state.raw]
+                        .value_volatile
+                }
+                _ => false,
+            })
         }) {
             self.read_volatile = true;
         }
@@ -271,6 +274,11 @@ impl<W: World + ?Sized> Context for InstanceContext<'_, W> {
         self.world.entity_position(self.site, entity)
     }
 
+    fn entity_eye_position(&mut self, entity: u32) -> Option<[f64; 3]> {
+        self.read_native = true;
+        self.world.entity_eye_position(self.site, entity)
+    }
+
     fn hardpoint(&mut self, entity: u32, hardpoint: u64) -> Option<[f64; 3]> {
         self.read_native = true;
         self.world.hardpoint(self.site, entity, hardpoint)
@@ -284,6 +292,17 @@ impl<W: World + ?Sized> Context for InstanceContext<'_, W> {
     fn entity_yaw(&mut self, entity: u32) -> Option<i32> {
         self.read_native = true;
         self.world.entity_yaw(self.site, entity)
+    }
+
+    fn entity_transform(
+        &mut self,
+        entity: u32,
+        bone: Option<u32>,
+        hardpoint: Option<u64>,
+    ) -> Option<expr::EntityTransform> {
+        self.read_native = true;
+        self.world
+            .entity_transform(self.site, entity, bone, hardpoint)
     }
 
     fn speed_scale(&mut self, entity: u32) -> Option<f64> {

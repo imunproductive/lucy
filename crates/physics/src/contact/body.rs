@@ -35,10 +35,12 @@ use crate::{
     contact::hull::HullContactError,
     contact::math::{TINY, Vec3, add, dot, maxps, minps, scale, sub},
     contact::mesh::ContactBounds,
-    contact::round::{Capsule, RoundShape, splat_tiny},
+    contact::round::{RoundShape, splat_tiny},
     contact::solver::{Constraint, ContactPlane, project_target},
     contact::triangle::{SKIN, TOUCH, closest_parameters},
-    contact::world::{ContactWorld, PROXY_MARGIN, StaticGeometry, StaticShape, WorldHit, overlaps},
+    contact::world::{
+        ContactQuery, ContactWorld, PROXY_MARGIN, StaticGeometry, StaticShape, WorldHit, overlaps,
+    },
 };
 
 const MAX_ROUNDS: u32 = 20;
@@ -65,7 +67,7 @@ pub struct CharacterBody {
     epoch: u64,
     /// The capsules of the other characters that block the moves
     /// ([`CharacterBody::set_peers`]).
-    peer_capsules: Vec<Capsule>,
+    peer_capsules: Vec<CapsulePose>,
     /// Native mover scalar 22 gates peer contacts, not map contacts.
     character_collision: bool,
     /// Their contacts during a move, with their fat AABBs.
@@ -122,10 +124,9 @@ impl CharacterBody {
     /// for each pose and takes them out after it). Broadphase exclusions
     /// last only for the current round: a later projected sweep can meet a
     /// peer again, as the native pair gather at `0x7FF789D105DE` does.
-    /// The ground probe, the sweeps and the stance fit test leave them out:
-    /// the body cannot stand on another character, and nothing stops a
-    /// stance change.
-    pub fn set_peers(&mut self, peers: impl IntoIterator<Item = Capsule>) {
+    /// The ground probe queries these same ownerless mover proxies through
+    /// `query_world`; generic sweeps and stance fit use the static world.
+    pub fn set_peers(&mut self, peers: impl IntoIterator<Item = CapsulePose>) {
         self.peer_capsules.clear();
         self.peer_capsules.extend(peers);
     }
@@ -145,6 +146,13 @@ impl CharacterBody {
 
     pub fn world(&self) -> &ContactWorld {
         &self.world
+    }
+
+    pub(crate) fn query_world(&self) -> ContactQuery<'_> {
+        ContactQuery {
+            world: &self.world,
+            peers: &self.peer_capsules,
+        }
     }
 
     pub fn fresh_at(&self, position: Vec3) -> Self {
@@ -293,7 +301,7 @@ impl CharacterBody {
         if self.character_collision {
             for &capsule in &self.peer_capsules {
                 let geometry = StaticGeometry::Round {
-                    shape: RoundShape::Capsule(capsule),
+                    shape: RoundShape::Capsule(capsule.world_capsule()),
                     mask: PEER_MASK,
                 };
                 let Ok(shape) = StaticShape::new(geometry, None, 0) else {

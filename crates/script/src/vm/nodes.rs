@@ -1182,6 +1182,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             // It changes neither commands nor physical movement.
             "STU_54A1A6B6" => StateKind::Plain,
             "STU_C168636D" => StateKind::Turn,
+            "STU_A9C4FF83" => StateKind::Hover,
             "STU_6154B909" => StateKind::Rise,
             // The scoped heroes' zoom-in input flag (Widowmaker `001B`
             // st103, Ana `0B94` st78, Ashe `14FC` st111; codec none). The
@@ -1407,6 +1408,10 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             StateKind::Ledge => self.begin_climb(key, node, true)?,
             StateKind::WallClimb => self.begin_climb(key, node, false)?,
             StateKind::Turn => self.begin_turn(key, node)?,
+            StateKind::Hover => {
+                self.hover_block(key, node);
+                self.register_tick(key, self.machine.now_ms);
+            }
             StateKind::Rise => {
                 self.rise_block(key, node);
                 self.register_tick(key, self.machine.now_ms);

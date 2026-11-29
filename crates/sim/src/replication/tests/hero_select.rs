@@ -62,17 +62,30 @@ fn h_opens_a_pick_switches_and_288b_closes() {
             .select_shown
             .map(|shown| (shown.open, shown.pick, shown.hero))
     };
-    let frames = |world: &WorldDelivery| {
-        world
-            .queued
-            .iter()
-            .filter(|record| record.update.entity == PLAYER && record.update.chunk.is_some())
-            .count()
+    // This fixture emits no ACK-only chunks: the latest data number counts
+    // produced frames, including an ACKed bootstrap removed from the queue.
+    let frames = |world: &WorldDelivery| world.controller.latest_data();
+    let ready = |world: &WorldDelivery| {
+        let snapshot = world
+            .controller_script
+            .as_ref()
+            .unwrap()
+            .snapshot()
+            .unwrap();
+        let screen = snapshot
+            .instances
+            .values()
+            .find(|instance| instance.graph == 0x288b)
+            .unwrap();
+        screen.states[&71].tracked.len()
     };
+    assert_eq!(ready(&world), 0);
     assert_eq!(shown(&world), Some((true, None, None)));
     let skins = |world: &WorldDelivery| world.select_shown.is_some_and(|shown| shown.skins);
     assert!(!skins(&world), "no skin selector in the Range");
     assert_eq!(frames(&world), 1);
+    // Subsequent sparse frames use the acknowledged bootstrap as their base.
+    assert!(world.controller.arrived(1).advanced);
 
     let mut tick = FIRST_TICK + 1;
     let message = |world: &mut WorldDelivery, tick: u32, message: Message| {
@@ -96,6 +109,7 @@ fn h_opens_a_pick_switches_and_288b_closes() {
     assert_eq!(world.hero(), Some(SOLDIER));
     assert_eq!(shown(&world), Some((true, Some(SOLDIER), Some(SOLDIER))));
     assert_eq!(frames(&world), 2);
+    assert_eq!(ready(&world), 1, "06E4 held after first possession");
     tick += 1;
     world.send_hero_select(&scene, tick).unwrap();
     assert_eq!(shown(&world), Some((false, Some(SOLDIER), Some(SOLDIER))));
@@ -112,6 +126,25 @@ fn h_opens_a_pick_switches_and_288b_closes() {
         request(PICK_HERO, ANA.to_le_bytes().to_vec()),
     );
     assert_eq!(world.hero(), Some(ANA));
+    assert_eq!(
+        ready(&world),
+        1,
+        "hero change replaces, not duplicates, 06E4"
+    );
+    assert_eq!(world.generation, 2, "one body per accepted different hero");
+    assert_eq!(
+        world
+            .controller_script
+            .as_ref()
+            .unwrap()
+            .snapshot()
+            .unwrap()
+            .instances[&1]
+            .variables
+            .get(&8738),
+        Some(&ScriptValue::Asset(ANA)),
+        "0C90 st17 keeps the new pick, not its cleared end value"
+    );
     tick += 1;
     world.send_hero_select(&scene, tick).unwrap();
     assert_eq!(shown(&world), Some((false, Some(ANA), Some(ANA))));
@@ -133,6 +166,12 @@ fn h_opens_a_pick_switches_and_288b_closes() {
         request(PICK_HERO, SOLDIER.to_le_bytes().to_vec()),
     );
     assert_eq!(world.hero(), Some(ANA));
+    assert_eq!(
+        ready(&world),
+        1,
+        "a refused pick does not clear the held send"
+    );
+    assert_eq!(world.generation, 2, "a refused pick creates no body");
     let snapshot = world
         .controller_script
         .as_ref()
@@ -216,7 +255,7 @@ fn the_controller_gets_its_command_frame_before_the_first_body() {
     // 100 ms later.
     world.send_controller_ack(FIRST_TICK + 1, Duration::ZERO);
     assert_eq!(controller_chunks(&world), first);
-    assert!(world.controller.arrived(first[0]));
+    assert!(world.controller.arrived(first[0]).advanced);
 
     // 16 ms ticks from 0 to 1008 ms: an ack at the first tick at or past
     // each due time, 112, 224, 336, 448, 560, 672, 784 and 896 ms (the next
