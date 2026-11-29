@@ -1726,6 +1726,7 @@ mod tests {
             movement_parent: None,
             team: Some(1),
             dead: false,
+            filter: 0,
             controller: Some(controller),
             player: Some(controller),
             ai: false,
@@ -1821,6 +1822,7 @@ mod tests {
             movement_parent: None,
             team: None,
             dead: false,
+            filter: 0,
             controller: None,
             player: None,
             ai: false,
@@ -1903,8 +1905,8 @@ mod tests {
             // Match sim::bots::yaw_of for the authored Y-axis quaternion.
             let y = row["rotation"][1].as_f64().unwrap();
             let w = row["rotation"][3].as_f64().unwrap();
-            let yaw = (y.atan2(w) * 65536.0 / std::f64::consts::PI).round_ties_even()
-                as i64 as i16 as i32;
+            let yaw = (y.atan2(w) * 65536.0 / std::f64::consts::PI).round_ties_even() as i64 as i16
+                as i32;
             let bot = BotBody::start(
                 Arc::clone(&graphs),
                 BotSpawn {

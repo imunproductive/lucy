@@ -3304,6 +3304,7 @@ fn crossfade_follows_foreign_song_and_amp_changes() {
         entity: LUCIO,
         team: Some(0),
         dead: false,
+        filter: crate::scene::body_filter(0x80_0000, false),
         controller: Some(LUCIO & !0xff),
         player: Some(LUCIO & !0xff),
         ai: false,
