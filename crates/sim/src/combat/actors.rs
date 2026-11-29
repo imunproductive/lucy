@@ -866,9 +866,7 @@ mod tests {
             transform: None,
             model_frames: None,
         };
-        spawned.advance(0, vec![body(OWNER, 0), body(OTHER, 1)], [], &[], || {
-            panic!("no projectile")
-        });
+        spawned.advance(0, vec![body(OWNER, 0), body(OTHER, 1)], [], &[]);
         let impact = Impact {
             entity,
             distance: 0.0,
