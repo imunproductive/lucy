@@ -20,5 +20,6 @@ serde_json = { workspace = true, features = ["raw_value"] }
 tracing.workspace = true
 
 [dev-dependencies]
+lucy-simd.workspace = true
 lucy-testkit.workspace = true
 sha2.workspace = true

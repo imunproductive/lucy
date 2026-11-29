@@ -422,6 +422,7 @@ mod tests {
         .collect();
         Hull {
             mask: 1,
+            surface_flags: 0,
             centroid: [0.0; 3],
             vertices,
             planes,

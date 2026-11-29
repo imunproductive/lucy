@@ -61,7 +61,7 @@ fn flat_floor() -> (TriangleIndex, Arc<ContactWorld>) {
         ],
     };
     let mesh = ContactMesh::new(mesh, [1.0; 3], u16::MAX).unwrap();
-    let shape = StaticShape::new(StaticGeometry::Mesh(Arc::new(mesh)), None).unwrap();
+    let shape = StaticShape::new(StaticGeometry::Mesh(Arc::new(mesh)), None, 0).unwrap();
     (rays, Arc::new(ContactWorld::new(vec![shape]).unwrap()))
 }
 

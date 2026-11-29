@@ -319,12 +319,19 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         let buffer = state
             .buffered_press
             .filter(|press| press.activation == state.activation);
-        let duration = field(&node.fields, "m_246438AD");
-        let early = if let Some(press) = buffer.filter(|_| !duration.is_null()) {
-            let waited = ((self.machine.now_ms - press.time_ms) as f64 / 1000.0) as f32;
-            self.evaluate(key.instance, node, duration, None)
-                .is_some_and(|value| f64::from(waited) <= expr::to_float(&value))
-                && !blocked
+        // OnEnter 0x7FF78AAACB65..0x7FF78AAACB94 evaluates an absent
+        // timeout as 0, not as "no buffer": a press at this same clock
+        // still fires the down plug when the state becomes active.
+        let early = if let Some(press) = buffer {
+            let waited = (self.machine.now_ms - press.time_ms) as f32 * 0.001_f32;
+            let duration = field(&node.fields, "m_246438AD");
+            let duration = if duration.is_null() {
+                Some(0.0)
+            } else {
+                self.evaluate(key.instance, node, duration, None)
+                    .map(|value| expr::to_float(&value) as f32)
+            };
+            duration.is_some_and(|duration| waited <= duration) && !blocked
         } else {
             false
         };

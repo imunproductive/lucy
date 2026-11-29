@@ -13,6 +13,7 @@ fn a_capsule_shape_becomes_a_prism_around_it() {
         b: [0.0, 1.0, 0.0],
         radius: 0.5,
         mask: 0x18,
+        surface_flags: 0,
     };
     append_prism(&mut triangles, capsule).unwrap();
     let corners: Vec<Vec3> = triangles

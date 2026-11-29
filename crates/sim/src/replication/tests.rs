@@ -2752,7 +2752,9 @@ fn allied_health_bars_give_or_take_the_support_tag_of_the_body() {
                 _ => None,
             };
             assert_eq!(
-                delivered.state(id, raw).is_some(),
+                delivered
+                    .state(id, raw)
+                    .is_some_and(|state| state.is_active()),
                 effect.is_some(),
                 "st{raw} in the owner frame"
             );

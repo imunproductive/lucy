@@ -36,8 +36,6 @@
 //!
 //! [`TURNING`]: lucy_wire::entity::TURNING
 
-use crate::mover::MoveKey;
-
 /// Degrees to radians as the block takes them (slot 56).
 const RADIANS: f32 = 0.017_453_292;
 /// The right throttle's scale (`dword_7FF78B523B58`).
@@ -73,33 +71,22 @@ impl Turn {
     }
 }
 
-/// A running turn: its state's key, its block and the rate (`+0xD0`).
+/// A turn row's block. Its rate is the mover's shared `+0xD0` prediction.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Run {
-    pub key: MoveKey,
     turn: Turn,
-    rate: f32,
 }
 
 impl Run {
-    /// Slot 4: the rate starts at 0.
-    pub fn start(key: MoveKey, turn: Turn) -> Self {
-        Self {
-            key,
-            turn,
-            rate: 0.0,
-        }
-    }
-
-    pub fn rate(&self) -> f32 {
-        self.rate
+    pub fn start(turn: Turn) -> Self {
+        Self { turn }
     }
 
     /// Slot 7: one tick's rate from the command's right throttle, and the
     /// yaw (16-bit turn units) it turns the body to from `yaw`.
-    pub fn step(&mut self, yaw: i32, right: i8, dt: f32) -> i32 {
+    pub fn step(&self, prediction: &mut f32, yaw: i32, right: i8, dt: f32) -> i32 {
         let throttle = f32::from(right) * THROTTLE;
-        let mut rate = self.rate - dt * self.turn.acceleration * throttle;
+        let mut rate = *prediction - dt * self.turn.acceleration * throttle;
         if throttle.abs() < NO_THROTTLE {
             let fall = dt * self.turn.deceleration;
             rate = if rate > 0.0 {
@@ -108,8 +95,8 @@ impl Run {
                 (fall + rate).min(0.0)
             };
         }
-        self.rate = rate.min(self.turn.greatest).max(-self.turn.greatest);
-        let turned = self.rate * dt + yaw as i16 as f32 * UNIT_RADIANS;
+        *prediction = rate.min(self.turn.greatest).max(-self.turn.greatest);
+        let turned = *prediction * dt + yaw as i16 as f32 * UNIT_RADIANS;
         let scaled = turned * RADIAN_UNITS;
         let units = if scaled >= 0.0 {
             scaled + 0.5
@@ -125,12 +112,7 @@ mod tests {
     use super::*;
 
     fn charge() -> Run {
-        let key = MoveKey {
-            instance: 2,
-            raw_state: 6,
-            activation: 1,
-        };
-        Run::start(key, Turn::from_degrees(240.0, 240.0, 30.0))
+        Run::start(Turn::from_degrees(240.0, 240.0, 30.0))
     }
 
     /// Practice Range session r0 (2026-11-22, `keys`): with the right key
@@ -140,52 +122,65 @@ mod tests {
     /// key is let go.
     #[test]
     fn the_side_key_turns_the_charge_up_to_its_greatest_rate() {
-        let mut run = charge();
+        let run = charge();
+        let mut rate = 0.0;
         let mut yaw = 28672; // 157.5°
-        yaw = run.step(yaw, 127, 0.016);
-        assert_eq!(run.rate(), -0.067_020_65);
+        yaw = run.step(&mut rate, yaw, 127, 0.016);
+        assert_eq!(rate, -0.067_020_65);
         // −0.0614° is 11.2 units.
         assert_eq!(yaw, 28661);
         for _ in 0..20 {
-            yaw = run.step(yaw, 127, 0.016);
+            yaw = run.step(&mut rate, yaw, 127, 0.016);
         }
-        assert_eq!(run.rate(), -30.0 * RADIANS);
+        assert_eq!(rate, -30.0 * RADIANS);
         let held = yaw;
-        yaw = run.step(yaw, 0, 0.016);
-        assert!(run.rate() > -30.0 * RADIANS && run.rate() < 0.0);
+        yaw = run.step(&mut rate, yaw, 0, 0.016);
+        assert!(rate > -30.0 * RADIANS && rate < 0.0);
         assert!(yaw < held);
         for _ in 0..10 {
-            yaw = run.step(yaw, 0, 0.016);
+            yaw = run.step(&mut rate, yaw, 0, 0.016);
         }
-        assert_eq!(run.rate(), 0.0);
-        assert_eq!(run.step(yaw, 0, 0.016), yaw);
+        assert_eq!(rate, 0.0);
+        assert_eq!(run.step(&mut rate, yaw, 0, 0.016), yaw);
     }
 
     /// The crash's turn (st7) has no rate at all: the body keeps its yaw
     /// whatever the keys do.
     #[test]
     fn a_turn_without_a_rate_holds_the_yaw() {
-        let mut run = Run::start(
-            MoveKey {
-                instance: 2,
-                raw_state: 7,
-                activation: 1,
-            },
-            Turn::from_degrees(0.0, 0.0, 0.0),
-        );
-        assert_eq!(run.step(-32000, -127, 0.016), -32000);
-        assert_eq!(run.rate(), 0.0);
+        let run = Run::start(Turn::from_degrees(0.0, 0.0, 0.0));
+        let mut rate = 0.0;
+        assert_eq!(run.step(&mut rate, -32000, -127, 0.016), -32000);
+        assert_eq!(rate, 0.0);
     }
 
     /// The yaw past half a turn wraps as the client's 16-bit units do.
     #[test]
     fn the_turned_yaw_wraps_at_half_a_turn() {
-        let mut run = charge();
+        let run = charge();
+        let mut rate = 0.0;
         for _ in 0..20 {
-            run.step(0, -127, 0.016);
+            run.step(&mut rate, 0, -127, 0.016);
         }
-        assert_eq!(run.rate(), 30.0 * RADIANS);
+        assert_eq!(rate, 30.0 * RADIANS);
         // 179.995° + 0.48°: 32854 units, past 32767.
-        assert_eq!(run.step(32767, -127, 0.016), 32854 - 65536);
+        assert_eq!(run.step(&mut rate, 32767, -127, 0.016), 32854 - 65536);
+    }
+}
+
+#[cfg(test)]
+mod shared_prediction_tests {
+    use super::*;
+    #[test]
+    fn ordered_turn_rows_update_one_native_rate() {
+        let first = Run::start(Turn::from_degrees(240.0, 240.0, 120.0));
+        let second = Run::start(Turn::from_degrees(120.0, 120.0, 120.0));
+        let mut rate = 0.0;
+        let yaw = first.step(&mut rate, 0, 127, 0.016);
+        second.step(&mut rate, yaw, 127, 0.016);
+        let throttle = 127.0 * THROTTLE;
+        let expected =
+            (0.0 - 0.016 * (240.0 * RADIANS) * throttle) - 0.016 * (120.0 * RADIANS) * throttle;
+        assert_eq!(rate, expected);
     }
 }

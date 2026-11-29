@@ -1,12 +1,9 @@
 //! Prepared static collision geometry for retail build 104319.
 //!
-//! Both movement and expanded ray sidecars use the format of
-//! `ow174/game/collision.py`, version 5: a JSON header, then the shapes
-//! packed with XZ. Version 6 is the same with the shapes packed with zlib,
-//! which unpacks about ten times faster (0.05 s instead of 0.55 s for the
-//! Practice Range's ray cache); the server writes it and reads both. This
-//! module decodes the geometry and metadata. Construction of contact worlds
-//! and spatial queries happens after loading.
+//! Version 7 stores native solid query surface flags alongside the mask,
+//! with a JSON header and zlib-packed shapes. Versions 5/6 omitted these
+//! flags and are rejected rather than silently turning unknown flags into
+//! zero. Construction of contact worlds and spatial queries follows loading.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -16,16 +13,12 @@ use std::io::{self, BufReader, Read};
 use std::path::Path;
 
 use flate2::read::ZlibDecoder;
-use lzma_rust2::XzReader;
 use serde::{Deserialize, Deserializer, de};
 use serde_json::Value;
 
 pub const MAGIC: &[u8; 8] = b"OW174COL";
-/// The version the server writes: the shapes packed with zlib.
-pub const VERSION: u32 = 6;
-/// The Python caches' version, which the server still reads: the shapes
-/// packed with XZ.
-pub const XZ_VERSION: u32 = 5;
+/// Native solid query flags and zlib-packed shapes.
+pub const VERSION: u32 = 7;
 pub const RAY_GEOMETRY: &str = "expanded-static-rays";
 pub const RAY_PROP_SCOPE: &str = "indexed-static-models";
 pub const RAY_ROOT_PROP_SCOPE: &str = "indexed-and-authenticated-roots";
@@ -34,7 +27,6 @@ pub const ALL_CATEGORIES: u16 = 0xffff;
 const MAX_HEADER_BYTES: usize = 1 << 20;
 const MAX_COMPRESSED_BYTES: u64 = 128 << 20;
 const MAX_GEOMETRY_BYTES: usize = 128 << 20;
-const XZ_MEMORY_KIB: u32 = 64 * 1024;
 const MAX_TOP_LEVEL_RECORDS: usize = 1 << 16;
 const MAX_MODEL_SHAPES: usize = 1 << 16;
 
@@ -207,7 +199,7 @@ pub fn read_header(input: &mut impl Read) -> Result<CacheHeader, CacheError> {
     read_versioned_header(input).map(|(_, header)| header)
 }
 
-/// The file's version ([`VERSION`] or [`XZ_VERSION`]) and header.
+/// The file's version ([`VERSION`]) and header.
 fn read_versioned_header(input: &mut impl Read) -> Result<(u32, CacheHeader), CacheError> {
     let mut prefix = [0; 16];
     if let Err(error) = input.read_exact(&mut prefix) {
@@ -221,7 +213,7 @@ fn read_versioned_header(input: &mut impl Read) -> Result<(u32, CacheHeader), Ca
         return Err(CacheError::Magic);
     }
     let version = u32::from_le_bytes(prefix[8..12].try_into().unwrap());
-    if version != VERSION && version != XZ_VERSION {
+    if version != VERSION {
         return Err(CacheError::Version(version));
     }
     let length = u32::from_le_bytes(prefix[12..].try_into().unwrap());
@@ -272,6 +264,7 @@ pub struct HalfEdge {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hull {
     pub mask: u16,
+    pub surface_flags: u16,
     pub centroid: [f32; 3],
     pub vertices: Vec<[f32; 3]>,
     pub planes: Vec<[f32; 4]>,
@@ -283,11 +276,13 @@ pub struct Hull {
 pub enum Shape {
     Sphere {
         mask: u16,
+        surface_flags: u16,
         center: [f32; 3],
         radius: f32,
     },
     Capsule {
         mask: u16,
+        surface_flags: u16,
         a: [f32; 3],
         b: [f32; 3],
         radius: f32,
@@ -297,6 +292,19 @@ pub enum Shape {
         mask: u16,
         mesh: Mesh,
     },
+}
+
+impl Shape {
+    /// Native query highword for solids. Meshes retain it per triangle.
+    pub fn surface_flags(&self) -> Option<u16> {
+        match self {
+            Self::Sphere { surface_flags, .. } | Self::Capsule { surface_flags, .. } => {
+                Some(*surface_flags)
+            }
+            Self::Hull(hull) => Some(hull.surface_flags),
+            Self::Mesh { .. } => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -348,15 +356,8 @@ fn decode(
 ) -> Result<CollisionCache, CacheError> {
     let mut payload = Vec::new();
     let mut compressed = input.take(MAX_COMPRESSED_BYTES + 1);
-    let decoder: Box<dyn Read + '_> = if version == XZ_VERSION {
-        Box::new(XzReader::new_mem_limit(
-            &mut compressed,
-            true,
-            XZ_MEMORY_KIB,
-        ))
-    } else {
-        Box::new(ZlibDecoder::new(&mut compressed))
-    };
+    debug_assert_eq!(version, VERSION);
+    let decoder = ZlibDecoder::new(&mut compressed);
     decoder
         .take((MAX_GEOMETRY_BYTES + 1) as u64)
         .read_to_end(&mut payload)
@@ -459,6 +460,7 @@ impl<'a> Geometry<'a> {
         let vertex_count = usize::from(self.u16()?);
         let face_count = usize::from(self.u16()?);
         let edge_count = usize::from(self.u16()?);
+        let surface_flags = self.u16()?;
         self.require(12 + 12 * vertex_count + 17 * face_count + 4 * edge_count)?;
         let centroid = self.point()?;
         let vertices = (0..vertex_count)
@@ -491,6 +493,7 @@ impl<'a> Geometry<'a> {
         }
         Ok(Hull {
             mask,
+            surface_flags,
             centroid,
             vertices,
             planes,
@@ -503,11 +506,13 @@ impl<'a> Geometry<'a> {
         Ok(match self.u8()? {
             0 => Shape::Sphere {
                 mask: self.u16()?,
+                surface_flags: self.u16()?,
                 center: self.point()?,
                 radius: self.f32()?,
             },
             1 => Shape::Capsule {
                 mask: self.u16()?,
+                surface_flags: self.u16()?,
                 a: self.point()?,
                 b: self.point()?,
                 radius: self.f32()?,
@@ -574,7 +579,7 @@ fn mesh_bytes(vertices: usize, triangles: usize) -> usize {
 fn geometry(header: CacheHeader, payload: &[u8]) -> Result<CollisionCache, CacheError> {
     let mut raw = Geometry(payload);
     let minimum = header.meshes.iter().fold(
-        20 * header.hulls + 2 * header.models + 46 * header.placements,
+        22 * header.hulls + 2 * header.models + 46 * header.placements,
         |sum, &[vertices, triangles]| sum.saturating_add(mesh_bytes(vertices, triangles)),
     );
     raw.require(minimum)?;
@@ -635,15 +640,15 @@ mod tests {
         })
     }
 
-    fn xz_fixture() -> Vec<u8> {
-        // Python ow174.game.collision.pack on one synthetic core mesh, one hull,
-        // a model with all four shapes, and two placements in different groups.
+    fn fixture() -> Vec<u8> {
+        // The original Python fixture's geometry/float bits/order, upgraded
+        // to v7 by inserting flags 3456/4567/5678 in hull/sphere/capsule.
         from_hex(concat!(
-            "fd377a585a000004e6d6b4460200210116000000742fe5a3e001c500745d00006a1e7887fb7a057c8",
-            "db04fc223979e5f12a7306ff1a8a3fea0fc89001c99e6daca58363febe5419c7ff8591742366c9c",
-            "ca413e871c52b1a550b2af829b5e51daa7e32a60cd0dd556a402906e5c8c57be215ed97735b6b909",
-            "e80ffca480e467bb34ec336694df03247c81e7ca35841bb0b88d00009046f7a631c73eda00019001",
-            "c6030000ade433b2b1c467fb020000000004595a",
+            "7801b550bb11c3200c7d800b97be54293d84eb584d56f00a5921a546c9288ce24df0",
+            "93488ec3452e4d74882709fd78808b02bad2121eaa525f19c8c45d22804035312c6f",
+            "19e7e532213196b02d7c90564d8f6dbe75f58c3ad5cc8cc2ee252016ce1b80118f7",
+            "b5f8f354c786e3598cfeb0ae3b7f8a77dd2957f6c2cd0d47e37e5f8df1863ad4bc7",
+            "373f63bec73e09c4ea1be72276b59966bb125ad501cd7546e3",
         ))
     }
 
@@ -655,8 +660,8 @@ mod tests {
     }
 
     #[test]
-    fn reads_python_xz_geometry_without_changing_float_bits_or_order() {
-        let blob = [encode_header(XZ_VERSION, &header()), xz_fixture()].concat();
+    fn reads_query_flags_without_changing_float_bits_or_order() {
+        let blob = [encode_header(VERSION, &header()), fixture()].concat();
         let cache = read_movement_cache(blob.as_slice()).unwrap();
         let mesh = &cache.meshes[0];
         assert_eq!(cache.header.name, "synthetic");
@@ -684,6 +689,7 @@ mod tests {
         );
         let hull = &cache.hulls[0];
         assert_eq!(hull.mask, 0x10);
+        assert_eq!(hull.surface_flags, 0x3456);
         assert_eq!(hull.centroid, [2.0, 3.0, 4.0]);
         assert_eq!(hull.planes, [[0.0, 1.0, 0.0, -2.0]]);
         assert_eq!(hull.faces, [0]);
@@ -701,11 +707,13 @@ mod tests {
             [
                 Shape::Sphere {
                     mask: 8,
+                    surface_flags: 0x4567,
                     center: [1.0, 2.0, 3.0],
                     radius: 0.5
                 },
                 Shape::Capsule {
                     mask: 16,
+                    surface_flags: 0x5678,
                     a: [1.0, 1.5, 2.0],
                     b: [3.0, 4.0, 5.0],
                     radius: 0.25
@@ -741,7 +749,7 @@ mod tests {
 
     #[test]
     fn rejects_other_versions_oversize_headers_and_truncated_compression() {
-        for version in [2, 3, 4, 7] {
+        for version in [2, 3, 4, 5, 6, 8] {
             let blob = encode_header(version, &header());
             assert!(
                 matches!(read_cache(blob.as_slice()), Err(CacheError::Version(found)) if found == version)
@@ -761,26 +769,11 @@ mod tests {
             Err(CacheError::CountLimit)
         ));
 
-        let mut blob = [encode_header(XZ_VERSION, &header()), xz_fixture()].concat();
+        let mut blob = [encode_header(VERSION, &header()), fixture()].concat();
         blob.truncate(blob.len() - 6);
         assert!(matches!(
             read_cache(blob.as_slice()),
             Err(CacheError::Compression(_))
-        ));
-    }
-
-    #[test]
-    fn rejects_xz_dictionaries_above_the_working_memory_limit() {
-        // Synthetic XZ stream with the LZMA2 dictionary changed to 256 MiB
-        // and the block header CRC recalculated.
-        let xz = from_hex(concat!(
-            "fd377a585a000004e6d6b44602002101200000000988a57601000468656c6c6f00000000b137b9d",
-            "be5da1e9b00011d05b82d80af1fb6f37d010000000004595a",
-        ));
-        let blob = [encode_header(XZ_VERSION, &header()), xz].concat();
-        assert!(matches!(
-            read_cache(blob.as_slice()),
-            Err(CacheError::Compression(error)) if error.kind() == io::ErrorKind::OutOfMemory
         ));
     }
 
@@ -820,7 +813,7 @@ mod tests {
         metadata["ckey"] = json!("core key");
         metadata["prop_placement_ckey"] = json!("prop key");
         metadata["prop_records_sha256"] = json!(digest);
-        let blob = [encode_header(XZ_VERSION, &metadata), xz_fixture()].concat();
+        let blob = [encode_header(VERSION, &metadata), fixture()].concat();
         let required = RayCacheIdentity {
             map_guid: MAP,
             collision_ckey: "core key",

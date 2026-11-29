@@ -303,6 +303,15 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                         taken = true;
                         continue;
                     }
+                    if target.class == "STUStatescriptStateBlinkEffect" && input == "m_C2440186" {
+                        taken = self.blink_input(key, target) || taken;
+                        continue;
+                    }
+                    if target.class == "STU_43DB06B1" && input == "m_6647ED22" {
+                        self.freeze_placement(key);
+                        taken = true;
+                        continue;
+                    }
                     if target.class == "STU_ECAEE401" && input == "m_8CBFEBB9" {
                         // The AI movement state's request input (an
                         // `STU_A1AAB8C4`, client slot 51 `0x7FF789B8A1A0`
@@ -1166,6 +1175,12 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             "STUStatescriptStateMoveTo" => StateKind::MoveTo,
             "STU_4BBC5D09" => StateKind::GrappleCast,
             "STU_1F5ED928" => StateKind::NavPath,
+            "STU_92ED01D0" => StateKind::Ledge,
+            "STU_798B41F4" => StateKind::WallClimb,
+            // 54A1A6B6 has the base lifecycle and only a camera interface
+            // (vtable B533CD8 slots55..57: 8B7110/820050/820400).
+            // It changes neither commands nor physical movement.
+            "STU_54A1A6B6" => StateKind::Plain,
             "STU_C168636D" => StateKind::Turn,
             "STU_A9C4FF83" => StateKind::Hover,
             "STU_6154B909" => StateKind::Rise,
@@ -1223,8 +1238,16 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             "STU_FBFF5DE7" => StateKind::WallCheck,
             "STU_96F571ED" => StateKind::AreaResidency,
             "STU_4C96470A" => StateKind::Landing,
+            "STU_43DB06B1" => StateKind::Placement {
+                frozen: 0,
+                result: placement::PlacementResult::default(),
+            },
             "STU_9935FBC8" => StateKind::ViewLimits { radians: [0; 6] },
             "STUStatescriptStateShockwave" => StateKind::Shockwave,
+            "STUStatescriptStateBlinkEffect" => match self.state(key).map(|state| state.kind) {
+                Some(kind @ StateKind::Blink { .. }) => kind,
+                _ => StateKind::Blink { frame: 0 },
+            },
             "STU_0A6BE10E" if filter_array::is_runnable_filter_array(node) => {
                 StateKind::FilterArray
             }
@@ -1382,6 +1405,8 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             StateKind::MoveTo => self.begin_move_to(key, node),
             StateKind::GrappleCast => self.begin_grapple(key, node, depth)?,
             StateKind::NavPath => self.begin_nav_path(key, node)?,
+            StateKind::Ledge => self.begin_climb(key, node, true)?,
+            StateKind::WallClimb => self.begin_climb(key, node, false)?,
             StateKind::Turn => self.begin_turn(key, node)?,
             StateKind::Hover => {
                 self.hover_block(key, node);
@@ -1433,6 +1458,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             StateKind::WallCheck => self.begin_wall_check(key, node)?,
             StateKind::AreaResidency => self.begin_area_residency(key, node)?,
             StateKind::Landing => self.begin_landing(key, node)?,
+            StateKind::Placement { .. } => self.begin_placement(key, node, depth)?,
             StateKind::ViewLimits { .. } => self.refresh_view_limits(key),
             StateKind::Shockwave => self.begin_shockwave(key, node)?,
             StateKind::ModifyHealth { .. } => self.begin_modify_health(key, node)?,
@@ -1497,6 +1523,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             StateKind::Plain
             | StateKind::MovementMod
             | StateKind::Effect
+            | StateKind::Blink { .. }
             | StateKind::ActiveQuery
             | StateKind::StatTime => {}
         }

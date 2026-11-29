@@ -536,6 +536,10 @@ impl World for PlayerWorld {
         self.movement_fresh && self.is_player_site(site) && movement_restarted(&self.movement)
     }
 
+    fn owner_movement(&self, site: Site) -> Option<&Movement> {
+        self.is_player_site(site).then_some(&self.movement)
+    }
+
     fn body_scale(&mut self, site: Site, target: u32, override_value: &Value) -> Option<f64> {
         if target != self.entity || !self.is_player_site(site) {
             return None;
@@ -673,7 +677,16 @@ impl World for PlayerWorld {
             };
             return Some(self.body_filter | dead);
         }
-        self.listed(entity).map(TargetCandidate::filter_word)
+        self.listed(entity)
+            .map(TargetCandidate::filter_word)
+            // Same placed-entity convention as MapEntityWorld: these
+            // creates carry no component-26 filter word.
+            .or_else(|| self.map_entity(entity).map(|_| 0))
+            .or_else(|| {
+                self.map_rays()?
+                    .placement_overlap_ignored(entity)
+                    .map(|_| 0)
+            })
     }
 
     /// The body, its controller, the mode entity (when the mode has one),
@@ -842,6 +855,33 @@ impl World for PlayerWorld {
 
     fn map_rays(&self) -> Option<&dyn MapRays> {
         self.map_rays.as_deref()
+    }
+
+    fn placement_sight_target(
+        &self,
+        site: Site,
+        target: u32,
+        hardpoint: Option<u64>,
+        normal: [f32; 3],
+    ) -> Option<[f32; 3]> {
+        if !self.is_player_site(site) {
+            return None;
+        }
+        if let Some(point) = hardpoint.and_then(|point| self.hardpoint(site, target, point)) {
+            return Some(point.map(|lane| lane as f32));
+        }
+        if target == self.entity {
+            return self
+                .eye(site, target)
+                .map(|(point, _)| point.map(|lane| lane as f32));
+        }
+        // Other bodies need their native eye data, not capsule height.
+        // Decline rather than substituting the feet or a guessed eye.
+        if self.listed(target).is_some() {
+            return None;
+        }
+        let point = self.map_entity(target)?.position.map(|lane| lane as f32);
+        Some(std::array::from_fn(|axis| point[axis] + normal[axis]))
     }
 
     fn body_on_fire(&mut self, site: Site, entity: u32) -> Option<bool> {

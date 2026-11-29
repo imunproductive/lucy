@@ -33,7 +33,12 @@ fn team_walls_stop_the_team_their_definition_and_script_name() {
                     .flatten()
                     .any(|binding| binding["graph"] == 0x0FA8)
             });
-            let collision = models.get(definition).and_then(|shapes| shapes.as_array());
+            let variant = placeable["model_look"]
+                .as_str()
+                .map(|look| format!("{definition}/{look}"));
+            let collision = models
+                .get(variant.as_deref().unwrap_or(definition))
+                .and_then(|shapes| shapes.as_array());
             // A state-placed model needs each transform field even with
             // no collision, including Volskaya's two component-39 visuals.
             let needs_transform = collision.is_some() || placeable["state_placed"] == true;
