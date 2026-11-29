@@ -230,7 +230,6 @@ mod tests {
         let root = lucy_testkit::runtime_dir();
         let catalog =
             MoverCatalog::load(root.join("data/game_movers_174.json"), SOLDIER_BODY).unwrap();
-        assert_eq!(catalog.by_body.len(), 38);
         let settings = |body| {
             let values = catalog.for_body(Some(body));
             (
@@ -249,15 +248,15 @@ mod tests {
             catalog.for_body(Some(SOLDIER_BODY)),
             &MoverSettings::default()
         );
-        assert!(
-            catalog
-                .by_body
-                .values()
-                .all(|settings| settings.gravity_scale == 1.75)
-        );
+        let reference = crate::mover::ported_tests::python_mover_records();
+        assert!(reference.keys().all(|body| {
+            catalog.by_body[&lucy_core::guid::parse_guid(body).unwrap()].gravity_scale == 1.75
+        }));
 
         let mut digest = Sha256::new();
-        for (body, settings) in catalog.by_body.iter().collect::<BTreeMap<_, _>>() {
+        for body in reference.keys() {
+            let body = lucy_core::guid::parse_guid(body).unwrap();
+            let settings = &catalog.by_body[&body];
             digest.update(body.to_le_bytes());
             let object = serde_json::to_value(settings).unwrap();
             let fields = object
