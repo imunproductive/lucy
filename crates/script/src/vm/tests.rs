@@ -1837,6 +1837,110 @@ fn ordered_stack_entries_use_the_value_below_and_restore_the_hidden_base() {
     assert!(component.snapshot().unwrap().bindings.is_empty());
 }
 
+/// Brigitte's sweep derives its yaw through Stacks from a timed chase.
+/// Derived values and their dependents must advance before chase arrival.
+#[test]
+fn timed_chase_values_propagate_through_volatile_stacks() {
+    let angle = json!({"$":"STU_919FD47C","m_expression":{
+        "m_opcodes":[8,0,8,0,25,6,0,25,6,1,24,0],
+        "m_dynamicVars":[var(154,false)],"m_D99EF254":[30.0,15.0]
+    }});
+    let doubled = json!({"$":"STU_919FD47C","m_expression":{
+        "m_opcodes":[8,0,6,0,25,0],
+        "m_dynamicVars":[var(7092,false)],"m_D99EF254":[2.0]
+    }});
+    let positive = json!({"$":"STU_919FD47C","m_expression":{
+        "m_opcodes":[8,0,6,0,36,0],
+        "m_dynamicVars":[var(101,false)],"m_D99EF254":[0.0]
+    }});
+    let fixture = graph(
+        42,
+        vec![
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({"m_outPlug":plug(&[(1,"m_beginPlug"),(5,"m_beginPlug")],&[])}),
+            ),
+            node(
+                1,
+                "STUStatescriptStateChaseVar",
+                Some(0),
+                json!({
+                    "m_out_Var":var(154,false),"m_EB0FC261":0,
+                    "m_destination":1,"m_5BEFF040":0.2,"m_CB671004":1,
+                    "m_subgraphPlug":plug(&[(2,"m_beginPlug")],&[1,2,3])
+                }),
+            ),
+            node(
+                2,
+                "STUStatescriptStateStack",
+                Some(1),
+                json!({
+                    "m_out_Var":var(7092,false),"m_value":angle,
+                    "m_subgraphPlug":plug(&[(3,"m_beginPlug")],&[2,3])
+                }),
+            ),
+            node(
+                3,
+                "STUStatescriptStateStack",
+                Some(2),
+                json!({
+                    "m_out_Var":var(101,false),"m_value":doubled,
+                    "m_subgraphPlug":plug(&[(4,"m_beginPlug")],&[3])
+                }),
+            ),
+            node(
+                4,
+                "STUStatescriptStateBooleanSwitch",
+                Some(3),
+                json!({"m_condition":positive}),
+            ),
+            node(
+                5,
+                "STUStatescriptStateStack",
+                Some(4),
+                json!({"m_out_Var":var(102,false),"m_value":5}),
+            ),
+        ],
+        json!([1, 2, 3, 4, 5]),
+        json!([0]),
+    );
+    let mut component = Component::start(
+        Arc::new(store(vec![fixture])),
+        42,
+        Variables::new(),
+        vec![Root::new(1, 42)],
+        0,
+        &mut EmptyWorld,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    for frame in 1..=13 {
+        component.advance_frame(frame, &mut EmptyWorld).unwrap();
+        // Timed chase 0..1 over 200 ms, sampled at each frame's final ms.
+        let progress = ((frame * FRAME_MS as u32 + FRAME_MS as u32 - 1) as f32 / 200.0).min(1.0);
+        let expected = f64::from(progress * progress * 30.0 - 15.0);
+        for (id, value) in [(7092, expected), (101, expected * 2.0)] {
+            assert_eq!(
+                component.resolved_variable(
+                    1,
+                    Variable {
+                        scope: Scope::Instance,
+                        id
+                    }
+                ),
+                Some(Value::Float(value)),
+                "frame {frame}, variable {id}"
+            );
+        }
+        let states = &component.snapshot().unwrap().instances[&1].states;
+        assert!(states[&1].value_volatile && states[&2].value_volatile);
+        assert!(!states[&4].value_volatile);
+        assert_eq!(states[&3].kind, StateKind::BooleanSwitch(expected > 0.0));
+    }
+}
+
 #[test]
 fn ability_cooldown_restarts_and_stack_displacement_stops_the_running_ability() {
     let message = |position, message, target, input| {
