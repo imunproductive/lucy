@@ -828,12 +828,14 @@ mod tests {
                 center: [0.0; 3],
                 radius: 1.0,
                 mask: TEAM1,
+                surface_flags: 0,
             },
             Shape::Capsule {
                 a: [0.0, -1.0, 0.0],
                 b: [0.0, 1.0, 0.0],
                 radius: 1.0,
                 mask: TEAM1,
+                surface_flags: 0,
             },
         ] {
             let scene = CollisionScene::placed_model(&[shape], placement(0, [1.0; 3])).unwrap();

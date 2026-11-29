@@ -842,8 +842,9 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             self.evaluate(key.instance, node, config, None)
                 .map_or(unset, |value| expr::to_float(&value) as f32)
         };
-        self.machine.movements.insert(
+        self.register_movement(
             key,
+            node,
             Behaviour::Hover(Hover {
                 acceleration,
                 damping_speed,
