@@ -129,6 +129,13 @@
 //!   on the frames where `(frame + h) as i32 % n == 0`, `h` the FNV-1a hash
 //!   of the four bytes of the entity id xor the node's `m_871A8203` (its
 //!   rid). The spawn rooms' `0D62` searches use 3 (12 frames).
+//! - `m_2A0FB8BB` belongs to the separate slot-55 float getter
+//!   (`0x7FF789BA0540`): its custom value, or the enum's seconds, divided
+//!   by slot 65 (1.0 in the concrete retail implementation). Neither the
+//!   begin/search nor the update gate reads it. It does not override the
+//!   search cadence or finish the state; the graph still owns its end.
+//!   Its presentation/debug purpose is inferred, not a decoded caller
+//!   contract (`refs/reports/Effects.md` section 14).
 //! - `m_32AFE9AA`: each search tests the found bodies again and drops
 //!   those that no longer pass; without it a found body stays until the
 //!   state ends (quick melee: each body struck once a swing).
@@ -225,7 +232,6 @@ const UNMODELLED: &[&str] = &[
     "m_B3A77CD0",
     "m_16BDE607",
     "m_8862A75D",
-    "m_2A0FB8BB",
 ];
 
 /// The filter's fields the server doesn't model.
