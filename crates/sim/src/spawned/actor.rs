@@ -111,7 +111,11 @@ impl Actor {
             .unwrap_or(0);
         let mut world = PlayerWorld::new(Arc::clone(&graphs), owner, entity, team_bit, mode, hero);
         world.body = Some(creation.definition);
-        world.actor_owner = Some(if pet { creation.owner.unwrap_or(owner) } else { 0 });
+        world.actor_owner = Some(if pet {
+            creation.owner.unwrap_or(owner)
+        } else {
+            0
+        });
         world.projectile_shooter = projectile.then_some(source.entity);
         world.map_rays = map_rays;
         world.map_variables = Some(Arc::clone(foreign_variables));
@@ -424,7 +428,11 @@ mod tests {
     fn native_owner_component_requires_the_authored_pet_capability() {
         let pet = actor_at(42, true);
         assert_eq!(
-            pet.create.components.iter().map(|component| component.index).collect::<Vec<_>>(),
+            pet.create
+                .components
+                .iter()
+                .map(|component| component.index)
+                .collect::<Vec<_>>(),
             [26, 72],
         );
         assert_eq!(
@@ -435,7 +443,12 @@ mod tests {
 
         let non_pet = actor_at(42, false);
         assert_eq!(
-            non_pet.create.components.iter().map(|component| component.index).collect::<Vec<_>>(),
+            non_pet
+                .create
+                .components
+                .iter()
+                .map(|component| component.index)
+                .collect::<Vec<_>>(),
             [26],
         );
         assert_eq!(non_pet.world.actor_owner, Some(0));
