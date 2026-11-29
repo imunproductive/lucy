@@ -133,7 +133,8 @@ impl Sprinter {
             .advance(command, &self.mover, BodyStep::Posed)
             .unwrap();
         let mods = self.runtime.movement_modifiers().unwrap();
-        self.mover.track_modifiers(frame, mods);
+        self.mover.track_modifiers(frame, &mods.scalars);
+        self.mover.track_vectors(frame, &mods.vectors);
         let [vx, _, vz] = self.mover.pose().velocity;
         vx.hypot(vz)
     }
@@ -163,7 +164,7 @@ fn sprint_runs_at_one_and_a_half_times_the_run_speed_from_the_next_frame() {
     // A HUD mod adds -0.
     let mods = body.runtime.movement_modifiers().unwrap();
     assert!(
-        mods.values().all(|modifier| modifier.value == 0.0),
+        mods.scalars.values().all(|modifier| modifier.value == 0.0),
         "{mods:?}"
     );
 }

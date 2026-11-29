@@ -53,7 +53,7 @@ impl OwnerBodyRuntime for Faulting {
         self.inner.projectile_leases()
     }
 
-    fn movement_modifiers(&self) -> Option<&BTreeMap<ModifierKey, Modifier>> {
+    fn movement_modifiers(&self) -> Option<&MovementModifiers> {
         self.inner.movement_modifiers()
     }
 

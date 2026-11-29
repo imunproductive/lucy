@@ -26,10 +26,7 @@ use lucy_content::{hero_settings::HeroSettings, heroes::Hero};
 #[cfg(any(test, feature = "fixtures"))]
 use lucy_content::{heroes::SOLDIER, maps::PRACTICE_RANGE_MODE};
 use lucy_core::guid::parse_guid;
-use lucy_physics::{
-    mover::Mover,
-    mover::modifiers::{Modifier, ModifierKey},
-};
+use lucy_physics::{mover::Mover, mover::modifiers::MovementModifiers};
 use lucy_script::{
     ai_definitions::AiControl,
     codecs::CodecTable,
@@ -439,7 +436,7 @@ pub struct PlayerBodyRuntime {
     component: Component,
     world: PlayerWorld,
     codecs: Arc<CodecTable>,
-    modifiers: Option<BTreeMap<ModifierKey, Modifier>>,
+    modifiers: Option<MovementModifiers>,
     leases: ProjectileLeases,
     frame: u32,
     /// The body's eyes and the Biotic Field.
@@ -594,7 +591,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         ))
     }
 
-    fn movement_modifiers(&self) -> Option<&BTreeMap<ModifierKey, Modifier>> {
+    fn movement_modifiers(&self) -> Option<&MovementModifiers> {
         self.modifiers.as_ref()
     }
 

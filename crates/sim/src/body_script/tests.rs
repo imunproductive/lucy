@@ -467,7 +467,10 @@ fn verified_body_starts_fresh_instances_and_advances_only_its_own_retail_clock()
     );
     assert_eq!(snapshot.instances[&3].variables[&28], Value::Integer(1));
     assert_eq!(snapshot.variables[&1732], Value::Float(200.0));
-    assert_eq!(first.movement_modifiers().map(BTreeMap::len), Some(0));
+    assert_eq!(
+        first.movement_modifiers().map(MovementModifiers::is_empty),
+        Some(true)
+    );
     assert_eq!(first.world.position(spawn.entity), spawn.pose.position);
     assert_eq!(first.world.movement, spawn.pose);
     let [x, y, z] = spawn.pose.position;
@@ -1835,6 +1838,7 @@ fn an_emote_choice_runs_the_emote_graphs() {
                 .movement_modifiers(world)
                 .unwrap()
                 .unwrap()
+                .scalars
                 .into_iter()
                 .filter(|(key, _)| key.instance == emote_instance)
                 .map(|(_, modifier)| (modifier.index, modifier.operation, modifier.value))

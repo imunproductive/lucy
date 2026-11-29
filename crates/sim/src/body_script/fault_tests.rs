@@ -111,7 +111,7 @@ impl OwnerBodyRuntime for ProbedBody {
         self.body.projectile_leases()
     }
 
-    fn movement_modifiers(&self) -> Option<&BTreeMap<ModifierKey, Modifier>> {
+    fn movement_modifiers(&self) -> Option<&MovementModifiers> {
         self.body.movement_modifiers()
     }
 

@@ -82,9 +82,10 @@ use crate::{
     wire::{Value, Variables},
 };
 use lucy_physics::mover::{
-    Behaviour, MoveTo, PathWalk, Rise, Speed,
+    Behaviour, Hover, MoveTo, PathWalk, Rise, Speed,
     modifiers::{
-        MOVE_HEADING, Modifier, ModifierKey, Operation, VectorOperation, VelocityElement, heading,
+        Modifier, ModifierKey, MovementModifiers, Operation, VectorModifier, VectorOperation,
+        VelocityElement,
     },
 };
 use lucy_wire::{commands::Command, entity::MAX_MOVEMENT_AXIS};
@@ -1740,6 +1741,10 @@ pub enum StateKind {
     /// block is in [`Component::move_requests`] while it runs, and each
     /// tick it writes the mover's rate to its output.
     Turn,
+    /// Hover Jets (`STU_A9C4FF83`, kind 6): its acceleration/damping block
+    /// is evaluated each frame and held in [`Component::move_requests`]
+    /// only while the state runs. No state payload.
+    Hover,
     /// Meteor Strike's flight (`STU_6154B909`, kind 13, `vm/state_kinds.rs`
     /// `rise_block`): its block, evaluated again each frame, is in
     /// [`Component::move_requests`] while it runs.
@@ -2795,7 +2800,7 @@ impl Component {
     pub fn movement_modifiers(
         &mut self,
         world: &mut impl World,
-    ) -> Result<Option<BTreeMap<ModifierKey, Modifier>>, InitFault> {
+    ) -> Result<Option<MovementModifiers>, InitFault> {
         let world = erase(world);
         if self.halted {
             return Err(InitFault::Halted);
@@ -2803,7 +2808,7 @@ impl Component {
         if !self.machine.snapshot.initialization_complete() {
             return Ok(None);
         }
-        let mut modifiers = BTreeMap::new();
+        let mut modifiers = MovementModifiers::default();
         self.run(world, |vm| {
             modifiers = vm.collect_movement_modifiers()?;
             Ok(())
