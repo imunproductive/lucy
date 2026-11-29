@@ -352,8 +352,16 @@ fn movement_camera_registration_is_strict_and_projects_until_its_graph_ends_it()
         component.advance_frame(frame, &mut world).unwrap();
         let snapshot = component.snapshot().unwrap();
         assert!(snapshot.initialization_complete());
-        assert!(snapshot.diagnostics.is_empty(), "{:?}", snapshot.diagnostics);
-        assert!(snapshot.assumptions.is_empty(), "{:?}", snapshot.assumptions);
+        assert!(
+            snapshot.diagnostics.is_empty(),
+            "{:?}",
+            snapshot.diagnostics
+        );
+        assert!(
+            snapshot.assumptions.is_empty(),
+            "{:?}",
+            snapshot.assumptions
+        );
         let state = &snapshot.instances[&1].states[&0];
         assert!(state.active);
         assert_eq!(state.activation, 1);

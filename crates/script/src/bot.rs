@@ -1993,7 +1993,6 @@ mod tests {
         let projectile = ENTITY + 3;
         let deployable = ENTITY + 4;
         world.targets = Some(vec![TargetCandidate {
-            velocity: None,
             transform: None,
             model_frames: None,
             eye_position: None,
@@ -2009,6 +2008,7 @@ mod tests {
             ai_control: None,
             feet: [0.0; 3],
             height: 1.8,
+            velocity: Some([0.0; 3]),
             radius: 0.4,
             yaw: 0.0,
             tags: None,
