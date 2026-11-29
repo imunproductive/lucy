@@ -17,11 +17,37 @@ mod rays;
 mod track;
 
 #[test]
-fn body_roles_contribute_only_the_hero_category() {
-    assert_eq!(body_category_bits(BodyRole::Hero), 0x4_0000);
-    for role in [BodyRole::TrainingBot, BodyRole::Actor] {
-        assert_eq!(body_category_bits(role), 0);
+fn body_roles_contribute_only_the_authored_character_categories() {
+    // Hook/Whip require4000 for characters; Duplicate additionally requires40000.
+    assert_eq!(body_category_bits(BodyRole::Hero), 0x4_4000);
+    assert_eq!(body_category_bits(BodyRole::TrainingBot), 0x4000);
+    assert_eq!(body_category_bits(BodyRole::Actor), 0);
+    for role in [BodyRole::Hero, BodyRole::TrainingBot, BodyRole::Actor] {
+        assert_eq!(body_category_bits(role) & 0x1_0041, 0);
     }
+}
+
+#[test]
+fn character_categories_keep_hook_and_whip_obstacles_separate() {
+    let hero = 0x1_0041 | body_category_bits(BodyRole::Hero);
+    let bot = 0x1_0041 | body_category_bits(BodyRole::TrainingBot);
+    let obstacle = 0x1_0000 | body_category_bits(BodyRole::Actor);
+    let logical_actor = body_category_bits(BodyRole::Actor);
+    assert_eq!(
+        [hero, bot, obstacle, logical_actor],
+        [0x5_4041, 0x1_4041, 0x1_0000, 0]
+    );
+    for character in [hero, bot] {
+        // 01C8/17 and1259/11: any64, all4000, exclude dead/shielded.
+        assert_ne!(character & 0x40, 0);
+        assert_eq!(character & 0x4000, 0x4000);
+        assert_eq!(character & 0x94, 0);
+        // Their independent obstacle rays exclude kind1 characters.
+        assert_ne!(character & 1, 0);
+    }
+    assert_eq!(obstacle & 1, 0);
+    assert_ne!(obstacle & 0x1_4080, 0);
+    assert_eq!(logical_actor & 0x1_4080, 0);
 }
 
 fn node(position: u16, class: &str, state: Option<u16>, mut fields: Json) -> Json {

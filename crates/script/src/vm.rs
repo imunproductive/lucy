@@ -354,16 +354,17 @@ pub enum BodyRole {
     Actor,
 }
 
-/// The role-derived component26 category, excluding all existing filter bits.
+/// Role-derived component26 categories, excluding kind, routing and status bits.
 ///
-/// [INFERENCE: retail server native, no capture]: hero-role bodies carry
-/// 0x40000; other roles do not. Callers preserve their existing kind, routing,
-/// team and death bits. See MeleeCategoryData.md; definitions do not supply
-/// this category word.
+/// [INFERENCE: retail-server assignment, no capture]: hero-role bodies
+/// carry0x40000; heroes and Training Bots additionally carry0x4000, required
+/// by Hook/Whip's character searches. Actors retain their existing geometry
+/// bits instead. See MeleeLockOn.md's944-graph/1269-filter survey.
 pub const fn body_category_bits(role: BodyRole) -> u64 {
     match role {
-        BodyRole::Hero => 0x4_0000,
-        BodyRole::TrainingBot | BodyRole::Actor => 0,
+        BodyRole::Hero => 0x4_4000,
+        BodyRole::TrainingBot => 0x4000,
+        BodyRole::Actor => 0,
     }
 }
 
