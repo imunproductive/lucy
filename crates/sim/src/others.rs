@@ -53,10 +53,7 @@ use crate::{
         ProjectileToken,
     },
     replication::{BODY_REUSE_DELAY, BodyId, Lifetime, kill_feed_fresh},
-    scene::{
-        PlayerAppearance, PlayerCard, Possession, body_filter, filter_component, player_create,
-        player_team_bit,
-    },
+    scene::{PlayerAppearance, PlayerCard, Possession, filter_component, player_create},
 };
 use lucy_content::{heroes::Hero, maps::GameMap};
 use lucy_core::bits::BitWriter;
@@ -170,6 +167,7 @@ impl<'a> PlayerView<'a> {
 
 pub(crate) struct RemoteBody<'a> {
     pub id: BodyId,
+    pub filter: u64,
     pub hero: &'a Hero,
     /// Its mover's gravity scale, which its movement records carry.
     pub gravity: f64,
@@ -919,7 +917,7 @@ impl Others {
             self.ensure_body(context, other, &mut output)?;
         }
         for other in others() {
-            self.send_health(context.map, other, &mut output)?;
+            self.send_health(other, &mut output)?;
             self.send_tags(other, &mut output);
         }
         self.movements = others()
@@ -1289,10 +1287,7 @@ impl Others {
             BodyCreate {
                 entity: body.id.entity,
                 hero: body.hero,
-                filter: body_filter(
-                    player_team_bit(context.map, other.team)?,
-                    body.vitals.and_then(Vitals::death).is_some(),
-                ),
+                filter: body.filter,
                 position: body.pose.position,
                 yaw: body.pose.yaw,
                 skin: body.skin,
@@ -1329,12 +1324,7 @@ impl Others {
     /// combat.py `_send_health`: the body's pools when they changed since
     /// what this client has, once its create arrived; with a death, its
     /// filter bits that say it is dead (`scene` module notes).
-    fn send_health(
-        &mut self,
-        map: &GameMap,
-        other: &PlayerView<'_>,
-        output: &mut ShowOutput,
-    ) -> io::Result<()> {
+    fn send_health(&mut self, other: &PlayerView<'_>, output: &mut ShowOutput) -> io::Result<()> {
         let Some(body) = other.body.as_ref().filter(|_| other.entered.is_some()) else {
             return Ok(());
         };
@@ -1351,11 +1341,7 @@ impl Others {
         if seen.health == body.health {
             return Ok(());
         }
-        let team = player_team_bit(map, other.team)?;
-        let components = vec![
-            vitals.component(),
-            filter_component(body_filter(team, vitals.death().is_some())),
-        ];
+        let components = vec![vitals.component(), filter_component(body.filter)];
         seen.health = body.health;
         output.records.push((
             EntityUpdate {
@@ -1477,6 +1463,7 @@ mod tests {
                 generation,
             },
             hero,
+            filter: crate::scene::body_filter(0x80_0000, false),
             gravity: 1.75,
             skin: SkinTheme::default(),
             pose: Movement::default(),

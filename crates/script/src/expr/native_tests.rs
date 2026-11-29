@@ -18,6 +18,7 @@ struct World {
     variables: BTreeMap<u32, Value>,
     exists: Vec<u32>,
     positions: BTreeMap<u32, [f64; 3]>,
+    eyes: BTreeMap<u32, [f64; 3]>,
     facing: BTreeMap<u32, [i32; 2]>,
     teams: BTreeMap<u32, i64>,
     health: BTreeMap<u32, (f64, f64)>,
@@ -66,6 +67,10 @@ impl Context for World {
 
     fn parent_translation_velocity(&mut self, entity: u32) -> Option<[f64; 3]> {
         self.parent_velocities.get(&entity).copied()
+    }
+
+    fn entity_eye_position(&mut self, entity: u32) -> Option<[f64; 3]> {
+        self.eyes.get(&entity).copied()
     }
 
     fn entity_facing(&mut self, entity: u32) -> Option<[i32; 2]> {
@@ -1054,5 +1059,27 @@ fn model_basis_getters_preserve_hardpoint_rotation_and_scale() {
             Ok(Value::Vector([9.0, 8.0, 7.0]))
         );
         world.replacement = None;
+    }
+}
+
+#[test]
+fn eye_points_resolve_dynamic_entities_without_reconstructing_the_eye() {
+    let mut world = World::default();
+    world.eyes.insert(OTHER, [2.0, 3.125, 5.0]);
+    world.positions.insert(OTHER, [20.0, 30.0, 50.0]);
+    let config = query("STU_21A13145", "m_entity", var(92));
+    world.variables.insert(92, Value::Entity(OTHER));
+    assert_eq!(
+        evaluate(&config, &mut world),
+        Ok(Value::Vector([2.0, 3.125, 5.0]))
+    );
+    world.variables.insert(92, Value::Entity(UNKNOWN));
+    assert_eq!(
+        evaluate(&config, &mut world),
+        Err(EvalError::UnsupportedConfig("STU_21A13145".into()))
+    );
+    for operand in [Value::Entity(0), Value::Null] {
+        world.variables.insert(92, operand);
+        assert_eq!(evaluate(&config, &mut world), Ok(Value::Null));
     }
 }

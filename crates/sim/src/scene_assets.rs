@@ -695,6 +695,7 @@ impl SceneAssets {
             mode_random,
             server_placeables.clone(),
             Arc::clone(&map_tags),
+            self.map_areas.entity_references(&map, identifiers),
             map_rays,
             Arc::clone(&volumes),
         );
@@ -1069,6 +1070,11 @@ impl PreparedScene {
     /// The single shared skeleton source which places this body's hit shapes.
     pub fn body_model_frames(&self, body: u64) -> Option<Arc<lucy_script::expr::ModelFrames>> {
         self.hitboxes.model_frames(body)
+    }
+
+    /// The body's derived first-person profile, without fallback-hero eyes.
+    pub(crate) fn body_eyes(&self, body: u64) -> Option<lucy_content::heroes::Eyes> {
+        self.eyes.get(body)
     }
 
     pub fn heroes(&self) -> &HeroCatalog {
@@ -2278,14 +2284,17 @@ mod tests {
         };
         let [x, y, z] = spawn.pose.position;
         let body = |entity, team, dx: f64| TargetCandidate {
+            published_hero: None,
             entity,
             team: Some(team),
             dead: false,
+            filter: crate::scene::body_filter(0x80_0000 << team, false),
             controller: None,
             player: None,
             ai: false,
             ai_control: None,
             feet: [x + dx, y, z],
+            eye_position: None,
             height: 1.8,
             radius: 0.4,
             yaw: 0.0,
@@ -2389,14 +2398,17 @@ mod tests {
         let [x, y, z] = spawn.pose.position;
         // Yaw 0 looks along +z.
         let body = |entity, team, [dx, dz]: [f64; 2]| TargetCandidate {
+            published_hero: None,
             entity,
             team: Some(team),
             dead: false,
+            filter: crate::scene::body_filter(0x80_0000 << team, false),
             controller: None,
             player: None,
             ai: false,
             ai_control: None,
             feet: [x + dx, y, z + dz],
+            eye_position: None,
             height: 1.8,
             radius: 0.4,
             yaw: 0.0,
@@ -2512,9 +2524,12 @@ mod tests {
         let enemies: Vec<u32> = (2..6).map(|slot| 0xa000_0001 | slot << 8).collect();
         let [x, y, z] = spawn.pose.position;
         let player = |body, team, [dx, dz]: [f64; 2]| PlayerTarget {
+            published_hero: None,
             body,
             team,
+            filter: crate::scene::body_filter(0x80_0000 << team, false),
             pose: scene.player_target(hero, [x + dx, y, z + dz], 0, false),
+            eye_position: None,
             dead: false,
             health: None,
             hardpoints: None,
@@ -2808,9 +2823,12 @@ mod tests {
             .set_entity_variables(&Variables::from([(342, ScriptValue::Float(2310.0))]))
             .unwrap();
         let me = PlayerTarget {
+            published_hero: None,
             body: spawn.entity,
             team: 0,
+            filter: crate::scene::body_filter(0x80_0000, false),
             pose: scene.player_target(hero, feet, yaw, false),
+            eye_position: None,
             dead: false,
             health: None,
             hardpoints: scene.body_hardpoints(hero.body),
