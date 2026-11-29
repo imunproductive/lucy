@@ -323,6 +323,59 @@ fn bridge_forwards_input_only_between_begin_and_abort() {
 }
 
 #[test]
+fn movement_camera_registration_is_strict_and_projects_until_its_graph_ends_it() {
+    use crate::{
+        codecs::CodecTable,
+        snapshot::{SnapshotEncoder, View},
+    };
+    struct Strict;
+    impl World for Strict {
+        fn unknowns(&self) -> Unknowns {
+            Unknowns::Refuse
+        }
+    }
+    let graphs = Arc::new(store(vec![graph(
+        42,
+        vec![
+            entry(&[(1, "m_beginPlug")]),
+            node(1, "STU_4773DA56", Some(0), json!({})),
+            on_message(2, 1, 1, ABORT_PLUG),
+        ],
+        json!([1]),
+        json!([0, 2]),
+    )]));
+    let codecs = CodecTable::client();
+    let encoder = SnapshotEncoder::new(&graphs, &codecs);
+    let mut world = Strict;
+    let mut component = start(Arc::clone(&graphs), 100, &mut world);
+    for frame in [100, 400] {
+        component.advance_frame(frame, &mut world).unwrap();
+        let snapshot = component.snapshot().unwrap();
+        assert!(snapshot.initialization_complete());
+        assert!(snapshot.diagnostics.is_empty(), "{:?}", snapshot.diagnostics);
+        assert!(snapshot.assumptions.is_empty(), "{:?}", snapshot.assumptions);
+        let state = &snapshot.instances[&1].states[&0];
+        assert!(state.active);
+        assert_eq!(state.activation, 1);
+        assert_eq!(state.kind, StateKind::Plain);
+        for view in [View::Owner, View::Observer] {
+            let projected = encoder.project(snapshot, view).unwrap();
+            assert!(projected.state_payload(1, 0).unwrap().is_empty());
+            encoder.full(&projected).unwrap();
+        }
+    }
+    message(&mut component, 1, &mut world);
+    let snapshot = component.snapshot().unwrap();
+    assert!(!snapshot.instances[&1].states[&0].active);
+    assert!(snapshot.diagnostics.is_empty());
+    assert!(snapshot.assumptions.is_empty());
+    for view in [View::Owner, View::Observer] {
+        let projected = encoder.project(snapshot, view).unwrap();
+        encoder.full(&projected).unwrap();
+    }
+}
+
+#[test]
 fn client_subgraph_controller_keeps_its_branch_off_the_server() {
     for client_only in [true, false] {
         let mut target = node(2, "STUStatescriptState", Some(1), json!({}));
