@@ -966,6 +966,19 @@ impl PlaceableBody {
         self.placed().map(|(shape, _)| shape.category)
     }
 
+    /// Authored query ordinals of exactly the placed mover subset. The two
+    /// catalogs retain the same source order, but movement meshes have filtered
+    /// and renumbered records, so identity compares their native source records.
+    pub(crate) fn shape_query_ordinals(&self) -> impl Iterator<Item = u32> + '_ {
+        let mut queries = self.queries.iter().enumerate();
+        self.placed().map(move |(shape, _)| {
+            let (part, _) = queries
+                .find(|(_, query)| shape.same_mover_source(query))
+                .expect("a placed mover part retains its authored query source");
+            part as u32
+        })
+    }
+
     /// Each of its shapes the client places, with where.
     fn placed(&self) -> impl Iterator<Item = (&ModelShape, ShapePlace)> + '_ {
         self.model.iter().filter_map(|shape| {
@@ -994,18 +1007,49 @@ impl PlaceableBody {
     /// ([`Platform`]: the entity, the shape's node, that node's place
     /// scaled as the shape).
     pub fn shapes(&self) -> Result<Vec<StaticShape>, ContactWorldError> {
+        self.build_shapes(|shape, scale, index| Ok((shape.native(scale)?, index)))
+    }
+
+    /// Build existing mover slots directly from the registry's full native
+    /// geometry. Ground/platform data still comes from the old mover source.
+    pub(crate) fn shapes_with_queries(
+        &self,
+        queries: &[crate::hitscan::ModelQueryPart],
+    ) -> Result<Vec<StaticShape>, ContactWorldError> {
+        if self.team_wall {
+            return self.shapes();
+        }
+        let mut ordinals = self.shape_query_ordinals();
+        self.build_shapes(|_, _, _| {
+            let part = ordinals.next().expect("one source ordinal per placed mover");
+            let query = &queries[part as usize];
+            Ok((query.native.as_ref().clone(), part))
+        })
+    }
+
+    fn build_shapes(
+        &self,
+        mut native: impl FnMut(
+            &ModelShape,
+            [f32; 3],
+            u32,
+        ) -> Result<(StaticGeometry, u32), ContactWorldError>,
+    ) -> Result<Vec<StaticShape>, ContactWorldError> {
         self.placed()
-            .map(|(shape, place)| {
+            .enumerate()
+            .map(|(index, (shape, place))| {
                 let (frame, scale) = match place {
                     ShapePlace::Fixed(frame, scale) => (frame, scale),
                     ShapePlace::Moving(_) | ShapePlace::Door(_) => (self.frame, self.scale),
                 };
-                let geometry = shape.native(scale)?;
+                let (geometry, part) = native(shape, scale, index as u32)?;
                 let surface_flags = shape.surface_flags().unwrap_or(0);
                 let ground = probe_triangles(&shape.cache_shape(), scale)
                     .map_err(|_| ContactWorldError::InvalidGeometry)?;
-                let placed =
-                    StaticShape::new(geometry, Some(frame), surface_flags)?.with_ground(ground)?;
+                let placed = StaticShape::new(geometry, Some(frame), surface_flags)?
+                    .with_body_category(shape.category)
+                    .with_scene_order(part)
+                    .with_ground(ground)?;
                 let placed = match self.platform {
                     Some(factor) => placed.on_platform(Platform {
                         entity: self.entity(),
@@ -1216,6 +1260,43 @@ impl PlaceableBody {
 }
 
 impl ModelShape {
+    fn same_mover_source(&self, other: &Self) -> bool {
+        if self.category != other.category
+            || self.bone != other.bone
+            || self.node != other.node
+            || self.node_place != other.node_place
+        {
+            return false;
+        }
+        match (&self.geometry, &other.geometry) {
+            (ModelGeometry::Solid(a), ModelGeometry::Solid(b)) => a == b,
+            (ModelGeometry::Mesh(mask_a, a), ModelGeometry::Mesh(mask_b, b)) => {
+                if mask_a != mask_b {
+                    return false;
+                }
+                let mut actual = b.triangles.iter().filter(|face| face.mask & 0x18 != 0);
+                for expected in &a.triangles {
+                    let Some(face) = actual.next() else { return false };
+                    if expected.mask != face.mask || expected.surface != face.surface {
+                        return false;
+                    }
+                    for (left, right) in expected.corners.into_iter().zip(face.corners)
+                        .chain(expected.wings.into_iter().zip(face.wings))
+                    {
+                        let point = |mesh: &Mesh, index: i32| {
+                            (index >= 0).then(|| mesh.vertices[index as usize].map(f32::to_bits))
+                        };
+                        if point(a, left) != point(b, right) {
+                            return false;
+                        }
+                    }
+                }
+                actual.next().is_none()
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) fn from_native(
         category: u16,
         node: u32,

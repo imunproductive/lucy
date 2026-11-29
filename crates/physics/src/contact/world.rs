@@ -43,7 +43,9 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
-use crate::collision::cache::{CacheError, CollisionCache, Hull, Mesh, Placement, Shape};
+use crate::collision::cache::{
+    CacheError, CollisionCache, Hull, Mesh, Placement, RayCacheIdentity, Shape,
+};
 use crate::collision::grid::{ColumnGrid, ColumnRange, GridBuilder};
 use crate::collision::index::{GroundHit, SceneTriangle, TriangleIndex};
 use crate::collision::scene::placed_triangles;
@@ -132,10 +134,20 @@ impl StaticGeometry {
     }
 }
 
+/// The existing world/entity scene admission rule. Model-only category zero
+/// belongs to the separate hit-shapes pass and is never physics-world geometry.
+pub fn scene_category_admitted(category: Option<u16>, scene_flags: u16) -> bool {
+    scene_flags & category.unwrap_or(0x81) != 0
+}
+
 pub struct StaticShape {
     geometry: StaticGeometry,
     placed: Placed,
     surface_flags: u16,
+    /// Authored model category; `None` denotes cache static-world geometry.
+    body_category: Option<u16>,
+    /// Authored model-part ordinal for scene queries; mover IDs stay unchanged.
+    scene_order: Option<u32>,
     /// A moving shape's place now ([`ContactWorld::place`]); `placed` is
     /// where it started.
     moving: Option<RwLock<Placed>>,
@@ -236,6 +248,8 @@ impl StaticShape {
             geometry,
             placed,
             surface_flags,
+            body_category: None,
+            scene_order: None,
             moving: None,
             enabled: AtomicBool::new(true),
             switch: None,
@@ -297,6 +311,33 @@ impl StaticShape {
     /// Native query highword; meshes supply the word of the hit triangle.
     pub fn surface_flags(&self) -> u16 {
         self.surface_flags
+    }
+
+    /// Native scene-query category, independent of the geometry's map mask.
+    /// Cache static-world geometry has no authored entity-body category:
+    /// its scene admission is `scene_flags & 0x81 != 0`.
+    pub fn body_category(&self) -> Option<u16> {
+        self.body_category
+    }
+
+    pub fn with_body_category(self, category: u16) -> Self {
+        Self {
+            body_category: Some(category),
+            ..self
+        }
+    }
+
+    /// Keep an authored model's native part order independently of mover IDs.
+    pub fn with_scene_order(self, part: u32) -> Self {
+        Self {
+            scene_order: Some(part),
+            ..self
+        }
+    }
+
+    /// The authored part used by native scene ordering, when registered.
+    pub fn model_part(&self) -> Option<u32> {
+        self.scene_order
     }
 
     pub fn frame(&self) -> Option<ContactFrame> {
@@ -804,6 +845,25 @@ impl ContactWorld {
         identifiers: &BTreeSet<u64>,
     ) -> Result<Self, ContactWorldError> {
         cache.header.check_movement()?;
+        Self::from_cache(cache, identifiers)
+    }
+
+    /// Consume the complete native ray geometry after checking its map and
+    /// prop identity. Movement still selects only its owner's 8/16 masks;
+    /// other native queries can select the categories the movement cache omits.
+    pub fn from_full_ray_cache(
+        cache: CollisionCache,
+        identifiers: &BTreeSet<u64>,
+        identity: RayCacheIdentity<'_>,
+    ) -> Result<Self, ContactWorldError> {
+        cache.header.check_ray(identity)?;
+        Self::from_cache(cache, identifiers)
+    }
+
+    fn from_cache(
+        cache: CollisionCache,
+        identifiers: &BTreeSet<u64>,
+    ) -> Result<Self, ContactWorldError> {
         let groups = cache.header.placement_groups(identifiers);
         let mut shapes = Vec::new();
         for hull in cache.hulls {
@@ -818,14 +878,19 @@ impl ContactWorld {
             let mesh = Arc::new(ContactMesh::new(mesh, [1.0; 3], u16::MAX)?);
             shapes.push(StaticShape::new(StaticGeometry::Mesh(mesh), None, 0)?);
         }
+        // Move each model mesh into shared ownership once, before any scale
+        // variants are constructed. No native query needs a second raw copy.
+        let models: Vec<Vec<CachedShape>> = cache
+            .models
+            .into_iter()
+            .map(|model| model.into_iter().map(CachedShape::from).collect())
+            .collect();
         let mut scaled = HashMap::new();
-        let mut raw_meshes = HashMap::<(u32, usize), Arc<Mesh>>::new();
         for placement in cache.placements {
             if !groups.contains(&placement.group) {
                 continue;
             }
-            let model = cache
-                .models
+            let model = models
                 .get(placement.model as usize)
                 .ok_or(ContactWorldError::InvalidGeometry)?;
             let frame = ContactFrame {
@@ -837,13 +902,16 @@ impl ContactWorld {
                 let geometry = match scaled.entry(key) {
                     Entry::Occupied(found) => found.into_mut(),
                     Entry::Vacant(slot_entry) => {
-                        slot_entry.insert(placed_geometry(shape, placement, slot, &mut raw_meshes)?)
+                        slot_entry.insert(placed_geometry(shape, placement)?)
                     }
                 };
                 shapes.push(StaticShape::new(
                     geometry.clone(),
                     Some(frame),
-                    shape.surface_flags().unwrap_or(0),
+                    match shape {
+                        CachedShape::Solid(shape) => shape.surface_flags().unwrap_or(0),
+                        CachedShape::Mesh { .. } => 0,
+                    },
                 )?);
             }
         }
@@ -859,7 +927,40 @@ impl ContactWorld {
         self.query_precise(bounds.low.map(f64::from), bounds.high.map(f64::from))
     }
 
+    /// Native scene candidates, with cache proxies first in native cache order
+    /// and switched proxies in group/authored-part order. Unlike mover queries,
+    /// appended query-only parts regain their original position among siblings.
+    /// Category admission is independent of the geometry's map/triangle mask.
+    pub fn scene_candidates(
+        &self,
+        low: [f64; 3],
+        high: [f64; 3],
+        scene_flags: u16,
+        map_mask: u16,
+    ) -> impl Iterator<Item = u32> {
+        let mut found = self.query_candidates(low, high);
+        found.retain(|&id| {
+            let shape = &self.shapes[id as usize];
+            scene_category_admitted(shape.body_category, scene_flags)
+                && shape.geometry.mask() & map_mask != 0
+        });
+        found.sort_unstable_by_key(|&id| {
+            let shape = &self.shapes[id as usize];
+            match shape.switch {
+                None => (0, id, 0, id),
+                Some(group) => (1, group as u32, shape.scene_order.unwrap_or(id), id),
+            }
+        });
+        found.into_iter()
+    }
+
     fn query_precise(&self, low: [f64; 3], high: [f64; 3]) -> Vec<u32> {
+        let mut found = self.query_candidates(low, high);
+        found.sort_unstable();
+        found
+    }
+
+    fn query_candidates(&self, low: [f64; 3], high: [f64; 3]) -> Vec<u32> {
         if !valid_box(low, high) {
             return Vec::new();
         }
@@ -890,7 +991,6 @@ impl ContactWorld {
                 found.push(id);
             }
         }
-        found.sort_unstable();
         found
     }
 
@@ -1049,24 +1149,36 @@ pub fn compose(outer: ContactFrame, inner: ContactFrame) -> ContactFrame {
     }
 }
 
+enum CachedShape {
+    Solid(Shape),
+    Mesh { mask: u16, mesh: Arc<Mesh> },
+}
+
+impl From<Shape> for CachedShape {
+    fn from(shape: Shape) -> Self {
+        match shape {
+            Shape::Mesh { mask, mesh } => Self::Mesh {
+                mask,
+                mesh: Arc::new(mesh),
+            },
+            solid => Self::Solid(solid),
+        }
+    }
+}
+
 fn placed_geometry(
-    shape: &Shape,
+    shape: &CachedShape,
     placement: Placement,
-    slot: usize,
-    raw_meshes: &mut HashMap<(u32, usize), Arc<Mesh>>,
 ) -> Result<StaticGeometry, ContactWorldError> {
     match shape {
-        Shape::Mesh { mask, mesh } => {
-            let raw = raw_meshes
-                .entry((placement.model, slot))
-                .or_insert_with(|| Arc::new(mesh.clone()));
-            Ok(StaticGeometry::Mesh(Arc::new(ContactMesh::new(
-                Arc::clone(raw),
-                placement.scale,
-                *mask,
-            )?)))
+        CachedShape::Mesh { mask, mesh } => Ok(StaticGeometry::Mesh(Arc::new(ContactMesh::new(
+            Arc::clone(mesh),
+            placement.scale,
+            *mask,
+        )?))),
+        CachedShape::Solid(shape) => {
+            Ok(scaled_solid(shape, placement.scale).expect("only solid shapes remain"))
         }
-        _ => Ok(scaled_solid(shape, placement.scale).expect("only solid shapes remain")),
     }
 }
 
@@ -1628,5 +1740,109 @@ mod tests {
         };
         assert!(Arc::ptr_eq(a, b));
         assert_eq!(prop_b.frame().unwrap().translation, [10.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn full_ray_cache_validates_identity_and_retains_all_native_records() {
+        let map = 0x0800_0000_0000_0688;
+        let identity = RayCacheIdentity {
+            map_guid: map,
+            collision_ckey: "native-chunk",
+            placement_ckey: None,
+            prop_records_sha256: None,
+        };
+        let mesh = Mesh {
+            vertices: vec![
+                [-1.0, -1.0, 2.0],
+                [-1.0, 1.0, 2.0],
+                [1.0, -1.0, 2.0],
+                [1.0, 1.0, 2.0],
+            ],
+            triangles: vec![
+                Triangle {
+                    corners: [0, 1, 2],
+                    wings: [-1, 3, -1],
+                    mask: 0x40,
+                    surface: 0x6021,
+                },
+                Triangle {
+                    corners: [2, 1, 3],
+                    wings: [0, -1, -1],
+                    mask: 0x18,
+                    surface: 0x8000,
+                },
+            ],
+        };
+        let cache = CollisionCache {
+            header: serde_json::from_value(json!({
+                "meshes": [[4, 2]], "hulls": 1, "models": 1, "placements": 2,
+                "identifiers": ["AB"],
+                "geometry": "expanded-static-rays", "category_mask": 65535,
+                "prop_scope": "indexed-static-models",
+                "map": format!("0x{map:016X}"),
+                "chunk": format!("0x{:016X}", crate::collision::cache::chunk_guid(map)),
+                "ckey": "native-chunk",
+            }))
+            .unwrap(),
+            meshes: vec![mesh.clone()],
+            hulls: vec![cube()],
+            models: vec![vec![Shape::Mesh { mask: 0x58, mesh }]],
+            placements: [0, 1]
+                .map(|group| Placement {
+                    model: 0,
+                    group,
+                    translation: [f32::from(group) * 5.0, 0.0, 0.0],
+                    scale: [1.25, 0.75, 1.5],
+                    rotation: ContactFrame::IDENTITY.rotation,
+                })
+                .to_vec(),
+        };
+        assert!(matches!(
+            ContactWorld::from_movement_cache(cache.clone(), &BTreeSet::new()),
+            Err(ContactWorldError::Cache(CacheError::RayUsedForMovement))
+        ));
+        assert!(matches!(
+            ContactWorld::from_full_ray_cache(
+                cache.clone(),
+                &BTreeSet::new(),
+                RayCacheIdentity { map_guid: map + 1, ..identity },
+            ),
+            Err(ContactWorldError::Cache(CacheError::RayIdentity(_)))
+        ));
+        let mut unauthenticated = cache.clone();
+        unauthenticated.header.source.remove("prop_scope");
+        assert!(ContactWorld::from_full_ray_cache(
+            unauthenticated,
+            &BTreeSet::new(),
+            identity,
+        ).is_err());
+        let core =
+            ContactWorld::from_full_ray_cache(cache.clone(), &BTreeSet::new(), identity).unwrap();
+        let mode =
+            ContactWorld::from_full_ray_cache(cache, &BTreeSet::from([0xab]), identity).unwrap();
+        assert_eq!((core.shapes().len(), mode.shapes().len()), (3, 4));
+        assert!(matches!(mode.shapes()[0].geometry(), StaticGeometry::Hull(_)));
+        assert!(mode.shapes().iter().all(|shape| shape.body_category().is_none()));
+        let StaticGeometry::Mesh(map_mesh) = mode.shapes()[1].geometry() else {
+            panic!("map mesh follows chunk hulls");
+        };
+        assert_eq!(
+            map_mesh.query([-2.0; 3], [3.0; 3], 0x40),
+            [0],
+        );
+        for category in [8, 16] {
+            assert_eq!(map_mesh.query([-2.0; 3], [3.0; 3], category), [1]);
+        }
+        assert_eq!(map_mesh.triangle(0).unwrap().surface, 0x6021);
+        assert_eq!(map_mesh.surface_flags(1), Some(0x8000));
+        assert_eq!(map_mesh.raw_corners(1).unwrap()[2], [1.0, 1.0, 2.0]);
+        let (StaticGeometry::Mesh(a), StaticGeometry::Mesh(b)) =
+            (mode.shapes()[2].geometry(), mode.shapes()[3].geometry())
+        else {
+            panic!("placed models remain meshes");
+        };
+        assert!(Arc::ptr_eq(a, b));
+        assert_eq!(a.scale(), [1.25, 0.75, 1.5]);
+        assert_eq!(mode.shapes()[3].frame().unwrap().translation, [5.0, 0.0, 0.0]);
     }
 }

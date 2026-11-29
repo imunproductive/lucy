@@ -1,10 +1,9 @@
 //! Load the authorized data needed before the game worker can create a world.
 //!
 //! Any map of the catalog: its collision comes from the cache folder, built
-//! from the install first when a cache is missing or of another version
-//! (ow174/game/collision.py `_read_cache`): the movement cache the movers
-//! and probes meet, and the ray cache with every category, which the shots
-//! and projectiles meet ([`PreparedScene::hitscan_wall`]).
+//! from the install first when a cache is missing or of another version.
+//! The legacy ground view uses the movement cache; the existing native world
+//! and the shots' ray view share the full, identity-validated ray-cache input.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -28,7 +27,7 @@ use crate::{
     combat::{BodyCombat, BotDeath, RespawnTimes},
     controller::Controller,
     hitboxes::HitboxCatalog,
-    hitscan::{PlaceableRays, RAY_PROFILES_FILE, RayProfiles, SceneRays},
+    hitscan::{ModelQueryPart, PlaceableRays, RAY_PROFILES_FILE, RayProfiles, SceneRays},
     map_areas::{self, DamageArea, MapAreaData, PlacedScript, SpawnRoom},
     match_flow::{MatchFlow, Mode, Timers},
     messages::Bots,
@@ -60,7 +59,7 @@ use lucy_physics::{
     collision::index::TriangleIndex,
     collision::scene::CollisionScene,
     contact::cache::CapsulePose,
-    contact::world::ContactWorld,
+    contact::world::{ContactWorld, StaticShape},
     mover::Mover,
     mover::ground::{NOT_GROUND, pogo, standing_body},
     mover::platform::PlatformClock,
@@ -91,6 +90,40 @@ fn mover_category(map: &GameMap, team: u8) -> u16 {
         (false, 1) => 0x10,
         _ => MOVER_CATEGORY,
     }
+}
+
+/// Append native physics parts omitted by the mover subset, without changing
+/// any mover's group-local indices. Model-only geometry never enters physics.
+/// The returned bindings use authored model-part IDs, not mover-part indices.
+fn append_query_shapes(
+    groups: &mut [Vec<StaticShape>],
+    models: &[ModelQueryPart],
+) -> io::Result<Vec<(usize, u32, u32)>> {
+    let mut bindings = Vec::new();
+    for model in models {
+        if model.category == 0
+            || model.category == 0x100
+            || model.native.mask() & 0x40 == 0
+            || model.native.mask() & MOVER_CATEGORY != 0
+        {
+            continue;
+        }
+        let members = &mut groups[model.group];
+        let index = u32::try_from(members.len()).map_err(invalid)?;
+        members.push(
+            StaticShape::new(
+                model.native.as_ref().clone(),
+                Some(model.frame),
+                model.surface_flags.unwrap_or(0),
+            )
+            .map_err(invalid)?
+            .with_body_category(model.category)
+            .with_scene_order(model.part)
+            .moving(),
+        );
+        bindings.push((model.group, model.part, index));
+    }
+    Ok(bindings)
 }
 
 /// The body's mover a bot flies on (a knockback, a velocity action), made
@@ -524,9 +557,8 @@ impl SceneAssets {
             placement_ckey: None,
             prop_records_sha256: None,
         };
-        // The ray scene takes the longest (about 2 s for the Practice Range
-        // in a debug build): it builds on a thread of its own beside the
-        // movement scene, the contacts and the navigation.
+        // Build the full ray view and consume that same validated input into
+        // the canonical native world beside the legacy movement-ground view.
         let bodies = self.map_areas.placeable_bodies(&map, identifiers);
         let placeable_bodies: Vec<(u32, bool)> = bodies
             .iter()
@@ -542,37 +574,44 @@ impl SceneAssets {
             .enumerate()
             .filter_map(|(group, body)| Some((group, body.entity(), body.door()?)))
             .collect();
-        let body_shapes = bodies
-            .iter()
-            .map(|body| body.shapes())
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(invalid)?;
+        let mut body_shapes = Vec::with_capacity(bodies.len());
         let mut model_queries = Vec::new();
+        let mut query_bindings = Vec::new();
         for (group, body) in bodies.iter().enumerate() {
-            model_queries.extend(body.query_parts(group)?);
+            let queries = body.query_parts(group)?;
+            let shapes = body.shapes_with_queries(&queries).map_err(invalid)?;
+            if !body.team_wall {
+                query_bindings.extend(shapes.iter().enumerate().map(|(index, shape)| {
+                    (group, shape.model_part().expect("authored mover source"), index as u32)
+                }));
+            }
+            body_shapes.push(shapes);
+            model_queries.extend(queries);
         }
+        query_bindings.extend(append_query_shapes(&mut body_shapes, &model_queries)?);
         let (ground, contacts, navigation, rays) = std::thread::scope(|scope| {
-            let rays = scope.spawn(|| {
+            let native = scope.spawn(|| {
                 let cache = read_ray_cache(BufReader::new(File::open(&rays_path)?), identity)
                     .map_err(invalid)?;
-                CollisionScene::expanded_rays(&cache, identifiers, identity).map_err(invalid)
+                let rays =
+                    CollisionScene::expanded_rays(&cache, identifiers, identity).map_err(invalid)?;
+                let contacts = ContactWorld::from_full_ray_cache(cache, identifiers, identity)
+                    .and_then(|world| world.with_switched(body_shapes))
+                    .map(Arc::new)
+                    .map_err(invalid)?;
+                Ok::<_, io::Error>((contacts, rays))
             });
             let ground = CollisionScene::movement_probe(&cache, identifiers).map_err(invalid);
-            // Every map's players move on its collision (match.py
-            // `new_mover`), and on the server placeables' models while
-            // they stand.
-            let contacts = ContactWorld::from_movement_cache(cache, identifiers)
-                .and_then(|world| world.with_switched(body_shapes))
-                .map(Arc::new)
-                .map_err(invalid);
             let navigation = self.navigation(&map);
-            (ground, contacts, navigation, joined(rays))
-        });
+            let (contacts, rays) = joined(native)?;
+            Ok::<_, io::Error>((ground, contacts, navigation, rays))
+        })?;
+        drop(cache);
         let ground = ground?;
-        let contacts = contacts?;
         let query_parts = bodies
             .iter()
             .enumerate()
+            .filter(|(_, body)| body.team_wall)
             .flat_map(|(group, body)| {
                 let first = contacts.group_shapes(group).start;
                 body.shape_categories()
@@ -584,14 +623,16 @@ impl SceneAssets {
             .iter()
             .map(|body| (body.entity(), body.raycast_receiver()))
             .collect();
-        let placeable_rays = Arc::new(PlaceableRays::new(
+        let mut placeable_rays = PlaceableRays::new(
             Arc::clone(&contacts),
             Vec::new(),
             Vec::new(),
             model_queries,
             query_parts,
             receivers,
-        ));
+        );
+        placeable_rays.bind_query_proxies(query_bindings);
+        let placeable_rays = Arc::new(placeable_rays);
         for (group, body) in bodies.iter().enumerate() {
             let first = contacts.group_shapes(group).start;
             placeable_rays.set_part_nodes(
@@ -606,7 +647,7 @@ impl SceneAssets {
             }
         }
         let contacts = Some(contacts);
-        let rays = Arc::new(rays?);
+        let rays = Arc::new(rays);
         let mut bots = self.bots.make(map.map_guid, |body| {
             BotWalk::from_mover(self.movers.for_body(Some(body)))
         });
