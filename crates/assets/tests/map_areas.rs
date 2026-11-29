@@ -52,7 +52,7 @@ fn team_walls_stop_the_team_their_definition_and_script_name() {
                 placeable["scale"].is_array(),
                 "{key}: {definition}"
             );
-            if placeable["posed"] == true && collision.is_none() {
+            if placeable["posed"] == true && collision.is_none_or(Vec::is_empty) {
                 assert_eq!(placeable["state_placed"], true, "{key}: {definition}");
                 *collisionless_visuals.entry(definition).or_insert(0) += 1;
             }
