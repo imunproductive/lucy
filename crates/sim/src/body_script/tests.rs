@@ -2396,6 +2396,48 @@ fn run_frames(runtime: &mut PlayerBodyRuntime, spawn: OwnerBodySpawn, frames: u3
     }
 }
 
+/// Run the real `010A` landing native directly, below mover integration:
+/// st3's onBegin emits `030:0208` even with no nearby enemies, then the
+/// native attempt must retire so a later landing can emit it again.
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog"]
+fn winstons_jump_landing_effect_repeats_without_a_damage_target() {
+    const WINSTON: u64 = 0x02e0_0000_0000_0009;
+
+    let (mut runtime, _) = hero_body(WINSTON, None, None);
+    let instance = runtime
+        .snapshot()
+        .unwrap()
+        .instances
+        .iter()
+        .find_map(|(&id, instance)| (instance.graph == 0x010a).then_some(id))
+        .expect("Winston's Jump Pack root");
+    let mut serials = Vec::new();
+    for _ in 0..2 {
+        assert!(
+            runtime
+                .component
+                .begin_state(instance, 3, &mut runtime.world)
+                .unwrap()
+        );
+        runtime.component.run_now(&mut runtime.world).unwrap();
+        assert!(runtime.world.take_health_changes().is_empty());
+        let snapshot = runtime.snapshot().unwrap();
+        assert!(!snapshot.instances[&instance].states[&3].active);
+        for action in &snapshot.frame_actions {
+            if action.instance == instance && action.node == 17 && !serials.contains(&action.serial)
+            {
+                serials.push(action.serial);
+            }
+        }
+    }
+    assert_eq!(
+        serials.len(),
+        2,
+        "one authored landing effect per activation"
+    );
+}
+
 /// Storm Bow `00B9` st7 chases #677 toward 1 at 1.375/s; release captures
 /// it in #18954 before st4 fires at 25 + 85 * charge metres per second.
 #[test]

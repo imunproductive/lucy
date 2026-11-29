@@ -50,10 +50,11 @@
 //!   Biotic Field `017B` node 11) and on 33 of the 89 single blows (quick
 //!   melee `0043` node 10, the 9999 kill volumes `096B`/`09BB`); 1 on 26
 //!   of the 27 single heals (the health pack `0046` node 0, the respawn
-//!   heal `0033` node 8) and the 1000000 suicide `0033` node 49. The
-//!   server's own health code ([`World::modify_health`])
-//!   applies every change alike, so the flag is handed on as is and records
-//!   nothing. `docs/dev/loose-ends.md` has the entry.
+//!   heal `0033` node 8) and the 1000000 suicide `0033` node 49.
+//!   Instantaneous changes with the flag set finish after their attempt,
+//!   including an empty target list; flag 0 retains target polling. This
+//!   is a retail-server inference from the complete graph survey in
+//!   `Effects-AnimationLifetimes.md`, not decoded client behavior.
 //!
 //! Assumed, as nothing in the data says: a body comes in once per
 //! activation (a body the targets list again after it left is not struck
@@ -124,7 +125,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         let ticking = over_time(node);
         if ticking && period <= 0.0 {
             if field(&node.fields, "m_7B2B3F5C").as_i64().unwrap_or(0) == 0 {
-                self.strike_new_targets(key, node)?;
+                self.strike_new_targets(key, node, period)?;
             }
             return Ok(());
         }
@@ -133,8 +134,8 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             self.state_mut(key).expect("active ModifyHealth").kind = StateKind::ModifyHealth {
                 last_ms: self.machine.now_ms,
             };
-        } else {
-            self.strike_new_targets(key, node)?;
+        } else if self.strike_new_targets(key, node, period)? {
+            return Ok(());
         }
         self.register_tick(key, self.machine.now_ms);
         Ok(())
@@ -153,7 +154,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             return Ok(());
         };
         if !over_time(node) {
-            return self.strike_new_targets(key, node);
+            return self.strike_new_targets(key, node, period).map(|_| ());
         }
         if period <= 0.0 {
             return Ok(());
@@ -187,13 +188,12 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         period.is_finite().then_some(period)
     }
 
-    /// A blow on each target not struck yet in this activation. A blow
-    /// whose finished plug leads on (10 nodes: Meteor Strike's `0C51` st1,
-    /// whose finish steps its loop over `#375` to the next body) finishes
-    /// once it struck: the client has no runtime for the state, so its end
-    /// is the retail server's; assumed so, as the loop needs it. The others
-    /// stay on, striking bodies as they come in.
-    fn strike_new_targets(&mut self, key: StateKey, node: &Node) -> Result<(), InitFault> {
+    /// A blow on each target not struck yet in this activation. Native
+    /// completion is inferred from `m_8B707686` (default 1), not whether
+    /// a finished plug happens to be connected or any target was struck:
+    /// Jump Pack `010A` st3 must retire even on an empty landing, while
+    /// quick melee `0043` st4 authors 0 and keeps polling its sweep.
+    fn strike_new_targets(&mut self, key: StateKey, node: &Node, period: f64) -> Result<bool, InitFault> {
         let now = self.machine.now_ms;
         let targets = self.listed_entities(key, node, "m_FA3ECC43");
         let state = self.state_mut(key).expect("active ModifyHealth");
@@ -208,11 +208,15 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 since_ms: now,
             }));
         self.apply_health(key, node, &new, 1.0);
-        if !new.is_empty() && node.links("m_onFinishedPlug").next().is_some() {
+        // The dispatcher has already resolved and validated this duration.
+        let finishes = field(&node.fields, "m_8B707686").as_u64().unwrap_or(1) != 0
+            && (field(&node.fields, "m_95F1FB0B").is_null() || period <= 0.0);
+        if finishes {
             self.post(key.instance, Event::Finish(key.raw))?;
         }
-        Ok(())
+        Ok(finishes)
     }
+
 
     /// The bodies the node's field `name` names now (an entity or an
     /// array), each once.
