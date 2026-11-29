@@ -1085,6 +1085,13 @@ pub trait World {
         None
     }
 
+    /// [INFERENCE] Whether this site runs on Lucy's collapsed AI host.
+    /// This metadata admits only the explicitly listed nonnetworked AI states'
+    /// base lifetime; it establishes no native possession or gameplay behavior.
+    fn collapsed_ai_host(&self, _site: Site) -> bool {
+        false
+    }
+
     /// The logical button an AI weapon slot holds down while an
     /// `AIFireWeapon` state runs (`ai_weapon_button` in
     /// `ow174/game/script/runtime.py`). None: the slot has no button.
@@ -1567,6 +1574,9 @@ impl World for EmptyWorld {}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StateKind {
     Plain,
+    /// [INFERENCE] An explicitly admitted nonnetworked state on Lucy's
+    /// collapsed AI host, with base plugs and activation lifetime only.
+    CollapsedAi,
     HealthPool {
         pool: Option<u32>,
     },

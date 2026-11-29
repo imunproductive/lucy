@@ -3424,6 +3424,156 @@ fn controller_and_training_bot_supported_startup_edges_match_python() {
 }
 
 #[test]
+fn collapsed_ai_states_keep_only_base_plugs_and_activation_lifetime() {
+    const FRAME: u32 = 100;
+    struct AiHost(bool);
+    impl World for AiHost {
+        fn unknowns(&self) -> Unknowns {
+            Unknowns::Refuse
+        }
+
+        fn collapsed_ai_host(&self, _site: Site) -> bool {
+            self.0
+        }
+
+        fn related_entity(
+            &mut self,
+            _site: Site,
+            _relation: EntityRelation,
+            _entity: u32,
+        ) -> Option<u32> {
+            panic!("collapsed AI-state admission must not query possession")
+        }
+    }
+
+    for class in ["STU_E88BA88B", "STU_066B4605"] {
+        let mut state = node(
+            1,
+            class,
+            Some(0),
+            json!({
+                "m_00D49978":{"$":"STU_B5A0CAF0"},
+                "m_priority":{"$":"STU_UnimplementedAiConfig"},
+                "m_D66E7D68":{"$":"STU_UnimplementedAiConfig"},
+                "m_F2810377":{"$":"STU_UnimplementedAiConfig"},
+                "m_F8585ABF":{"$":"STU_UnimplementedAiConfig"},
+                "m_onBeginPlug":plug(&[(3,"m_inPlug")], &[]),
+                "m_subgraphPlug":plug(&[(2,"m_beginPlug")], &[1]),
+                "m_onEndPlug":plug(&[(5,"m_inPlug")], &[]),
+                "m_onFinishedPlug":plug(&[(6,"m_inPlug")], &[]),
+                "m_onAbortPlug":plug(&[(7,"m_inPlug")], &[]),
+            }),
+        );
+        state["server_only"] = json!(true);
+        let mut nodes = vec![
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({"m_outPlug":plug(&[(1,"m_beginPlug")], &[])}),
+            ),
+            state,
+            node(
+                2,
+                "STUStatescriptState",
+                Some(1),
+                json!({
+                    "m_onBeginPlug":plug(&[(4,"m_inPlug")], &[]),
+                    "m_onEndPlug":plug(&[(8,"m_inPlug")], &[]),
+                }),
+            ),
+        ];
+        nodes.extend((3..=8).map(|position| {
+            node(
+                position,
+                "STUStatescriptActionSetVar",
+                None,
+                json!({"m_out_Var":var(100 + u32::from(position - 3), false), "m_value":true}),
+            )
+        }));
+        let graphs = Arc::new(store(vec![graph(42, nodes, json!([1, 2]), json!([0]))]));
+        for admitted in [false, true] {
+            for finished in [false, true] {
+                let mut world = AiHost(admitted);
+                let mut component = Component::start(
+                    Arc::clone(&graphs),
+                    0xa000_0101,
+                    Variables::new(),
+                    vec![Root::new(1, 42)],
+                    FRAME,
+                    &mut world,
+                    MAX_INIT_WORK,
+                )
+                .unwrap();
+                let snapshot = component.snapshot().unwrap();
+                if !admitted {
+                    assert!(snapshot.instances[&1].states.is_empty());
+                    assert!(matches!(
+                        snapshot.diagnostics.as_slice(),
+                        [Diagnostic { issue: Issue::UnsupportedState(unsupported), .. }]
+                            if unsupported == class
+                    ));
+                    continue;
+                }
+                assert!(snapshot.initialization_complete());
+                assert!(snapshot.diagnostics.is_empty());
+                assert!(snapshot.pending_timers.is_empty());
+                assert_eq!(
+                    snapshot.instances[&1].states[&0].kind,
+                    StateKind::CollapsedAi
+                );
+                assert_eq!(
+                    snapshot
+                        .assumptions
+                        .iter()
+                        .map(|a| (a.class.as_str(), a.answer))
+                        .collect::<Vec<_>>(),
+                    [(class, "[INFERENCE] collapsed AI-host lifetime")]
+                );
+                let variables = &snapshot.instances[&1].variables;
+                assert_eq!(variables[&100], Value::Bool(true));
+                assert_eq!(variables[&101], Value::Bool(true));
+                assert!((102..=105).all(|id| !variables.contains_key(&id)));
+
+                // In particular 066B4605 must not inherit the known-absent
+                // AI-control state's queued finish at the begin clock.
+                component.run_now(&mut world).unwrap();
+                component.advance_frame(FRAME + 1, &mut world).unwrap();
+                assert!(!component.begin_state(1, 0, &mut world).unwrap());
+                let snapshot = component.snapshot().unwrap();
+                assert!(snapshot.diagnostics.is_empty());
+                assert!(snapshot.pending_timers.is_empty());
+                for raw in [0, 1] {
+                    let state = &snapshot.instances[&1].states[&raw];
+                    assert!(state.active);
+                    assert_eq!(state.activation, 1);
+                    assert_eq!(state.start_ms, frame_start(FRAME));
+                }
+                assert!(component.end_state(1, 0, finished, &mut world).unwrap());
+                component.run_now(&mut world).unwrap();
+                let snapshot = component.snapshot().unwrap();
+                let instance = &snapshot.instances[&1];
+                assert!(!instance.states[&0].active && !instance.states[&1].active);
+                assert_eq!(instance.variables[&102], Value::Bool(true));
+                assert_eq!(instance.variables[&105], Value::Bool(true));
+                assert_eq!(instance.variables.contains_key(&103), finished);
+                assert_eq!(instance.variables.contains_key(&104), !finished);
+                assert!(component.begin_state(1, 0, &mut world).unwrap());
+                component.run_now(&mut world).unwrap();
+                let snapshot = component.snapshot().unwrap();
+                assert!(snapshot.diagnostics.is_empty());
+                for raw in [0, 1] {
+                    let state = &snapshot.instances[&1].states[&raw];
+                    assert!(state.active);
+                    assert_eq!(state.activation, 2);
+                    assert_eq!(state.start_ms, frame_start(FRAME + 1));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn ai_control_state_finishes_at_begin_time_only_for_an_absent_owner_relation() {
     const OWNER: u32 = 0xa000_0101;
     const FRAME: u32 = 100;

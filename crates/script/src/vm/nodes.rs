@@ -1139,6 +1139,17 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             "STU_E56BA8D8" if node.is_networked() && node.remote == -1 => {
                 StateKind::TargetTag { effect: None }
             }
+            // [INFERENCE] Only Lucy's explicit collapsed firing host admits
+            // these server-only AI states (`0B92` positions 6 and 16).
+            // E88BA88B has NO own client registration: its inherited base160,
+            // all-null empty codec proves no retail-server behavior. Keep only
+            // base plugs/lifetime; native Rust already supplies firing/aim.
+            "STU_E88BA88B" | "STU_066B4605"
+                if !node.is_networked()
+                    && self.world.collapsed_ai_host(self.site(id, node)) =>
+            {
+                StateKind::CollapsedAi
+            }
             "STU_066B4605" if self.has_no_ai_control_target(id, node) => StateKind::Plain,
             "STUStatescriptStateBooleanSwitch" => StateKind::BooleanSwitch(false),
             "STU_B591EBFE" => StateKind::DelayedSwitch {
@@ -1347,6 +1358,13 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         );
         match kind {
             StateKind::GamePadVibration => self.post(id, Event::Finish(key.raw))?,
+            StateKind::CollapsedAi => {
+                self.assume(
+                    self.site(id, node),
+                    &node.class,
+                    "[INFERENCE] collapsed AI-host lifetime",
+                );
+            }
             StateKind::Plain if node.class == "STU_066B4605" => {
                 // The absent AI relation finishes through the current clock's event queue.
                 self.post(id, Event::Finish(key.raw))?;

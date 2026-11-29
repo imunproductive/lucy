@@ -427,10 +427,10 @@ impl World for BotWorld {
             .scalar(self.body, trees, alias, category)
     }
 
-    /// The reconstruction policy for the behaviors the server starts: the
-    /// single authored firing placement selects with an owner position, the
-    /// patrol always (one candidate each; the client has no scoring code,
-    /// AiDefinitions.md).
+    /// [INFERENCE] The reconstruction policy for the behaviors the server
+    /// starts on its collapsed AI host: the single authored firing placement
+    /// selects with an owner position, the patrol always (one candidate each;
+    /// the client has no scoring code, AiDefinitions.md).
     fn selects_ai_behavior(&mut self, site: Site) -> Option<bool> {
         Some(match site.graph {
             FIRING_GRAPH => self.owner_position.is_some(),
@@ -439,9 +439,16 @@ impl World for BotWorld {
         })
     }
 
-    /// The patrol is written for the AI entity that possesses the body: it
-    /// reads the body as `STU_0AC15F78(owner())` (the health test of its
-    /// BooleanSwitch). Here it runs on the body itself, which is that body.
+    /// [INFERENCE] Only this body's active firing root is a collapsed AI host.
+    /// This is metadata for the VM's explicit AI-state lifetime admission,
+    /// not native body self-possession or a retail-server implementation.
+    fn collapsed_ai_host(&self, site: Site) -> bool {
+        site.entity == self.entity && site.graph == FIRING_GRAPH && self.owner_position.is_some()
+    }
+
+    /// [INFERENCE] The patrol is written for the AI entity that possesses
+    /// the body: it reads the body as `STU_0AC15F78(owner())` (its health
+    /// test). Lucy instead aliases that query to its collapsed host's body.
     /// Otherwise as the base world ([`crate::vm::listed_relation`]): a
     /// listed body's controller, which also possesses it now; a spawned
     /// entity's owner, and a projectile's shooter (the damaging Biotic
@@ -460,7 +467,7 @@ impl World for BotWorld {
             {
                 Some(0)
             }
-            // The patrol runs on this body, not on a separate AI-control
+            // [INFERENCE] Lucy's collapsed host has no separate AI-control
             // entity. Native requests to that absent entity finish at once.
             EntityRelation::AiControlEntity if entity == self.entity => Some(0),
             EntityRelation::PossessedBody
@@ -516,6 +523,8 @@ impl World for BotWorld {
             // filter flag 0x100 means natively is unverified.
             return Some(Value::Bool(true));
         }
+        // [INFERENCE] Collapsed-host adapters for the firing root's possessed
+        // body position, body-yaw aim and absent player, not native possession.
         if site.graph == FIRING_GRAPH && self.owner_position.is_some() {
             let owner = config.get("m_entity");
             let possessed = owner
@@ -1679,6 +1688,84 @@ mod tests {
     }
 
     #[test]
+    fn collapsed_ai_states_refuse_unauthorized_bot_contexts() {
+        use crate::vm::Root;
+
+        let mut bot =
+            BotBody::start(graphs(), spawn(Some([1.0, 2.0, 3.0])), Unknowns::Refuse).unwrap();
+        for class in ["STU_E88BA88B", "STU_066B4605"] {
+            for (active, entity, graph_id, networked, admitted) in [
+                (true, ENTITY, FIRING_GRAPH, false, true),
+                (false, ENTITY, FIRING_GRAPH, false, false),
+                (true, ENTITY, WEAPON, false, false),
+                (true, ENTITY + 1, FIRING_GRAPH, false, false),
+                (true, ENTITY, FIRING_GRAPH, true, false),
+            ] {
+                bot.world.owner_position = active.then_some([1.0, 2.0, 3.0]);
+                let mut state = node(
+                    1,
+                    class,
+                    Some(0),
+                    // No known-absent-target form: networked 066B4605 retains
+                    // its separate existing admission, tested by the VM.
+                    json!({"m_00D49978":{"$":"STU_UnimplementedAiConfig"}}),
+                );
+                state["server_only"] = json!(!networked);
+                let fixture = graph(
+                    graph_id,
+                    vec![
+                        node(
+                            0,
+                            "STUStatescriptEntry",
+                            None,
+                            json!({"m_outPlug":plug(1, "m_beginPlug")}),
+                        ),
+                        state,
+                    ],
+                    json!([1]),
+                    json!([0]),
+                );
+                let graphs = Arc::new(
+                    GraphStore::from_json(
+                        &serde_json::to_vec(&json!({
+                            "version":1, "graphs":[fixture], "bodies":{}, "missing":[],
+                        }))
+                        .unwrap(),
+                    )
+                    .unwrap(),
+                );
+                let component = Component::start(
+                    graphs,
+                    entity,
+                    Variables::new(),
+                    vec![Root::new(1, graph_id)],
+                    0,
+                    &mut bot.world,
+                    MAX_INIT_WORK,
+                )
+                .unwrap();
+                let snapshot = component.snapshot().unwrap();
+                let states = &snapshot.instances[&1].states;
+                if admitted {
+                    assert!(snapshot.initialization_complete());
+                    assert!(snapshot.diagnostics.is_empty());
+                    assert!(states[&0].active);
+                    assert_eq!(states[&0].kind, crate::vm::StateKind::CollapsedAi);
+                } else {
+                    assert!(states.is_empty());
+                    assert!(matches!(
+                        snapshot.diagnostics.as_slice(),
+                        [crate::vm::Diagnostic {
+                            issue: crate::vm::Issue::UnsupportedState(unsupported),
+                            ..
+                        }] if unsupported == class
+                    ));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_world_answers_only_the_stock_nameplate_gate_and_firing_owner() {
         let filter = json!({
             "$":"STUConfigVarFilter", "m_84065FD1":0x3fff_ffff_u32, "m_4EA686DB":0x100,
@@ -1815,6 +1902,7 @@ mod tests {
         let position = json!({"$":"STU_71A87E92","m_entity":possessed});
         let possessor = json!({"$":"STU_295D117D","m_entity":possessed});
         let facing = json!({"$":"STU_2200A66D","m_entity":possessed});
+        let firing_test_yaw = world.yaw;
         world.yaw = 0;
         assert_eq!(
             world.native(site(FIRING_GRAPH), &facing),
@@ -1834,11 +1922,19 @@ mod tests {
             None,
             "the collapsed-host native adapter is not native body self-possession"
         );
+        world.yaw = firing_test_yaw;
         assert_eq!(world.native(site(WEAPON), &facing), None);
         let mut foreign_facing = facing.clone();
         foreign_facing["m_entity"]["m_entity"] = json!({"$":"STU_1FF67CA6"});
         assert_eq!(world.native(site(FIRING_GRAPH), &foreign_facing), None);
         assert_eq!(world.selects_ai_behavior(site(FIRING_GRAPH)), Some(true));
+        assert!(world.collapsed_ai_host(site(FIRING_GRAPH)));
+        assert!(!world.collapsed_ai_host(site(WEAPON)));
+        assert!(!world.collapsed_ai_host(site(PATROL_GRAPH)));
+        assert!(!world.collapsed_ai_host(Site {
+            entity: ENTITY + 1,
+            ..site(FIRING_GRAPH)
+        }));
         assert_eq!(
             world.native(site(FIRING_GRAPH), &position),
             Some(Value::Vector([1.0, 2.0, 3.0]))
@@ -1856,6 +1952,7 @@ mod tests {
             Some([1.0, 2.0, 3.0])
         );
         assert_eq!(world.selects_ai_behavior(site(FIRING_GRAPH)), Some(false));
+        assert!(!world.collapsed_ai_host(site(FIRING_GRAPH)));
         assert_eq!(world.native(site(FIRING_GRAPH), &position), None);
         assert_eq!(world.native(site(FIRING_GRAPH), &facing), None);
 
