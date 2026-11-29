@@ -1680,9 +1680,9 @@ mod tests {
         //   `m_5A4051BC` (`GraphStore::is_aura_graph`), or its
         //   `m_14AA219A` (the 24 auras without the first), and what they
         //   reference;
-        // - the map placeables' graphs (2026-11-14, `placed_entities`):
-        //   their definitions' graphs and the graphs their instance data
-        //   name (in the bundle's root graphs), and what they reference.
+        // - entity-root graphs: map placeables (2026-11-14,
+        //   `placed_entities`) and native-created definitions (2026-11-29,
+        //   `spawned_definitions`), including their referenced graphs.
         const ROOTS: [u32; 25] = [
             0x13C1, 0x0C90, 0x288A, 0x288B, 0x288D, 0x20E4, 0x13C0, 0x0F4A, 0x0EC2, 0x0C8E, 0x0258,
             0x0D76, 0x0D0B, 0x0D6F, 0x0D38, 0x0F60, 0x0F62, 0x1066, 0x0F73, 0x0F74, 0x1058, 0x0F4C,
@@ -1756,7 +1756,7 @@ mod tests {
             .filter_map(|entry| asset_guid(&entry["graph"]))
             .filter_map(|graph| u32::try_from(graph & 0xFFFF_FFFF_FFFF).ok())
             .collect();
-        let placeables = walk(
+        let entity_roots = walk(
             &mut reached,
             raw["roots"]["graphs"]
                 .as_array()
@@ -1773,12 +1773,12 @@ mod tests {
             .filter(|index| !reached.contains(index))
             .collect();
         eprintln!(
-            "left out: spawned {}, aura m_5A4051BC {}, aura m_14AA219A {}, placeables {}, \
+            "left out: spawned {}, aura m_5A4051BC {}, aura m_14AA219A {}, entity roots {}, \
              Workshop {}; unreached {unreached:04X?}",
             spawned.len(),
             auras.len(),
             second_auras.len(),
-            placeables.len(),
+            entity_roots.len(),
             workshop.len()
         );
         assert!(
@@ -1790,7 +1790,7 @@ mod tests {
             spawned.len(),
             auras.len(),
             second_auras.len(),
-            placeables.len(),
+            entity_roots.len(),
             workshop.len(),
         );
         let mut hashed = 0;
@@ -1850,9 +1850,17 @@ mod tests {
             // controller and team body, and the map entity graphs.
             412 => {
                 assert_eq!(store.mode_variables.len(), 25);
-                // Data version 25: the auras counted include those only the
-                // placeables' graphs name, as their walk comes first.
-                assert_eq!(left_out, (25, 44, 21, 159, 237));
+                // Data version 25: aura roots are counted before entity roots.
+                // Native creation now retains definition roots omitted by the
+                // volley-only extractor: 13 roots plus 02CC's reference 214E.
+                // 039C supplies 0234; 0407 supplies 0276/02CC/047E/050A
+                // (manager)/0B2F/1128; the other six are separate definitions.
+                const CREATED: [u32; 14] = [
+                    0x0234, 0x0276, 0x02CC, 0x047E, 0x050A, 0x0B2F, 0x0C4F, 0x0CD6, 0x1128, 0x1154,
+                    0x116B, 0x153B, 0x177C, 0x214E,
+                ];
+                assert!(CREATED.iter().all(|index| entity_roots.contains(index)));
+                assert_eq!(left_out, (25, 44, 21, 173, 237));
                 "1c4229042f26d5ec0168a49e7f82d55167543ae849baa86f9bfdba7ece355691"
             }
             count => panic!("no reference vector for the {count}-graph bundle (digest {digest})"),

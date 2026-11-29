@@ -60,6 +60,7 @@ pub fn normalize(vector: Vec3) -> Vec3 {
 /// Native distance-GJK witness normalization (`0x7FF789CD9967`):
 /// hardware RSQRTPS followed by this float32 Newton step. A rounded
 /// reciprocal square root is not an interchangeable seed.
+/// Keep this separate from the legacy deterministic contact helper.
 pub(crate) fn native_rsqrt(value: f32) -> f32 {
     let estimate = lucy_simd::reciprocal_sqrt_estimate(value);
     let half = (value * 0.5) * (estimate * estimate);

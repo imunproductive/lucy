@@ -712,6 +712,20 @@ mod tests {
         // Mod 35 does nothing without a jump speed.
         let jump = on(JUMP_VELOCITY, Operation::Maximum, 2.0).limit_velocity(velocity, 0.0);
         assert_eq!(jump, velocity);
+        // Genji 0157 rid2's STU_9AF0FA80 channel 3 sets Y/jump_speed
+        // to 1.5. Native B41AF5/B41B1B divide and multiply in float32,
+        // after gravity, so both rising and falling inputs give 9 m/s
+        // with a jump speed of 6; the incoming Y does not get added.
+        let genji = on(JUMP_VELOCITY, Operation::Set, 1.5);
+        for y in [-30.0, -0.28, 0.0, 5.72] {
+            assert_eq!(genji.limit_velocity([3.0, y, 4.0], 6.0), [3.0, 9.0, 4.0]);
+        }
+        // A mod10-altered jump speed is the same float32 scale the
+        // native uses, not the body's unmodified profile.
+        assert_eq!(
+            genji.limit_velocity([3.0, -0.28, 4.0], f64::from(6.1_f32)),
+            [3.0, 9.149999618530273, 4.0]
+        );
     }
 
     #[test]

@@ -2322,7 +2322,11 @@ fn a_dead_body_counts_its_respawn_down_in_the_mode_body_script() {
         )]
     );
     let done = projected(&runtime, View::Owner);
-    assert!(done.state(id, 1).is_none() && done.state(id, 32).is_none());
+    // Activated countdowns remain explicit off rows so the client ends them.
+    for raw in [1, 32] {
+        let state = done.state(id, raw).expect("the countdown's stopped row");
+        assert!(!state.is_active(), "owner st{raw} is stopped");
+    }
     assert_eq!(done.instance_variable(id, 384), Some(&Value::Float(0.0)));
     // Two frames after st21 began (st125), rid224 tells the killer's
     // controller's body (`STU_0AC15F78(#21709)`) of the kill: `17D9` with

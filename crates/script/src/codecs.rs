@@ -820,10 +820,10 @@ fn project(
         }
         // The link alone (an absent link, as for `link`).
         Family::LinkedTarget => {}
-        // Tracer's Blink effect (`STU_99B885B8`, `Write_STU_99B885B8`
-        // 0x7FF789BA5C20): observers only, the blink's 32-bit id
-        // (`+0x1C0`); their reader 0x7FF7897F77D0 keeps the ids it has
-        // seen (`+0x1C8`, sorted) and plays each new one.
+        // Tracer's Blink effect (`STU_99B885B8`, Write BA5C20): the owner's
+        // current movement-record stamp captured at its special input.
+        // The observer reader 7F77D0 queues unseen stamps; slot14 7F68C0
+        // uses history at stamp-1 to place the effect (`vm/blink.rs`).
         Family::Blink => {
             fields.insert("value", Value::Integer(vm.raw32("id")?).into());
         }

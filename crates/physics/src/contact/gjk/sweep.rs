@@ -23,7 +23,8 @@ use super::{
     ABSENT, MAX_ITERATIONS, PointSetSize, Points, Simplex, Vertex, identity, neg, support,
 };
 use crate::contact::math::{
-    ContactFrame, TINY, Vec3, add, dot, maxps, minps, mul, normalize, rotate, scale, sub,
+    ContactFrame, TINY, Vec3, add, dot, maxps, minps, mul, native_normalize, normalize, rotate,
+    scale, sub,
 };
 use crate::contact::mesh::ContactMesh;
 use crate::contact::triangle::{SKIN, TOUCH};
@@ -141,6 +142,32 @@ pub fn shape_cast(
     b: CastShape<'_>,
     options: CastOptions,
 ) -> Result<Option<ShapeHit>, PointSetSize> {
+    shape_cast_inner::<false>(a, b, options)
+}
+
+/// Scene queries use the hardware estimates at CDBA70 and its simplex
+/// reducers. The existing movement entrypoint keeps its prior arithmetic.
+pub(crate) fn scene_shape_cast(
+    a: CastShape<'_>,
+    b: CastShape<'_>,
+    options: CastOptions,
+) -> Result<Option<ShapeHit>, PointSetSize> {
+    shape_cast_inner::<true>(a, b, options)
+}
+
+fn cast_normalize<const NATIVE: bool>(vector: Vec3) -> Vec3 {
+    if NATIVE {
+        native_normalize(vector)
+    } else {
+        normalize(vector)
+    }
+}
+
+fn shape_cast_inner<const NATIVE: bool>(
+    a: CastShape<'_>,
+    b: CastShape<'_>,
+    options: CastOptions,
+) -> Result<Option<ShapeHit>, PointSetSize> {
     if a.points.is_empty()
         || b.points.is_empty()
         || a.points.len() > usize::from(ABSENT)
@@ -201,7 +228,7 @@ pub fn shape_cast(
         let ia = support(spread_a.as_slice(), search);
         let ib = support(&points_b[1..], neg(search));
         let (a, b) = (points_a[usize::from(ia)], points_b[usize::from(ib)]);
-        let vn = normalize(search);
+        let vn = cast_normalize::<NATIVE>(search);
         let mut shift = scale(translation, fraction);
         let vp = -dot(sub(sub(a, b), shift), vn);
         let mut moved = false;
@@ -238,7 +265,7 @@ pub fn shape_cast(
         if simplex.len == 1 {
             search = simplex.vertices[0].gap;
         } else {
-            let Some(direction) = simplex.search() else {
+            let Some(direction) = simplex.search::<NATIVE>() else {
                 return Ok(None);
             };
             search = neg(direction);
@@ -257,9 +284,9 @@ pub fn shape_cast(
         simplex.weighted(|vertex| vertex.a)
     };
     let normal = if dot(search, search) > TINY {
-        normalize(search)
+        cast_normalize::<NATIVE>(search)
     } else if dot(translation, translation) > TINY {
-        neg(normalize(translation))
+        neg(cast_normalize::<NATIVE>(translation))
     } else {
         [0.0; 3]
     };
@@ -286,7 +313,29 @@ pub fn mesh_sweep(
     mesh: &ContactMesh,
     frame: ContactFrame,
     probe: MeshProbe<'_>,
+    max_fraction: f32,
+) -> Result<Option<MeshHit>, PointSetSize> {
+    mesh_sweep_inner::<false>(mesh, frame, probe, max_fraction, false)
+}
+
+/// The scene-query variant also reports an initial overlap when requested
+/// (native query `+0x72`, forwarded to the GJK cast's `+0xA0`).
+pub(crate) fn mesh_sweep_with_initial(
+    mesh: &ContactMesh,
+    frame: ContactFrame,
+    probe: MeshProbe<'_>,
+    max_fraction: f32,
+    hit_initial_overlap: bool,
+) -> Result<Option<MeshHit>, PointSetSize> {
+    mesh_sweep_inner::<true>(mesh, frame, probe, max_fraction, hit_initial_overlap)
+}
+
+fn mesh_sweep_inner<const NATIVE: bool>(
+    mesh: &ContactMesh,
+    frame: ContactFrame,
+    probe: MeshProbe<'_>,
     mut max_fraction: f32,
+    hit_initial_overlap: bool,
 ) -> Result<Option<MeshHit>, PointSetSize> {
     if probe.points.is_empty() || probe.points.len() > usize::from(ABSENT) {
         return Err(PointSetSize);
@@ -358,10 +407,10 @@ pub fn mesh_sweep(
         let options = CastOptions {
             translation,
             max_fraction,
-            hit_touching: false,
+            hit_touching: hit_initial_overlap,
             shrink: false,
         };
-        if let Some(hit) = shape_cast(a, b, options)? {
+        if let Some(hit) = shape_cast_inner::<NATIVE>(a, b, options)? {
             max_fraction = hit.fraction;
             nearest = Some(MeshHit { hit, triangle });
         }
@@ -603,6 +652,40 @@ mod tests {
                 0x3f7f_fe98,
                 0xbb97_b348,
             ],
+        );
+    }
+
+    #[test]
+    fn scene_cast_uses_hardware_estimates_without_changing_movement_arithmetic() {
+        let a = CastShape {
+            points: &[[0.0; 3]],
+            radius: 0.5,
+            frame: None,
+        };
+        let b = CastShape {
+            points: &[[0.0, 0.0, 2.0]],
+            radius: 0.25,
+            frame: None,
+        };
+        let options = CastOptions {
+            translation: [0.0, 0.0, -4.0],
+            max_fraction: 1.0,
+            hit_touching: false,
+            shrink: false,
+        };
+        let movement = shape_cast(a, b, options).unwrap().unwrap();
+        let scene = scene_shape_cast(a, b, options).unwrap().unwrap();
+        let sigma = (0.5 + 0.25) - SKIN;
+        assert_eq!(movement.fraction, (2.0 - sigma) / 4.0);
+        // CDBA70 uses RSQRTPS followed by its float32 Newton step,
+        // then DIVPS for conservative advancement. This independent
+        // scalar reduction retains CPU-specific raw estimate tables.
+        let seed = lucy_simd::reciprocal_sqrt_estimate(4.0);
+        let gain = (0.5 - (seed * seed) * 2.0) * seed + seed;
+        let direction = 2.0 * gain;
+        assert_eq!(
+            scene.fraction,
+            ((2.0 * direction) - sigma) / (4.0 * direction)
         );
     }
 }

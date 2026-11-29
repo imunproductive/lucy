@@ -67,6 +67,7 @@ fn hull_box(x: [f32; 2], y: [f32; 2], z: [f32; 2]) -> Hull {
     }
     Hull {
         mask: 0x1FDF,
+        surface_flags: 0x24,
         centroid: [0, 1, 2].map(|axis| {
             let [low, high] = [x, y, z][axis];
             (low + high) / 2.0
@@ -122,6 +123,11 @@ fn chunk() -> Vec<u8> {
         put(&mut out, polytope_at + 44 + 4 * k, &count.to_le_bytes());
     }
     put(&mut out, polytope_at + 76, &0x1FDFu16.to_le_bytes());
+    put(
+        &mut out,
+        polytope_at + 80,
+        &cube.surface_flags.to_le_bytes(),
+    );
     let mesh_at = out.len();
     out.resize(out.len() + 2 * 56, 0);
     let points_at = out.len();
@@ -184,6 +190,7 @@ fn read_back((vertices, records): &Mesh) -> cache::Mesh {
 fn hull_back(hull: &Hull) -> cache::Hull {
     cache::Hull {
         mask: hull.mask,
+        surface_flags: hull.surface_flags,
         centroid: hull.centroid,
         vertices: hull.points.clone(),
         planes: hull.planes.clone(),
@@ -259,6 +266,26 @@ fn only_what_stops_the_mover_is_kept_and_survives_the_cache() {
         .map(|shape| kind(shape.geometry()))
         .collect();
     assert_eq!(kinds, ["hull", "mesh", "mesh"]); // polytopes first
+    assert_eq!(world.shapes()[0].surface_flags(), 0x24);
+    // A prop's solid records retain the same highword through v7 and
+    // placement, without spending bytes on a physical-material index.
+    let models = vec![vec![
+        Shape::Sphere(0x18, 0xA501, [0.0, 1.0, 0.0], 0.5),
+        Shape::Capsule(0x18, 0xB602, [2.0, 0.0, 0.0], [2.0, 1.0, 0.0], 0.25),
+        Shape::Hull(hull_box([4.0, 5.0], [0.0, 1.0], [0.0, 1.0])),
+    ]];
+    let placed = [(0, 0, [0.0; 3], [1.0; 3], [0.0, 0.0, 0.0, 1.0])];
+    let blob = pack("solids", &[], &[], &source(), &models, &placed, &[]).unwrap();
+    let cache = read_movement_cache(blob.as_slice()).unwrap();
+    let world = ContactWorld::from_movement_cache(cache, &identifiers).unwrap();
+    assert_eq!(
+        world
+            .shapes()
+            .iter()
+            .map(|shape| shape.surface_flags())
+            .collect::<Vec<_>>(),
+        [0xA501, 0xB602, 0x24],
+    );
 }
 
 /// Beyond the Python port: the ray cache keeps the triangles the mover's

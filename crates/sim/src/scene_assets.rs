@@ -576,6 +576,20 @@ impl SceneAssets {
         });
         let ground = ground?;
         let contacts = contacts?;
+        let query_parts = bodies
+            .iter()
+            .enumerate()
+            .flat_map(|(group, body)| {
+                let first = contacts.group_shapes(group).start;
+                body.shape_categories()
+                    .enumerate()
+                    .map(move |(index, category)| (first + index as u32, body.entity(), category))
+            })
+            .collect();
+        let receivers = bodies
+            .iter()
+            .map(|body| (body.entity(), body.raycast_receiver()))
+            .collect();
         let ray_parts = ray_parts
             .into_iter()
             .map(|(group, entity, index, category, part)| {
@@ -592,6 +606,8 @@ impl SceneAssets {
             Arc::clone(&contacts),
             ray_scenes,
             ray_parts,
+            query_parts,
+            receivers,
         ));
         let contacts = Some(contacts);
         let rays = Arc::new(rays?);

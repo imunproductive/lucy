@@ -1,4 +1,4 @@
-//! The collision caches `collision/<map>.col` (format 6): a map's static
+//! The collision caches `collision/<map>.col` (format 7): a map's static
 //! collision as the character mover sees it (`tools/build_collision.py`,
 //! `ow174/game/collision.py`), and `collision/<map>.rays.col`, the same
 //! with every category, as the shots see it (`--ray-geometry`). The
@@ -15,8 +15,9 @@
 //!   u16 mask, u16 0`; the BVH nodes are not needed here;
 //! - polytope (88 B): `u64 verts, planes, half edges, faces; f32
 //!   centroid[3]; u32 vert, face, edge count; f32 volume, area, 3 x f32; u16
-//!   mask, u16 material, u32 flag, u32 0`; vertices `f32[3]`; faces `u8 first
-//!   edge`; half edges `{s8 twin, u8 origin, u8 face, u8 next}`.
+//!   mask, u16 material, u16 surface_flags, u8 sensor, u8 0, u32 0`;
+//!   vertices `f32[3]`; faces `u8 first edge`; half edges `{s8 twin,
+//!   u8 origin, u8 face, u8 next}`.
 //!
 //! A triangle's mask is the query categories it stops. The mover queries
 //! with its team's proxy bit (0x08 team 0, 0x10 team 1), so only triangles
@@ -52,11 +53,9 @@ use crate::{
 };
 
 const MAGIC: &[u8; 8] = b"OW174COL";
-/// 2: props with their identifiers; 3: no client-only breakables; 4: the
-/// engine's shapes; 5: only the props' static shapes, at their nodes; 6: the
-/// shapes packed with zlib rather than Python's XZ, which the server unpacks
-/// about ten times faster (the server still reads 5).
-const VERSION: u32 = 6;
+/// 7 retains the native query surface flags of every solid. Earlier formats
+/// omitted them and cannot safely answer wall/ledge queries.
+const VERSION: u32 = 7;
 /// The Practice Range, the map the runtime pack ships a cache for.
 const PRACTICE_RANGE: u64 = 0x0800_0000_0000_0688;
 const PRACTICE_RANGE_NAME: &str = "Practice Range";
@@ -241,6 +240,7 @@ fn parse_chunk(data: &[u8], category: u16) -> Result<(Vec<Mesh>, Vec<Hull>), Str
             .collect::<Result<Vec<_>, String>>()?;
         hulls.push(Hull {
             mask,
+            surface_flags: u16_at(base + 80)?,
             centroid,
             points,
             planes: plane_list,
@@ -380,14 +380,16 @@ fn pack(
         out.extend((shapes.len() as u16).to_le_bytes());
         for shape in shapes {
             match shape {
-                Shape::Sphere(mask, centre, radius) => {
+                Shape::Sphere(mask, flags, centre, radius) => {
                     out.push(0);
                     out.extend(mask.to_le_bytes());
+                    out.extend(flags.to_le_bytes());
                     floats(&mut out, centre.iter().chain([radius]));
                 }
-                Shape::Capsule(mask, a, b, radius) => {
+                Shape::Capsule(mask, flags, a, b, radius) => {
                     out.push(1);
                     out.extend(mask.to_le_bytes());
+                    out.extend(flags.to_le_bytes());
                     floats(&mut out, a.iter().chain(b).chain([radius]));
                 }
                 Shape::Hull(hull) => {
@@ -465,6 +467,7 @@ fn put_hull(out: &mut Vec<u8>, hull: &Hull) {
     ] {
         out.extend((count as u16).to_le_bytes());
     }
+    out.extend(hull.surface_flags.to_le_bytes());
     floats(out, hull.centroid.iter());
     floats(out, hull.points.iter().flatten());
     floats(out, hull.planes.iter().flatten());

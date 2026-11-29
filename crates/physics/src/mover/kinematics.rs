@@ -191,6 +191,13 @@ impl MotionInput {
     pub(crate) fn forward(&self) -> f64 {
         self.forward
     }
+
+    /// Post-modifier throttle length for B5FF70's require-input gate.
+    pub(crate) fn magnitude_squared(&self) -> f32 {
+        let right = self.right as f32;
+        let forward = self.forward as f32;
+        right * right + forward * forward
+    }
 }
 
 /// Radians back to s16 turn units, rounded half away from zero.
@@ -559,7 +566,7 @@ pub(super) mod reference {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeMap, fs};
+    use std::collections::BTreeMap;
 
     use sha2::{Digest, Sha256};
 
@@ -853,9 +860,7 @@ mod tests {
         let path = lucy_testkit::runtime_dir().join("data/game_movers_174.json");
         // mover.py `SOLDIER_BODY`, the fallback body.
         let movers = MoverCatalog::load(&path, 0x0400_0000_0000_03cf).unwrap();
-        let raw: BTreeMap<String, serde_json::Value> =
-            serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-        assert_eq!(raw.len(), 38);
+        let raw = crate::mover::ported_tests::python_mover_records();
         let indexes = [
             0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16, 20, 21, 22, 36, 38,
         ];

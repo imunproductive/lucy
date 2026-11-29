@@ -88,7 +88,7 @@ fn soup_mesh(triangles: &[[f32; 9]]) -> Mesh {
 #[test]
 fn ready_movement_cannot_cross_the_wall() {
     let mesh = ContactMesh::new(soup_mesh(&WALL_WORLD), [1.0; 3], u16::MAX).unwrap();
-    let shape = StaticShape::new(StaticGeometry::Mesh(Arc::new(mesh)), None).unwrap();
+    let shape = StaticShape::new(StaticGeometry::Mesh(Arc::new(mesh)), None, 0).unwrap();
     let world = Arc::new(ContactWorld::new(vec![shape]).unwrap());
     let rays = TriangleIndex::new(WALL_WORLD.iter().map(|triangle| SceneTriangle {
         vertices: std::array::from_fn(|k| {

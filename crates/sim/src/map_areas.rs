@@ -527,6 +527,9 @@ pub struct PlaceableBody {
     frame: ContactFrame,
     scale: [f32; 3],
     model: Arc<[ModelShape]>,
+    /// The definition's `STURayCastReceiverComponent.m_raycastReceiver`
+    /// GUID; zero without the component or its receiver reference.
+    raycast_receiver: u64,
     /// A team wall (graph `0FA8`): its script turns it on
     /// ([`team_wall_on`]); any other body stands while its placeable does.
     pub team_wall: bool,
@@ -867,6 +870,17 @@ impl PlaceableBody {
         0x8000_0000 | self.placeable.placeable
     }
 
+    /// The definition's receiver GUID, or zero when it has none.
+    pub(crate) fn raycast_receiver(&self) -> u64 {
+        self.raycast_receiver
+    }
+
+    /// Categories in exactly the order of [`Self::shapes`], excluding
+    /// model shapes the client does not place.
+    pub(crate) fn shape_categories(&self) -> impl Iterator<Item = u16> + '_ {
+        self.placed().map(|(shape, _)| shape.category)
+    }
+
     /// Each of its shapes the client places, with where.
     fn placed(&self) -> impl Iterator<Item = (&ModelShape, ShapePlace)> + '_ {
         self.model.iter().filter_map(|shape| {
@@ -909,9 +923,14 @@ impl PlaceableBody {
                         scaled_solid(solid, scale).ok_or(ContactWorldError::InvalidGeometry)?
                     }
                 };
+                let surface_flags = match &shape.geometry {
+                    ModelGeometry::Mesh(..) => 0,
+                    ModelGeometry::Solid(solid) => solid.surface_flags().expect("solid shape"),
+                };
                 let ground = probe_triangles(&shape.cache_shape(), scale)
                     .map_err(|_| ContactWorldError::InvalidGeometry)?;
-                let placed = StaticShape::new(geometry, Some(frame))?.with_ground(ground)?;
+                let placed =
+                    StaticShape::new(geometry, Some(frame), surface_flags)?.with_ground(ground)?;
                 let placed = match self.platform {
                     Some(factor) => placed.on_platform(Platform {
                         entity: self.entity(),
@@ -1221,6 +1240,9 @@ struct RawServerPlaceable {
     placeable: RawPlaceable,
     #[serde(default)]
     definition: Option<String>,
+    model_look: Option<String>,
+    #[serde(default)]
+    raycast_receiver: Option<String>,
     #[serde(default)]
     position: [f64; 3],
     #[serde(default)]
@@ -1301,6 +1323,7 @@ enum RawShape {
     },
     Hull {
         mask: u16,
+        surface_flags: u16,
         centroid: [f32; 3],
         vertices: Vec<[f32; 3]>,
         planes: Vec<[f32; 4]>,
@@ -1309,12 +1332,14 @@ enum RawShape {
     },
     Capsule {
         mask: u16,
+        surface_flags: u16,
         a: [f32; 3],
         b: [f32; 3],
         radius: f32,
     },
     Sphere {
         mask: u16,
+        surface_flags: u16,
         center: [f32; 3],
         radius: f32,
     },
@@ -1357,6 +1382,7 @@ impl RawShape {
             }
             Self::Hull {
                 mask,
+                surface_flags,
                 centroid,
                 vertices,
                 planes,
@@ -1397,6 +1423,7 @@ impl RawShape {
                 }
                 ModelGeometry::Solid(Shape::Hull(Hull {
                     mask,
+                    surface_flags,
                     centroid,
                     vertices,
                     planes,
@@ -1404,15 +1431,27 @@ impl RawShape {
                     half_edges,
                 }))
             }
-            Self::Capsule { mask, a, b, radius } => {
-                ModelGeometry::Solid(Shape::Capsule { mask, a, b, radius })
-            }
+            Self::Capsule {
+                mask,
+                surface_flags,
+                a,
+                b,
+                radius,
+            } => ModelGeometry::Solid(Shape::Capsule {
+                mask,
+                surface_flags,
+                a,
+                b,
+                radius,
+            }),
             Self::Sphere {
                 mask,
+                surface_flags,
                 center,
                 radius,
             } => ModelGeometry::Solid(Shape::Sphere {
                 mask,
+                surface_flags,
                 center,
                 radius,
             }),
@@ -1497,7 +1536,13 @@ impl MapAreaData {
         }
         let mut models = HashMap::new();
         for (key, shapes) in file.models {
-            let definition = definition_of(&key, "model")?;
+            let (definition, look) = match key.split_once('/') {
+                Some((definition, look)) => (
+                    definition_of(definition, "model")?,
+                    Some(definition_of(look, "model look")?),
+                ),
+                None => (definition_of(&key, "model")?, None),
+            };
             let bones = rigs
                 .get(&definition)
                 .map(|rig| rig.bones())
@@ -1524,7 +1569,7 @@ impl MapAreaData {
                 })
                 .collect::<Result<Arc<[ModelShape]>, &str>>()
                 .map_err(|error| invalid(format!("{FILE}: model {key}: {error}")))?;
-            models.insert(definition, shapes);
+            models.insert((definition, look), shapes);
         }
         let mut maps = HashMap::new();
         for (key, raw) in file.maps {
@@ -1577,6 +1622,8 @@ impl MapAreaData {
                 };
                 let definition = guid("definition", raw.definition)?.unwrap_or_default();
                 let second_identifier = guid("second identifier", raw.second_identifier)?;
+                let raycast_receiver =
+                    guid("raycast receiver", raw.raycast_receiver)?.unwrap_or_default();
                 let state_place = match (raw.state_placed, raw.rotation) {
                     (false, _) => None,
                     (true, Some(rotation)) => Some(StatePlace::new(raw.position, rotation)),
@@ -1610,10 +1657,11 @@ impl MapAreaData {
                         })
                     })
                     .transpose()?;
+                let look = guid("model look", raw.model_look)?;
                 let mode_door = raw.posed
                     && state_place.is_some()
                     && models
-                        .get(&definition)
+                        .get(&(definition, look))
                         .is_some_and(|model| !model.is_empty())
                     && raw
                         .script
@@ -1621,7 +1669,7 @@ impl MapAreaData {
                         .iter()
                         .chain(&raw.script.extra)
                         .any(|binding| binding.graph == Some(DOOR_GRAPH));
-                if let Some(model) = models.get(&definition) {
+                if let Some(model) = models.get(&(definition, look)) {
                     let (Some(rotation), Some(scale)) = (raw.rotation, raw.scale) else {
                         return Err(invalid(format!(
                             "{FILE}: map {key}: placeable {}: shapes without rotation or scale",
@@ -1664,6 +1712,7 @@ impl MapAreaData {
                             scale
                         },
                         model: Arc::clone(model),
+                        raycast_receiver,
                         team_wall,
                         mode_door,
                         pose: match rigs.get(&definition).filter(|_| raw.moving) {

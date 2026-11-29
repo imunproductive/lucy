@@ -66,9 +66,12 @@ pub mod ground_walk;
 pub mod hover;
 pub mod kinematics;
 pub mod landing;
+pub mod ledge;
 pub mod modifiers;
 mod motion;
 pub mod move_to;
+mod native;
+mod native_step;
 pub mod path_walk;
 pub mod platform;
 #[cfg(test)]
@@ -77,7 +80,9 @@ pub(crate) mod posture;
 pub mod rise;
 pub mod settings;
 pub mod trial;
+pub use native::Request as BehaviourRequest;
 pub mod turn;
+pub mod wall_climb;
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -95,9 +100,8 @@ use crate::{
     mover::ground::{GroundProbe, ProbePose, pogo, standing_body},
     mover::kinematics::{Ground, MotionInput, Poses, VelocityStep, poses},
     mover::modifiers::{
-        ActiveModifiers, ActiveVectorModifiers, KNOCKBACK_SCALE, MOVE_TIME_SCALE, Modifier,
-        ModifierKey, ModifierTimeline, TAKE_OFF, VectorModifier, VectorModifierTimeline,
-        VelocityChange, VelocityElement, narrow,
+        KNOCKBACK_SCALE, MOVE_TIME_SCALE, Modifier, ModifierKey, ModifierTimeline, TAKE_OFF,
+        VectorModifier, VectorModifierTimeline, VelocityChange, VelocityElement, narrow,
     },
     mover::posture::{
         CROUCHED, FELL, IN_AIR, JUMPED, NOT_GROUND_UNDER, Posture, PostureStep, TOUCHING, snap,
@@ -126,6 +130,8 @@ pub enum Behaviour {
     PathWalk(PathWalk),
     Turn(Turn),
     Rise(Rise),
+    Ledge(ledge::Ledge),
+    WallClimb(wall_climb::WallClimb),
 }
 
 impl Behaviour {
@@ -133,6 +139,8 @@ impl Behaviour {
     fn kind(&self) -> u8 {
         match self {
             Self::MoveTo(_) => 1,
+            Self::Ledge(_) => 2,
+            Self::WallClimb(_) => 3,
             Self::Hover(_) => 6,
             Self::Turn(_) => 7,
             Self::PathWalk(_) => 10,
@@ -148,9 +156,11 @@ const STEP: f64 = 1.0 / POSITION_UNITS;
 
 /// Project the owner's current movement record into the authored 13-bit sample.
 pub fn sample_movement_flags(pose: &Movement) -> Option<u16> {
-    // These modes require nested native movement records. Regular Rust poses
-    // cannot enter them or enqueue the scheduled transition represented by bit 10.
-    if pose.flags & (0x20 | 0x80) != 0 {
+    // A set mode flag must have its native nested record. Missing records
+    // are unknown, not an ordinary airborne pose.
+    if pose.flags & 0x20 != 0 && pose.nav_path.is_none()
+        || pose.flags & 0x80 != 0 && pose.wall_climb.is_none()
+    {
         return None;
     }
     let [x, y, z] = pose.velocity.map(|value| value as f32);
@@ -168,8 +178,16 @@ pub fn sample_movement_flags(pose: &Movement) -> Option<u16> {
             | u16::from(moving) << 4
             | u16::from(pose.throttles != [0; 2]) << 5
             | u16::from(pose.flags & CROUCHED != 0) << 6
+            | u16::from(pose.flags & 0x20 != 0 && pose.nav_path.is_some_and(|r| r.state == 1)) << 7
+            | u16::from(
+                pose.flags & 0x80 != 0
+                    && pose.wall_climb.is_some_and(|r| (2..=5).contains(&r.phase)),
+            ) << 8
             | u16::from(pose.flags & NOT_GROUND_UNDER != 0) << 9
-            | u16::from(pose.flags & JUMPED != 0) << 11,
+            | u16::from(pose.flags & JUMPED != 0) << 11
+            | u16::from(
+                pose.flags & 0x80 != 0 && pose.wall_climb.is_some_and(|r| r.identifier != 0),
+            ) << 12,
     )
 }
 
@@ -198,17 +216,8 @@ pub struct Mover {
     last_command: Option<Command>,
     last_input: Option<u32>,
     pose: Movement,
-    /// The `MoveTo` move the body's graphs run ([`move_to`]).
-    move_to: Option<move_to::Run>,
-    /// The path walk the body's graphs run ([`path_walk`]).
-    walk: Option<path_walk::Walk>,
-    /// The turn the body's graphs run ([`turn`]).
-    turn: Option<turn::Run>,
-    /// Hover Jets' block, replaced every statescript frame ([`hover`]).
-    hover: Option<Hover>,
-    /// Meteor Strike's flight the body's graphs run ([`rise`]), with the
-    /// block of the frame before.
-    rise: Option<(MoveKey, Rise)>,
+    /// Native state rows and their shared prediction buffers.
+    native: native::Rows,
     /// What kills a body that falls into it ([`rise::fatal_drop`]).
     zones: Option<Arc<dyn DeathZones>>,
     /// The map's navigation, whose AI cells a path walk searches.
@@ -264,11 +273,7 @@ impl Mover {
                 spring,
                 ..Movement::default()
             },
-            move_to: None,
-            walk: None,
-            turn: None,
-            hover: None,
-            rise: None,
+            native: native::Rows::default(),
             zones: None,
             navigation: None,
             motion: None,
@@ -361,7 +366,14 @@ impl Mover {
     /// The target of the `MoveTo` move the body runs (the client's kind-1
     /// block `+0x20`), if any.
     pub fn move_target(&self) -> Option<[f64; 3]> {
-        self.move_to.as_ref().map(move_to::Run::target)
+        self.native
+            .rows
+            .iter()
+            .rev()
+            .find_map(|row| match &row.run {
+                native::Run::MoveTo(run) => Some(run.target()),
+                _ => None,
+            })
     }
 
     /// Whether its last pose landed it on the ground, from a jump or a fall.
@@ -539,296 +551,14 @@ impl Mover {
         dt: f64,
         behaviour: Option<(MoveKey, &Behaviour)>,
     ) -> Result<Option<MoveEnd>, HullContactError> {
-        let rewinding = self.rewinding();
-        self.take_push(command.frame);
-        self.begin_move(behaviour)?;
-        let driven = self.move_to.as_ref().is_some_and(move_to::Run::drives);
-        let rising = self.rise.map(|(_, rise)| rise);
-        let once = std::mem::take(&mut self.once);
-        let mut changes = std::mem::take(&mut self.velocity_changes);
-        changes.sort_by(|(left, _), (right, _)| left.total_cmp(right));
-        let active = self.modifiers.at(command.frame).with_once(&once);
-        let active_vectors = self.vector_modifiers.at(command.frame);
-        let settings = active.settings(&self.base);
-        self.speed_scale = active.speed_scale();
-        self.knockback_scale = active.intent(KNOCKBACK_SCALE, 1.0).max(0.0);
-        let mut input = MotionInput::new(&command, &active, &active_vectors);
-        if let Some(turn) = self.turn.as_mut() {
-            // Kind 7's slot 7 in place of the aim: the body turns by the
-            // rate and keeps its pitch.
-            input.yaw = turn.step(self.pose.yaw, command.right, dt as f32);
-            input.pitch = self.pose.pitch as i16;
-            input.aim_held = false;
-        }
-        if driven || rising.is_some() || self.motion.is_some() {
-            // Assumption: a behaviour that takes over the move, or an
-            // authored motion, leaves the platform (the client's behaviour
-            // kinds keep their own probe; not read).
-            self.leave_platform(dt as f32);
-        }
-        let mut carry = [0.0f32; 3];
-        let normal = if driven {
-            // Kind 1's slot 8: no ground probe and no transitions, the up
-            // as the ground's normal; slot 10: no spring.
-            self.posture
-                .hold(command.frame, &self.base, input.aim_held, |radius, top| {
-                    self.body.try_resize(radius, top)
-                })?;
-            [0.0, 1.0, 0.0]
-        } else if rising.is_some() {
-            // Kind 13's slot 8: no ground probe and no transitions.
-            self.posture.rise_hold();
-            [0.0, 1.0, 0.0]
-        } else {
-            let start = self.ride_in_world(dt as f32);
-            let [sx, sy, sz] = start.shift.map(f64::from);
-            let [x, y, z] = self.pose.position;
-            let probe = self.probe.probe_in(
-                rays,
-                self.body.query_world(),
-                &settings,
-                ProbePose {
-                    feet: [x + sx, y + sy, z + sz],
-                    velocity: self.pose.velocity,
-                    spring: self.posture.spring_offset(),
-                    crouched: self.posture.crouched(),
-                    airborne: self.posture.ground() != Ground::Standing,
-                },
-                dt,
-                self.category,
-            )?;
-            carry = self.reparent(probe.ground.and(probe.shape), start, dt as f32);
-            self.posture.advance(
-                PostureStep {
-                    command: &command,
-                    base: &self.base,
-                    values: &settings,
-                    mods: &active,
-                    probe,
-                    dt,
-                    aim_held: input.aim_held,
-                    driven: rewinding,
-                },
-                &mut self.pose.position,
-                &mut self.pose.velocity,
-                |radius, top| self.body.try_resize(radius, top),
-            )?;
-            probe.ground.map_or([0.0, 1.0, 0.0], |hit| hit.normal)
-        };
-        let outcome = if self.step_motion(rays, normal, dt)? {
-            None
-        } else if driven {
-            self.drive(rays, (&active, &active_vectors), &settings, &changes, dt)?
-        } else {
-            if let Some(hover) = self.hover {
-                let previous = self.pose.velocity.map(|axis| axis as f32);
-                let velocity = hover.advance(previous, dt as f32);
-                self.pose.velocity = velocity.map(f64::from);
-                // Kind 6's slot 11 returns false: take off before ordinary
-                // friction/gravity, after the spring has already advanced.
-                if velocity[1] - previous[1] > TAKE_OFF as f32 {
-                    self.posture.take_off();
-                }
-            }
-            let ground = self.posture.ground();
-            let walked = self.walk.as_mut().map(|walk| {
-                let cells = self.navigation.as_deref().and_then(Navigation::ai_cells);
-                walk.step(cells, self.pose.position, input.forward(), dt)
-            });
-            // Kind 10's slot 11 replaces the velocity step (gravity
-            // included) while it walks or has walked.
-            let (before, stepped) = match walked {
-                Some(path_walk::Velocity::Set(velocity)) => (velocity, false),
-                Some(path_walk::Velocity::Keep) => (self.pose.velocity, false),
-                None | Some(path_walk::Velocity::Default) => (
-                    VelocityStep {
-                        base: &self.base,
-                        settings: &settings,
-                        input,
-                        ground,
-                        crouched: self.posture.crouched(),
-                        dt,
-                    }
-                    .advance(self.pose.velocity),
-                    true,
-                ),
-            };
-            let parent_velocity = self
-                .riding
-                .map_or([0.0; 3], |riding| riding.carry.map(f64::from));
-            let velocity = active_vectors.velocity(
-                active.limit_velocity(before, settings.jump_speed),
-                parent_velocity,
-                &changes,
-            );
-            if stepped && ground != Ground::Standing {
-                self.posture.apply_fall(settings.gravity_scale, dt);
-            }
-            if narrow(velocity[1] - before[1]) > TAKE_OFF {
-                self.posture.take_off();
-            }
-            let grounded = self.posture.ground() == Ground::Standing;
-            let vertical = match rising {
-                Some(rise) => self.rise_to(rise, velocity, command.frame, dt)?,
-                None => {
-                    // Mod 27 scales the move's dt, not its velocity step or
-                    // the spring update (native mover +0x4E0, B4DFF6).
-                    let move_dt = f64::from(
-                        (dt as f32)
-                            * (active.intent(MOVE_TIME_SCALE, 1.0).clamp(0.0, 100.0) as f32),
-                    );
-                    self.move_body(rays, velocity, normal, grounded, move_dt, carry)?
-                }
-            };
-            self.posture.finish_fall(settings.gravity_scale, vertical);
-            match self.walk.as_mut() {
-                Some(walk) => walk.take_end(),
-                None => self.move_to.as_mut().and_then(move_to::Run::take_end),
-            }
-        };
-        if !self.rewinding() {
-            self.record_history();
-        }
-
-        if input.throttles != [0; 2] {
-            self.last_input = Some(command.frame);
-            self.pose.input_throttles = input.throttles;
-        }
-        self.pose.frame = Some(command.frame);
-        self.pose.input_frame = match self.last_input {
-            Some(frame) if frame == command.frame => None,
-            frame => Some(frame.unwrap_or(NO_INPUT)),
-        };
-        self.pose.throttles = input.throttles;
-        self.pose.yaw = input.yaw;
-        self.pose.pitch = i32::from(input.pitch);
-        self.pose.flags = self.posture.flags
-            | self.move_to.as_ref().map_or(0, move_to::Run::flag)
-            | self.walk.as_ref().map_or(0, path_walk::Walk::flag)
-            | self.turn.map_or(0, |_| TURNING);
-        self.pose.move_to = self.move_to.as_ref().and_then(move_to::Run::record);
-        self.pose.turn_rate = self.turn.as_ref().map(turn::Run::rate);
-        self.pose.nav_path = self.walk.as_ref().map(path_walk::Walk::record);
-        self.pose.air_ticks = self.posture.air_ticks;
-        self.pose.crouch_frame = self.posture.crouch_end;
-        self.pose.gravity = settings.gravity_scale;
-        self.pose.spring = self.posture.spring_steps().map(i32::from);
-        self.pose.spring_speed = f64::from(self.posture.spring_speed());
-        self.pose.fall = self.posture.fall;
-        Ok(outcome)
-    }
-
-    /// The behaviour the state hands over this frame: a new key begins it
-    /// (a `MoveTo`'s or a path walk's begin takes a body on the ground off
-    /// it and sets the air ticks, a `MoveTo`'s lateral count, to 0), none
-    /// lets it go.
-    fn begin_move(
-        &mut self,
-        request: Option<(MoveKey, &Behaviour)>,
-    ) -> Result<(), HullContactError> {
-        let running = |key: MoveKey, kind: u8| {
-            request
-                .is_some_and(|(requested, behaviour)| requested == key && behaviour.kind() == kind)
-        };
-        if let Some(run) = self.move_to.take_if(|run| !running(run.key, 1)) {
-            self.pose.velocity = run.let_go(self.pose.velocity).map(snap);
-        }
-        // Kind 10's end (slot 5 `0x7FF789B53A40`) only clears its flag and
-        // record; kind 7's (slot 5 `0x7FF789B53A10`) its flag.
-        self.walk.take_if(|walk| !running(walk.key, 10));
-        self.turn.take_if(|turn| !running(turn.key, 7));
-        // Kind 6 has no begin/end work; the block is fresh each frame.
-        self.hover = match request {
-            Some((_, Behaviour::Hover(hover))) => Some(*hover),
-            _ => None,
-        };
-        // Kind 13 begins and ends with nothing (slots 4, 5); each frame's
-        // block replaces the last.
-        self.rise = match request {
-            Some((key, Behaviour::Rise(rise))) => Some((key, *rise)),
-            _ => None,
-        };
-        let Some((key, behaviour)) = request else {
-            return Ok(());
-        };
-        let begins = match behaviour {
-            Behaviour::MoveTo(params) if self.move_to.is_none() => {
-                let run = move_to::Run::start(
-                    key,
-                    *params,
-                    move_to::Body {
-                        feet: self.pose.position,
-                        body: &self.body,
-                        base: &self.base,
-                        crouched: self.posture.crouched(),
-                    },
-                )?;
-                let drives = run.drives();
-                self.move_to = Some(run);
-                drives
-            }
-            Behaviour::PathWalk(params) if self.walk.is_none() => {
-                self.walk = Some(path_walk::Walk::start(key, *params, self.pose.position));
-                true
-            }
-            Behaviour::Turn(params) if self.turn.is_none() => {
-                self.turn = Some(turn::Run::start(key, *params));
-                false
-            }
-            _ => false,
-        };
-        if begins {
-            if self.posture.flags & IN_AIR == 0 {
-                self.posture.take_off();
-            }
-            self.posture.air_ticks = 0;
-        }
-        Ok(())
-    }
-
-    /// A frame the move drives ([`move_to`]): its velocity, the velocity
-    /// mods only on the frame it ends, and no gravity; the capsule moves by
-    /// the velocity alone (the pogo spring is the behaviour's to skip), and
-    /// the velocity loses what goes into the contact planes. The move's
-    /// check after the capsule moved (slot 18) ends the frame, and gravity's
-    /// part of the velocity follows the new velocity (0x7FF789B4F530).
-    fn drive(
-        &mut self,
-        rays: &TriangleIndex,
-        modifiers: (&ActiveModifiers, &ActiveVectorModifiers),
-        settings: &MoverSettings,
-        changes: &[(f64, VelocityChange)],
-        dt: f64,
-    ) -> Result<Option<MoveEnd>, HullContactError> {
-        let (active, active_vectors) = modifiers;
-        let run = self.move_to.as_mut().expect("a driving move");
-        let mut velocity = run.step(
-            self.pose.position,
-            self.pose.velocity,
-            &mut self.posture.air_ticks,
-            dt,
-        );
-        if !run.drives() {
-            velocity = active_vectors.velocity(
-                active.limit_velocity(velocity, settings.jump_speed),
-                [0.0; 3],
-                changes,
-            );
-        }
-        let [x, y, z] = velocity.map(|axis| axis as f32);
-        // MoveTo's slot16 returns false too: the normal capsule move
-        // still uses scalar27, while the behavior's step used ordinary dt.
-        let dt = (dt as f32) * (active.intent(MOVE_TIME_SCALE, 1.0).clamp(0.0, 100.0) as f32);
-        let movement = self.body.move_capsule([x * dt, y * dt, z * dt], dt)?;
-        let velocity = clip_velocity([x, y, z], movement.planes).map(f64::from);
-        let (position, touching) = (movement.position, movement.touching);
-        self.place(rays, position, touching);
-        self.posture
-            .finish_fall(settings.gravity_scale, velocity[1]);
-        self.pose.velocity = velocity.map(snap);
-        let run = self.move_to.as_mut().expect("a driving move");
-        run.after_move(self.pose.position);
-        Ok(run.take_end())
+        let request = behaviour.map(|(key, params)| BehaviourRequest {
+            key,
+            params,
+            priority: 0.0,
+            start_frame: None,
+        });
+        self.step_pose_requests(rays, command, dt, request.into_iter())?;
+        Ok(self.move_ends().first().map(|(_, end)| *end))
     }
 
     /// A frame Meteor Strike's flight moves ([`rise`]): the spring pinned
@@ -964,10 +694,7 @@ fn along_ground([x, z]: [f64; 2], [nx, ny, nz]: [f64; 3]) -> [f64; 3] {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        collections::BTreeSet,
-        fs::{self, File},
-    };
+    use std::{collections::BTreeSet, fs::File};
 
     use sha2::{Digest, Sha256};
 
@@ -1006,6 +733,7 @@ mod tests {
     const MOVE: MoveKey = MoveKey {
         instance: 1,
         raw_state: 0,
+        node_rid: 0, // This single-node synthetic movement fixture defines RID0.
         activation: 1,
     };
 
@@ -1165,7 +893,7 @@ mod tests {
             }),
             mask: 0x18,
         };
-        let mut mover = mover_in(vec![StaticShape::new(wall, None).unwrap()]);
+        let mut mover = mover_in(vec![StaticShape::new(wall, None, 0).unwrap()]);
         let outcomes = drive(&mut mover, &rays, &move_to([3.0, 0.0, 0.0]));
         assert_eq!(outcomes.last(), Some(&Some(MoveEnd::Blocked)));
         // The checkpoint is the start (never 1 m away): 0.3 s is 19 frames.
@@ -1212,7 +940,13 @@ mod tests {
             .unwrap();
         assert_eq!(mover.pose().velocity, [0.0, 0.0, 5.0]);
         mover.step_pose_to(&rays, idle(2), 0.016, None).unwrap();
-        assert!(mover.move_to.is_none());
+        assert!(
+            !mover
+                .native
+                .rows
+                .iter()
+                .any(|row| matches!(row.run, native::Run::MoveTo(_)))
+        );
         assert!(mover.pose().velocity[1] < 0.0);
         let again = MoveKey {
             activation: 2,
@@ -1221,7 +955,13 @@ mod tests {
         mover
             .step_pose_to(&rays, idle(3), 0.016, Some((again, &params)))
             .unwrap();
-        assert_eq!(mover.move_to.as_ref().map(|run| run.key), Some(again));
+        assert!(
+            mover
+                .native
+                .rows
+                .iter()
+                .any(|row| row.key == again && matches!(row.run, native::Run::MoveTo(_)))
+        );
     }
 
     #[test]
@@ -1339,8 +1079,7 @@ mod tests {
         velocity_step: fn(&VelocityStep<'_>, [f64; 3]) -> [f64; 3],
         project_fall: fn(f32, &posture::FallProjection) -> f32,
     ) {
-        assert!(mover.move_to.is_none() && mover.walk.is_none() && mover.turn.is_none());
-        assert!(mover.rise.is_none() && mover.motion.is_none());
+        assert!(mover.native.rows.is_empty() && mover.motion.is_none());
         assert!(mover.push.is_none());
         assert!(mover.once.is_empty() && mover.velocity_changes.is_empty());
         let active = mover.modifiers.at(command.frame);
@@ -1470,6 +1209,32 @@ mod tests {
     }
 
     #[test]
+    fn native_wall_and_ledge_samples_use_their_distinct_nested_records() {
+        let mut pose = Movement {
+            flags: lucy_wire::entity::WALL_CLIMB | lucy_wire::entity::NAV_PATH,
+            wall_climb: Some(lucy_wire::entity::WallClimbRecord {
+                phase: 4,
+                identifier: 0x4ea,
+                ..Default::default()
+            }),
+            nav_path: Some(lucy_wire::entity::NavPathRecord {
+                state: 1,
+                ..Default::default()
+            }),
+            ..Movement::default()
+        };
+        assert_eq!(
+            sample_movement_flags(&pose),
+            Some((1 << 1) | (1 << 7) | (1 << 8) | (1 << 12))
+        );
+        pose.wall_climb.as_mut().unwrap().phase = 6;
+        pose.wall_climb.as_mut().unwrap().identifier = 0;
+        assert_eq!(sample_movement_flags(&pose), Some((1 << 1) | (1 << 7)));
+        pose.nav_path = None;
+        assert_eq!(sample_movement_flags(&pose), None);
+    }
+
+    #[test]
     #[ignore = "requires a derived 104319 Practice Range movement cache"]
     fn practice_range_player_movement_records_match_python() {
         let runtime = lucy_testkit::runtime_dir();
@@ -1481,9 +1246,7 @@ mod tests {
         let catalog_path = runtime.join("data/game_movers_174.json");
         // mover.py `SOLDIER_BODY`, the fallback body.
         let settings = MoverCatalog::load(&catalog_path, 0x0400_0000_0000_03cf).unwrap();
-        let records: BTreeMap<String, serde_json::Value> =
-            serde_json::from_slice(&fs::read(catalog_path).unwrap()).unwrap();
-        assert_eq!(records.len(), 38);
+        let records = ported_tests::python_mover_records();
         let sprint = BTreeMap::from([(
             ModifierKey {
                 instance: 1,
