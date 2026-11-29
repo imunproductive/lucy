@@ -46,6 +46,10 @@ fn params() -> WallClimb {
 }
 
 fn wall() -> ContactWorld {
+    wall_with_mask(0x18)
+}
+
+fn wall_with_mask(mask: u16) -> ContactWorld {
     ContactWorld::new(vec![
         StaticShape::new(
             StaticGeometry::Round {
@@ -54,7 +58,7 @@ fn wall() -> ContactWorld {
                     b: [0.0, 10.0, 1.2],
                     radius: 0.5,
                 }),
-                mask: 0x1081,
+                mask,
             },
             None,
             0,
@@ -75,6 +79,7 @@ fn frame(number: u32) -> Frame {
         velocity: [0.0; 3],
         input: MotionInput::from(&command),
         raw_throttles: [0, 127],
+        category: 0x18,
         airborne: false,
         radius: 0.5,
         midpoint: 0.5,
@@ -91,6 +96,34 @@ fn frame(number: u32) -> Frame {
 
 #[test]
 fn wall_contact_requires_native_input_ground_and_facing_gates() {
+    // B5B3D0 passes ADAA70's owner mask, not the scene flags0x1081.
+    // Missing component25 leaves0; team bits select8/16, others select24.
+    for (category, wall_mask, admitted) in [
+        (0x08, 0x08, true),
+        (0x10, 0x10, true),
+        (0x18, 0x08, true),
+        (0x18, 0x10, true),
+        (0x08, 0x10, false),
+        (0x10, 0x08, false),
+        (0, 0x18, false),
+        (0x08, 0x1081, false),
+    ] {
+        let world = wall_with_mask(wall_mask);
+        let mut body = frame(1);
+        body.category = category;
+        let mut run = Run::start(params());
+        let mut record = WallClimbRecord {
+            phase: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            run.acquire(&mut record, &world, body).unwrap(),
+            admitted,
+            "owner mask{category:#x}, wall mask{wall_mask:#x}"
+        );
+        assert_eq!(record.phase, if admitted { 2 } else { 1 });
+    }
+
     let world = wall();
     let mut body = frame(10);
     let mut run = Run::start(params());
@@ -208,7 +241,7 @@ fn grounded_wall_friction_preserves_normal_momentum_and_airborne_skips_it() {
 fn held_wall_moves_use_native_grounded_phase_and_drop_the_record_on_end() {
     let world = Arc::new(wall());
     let rays = TriangleIndex::new(vec![]).unwrap();
-    let mut mover = Mover::new(frame(1).settings, world, [0.0; 3], 0, 0x1081).unwrap();
+    let mut mover = Mover::new(frame(1).settings, world, [0.0; 3], 0, 0x18).unwrap();
     let behaviour = Behaviour::WallClimb(params());
     for number in 1..=3 {
         let command = Command {
@@ -259,12 +292,11 @@ fn held_wall_moves_use_native_grounded_phase_and_drop_the_record_on_end() {
     let floor = TriangleIndex::new([SceneTriangle {
         vertices: [[-10.0, 0.0, -10.0], [0.0, 0.0, 10.0], [10.0, 0.0, -10.0]],
         // Ground rays use the body's category, as does the fixture wall.
-        mask: 0x1081,
+        mask: 0x18,
         surface: 0,
     }])
     .unwrap();
-    let mut exhausted =
-        Mover::new(frame(1).settings, Arc::new(wall()), [0.0; 3], 0, 0x1081).unwrap();
+    let mut exhausted = Mover::new(frame(1).settings, Arc::new(wall()), [0.0; 3], 0, 0x18).unwrap();
     exhausted
         .step_pose_to(
             &floor,

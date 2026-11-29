@@ -67,6 +67,8 @@ pub(super) struct Frame {
     pub velocity: Vec3,
     pub input: MotionInput,
     pub raw_throttles: [i8; 2],
+    /// ADAA70's owner geometry mask; zero when component25 is absent.
+    pub category: u16,
     pub airborne: bool,
     pub radius: f32,
     pub midpoint: f32,
@@ -203,7 +205,7 @@ impl Run {
                 0.0
             };
             let end = add(origin, scale(direction, reach));
-            if let Some(hit) = cast(world, origin, end, cast_radius, true)? {
+            if let Some(hit) = cast(world, origin, end, cast_radius, body.category, true)? {
                 if hit.normal[1] < p.wall_cosine {
                     if let Some(normal) = unit([hit.normal[0], 0.0, hit.normal[2]]) {
                         let elevated = active
@@ -212,6 +214,7 @@ impl Run {
                                 add(origin, [0.0, rise, 0.0]),
                                 add(end, [0.0, rise, 0.0]),
                                 0.0,
+                                body.category,
                                 true,
                             )?
                             .is_some_and(|above| above.normal[1] < p.wall_cosine);
@@ -272,6 +275,7 @@ impl Run {
             origin,
             sub(origin, scale(normal, near + near)),
             radius,
+            body.category,
             true,
         )?
         .is_none()
@@ -516,13 +520,17 @@ pub(super) fn cast(
     start: Vec3,
     end: Vec3,
     radius: f32,
+    category: u16,
     hit_initial_overlap: bool,
 ) -> Result<Option<SceneCastHit>, PointSetSize> {
+    // B575C0/B57730 both use scene flags0x1081. That header word is
+    // independent of this geometry mask (fixed24 for ledge; owner mask
+    // from ADAA70 for wall acquisition).
     world.scene_cast(SceneCast {
         start,
         end,
         radius,
-        category: 0x1081,
+        category,
         hit_initial_overlap,
     })
 }

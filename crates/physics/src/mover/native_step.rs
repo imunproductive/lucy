@@ -97,6 +97,7 @@ impl Mover {
             velocity: mover.pose.velocity.map(|v| v as f32),
             input,
             raw_throttles: [command.right, command.forward],
+            category: mover.category,
             airborne: mover.posture.flags & IN_AIR != 0,
             radius,
             midpoint,
