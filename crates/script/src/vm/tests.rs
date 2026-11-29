@@ -5556,6 +5556,38 @@ fn the_native_movement_parent_is_not_the_owner_or_controller() {
     }
 }
 
+/// A supported native search publishes an empty array, not an unset output,
+/// even with slot 55's custom-seconds property. Slam's transition reads that
+/// array before its instantaneous health attempt can finish.
+#[test]
+fn a_target_search_with_custom_seconds_publishes_its_empty_outputs() {
+    for custom in [
+        json!({"$":"STUConfigVarInt","m_value":1}),
+        json!({"$":"STUConfigVarInt","m_value":2}),
+        json!({"$":"STUConfigVarInt","m_value":5}),
+        var(900, false),
+    ] {
+        let mut world = Bodies(vec![body(SEARCHER, 0, [0.0; 3])]);
+        let component = Component::start(
+            Arc::new(search_fixture(
+                allies_filter(),
+                json!({"m_2A0FB8BB":custom}),
+            )),
+            SEARCHER,
+            Variables::new(),
+            vec![Root::new(1, 42)],
+            0,
+            &mut world,
+            MAX_INIT_WORK,
+        )
+        .unwrap();
+        let (tracked, output, count, _) = found(&component);
+        assert!(tracked.is_empty());
+        assert_eq!(output, Value::Array(vec![]));
+        assert_eq!(count, Value::Integer(0));
+    }
+}
+
 /// A search with `m_DD792FF0` 3 searches at its begin, then only every 12
 /// frames, at frames 10, 22, 34, …: the client's gate (`0x7FF789BB9460`)
 /// takes the frames where `(frame + h) as i32 % 12 == 0`, `h` = FNV-1a of
@@ -5565,10 +5597,10 @@ fn the_native_movement_parent_is_not_the_owner_or_controller() {
 /// it walks off.
 #[test]
 fn a_target_search_runs_on_its_rate_frames_and_keeps_bodies_without_recheck() {
-    let run = |recheck: u64| {
+    let run = |recheck: u64, custom: Json| {
         let graphs = Arc::new(search_fixture(
             allies_filter(),
-            json!({"m_DD792FF0":3, "m_32AFE9AA":recheck}),
+            json!({"m_DD792FF0":3, "m_32AFE9AA":recheck, "m_2A0FB8BB":custom}),
         ));
         let mut world = Bodies(vec![
             body(SEARCHER, 0, [0.0; 3]),
@@ -5591,23 +5623,32 @@ fn a_target_search_runs_on_its_rate_frames_and_keeps_bodies_without_recheck() {
         world.0[1].feet = [40.0, 0.0, 0.0];
         world.0[2].feet = [9.5, 0.0, 0.0];
         let mut seen = Vec::new();
-        for frame in 1..=22 {
+        // 313 × 16 ms = 5008 ms: also cross the custom value's five seconds.
+        // Slot 55 does not expire the state or replace the enum's cadence.
+        for frame in 1..=313 {
             component.advance_frame(frame, &mut world).unwrap();
             seen.push((frame, found(&component).0));
         }
+        assert!(component.snapshot().unwrap().instances[&1].states[&0].active);
         seen.dedup_by(|later, earlier| later.1 == earlier.1);
         seen
     };
-    assert_eq!(
-        run(1),
-        [(1, vec![ALLY]), (10, vec![FAR_ALLY])],
-        "tested again"
-    );
-    assert_eq!(
-        run(0),
-        [(1, vec![ALLY]), (10, vec![ALLY, FAR_ALLY])],
-        "kept"
-    );
+    for custom in [
+        Json::Null,
+        json!({"$":"STUConfigVarInt","m_value":5}),
+        var(900, false),
+    ] {
+        assert_eq!(
+            run(1, custom.clone()),
+            [(1, vec![ALLY]), (10, vec![FAR_ALLY])],
+            "tested again"
+        );
+        assert_eq!(
+            run(0, custom),
+            [(1, vec![ALLY]), (10, vec![ALLY, FAR_ALLY])],
+            "kept"
+        );
+    }
 }
 
 #[test]
