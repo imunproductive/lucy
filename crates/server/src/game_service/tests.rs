@@ -2617,8 +2617,10 @@ fn a_player_kills_another_who_respawns_after_the_practice_range_delay() {
     let fired = shooter.datagrams.len();
     let heard_from = target.datagrams.len();
     let mut frame = shooter.tick + 1;
-    // The target's client goes on sending its commands, which run his
-    // body's script (its frames, and with them the waits after a hit).
+    // The target sends one neutral command per observed room tick, so his
+    // body's script clock keeps that cadence before and after death.
+    // A batch of 16 drains several VM frames in one room tick, then leaves
+    // dry ticks: it cannot measure the exact three-second countdown below.
     let mut idle = target.tick + 1;
     let deadline = server.now() + Duration::from_secs(20);
     while messages_of(target, 25004).is_empty() {
@@ -2629,17 +2631,41 @@ fn a_player_kills_another_who_respawns_after_the_practice_range_delay() {
                 .send(ACK, command_batch(frame, 16, yaw(&server), FIRE, false));
             frame += 16;
         }
-        if idle <= target.tick + 8 {
-            target
-                .client
-                .send(ACK, command_batch(idle, 16, 0, 0, false));
-            idle += 16;
+        if idle <= target.tick + 1 {
+            target.client.send(ACK, command_batch(idle, 1, 0, 0, false));
+            idle += 1;
         }
         shooter.pump(&schemas);
         target.pump(&schemas);
     }
     let (died, death) = messages_of(target, 25004).remove(0);
     let death_tick = target.ticks[died];
+    let idle_at_death = idle;
+    // A dead player's client still sends neutral commands. Keep that
+    // cadence through every wait below, including strict builds which
+    // skip the tolerant-only dead-frame check.
+    fn pump_dead_until(
+        watchers: &mut [&mut Watcher],
+        schemas: &Schemas,
+        next_input: &mut u32,
+        what: &str,
+        done: impl Fn(&[&mut Watcher]) -> bool,
+    ) {
+        let deadline = watchers[0].client.now() + Duration::from_secs(10);
+        while !done(watchers) {
+            let target = &mut watchers[1];
+            if *next_input <= target.tick + 1 {
+                target
+                    .client
+                    .send(ACK, command_batch(*next_input, 1, 0, 0, false));
+                *next_input += 1;
+            }
+            for watcher in watchers.iter_mut() {
+                watcher.pump(schemas);
+            }
+            assert!(watchers[0].client.now() < deadline, "waiting for {what}");
+        }
+    }
     assert_eq!(death[&0x78], Value::Unsigned(2), "killed by");
     assert_eq!(
         death[&0x7c],
@@ -2675,17 +2701,19 @@ fn a_player_kills_another_who_respawns_after_the_practice_range_delay() {
                     && voice[&0x90] == line
             })
     };
-    pump_until(
+    pump_dead_until(
         &mut [shooter, target],
         &schemas,
+        &mut idle,
         "the shooter hears the target's pain line",
         heard_by_shooter,
     );
     // Stop firing, and wait for the shooter's notices and board.
     let elimination = |watcher: &[&mut Watcher]| !messages_of(watcher[0], 25005).is_empty();
-    pump_until(
+    pump_dead_until(
         &mut [shooter, target],
         &schemas,
+        &mut idle,
         "the elimination",
         elimination,
     );
@@ -2750,9 +2778,10 @@ fn a_player_kills_another_who_respawns_after_the_practice_range_delay() {
             })
             .is_some()
     };
-    pump_until(
+    pump_dead_until(
         &mut [shooter, target],
         &schemas,
+        &mut idle,
         "the dead body's filter bits",
         |watchers| watchers.iter().all(|watcher| dead(watcher)),
     );
@@ -2765,18 +2794,24 @@ fn a_player_kills_another_who_respawns_after_the_practice_range_delay() {
         PICK_HERO,
         ANA.to_le_bytes().to_vec(),
     );
-    pump_until(&mut [shooter, target], &schemas, "the board", |watchers| {
-        watchers[0]
-            .find(fired, |record| {
-                record.entity == shooter_owner && record.updated == Some(GMP_STATS)
-            })
-            .is_some()
-            && watchers[1]
-                .find(died, |record| {
-                    record.entity == target_owner && record.updated == Some(GMP_STATS)
+    pump_dead_until(
+        &mut [shooter, target],
+        &schemas,
+        &mut idle,
+        "the board",
+        |watchers| {
+            watchers[0]
+                .find(fired, |record| {
+                    record.entity == shooter_owner && record.updated == Some(GMP_STATS)
                 })
                 .is_some()
-    });
+                && watchers[1]
+                    .find(died, |record| {
+                        record.entity == target_owner && record.updated == Some(GMP_STATS)
+                    })
+                    .is_some()
+        },
+    );
     // The dead body's statescript goes on to both clients while the dead
     // player's client keeps sending commands: its owner frames and the
     // shooter's observer frames carry the kill feed pulse. Soldier: 76's
@@ -2809,11 +2844,9 @@ fn a_player_kills_another_who_respawns_after_the_practice_range_delay() {
             owner_frames(target),
             observer_frames(shooter)
         );
-        if idle <= target.tick + 8 {
-            target
-                .client
-                .send(ACK, command_batch(idle, 16, 0, 0, false));
-            idle += 16;
+        if idle <= target.tick + 1 {
+            target.client.send(ACK, command_batch(idle, 1, 0, 0, false));
+            idle += 1;
         }
         shooter.pump(&schemas);
         target.pump(&schemas);
@@ -2849,9 +2882,10 @@ fn a_player_kills_another_who_respawns_after_the_practice_range_delay() {
     }
     // His new body comes after the Practice Range's 3 s, to both clients.
     let respawned = target_owner | 2;
-    pump_until(
+    pump_dead_until(
         &mut [shooter, target],
         &schemas,
+        &mut idle,
         "the respawn",
         |watchers| {
             watchers[1].created(respawned).is_some() && watchers[0].created(respawned).is_some()
@@ -2864,14 +2898,17 @@ fn a_player_kills_another_who_respawns_after_the_practice_range_delay() {
     // from #9575 = `06FD`'s 3 s (#2153; no overtime #3392e, ruleset scale
     // #9531e 1), a 16 ms frame at a time from the frame that took the
     // death, and sends `0685` on the 188th (187 frames make 2992 ms, 188
-    // make 3008). The killing command runs from the shooter's input buffer
-    // as tick T is due, before the tick (`InputQueue`): the death notice
-    // goes in that tick's datagram, T, and the dead body's frames follow
-    // the target's commands, one a tick. The match takes the `0685` among
-    // the bodies' messages and respawns him in the same tick: the new body
-    // goes in datagram T + 188.
+    // make 3008). The killing command runs before tick T, whose datagram
+    // carries the death notice. The target keeps one command per tick.
+    // `RoomState::tick` calls `update_combat` / `respawn_due` before
+    // `route_messages` drains the body's `0685`, so that tick cannot yet
+    // respawn him. The next combat tick creates the new body: datagram
+    // T + 189, comprising 188 VM frames and one message-routing tick.
     let waited = respawn_tick - death_tick;
-    assert_eq!(waited, 188, "respawned after {waited} ticks");
+    assert_eq!(
+        waited, 189,
+        "respawned after {waited} ticks (death={death_tick}, respawn={respawn_tick}, neutral input {idle_at_death}..{idle})"
+    );
     assert!(
         target
             .find(died, |record| record.entity == target_body
