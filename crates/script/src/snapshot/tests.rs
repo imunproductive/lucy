@@ -975,6 +975,45 @@ fn ability_cooldown_and_push_binding_match_python_bytes() {
     assert_eq!(observer.variables.values[&7], Value::Float(0.75));
 }
 
+/// BCD510 binds five built-ins and up to eight named animation channels
+/// with volatile=1: owner replay must sample them again, not freeze them.
+#[test]
+fn animation_output_bindings_remain_volatile_for_owner_prediction() {
+    let (graphs, mut snapshot) = fixture();
+    snapshot.instances[&1].states[&0].kind = StateKind::Anim;
+    let codecs = CodecTable::from_json(CODECS).unwrap();
+    let encoder = SnapshotEncoder::new(&graphs, &codecs);
+    for slot in 0..=12 {
+        let binding = crate::vm::StackBinding {
+            instance: 1,
+            raw_state: 0,
+            slot,
+            priority: crate::expr::StackPriority {
+                level: 0,
+                above_equals: true,
+            },
+        };
+        let projected = encoder
+            .project_bindings(&snapshot, 1, 681, &[binding])
+            .unwrap();
+        assert_eq!(projected.len(), 1);
+        assert_eq!((projected[0].slot, projected[0].volatile), (slot, true));
+    }
+    let invalid = crate::vm::StackBinding {
+        instance: 1,
+        raw_state: 0,
+        slot: 13,
+        priority: crate::expr::StackPriority {
+            level: 0,
+            above_equals: true,
+        },
+    };
+    assert!(matches!(
+        encoder.project_bindings(&snapshot, 1, 681, &[invalid]),
+        Err(SnapshotError::InvalidBinding { .. })
+    ));
+}
+
 #[test]
 fn delayed_switch_projects_reference_bits_and_owner_timer() {
     use crate::vm::PendingTimer;

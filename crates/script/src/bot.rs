@@ -415,16 +415,13 @@ impl World for BotWorld {
             .length(self.body, trees, alias, category)
     }
 
-    fn animation_scalar(
+    fn animation_output(
         &self,
         _site: Site,
         trees: &[u64],
-        alias: u64,
-        category: u64,
-    ) -> Option<f64> {
-        self.graphs
-            .anim_lengths()
-            .scalar(self.body, trees, alias, category)
+        query: crate::vm::AnimationQuery,
+    ) -> Option<Value> {
+        self.graphs.anim_lengths().output(self.body, trees, query)
     }
 
     /// [INFERENCE] The reconstruction policy for the behaviors the server

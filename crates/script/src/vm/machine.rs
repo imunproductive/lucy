@@ -43,6 +43,7 @@ impl Machine {
             ticking: BTreeMap::new(),
             links: BTreeMap::new(),
             volleys: BTreeMap::new(),
+            animations: BTreeMap::new(),
             shots: Vec::new(),
             ability_presses: BTreeMap::new(),
             joins: BTreeMap::new(),
