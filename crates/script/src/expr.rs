@@ -27,6 +27,9 @@ use crate::{
 use lucy_core::guid::parse_guid;
 
 mod compiled;
+mod transform;
+
+pub use transform::{EntityTransform, ModelAttachmentPoint, ModelFrames};
 
 pub(crate) use compiled::ConfigTable;
 use compiled::{Config, Program};
@@ -188,6 +191,13 @@ pub trait Context {
         Value::Null
     }
 
+    /// The scene entity with this authored placeable UUID
+    /// (`STUConfigVarEntityReference`). Some(None): no matching entity;
+    /// None: this context cannot look up scene entities.
+    fn referenced_entity(&mut self, _uuid: [u8; 16]) -> Option<Option<u32>> {
+        None
+    }
+
     fn entity_member(&mut self, _entity: u32, _id: u32) -> Value {
         Value::Null
     }
@@ -312,6 +322,11 @@ pub trait Context {
         None
     }
 
+    /// The body's canonical eye point; None when unavailable in this world.
+    fn entity_eye_position(&mut self, _entity: u32) -> Option<[f64; 3]> {
+        None
+    }
+
     /// Where a body's model hardpoint (a `0DC` GUID) is in the world; None:
     /// the world doesn't know it.
     fn hardpoint(&mut self, _entity: u32, _hardpoint: u64) -> Option<[f64; 3]> {
@@ -328,6 +343,23 @@ pub trait Context {
     /// by default the facing's.
     fn entity_yaw(&mut self, entity: u32) -> Option<i32> {
         self.entity_facing(entity).map(|[yaw, _]| yaw)
+    }
+
+    /// The component root, a native model node, or an authored hardpoint.
+    /// The default knows only position/yaw: it cannot invent a skeleton frame.
+    fn entity_transform(
+        &mut self,
+        entity: u32,
+        bone: Option<u32>,
+        hardpoint: Option<u64>,
+    ) -> Option<EntityTransform> {
+        if bone.is_some_and(|bone| bone != 0) || hardpoint.is_some() {
+            return None;
+        }
+        Some(EntityTransform::from_position_yaw(
+            self.entity_position(entity)?,
+            self.entity_yaw(entity)?,
+        ))
     }
 
     /// The move-speed scale of `entity`'s mover (`STU_ED807E07`); None:
@@ -440,7 +472,12 @@ pub trait Context {
 #[derive(Default)]
 pub struct EmptyContext;
 
-impl Context for EmptyContext {}
+impl Context for EmptyContext {
+    fn referenced_entity(&mut self, _uuid: [u8; 16]) -> Option<Option<u32>> {
+        // Eval_STU_E3206AE9 with no scene returns no value.
+        Some(None)
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum EvalError {
@@ -1724,6 +1761,21 @@ impl Evaluator<'_> {
             "STUConfigVarBool" => Value::Bool(json_truthy(value)),
             "STUConfigVarInt" => Value::Integer(i64::from(integer(value)? as i32)),
             "STUConfigVarFloat" => Value::Float(rounded(number(value)?)),
+            // Eval_STU_E3206AE9 (0x7FF789BDDFF0): scene lookup by the
+            // UUID; a failed lookup gives no value, not entity zero.
+            "STUConfigVarEntityReference" => {
+                let text = child(config, "m_4A2AD74A")
+                    .as_str()
+                    .filter(|text| text.len() == 32)
+                    .ok_or(EvalError::MalformedConfig("entity reference UUID"))?;
+                let uuid = u128::from_str_radix(text, 16)
+                    .map_err(|_| EvalError::MalformedConfig("entity reference UUID"))?
+                    .to_be_bytes();
+                context
+                    .referenced_entity(uuid)
+                    .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?
+                    .map_or(Value::Null, Value::Entity)
+            }
             "STUConfigVarLogicalButton" => {
                 Value::Integer(integer(child(config, "m_logicalButton"))?)
             }
@@ -2460,6 +2512,21 @@ impl Evaluator<'_> {
                     Some(entity) if valid_entity(entity) => Value::Vector(
                         context
                             .entity_position(entity)
+                            .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?,
+                    ),
+                    _ => Value::Null,
+                }
+            }
+            // BF47D0 -> C2A410: resolve the operand before asking for the
+            // canonical eye point. Literal owner syntax is not required.
+            "STU_21A13145" if native_shape(config, class, Some("m_entity")) => {
+                if let Some(value) = context.native(config) {
+                    return Ok(value);
+                }
+                match to_entity(&self.config(child(config, "m_entity"), context, nested)?) {
+                    Some(entity) if valid_entity(entity) => Value::Vector(
+                        context
+                            .entity_eye_position(entity)
                             .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?,
                     ),
                     _ => Value::Null,

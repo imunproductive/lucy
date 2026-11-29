@@ -1656,14 +1656,13 @@ impl<'a> SnapshotEncoder<'a> {
             // 1), a RayCast's (`0x7FF789B940E0`, 1) and a GrappleCast's
             // outputs (`0x7FF789BA1AA0`, 1); an ability's stack push
             // (`0x7FF789BA6D40`, 0). A Stack's is volatile when its value
-            // read something volatile (`0x7FF78AA822B0`), which the VM
-            // doesn't track: never here. A frame's binding replaces the
-            // client's, and one that isn't volatile freezes the variable
-            // at the value it was first read at: the HUD's cooldowns and the
-            // Rocket Punch's charge stood still.
+            // read something volatile (`0x7FF78AA822B0`), including a
+            // derived Stack. A frame's binding replaces the client's; a
+            // non-volatile replacement freezes its first evaluated value.
             let volatile = match source.states.get(&binding.raw_state) {
                 Some(state) if state.active => match (state.kind, binding.slot) {
-                    (StateKind::Stack { .. }, 0) | (StateKind::Ability { .. }, 1) => false,
+                    (StateKind::Stack { .. }, 0) => state.value_volatile,
+                    (StateKind::Ability { .. }, 1) => false,
                     (StateKind::ChaseVar | StateKind::Ability { .. }, 0)
                     | (StateKind::GrappleCast, 0 | 1)
                     | (StateKind::Ray, 0..=3) => true,
@@ -3045,6 +3044,7 @@ fn state_payload(
             | StateKind::NavPath
             // The Charge's turn (`STU_C168636D`, reader nullsub).
             | StateKind::Turn
+            | StateKind::Hover
             | StateKind::Rise
             | StateKind::AiMove
             | StateKind::ModifyHealth { .. }

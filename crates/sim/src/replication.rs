@@ -59,7 +59,7 @@ use lucy_physics::{
     mover::kinematics::{
         HOLD_INPUT_FRAMES, Poses, held, neutral, poses as kinematics_poses, repeated,
     },
-    mover::modifiers::{Modifier, ModifierKey},
+    mover::modifiers::MovementModifiers,
     mover::{MoveEnd, MoveKey, Mover},
 };
 use lucy_script::controller::{
@@ -79,7 +79,7 @@ use lucy_script::{
         ParentWrite, Pickup, PlayRequest, RaisedCriteria, Revision, Scaled, ScopeChange,
         ScopeSource, Snapshot, TargetCandidate, TrackedStat, VoiceRequest, combat_scale,
     },
-    weapons::{DamageTags, ProjectileBallistics},
+    weapons::DamageTags,
     wire::{Value as ScriptValue, Variables},
 };
 use lucy_wire::{
@@ -217,7 +217,8 @@ fn clock_flags(lead: i32) -> u8 {
 /// rollback, a corner contact turning a few millimetres into a metre);
 /// Practice Range runs ended 0.7-1.5 m off uncorrected and at 0.000 m
 /// corrected. His Rocket Punch's dash is server-only (`0D06` st42), so his
-/// client follows it from these records. The other heroes stay out until
+/// client follows it from these records.
+/// The other heroes stay out until
 /// the server runs all of their movement (`docs/notes/behavior.md`, "Owner
 /// corrections"); they get their body's records only in windows
 /// ([`server_shows_owner_movement`]).
@@ -360,6 +361,10 @@ pub(crate) struct BodyId {
 struct Body {
     id: BodyId,
     hero: u64,
+    /// Component123 resource frozen from this body's actual birth create.
+    hero_resource: Option<u64>,
+    /// The full creation word, retained when there is no native VM.
+    filter: u64,
     skin: SkinTheme,
     /// The filter bit of the player's team (`scene::player_team_bit`).
     team_bit: u64,
@@ -378,6 +383,17 @@ pub trait OwnerBodyRuntime: Send {
         None
     }
 
+    /// The native component26 word when this runtime owns one.
+    fn filter_word(&self) -> Option<u64> {
+        None
+    }
+
+    /// The body's canonical native eye point, including its live stance
+    /// and graph-owned eye offsets. None when this runtime cannot provide it.
+    fn eye_position(&self) -> Option<[f64; 3]> {
+        None
+    }
+
     /// New health revisions supersede older ones, including any slot clears.
     fn take_health_update(&mut self) -> Option<WorldComponent> {
         None
@@ -393,7 +409,7 @@ pub trait OwnerBodyRuntime: Send {
         None
     }
 
-    fn movement_modifiers(&self) -> Option<&BTreeMap<ModifierKey, Modifier>> {
+    fn movement_modifiers(&self) -> Option<&MovementModifiers> {
         None
     }
 
@@ -886,7 +902,8 @@ impl BodyScript {
             return Ok(Vec::new());
         }
         if let Some(modifiers) = self.runtime.movement_modifiers() {
-            mover.track_modifiers(command.frame, modifiers);
+            mover.track_modifiers(command.frame, &modifiers.scalars);
+            mover.track_vectors(command.frame, &modifiers.vectors);
         } else if self.corrections.is_some() {
             return Err(invalid("body VM lost its movement projection"));
         }
@@ -943,40 +960,6 @@ impl BodyScript {
             projectile.direction,
             projectile.pellets
         );
-        let rings = projectile.pellets.len() > 1;
-        let pellets: Vec<_> = if rings && damaging {
-            projectile
-                .pellets
-                .iter()
-                .filter_map(|&pellet| {
-                    ProjectileFlight::new(
-                        projectile.ballistics.clone(),
-                        projectile.origin,
-                        crate::weapon_spread::lifted(pellet, projectile.lift),
-                        None,
-                    )
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let tracked = if rings {
-            ProjectileBallistics {
-                direct: None,
-                blast: None,
-                ..projectile.ballistics
-            }
-        } else {
-            projectile.ballistics
-        };
-        let Some(flight) = ProjectileFlight::new(
-            tracked,
-            projectile.origin,
-            crate::weapon_spread::lifted(projectile.direction, projectile.lift),
-            None,
-        ) else {
-            return;
-        };
         let token = match (&mut self.projectiles, definition) {
             (Some(projectiles), Some(definition)) if projectile.leased => {
                 match (projectile.field, projectile.spawn) {
@@ -1001,6 +984,53 @@ impl BodyScript {
             }
             _ => None,
         };
+        // A rejected duplicate of a predicted shot must not start an
+        // unleased damage flight (and hence another expiry child volley).
+        if projectile.leased && token.is_none() {
+            return;
+        }
+        let rings = projectile.pellets.len() > 1;
+        let pellets: Vec<_> = if rings && damaging {
+            projectile
+                .pellets
+                .iter()
+                .filter_map(|&pellet| {
+                    let mut flight = ProjectileFlight::new(
+                        projectile.ballistics.clone(),
+                        projectile.origin,
+                        crate::weapon_spread::lifted(pellet, projectile.lift),
+                        None,
+                    )?;
+                    flight.set_owner_frame(projectile.shot.frame);
+                    Some(flight)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut tracked = projectile.ballistics;
+        if rings {
+            tracked.direct = None;
+            // The independent pellets do the damage, but the tracked aim
+            // flight still needs the authored explosion kind and timing.
+            if let Some(blast) = &mut tracked.blast {
+                blast.hit.amount = 0.0;
+                blast.aura = None;
+                blast.knockback = None;
+            }
+        }
+        let Some(mut flight) = ProjectileFlight::new(
+            tracked,
+            projectile.origin,
+            crate::weapon_spread::lifted(projectile.direction, projectile.lift),
+            None,
+        ) else {
+            return;
+        };
+        flight.set_owner_frame(projectile.shot.frame);
+        if let Some((entity, volley)) = projectile.expiry_volley {
+            flight.set_expiry_volley(volley, entity, projectile.shot.frame);
+        }
         self.flights
             .extend(pellets.into_iter().map(|pellet| (None, pellet)));
         if token.is_none() && (rings || !damaging) {
@@ -2510,6 +2540,7 @@ impl WorldDelivery {
                 let hero = scene.heroes().get(body.hero)?;
                 Some(RemoteBody {
                     id: body.id,
+                    filter: self.filter_word()?,
                     hero,
                     gravity: scene.mover(hero.body).gravity_scale,
                     skin: body.skin,
@@ -3881,6 +3912,20 @@ impl WorldDelivery {
         self.sent(&indexes);
         let carried =
             owner_index.is_some_and(|index| sent.records.contains(&RecordSource::Movement(index)));
+        if tracing::enabled!(target: "lucy::movement", tracing::Level::DEBUG) {
+            let pose = owner_index.and_then(|index| movements[index].movement);
+            tracing::debug!(
+                target: "lucy::movement",
+                tick,
+                sequence = sent.sequence,
+                body = ?self.body.map(|body| body.id.entity),
+                carried,
+                frame = ?pose.and_then(|pose| pose.frame),
+                position = ?pose.map(|pose| pose.position),
+                flags = ?pose.map(|pose| pose.flags),
+                "owner movement record"
+            );
+        }
         let history = self
             .body_script
             .as_mut()
@@ -3927,26 +3972,23 @@ impl WorldDelivery {
             return;
         }
         let health = match (&mut self.body_script, &mut self.plain_vitals) {
-            (Some(script), _) => script.runtime.take_health_update().map(|health| {
-                let dead = script.runtime.vitals().and_then(Vitals::death).is_some();
-                (script.id.entity, health, dead)
-            }),
+            (Some(script), _) => script
+                .runtime
+                .take_health_update()
+                .map(|health| (script.id.entity, health)),
             (None, Some(vitals)) if vitals.has_changed() => {
                 vitals.clear_changed();
-                self.body.map(|body| {
-                    let dead = vitals.death().is_some();
-                    (body.id.entity, vitals.cumulative_component(), dead)
-                })
+                self.body
+                    .map(|body| (body.id.entity, vitals.cumulative_component()))
             }
             _ => None,
         };
-        if let Some((entity, health, dead)) = health {
+        if let Some((entity, health)) = health {
             let mut components = vec![health];
-            // Both transitions matter: a revival removes DEAD on the same
-            // entity. Preserve the live body's invulnerability status.
-            if let Some(body) = self.body.filter(|body| body.id.entity == entity) {
-                let bits = body_filter(body.team_bit, dead)
-                    | if !dead && self.shield.0 { SHIELDED } else { 0 };
+            // The VM, owner and observers read the same current native word,
+            // including revival on the same entity.
+            if self.body.is_some_and(|body| body.id.entity == entity) {
+                let bits = self.filter_word().expect("current body has a filter word");
                 components.push(filter_component(bits));
             }
             self.body_health += 1;
@@ -4032,6 +4074,7 @@ impl WorldDelivery {
             if let Some(mover) = &mut self.mover {
                 let frame = mover.pose().frame.unwrap_or(script.frame);
                 mover.track_modifiers(frame, &BTreeMap::new());
+                mover.track_vectors(frame, &BTreeMap::new());
             }
             if let Some(projectiles) = &mut script.projectiles {
                 self.queue_projectiles(script.id, projectiles.retire())
@@ -4709,6 +4752,33 @@ impl WorldDelivery {
         self.blockers_from = from;
     }
 
+    /// The current body's native kind/routing/category word, with its
+    /// authoritative current life and invulnerability bits.
+    pub fn filter_word(&self) -> Option<u64> {
+        let body = self.body?;
+        let runtime = self
+            .body_script
+            .as_ref()
+            .filter(|script| script.id == body.id)
+            .map(|script| &*script.runtime);
+        let base = runtime
+            .and_then(|runtime| runtime.filter_word())
+            .unwrap_or(body.filter);
+        let vitals = runtime
+            .and_then(|runtime| runtime.vitals())
+            .or(self.plain_vitals.as_ref());
+        let dead = vitals.map_or_else(
+            || self.death.is_some_and(|death| death.body == body.id),
+            |vitals| vitals.death().is_some(),
+        );
+        let shielded = !dead && self.body_effects().is_some_and(BodyEffects::invulnerable);
+        Some(
+            (base & !(crate::scene::DEAD | SHIELDED))
+                | if dead { crate::scene::DEAD } else { 0 }
+                | if shielded { SHIELDED } else { 0 },
+        )
+    }
+
     /// The player's body as a target this tick (combat.py `_targets`: a
     /// player in the world with a body), hurt when its pools are below
     /// their maximum.
@@ -4726,8 +4796,16 @@ impl WorldDelivery {
             None => self.plain_vitals.as_ref(),
         };
         Some(PlayerTarget {
+            published_hero: Some(body.hero_resource),
             body: body.id.entity,
+            filter: self.filter_word()?,
             movement_parent: mover.record().parent.map(|parent| parent.entity),
+            eye_position: scene.body_eyes(hero.body).and_then(|_| {
+                self.body_script
+                    .as_ref()
+                    .filter(|script| script.id == body.id)
+                    .and_then(|script| script.runtime.eye_position())
+            }),
             team,
             pose: {
                 let pose = mover.pose();
@@ -5055,7 +5133,7 @@ impl WorldDelivery {
         }
         let revision = self.shield.1 + 1;
         self.shield = (shielded, revision);
-        let bits = body_filter(body.team_bit, false) | if shielded { SHIELDED } else { 0 };
+        let bits = self.filter_word().expect("current body has a filter word");
         self.push(Record::new(
             EntityUpdate {
                 entity: body.id.entity,
@@ -6100,10 +6178,7 @@ impl WorldDelivery {
         let mover = &mut self.mover;
         let knocks = &mut self.knocks;
         let id = script.id;
-        let mut deliveries = Vec::new();
-        let projectiles = &mut script.projectiles;
-        let events = &mut self.projectile_events;
-        script.flights.retain_mut(|(token, flight)| {
+        let mut advance = |flight: &mut ProjectileFlight| {
             let result = step(id.entity, flight);
             if let (
                 Ok(Some(FlightEnd {
@@ -6113,16 +6188,54 @@ impl WorldDelivery {
                 Some(mover),
             ) = (&result, mover.as_mut().filter(|_| pushable))
             {
-                mover.push(*knockback);
+                // Catch-up can end at a command before the room target.
+                // Native 4C01F0 queues at that impact command and the mover
+                // consumes the impulse at the following command. A target
+                // already posed needs owner replay; this queue cannot rewind.
+                let impact_frame = flight.owner_impact_frame().unwrap_or(tick);
+                let apply_frame = impact_frame.saturating_add(1);
+                tracing::debug!(
+                    target: "lucy::hits",
+                    body = format_args!("{:08X}", id.entity),
+                    projectile_tick = tick,
+                    impact_frame,
+                    command_frame = ?mover.pose().frame,
+                    apply_frame,
+                    impulse = ?knockback,
+                    "own projectile impulse queued"
+                );
+                mover.push_at(apply_frame, *knockback);
                 knocks.own_push();
             }
+            result
+        };
+        let mut deliveries = Vec::new();
+        let projectiles = &mut script.projectiles;
+        let events = &mut self.projectile_events;
+        let mut children = Vec::new();
+        script.flights.retain_mut(|(token, flight)| {
+            let result = advance(flight);
+            // Native expiry dispatch creates independent child flights.
+            // They keep flying after this parent lease is released. Owner
+            // confirmation aliases never create another physics flight.
+            children.extend(flight.take_expiry_children());
             if let Some(token) = token.filter(|token| token.is_server()) {
-                let exploded = match &result {
+                let (exploded, drain) = match &result {
                     Ok(None) => return true,
-                    Ok(Some(end)) => end.exploded.then(|| end.point.map(|value| value as f32)),
-                    Err(_) => None,
+                    Ok(Some(end)) => (
+                        end.exploded.then(|| end.point.map(|value| value as f32)),
+                        true,
+                    ),
+                    Err(_) => (None, false),
                 };
-                events.push((id, ProjectileEvent::ServerEnded { token, exploded }));
+                events.push((
+                    id,
+                    ProjectileEvent::ServerEnded {
+                        token,
+                        exploded,
+                        drain,
+                    },
+                ));
                 return false;
             }
             let (Some(token), Some(projectiles)) = (*token, projectiles.as_mut()) else {
@@ -6140,6 +6253,15 @@ impl WorldDelivery {
                 }
             }
         });
+        // A catch-up parent may have expired before this update's target.
+        // Advance those children through the remaining command frames
+        // now; children born at `tick` must wait for the following one.
+        children.retain_mut(|flight| {
+            !flight.needs_advance(tick) || matches!(advance(flight), Ok(None))
+        });
+        script
+            .flights
+            .extend(children.into_iter().map(|flight| (None, flight)));
         let Some(projectiles) = &mut script.projectiles else {
             return Ok(());
         };
@@ -6275,8 +6397,10 @@ impl WorldDelivery {
         token: ProjectileToken,
         tick: u32,
         explode: bool,
+        drain: bool,
     ) {
-        self.others.finish_projectile(body, token, tick, explode);
+        self.others
+            .finish_projectile(body, token, tick, explode, drain);
     }
 
     /// A server projectile's flight ended (`ProjectileEvent::ServerEnded`):
@@ -6287,10 +6411,12 @@ impl WorldDelivery {
         token: ProjectileToken,
         tick: u32,
         exploded: Option<[f32; 3]>,
+        drain: bool,
     ) {
         self.others
-            .finish_server_projectile(body, token, tick, exploded);
-        self.server_copies.finish(body, token, tick, exploded);
+            .finish_server_projectile(body, token, tick, exploded, drain);
+        self.server_copies
+            .finish(body, token, tick, exploded, drain);
     }
 
     /// The graphs of a server projectile's entity have a frame
@@ -6531,6 +6657,7 @@ impl WorldDelivery {
                 );
                 if let Err(error) = script.advance(mover, held, step, rewind, dead) {
                     mover.track_modifiers(frame, &BTreeMap::new());
+                    mover.track_vectors(frame, &BTreeMap::new());
                     pending.gap = ScriptGap::default();
                     failed = Some(error.to_string());
                     break;
@@ -6624,6 +6751,7 @@ impl WorldDelivery {
                     }
                     Err(error) => {
                         mover.track_modifiers(command.frame, &BTreeMap::new());
+                        mover.track_vectors(command.frame, &BTreeMap::new());
                         failed = Some(error.to_string());
                     }
                 }
@@ -6703,14 +6831,16 @@ impl WorldDelivery {
             .ok_or_else(|| invalid("player body lifetime exhausted"))?;
         let id = BodyId { entity, generation };
         let team_bit = player_team_bit(scene.map(), viewer.team)?;
+        // A new body is alive; preserve exactly the word its create carries.
+        let body_filter = body_filter(team_bit, false);
         let body = Body {
             id,
             hero: hero.guid,
+            hero_resource: Some(hero.guid),
+            filter: body_filter,
             skin,
             team_bit,
         };
-        // A new body is alive (`scene` module notes).
-        let body_filter = body_filter(team_bit, false);
         let start_frame = self.input.processed.unwrap_or(tick);
         let wheel = viewer.card.wheel.get(&hero.guid).copied();
         let mut script = scene

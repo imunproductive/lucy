@@ -108,6 +108,10 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
                     {"placeable": 342, "definition": "0x0400000000001C90", "identifier": "0x0D80000000002962",
                      "position": [10, 0, 0], "rotation": [0, 0.7071068, 0, 0.7071068], "scale": [2, 1, 1],
                      "script": {"overrides": [{"graph": 4008, "m_1EB5A024": [], "m_75408640": 0}]}}],
+                "entity_references": [
+                    {"placeable": 340, "uuid": "12121212121212121212121212121212"},
+                    {"placeable": 341, "identifier": "0x0D80000000002962",
+                     "uuid": "d8b7cf602c9d5f47bdd8339f4c31581b"}],
                 "kill_volumes": [{"centre": [10, -30, 0], "half": [20, 2, 5],
                     "rotation": [0, 0.7071068, 0, 0.7071068]}]},
             "0x0800000000000002": {"error": "a room's area is not a box"}
@@ -145,6 +149,19 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
     assert!(rooms[0].contains([0.5, 0.5, 0.5]));
     let none = BTreeSet::new();
     let listed = BTreeSet::from([0x0D80_0000_0000_2962]);
+    let always = ([0x12; 16], 0x8000_0154);
+    let optional = (
+        0xd8b7_cf60_2c9d_5f47_bdd8_339f_4c31_581bu128.to_be_bytes(),
+        0x8000_0155,
+    );
+    assert_eq!(
+        data.entity_references(&map, &none),
+        EntityReferences::from([always])
+    );
+    assert_eq!(
+        data.entity_references(&map, &listed),
+        EntityReferences::from([always, optional])
+    );
     let lethal = data.lethal_areas(&map, &none);
     assert_eq!(lethal.len(), 1);
     assert_eq!(lethal[0].placeable, 700);
@@ -210,9 +227,8 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
     for (axis, value) in again.translation.iter().enumerate() {
         assert!((value - expected[axis]).abs() < 1e-5, "{again:?}");
     }
-    // The door with component 39 stands where its create puts it: on the
-    // 1/1024 m grid (x 5.0001 → 5), turned a quarter (yaw word 16384),
-    // unscaled (the state carries no scale; the map's 3 is left out).
+    // The component-39 model uses the same StatePlace create, snapped to
+    // the grid and unscaled. Collision doors need their own mode's gate.
     let door = &data.placed_scripts(&map, &listed)[1];
     assert!(door.mode_door);
     assert!(crate::scene::placeable_movement(door, false).is_none());
@@ -240,6 +256,7 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
     assert!((bounds.low[0] - 4.75).abs() < 0.2 && (bounds.high[0] - 5.25).abs() < 0.2);
     assert!((bounds.low[1] - -0.25).abs() < 0.2 && (bounds.high[1] - 1.25).abs() < 0.2);
     let bounds = shapes[1].fat_bounds().unwrap();
+    assert!((bounds.low[0] - 4.5).abs() < 0.2 && (bounds.high[0] - 5.5).abs() < 0.2);
     assert!((bounds.low[1] - 0.5).abs() < 0.2 && (bounds.high[1] - 1.5).abs() < 0.2);
     // The animated part's collision follows the door clip, not the bind
     // pose: shut, half sunk at 1 s, held open, then closed again. The
@@ -624,6 +641,40 @@ fn a_state_placed_placeable_stands_where_its_create_puts_it() {
     let bounds = shapes[0].fat_bounds().unwrap();
     assert!((bounds.low[0] - 4.75).abs() < 0.2 && (bounds.high[0] - 5.25).abs() < 0.2);
     assert!((bounds.low[2] - 3.75).abs() < 0.2 && (bounds.high[2] - 5.25).abs() < 0.2);
+}
+
+/// The real map positions of Volskaya's two collision-less component-39
+/// visuals reach the same frame-0 movement create as component-28 lifts.
+#[test]
+fn collisionless_component_39_visuals_carry_their_create_place() {
+    let data = MapAreaData::read(
+        br#"{"maps": {"0x08000000000001DB": {"server_placeables": [
+            {"placeable": 1474, "definition": "0x04000000000009BF",
+             "position": [-94.298996, -2.3613443, 49.23698],
+             "rotation": [0, 0.96295714, 0, 0.2696546], "scale": [1, 1, 1],
+             "posed": true, "state_placed": true},
+            {"placeable": 437, "definition": "0x0400000000000A9A",
+             "position": [-147.37305, -4.9962263, 16.999985],
+             "rotation": [0, 0.5, 0, 0.8660254], "scale": [1, 1, 1],
+             "posed": true, "state_placed": true}
+        ]}}}"#,
+    )
+    .unwrap();
+    let mut map = GameMap::practice_range();
+    map.map_guid = 0x0800_0000_0000_01DB;
+    let none = BTreeSet::new();
+    assert!(data.placeable_bodies(&map, &none).is_empty());
+    let placed = data.placed_scripts(&map, &none);
+    assert_eq!(placed.len(), 2);
+    for (placed, position) in placed.iter().zip([
+        [-94.298_828_125, -2.361_328_125, 49.237_304_687_5],
+        [-147.373_046_875, -4.996_093_75, 17.0],
+    ]) {
+        let movement = crate::scene::placeable_movement(placed, false).unwrap();
+        assert_eq!(movement.position, position);
+        assert_eq!(movement.input_frame, Some(lucy_wire::entity::NO_INPUT));
+        assert_eq!((movement.euler_pitch, movement.euler_roll), (0, 0));
+    }
 }
 
 /// A rider sees the same grid positions the movement records carry at

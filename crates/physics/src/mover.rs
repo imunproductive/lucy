@@ -25,7 +25,9 @@
 //!    velocity, yaw axes, throttles s8 / 127, then mods 17..19 on the
 //!    throttles (0x7FF789B43960).
 //! 6. The pogo spring (0x7FF789B4F110).
-//! 7. Velocity: friction (0x7FF789B43090; air 0x7FF789B416A0 plus quadratic
+//! 7. Hover Jets ([`hover`], kind 6) adds acceleration and damping before the
+//!    ordinary velocity step, without changing the spring's order.
+//!    Velocity: friction (0x7FF789B43090; air 0x7FF789B416A0 plus quadratic
 //!    drag toward terminal_velocity while falling), acceleration
 //!    (0x7FF789B434A0), the direction's speed cap (0x7FF789B44090), gravity
 //!    `-10 * gravity_scale` in the air (0x7FF789B42100; world gravity 10 m/s^2
@@ -61,6 +63,7 @@
 pub mod correction;
 pub mod ground;
 pub mod ground_walk;
+pub mod hover;
 pub mod kinematics;
 pub mod landing;
 pub mod modifiers;
@@ -76,7 +79,10 @@ pub mod settings;
 pub mod trial;
 pub mod turn;
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::Arc,
+};
 
 use crate::{
     collision::index::TriangleIndex,
@@ -89,8 +95,9 @@ use crate::{
     mover::ground::{GroundProbe, ProbePose, pogo, standing_body},
     mover::kinematics::{Ground, MotionInput, Poses, VelocityStep, poses},
     mover::modifiers::{
-        ActiveModifiers, KNOCKBACK_SCALE, Modifier, ModifierKey, ModifierTimeline, TAKE_OFF,
-        VelocityChange, VelocityElement, change_velocity, narrow,
+        ActiveModifiers, ActiveVectorModifiers, KNOCKBACK_SCALE, MOVE_TIME_SCALE, Modifier,
+        ModifierKey, ModifierTimeline, TAKE_OFF, VectorModifier, VectorModifierTimeline,
+        VelocityChange, VelocityElement, narrow,
     },
     mover::posture::{
         CROUCHED, FELL, IN_AIR, JUMPED, NOT_GROUND_UNDER, Posture, PostureStep, TOUCHING, snap,
@@ -98,6 +105,7 @@ use crate::{
     mover::settings::MoverSettings,
     nav::Navigation,
 };
+pub use hover::Hover;
 use lucy_wire::{
     commands::Command,
     entity::{Movement, MovementParent, NO_INPUT, POSITION_UNITS, TURNING},
@@ -108,12 +116,13 @@ pub use rise::{DeathZones, Rise};
 pub use turn::Turn;
 
 /// What a state of the body's graphs hands the mover while it runs: a
-/// `MoveTo`'s move ([`move_to`], kind 1), a path walk ([`path_walk`],
-/// kind 10), the Charge's turn ([`turn`], kind 7) or Meteor Strike's
-/// flight ([`rise`], kind 13).
+/// `MoveTo`'s move ([`move_to`], kind 1), Hover Jets ([`hover`], kind 6),
+/// a path walk ([`path_walk`], kind 10), the Charge's turn ([`turn`],
+/// kind 7) or Meteor Strike's flight ([`rise`], kind 13).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Behaviour {
     MoveTo(MoveTo),
+    Hover(Hover),
     PathWalk(PathWalk),
     Turn(Turn),
     Rise(Rise),
@@ -124,6 +133,7 @@ impl Behaviour {
     fn kind(&self) -> u8 {
         match self {
             Self::MoveTo(_) => 1,
+            Self::Hover(_) => 6,
             Self::Turn(_) => 7,
             Self::PathWalk(_) => 10,
             Self::Rise(_) => 13,
@@ -184,6 +194,7 @@ pub struct Mover {
     body: CharacterBody,
     posture: Posture,
     modifiers: ModifierTimeline,
+    vector_modifiers: VectorModifierTimeline,
     last_command: Option<Command>,
     last_input: Option<u32>,
     pose: Movement,
@@ -193,6 +204,8 @@ pub struct Mover {
     walk: Option<path_walk::Walk>,
     /// The turn the body's graphs run ([`turn`]).
     turn: Option<turn::Run>,
+    /// Hover Jets' block, replaced every statescript frame ([`hover`]).
+    hover: Option<Hover>,
     /// Meteor Strike's flight the body's graphs run ([`rise`]), with the
     /// block of the frame before.
     rise: Option<(MoveKey, Rise)>,
@@ -206,6 +219,8 @@ pub struct Mover {
     history: motion::History,
     /// The velocity [`Mover::push`] adds at the next posed frame.
     push: Option<[f64; 3]>,
+    /// Self-impulses waiting for their owner's posed command frame.
+    scheduled_pushes: VecDeque<(u32, [f64; 3])>,
     /// The next pose's mods of velocity actions ([`Mover::act_on_velocity`]).
     once: Vec<Modifier>,
     /// The next pose's velocity changes with their priorities.
@@ -236,6 +251,7 @@ impl Mover {
             base,
             category,
             probe: GroundProbe::new(&base)?,
+            vector_modifiers: VectorModifierTimeline::default(),
             body: standing_body(&base, world, position, category),
             posture,
             modifiers: ModifierTimeline::default(),
@@ -251,12 +267,14 @@ impl Mover {
             move_to: None,
             walk: None,
             turn: None,
+            hover: None,
             rise: None,
             zones: None,
             navigation: None,
             motion: None,
             history: motion::History::with_capacity(motion::HISTORY),
             push: None,
+            scheduled_pushes: VecDeque::new(),
             once: Vec::new(),
             velocity_changes: Vec::new(),
             speed_scale: 1.0,
@@ -375,12 +393,15 @@ impl Mover {
     /// ([`CharacterBody::set_peers`]), each a capsule as [`Mover::capsule`]
     /// gives it.
     pub fn set_peers(&mut self, peers: &[CapsulePose]) {
-        self.body
-            .set_peers(peers.iter().map(|peer| peer.world_capsule()));
+        self.body.set_peers(peers.iter().copied());
     }
 
     pub fn track_modifiers(&mut self, frame: u32, active: &BTreeMap<ModifierKey, Modifier>) {
         self.modifiers.track(frame, active);
+    }
+
+    pub fn track_vectors(&mut self, frame: u32, active: &BTreeMap<ModifierKey, VectorModifier>) {
+        self.vector_modifiers.track(frame, active);
     }
 
     /// Add `velocity` to the body's at its next posed frame, as a knockback
@@ -398,7 +419,23 @@ impl Mover {
         }
     }
 
-    fn take_push(&mut self) {
+    /// Add an impulse when `frame` is posed, without advancing it on room time.
+    pub fn push_at(&mut self, frame: u32, velocity: [f64; 3]) {
+        let index = self
+            .scheduled_pushes
+            .partition_point(|(at, _)| *at <= frame);
+        self.scheduled_pushes.insert(index, (frame, velocity));
+    }
+
+    fn take_push(&mut self, frame: u32) {
+        while self
+            .scheduled_pushes
+            .front()
+            .is_some_and(|(at, _)| *at <= frame)
+        {
+            let (_, velocity) = self.scheduled_pushes.pop_front().unwrap();
+            self.push(velocity);
+        }
         let Some(push) = self.push.take() else {
             return;
         };
@@ -503,19 +540,19 @@ impl Mover {
         behaviour: Option<(MoveKey, &Behaviour)>,
     ) -> Result<Option<MoveEnd>, HullContactError> {
         let rewinding = self.rewinding();
-        self.take_push();
+        self.take_push(command.frame);
         self.begin_move(behaviour)?;
         let driven = self.move_to.as_ref().is_some_and(move_to::Run::drives);
         let rising = self.rise.map(|(_, rise)| rise);
         let once = std::mem::take(&mut self.once);
         let mut changes = std::mem::take(&mut self.velocity_changes);
         changes.sort_by(|(left, _), (right, _)| left.total_cmp(right));
-        let changes: Vec<_> = changes.into_iter().map(|(_, change)| change).collect();
         let active = self.modifiers.at(command.frame).with_once(&once);
+        let active_vectors = self.vector_modifiers.at(command.frame);
         let settings = active.settings(&self.base);
         self.speed_scale = active.speed_scale();
         self.knockback_scale = active.intent(KNOCKBACK_SCALE, 1.0).max(0.0);
-        let mut input = MotionInput::new(&command, &active);
+        let mut input = MotionInput::new(&command, &active, &active_vectors);
         if let Some(turn) = self.turn.as_mut() {
             // Kind 7's slot 7 in place of the aim: the body turns by the
             // rate and keeps its pitch.
@@ -546,9 +583,9 @@ impl Mover {
             let start = self.ride_in_world(dt as f32);
             let [sx, sy, sz] = start.shift.map(f64::from);
             let [x, y, z] = self.pose.position;
-            let probe = self.probe.probe(
+            let probe = self.probe.probe_in(
                 rays,
-                self.body.world(),
+                self.body.query_world(),
                 &settings,
                 ProbePose {
                     feet: [x + sx, y + sy, z + sz],
@@ -581,8 +618,18 @@ impl Mover {
         let outcome = if self.step_motion(rays, normal, dt)? {
             None
         } else if driven {
-            self.drive(rays, &active, &settings, &changes, dt)?
+            self.drive(rays, (&active, &active_vectors), &settings, &changes, dt)?
         } else {
+            if let Some(hover) = self.hover {
+                let previous = self.pose.velocity.map(|axis| axis as f32);
+                let velocity = hover.advance(previous, dt as f32);
+                self.pose.velocity = velocity.map(f64::from);
+                // Kind 6's slot 11 returns false: take off before ordinary
+                // friction/gravity, after the spring has already advanced.
+                if velocity[1] - previous[1] > TAKE_OFF as f32 {
+                    self.posture.take_off();
+                }
+            }
             let ground = self.posture.ground();
             let walked = self.walk.as_mut().map(|walk| {
                 let cells = self.navigation.as_deref().and_then(Navigation::ai_cells);
@@ -606,8 +653,14 @@ impl Mover {
                     true,
                 ),
             };
-            let velocity =
-                change_velocity(active.limit_velocity(before, settings.jump_speed), &changes);
+            let parent_velocity = self
+                .riding
+                .map_or([0.0; 3], |riding| riding.carry.map(f64::from));
+            let velocity = active_vectors.velocity(
+                active.limit_velocity(before, settings.jump_speed),
+                parent_velocity,
+                &changes,
+            );
             if stepped && ground != Ground::Standing {
                 self.posture.apply_fall(settings.gravity_scale, dt);
             }
@@ -617,7 +670,15 @@ impl Mover {
             let grounded = self.posture.ground() == Ground::Standing;
             let vertical = match rising {
                 Some(rise) => self.rise_to(rise, velocity, command.frame, dt)?,
-                None => self.move_body(rays, velocity, normal, grounded, dt, carry)?,
+                None => {
+                    // Mod 27 scales the move's dt, not its velocity step or
+                    // the spring update (native mover +0x4E0, B4DFF6).
+                    let move_dt = f64::from(
+                        (dt as f32)
+                            * (active.intent(MOVE_TIME_SCALE, 1.0).clamp(0.0, 100.0) as f32),
+                    );
+                    self.move_body(rays, velocity, normal, grounded, move_dt, carry)?
+                }
             };
             self.posture.finish_fall(settings.gravity_scale, vertical);
             match self.walk.as_mut() {
@@ -676,6 +737,11 @@ impl Mover {
         // record; kind 7's (slot 5 `0x7FF789B53A10`) its flag.
         self.walk.take_if(|walk| !running(walk.key, 10));
         self.turn.take_if(|turn| !running(turn.key, 7));
+        // Kind 6 has no begin/end work; the block is fresh each frame.
+        self.hover = match request {
+            Some((_, Behaviour::Hover(hover))) => Some(*hover),
+            _ => None,
+        };
         // Kind 13 begins and ends with nothing (slots 4, 5); each frame's
         // block replaces the last.
         self.rise = match request {
@@ -729,11 +795,12 @@ impl Mover {
     fn drive(
         &mut self,
         rays: &TriangleIndex,
-        active: &ActiveModifiers,
+        modifiers: (&ActiveModifiers, &ActiveVectorModifiers),
         settings: &MoverSettings,
-        changes: &[VelocityChange],
+        changes: &[(f64, VelocityChange)],
         dt: f64,
     ) -> Result<Option<MoveEnd>, HullContactError> {
+        let (active, active_vectors) = modifiers;
         let run = self.move_to.as_mut().expect("a driving move");
         let mut velocity = run.step(
             self.pose.position,
@@ -742,13 +809,16 @@ impl Mover {
             dt,
         );
         if !run.drives() {
-            velocity = change_velocity(
+            velocity = active_vectors.velocity(
                 active.limit_velocity(velocity, settings.jump_speed),
+                [0.0; 3],
                 changes,
             );
         }
         let [x, y, z] = velocity.map(|axis| axis as f32);
-        let dt = dt as f32;
+        // MoveTo's slot16 returns false too: the normal capsule move
+        // still uses scalar27, while the behavior's step used ordinary dt.
+        let dt = (dt as f32) * (active.intent(MOVE_TIME_SCALE, 1.0).clamp(0.0, 100.0) as f32);
         let movement = self.body.move_capsule([x * dt, y * dt, z * dt], dt)?;
         let velocity = clip_velocity([x, y, z], movement.planes).map(f64::from);
         let (position, touching) = (movement.position, movement.touching);
@@ -1203,10 +1273,10 @@ mod tests {
         assert_eq!(sample_movement_flags(&pose), None);
     }
 
-    // The historical Python oracle used a scalar clamp, not B4F530's
-    // float32 normalization. Keep that oracle for the complete wire record;
-    // separately check the actual native fall at every pose, without a
-    // CPU-specific whole-record hash or a tolerance.
+    // Preserve the historical scalar projection independently of B4F530.
+    // The full-record corpus below also replays its own historical trajectory:
+    // neither the historical vertical input nor any record field is borrowed
+    // from the production/native trajectory.
     fn python_projected_fall(fall: f32, input: &posture::FallProjection) -> f32 {
         if fall.abs() <= f32::EPSILON {
             return fall;
@@ -1258,6 +1328,147 @@ mod tests {
         fall
     }
 
+    // Test-only ordinary-mover replay for this corpus. Contact resolution,
+    // posture and unchanged modifiers stay shared; velocity arithmetic and
+    // fall projection are independent oracles. No production legacy switch.
+    fn reference_pose(
+        mover: &mut Mover,
+        rays: &TriangleIndex,
+        command: Command,
+        dt: f64,
+        velocity_step: fn(&VelocityStep<'_>, [f64; 3]) -> [f64; 3],
+        project_fall: fn(f32, &posture::FallProjection) -> f32,
+    ) {
+        assert!(mover.move_to.is_none() && mover.walk.is_none() && mover.turn.is_none());
+        assert!(mover.rise.is_none() && mover.motion.is_none());
+        assert!(mover.push.is_none());
+        assert!(mover.once.is_empty() && mover.velocity_changes.is_empty());
+        let active = mover.modifiers.at(command.frame);
+        let settings = active.settings(&mover.base);
+        mover.speed_scale = active.speed_scale();
+        mover.knockback_scale = active.intent(KNOCKBACK_SCALE, 1.0).max(0.0);
+        let active_vectors = mover.vector_modifiers.at(command.frame);
+        let input = MotionInput::new(&command, &active, &active_vectors);
+        let start = mover.ride_in_world(dt as f32);
+        let [sx, sy, sz] = start.shift.map(f64::from);
+        let [x, y, z] = mover.pose.position;
+        let probe = mover
+            .probe
+            .probe(
+                rays,
+                mover.body.world(),
+                &settings,
+                ProbePose {
+                    feet: [x + sx, y + sy, z + sz],
+                    velocity: mover.pose.velocity,
+                    spring: mover.posture.spring_offset(),
+                    crouched: mover.posture.crouched(),
+                    airborne: mover.posture.ground() != Ground::Standing,
+                },
+                dt,
+                mover.category,
+            )
+            .unwrap();
+        let carry = mover.reparent(probe.ground.and(probe.shape), start, dt as f32);
+        mover
+            .posture
+            .advance(
+                PostureStep {
+                    command: &command,
+                    base: &mover.base,
+                    values: &settings,
+                    mods: &active,
+                    probe,
+                    dt,
+                    aim_held: input.aim_held,
+                    driven: false,
+                },
+                &mut mover.pose.position,
+                &mut mover.pose.velocity,
+                |radius, top| mover.body.try_resize(radius, top),
+            )
+            .unwrap();
+        let normal = probe.ground.map_or([0.0, 1.0, 0.0], |hit| hit.normal);
+        let ground = mover.posture.ground();
+        let before = velocity_step(
+            &VelocityStep {
+                base: &mover.base,
+                settings: &settings,
+                input,
+                ground,
+                crouched: mover.posture.crouched(),
+                dt,
+            },
+            mover.pose.velocity,
+        );
+        let parent_velocity = mover
+            .riding
+            .map_or([0.0; 3], |riding| riding.carry.map(f64::from));
+        let velocity = active_vectors.velocity(
+            active.limit_velocity(before, settings.jump_speed),
+            parent_velocity,
+            &[],
+        );
+        if ground != Ground::Standing {
+            mover.posture.apply_fall(settings.gravity_scale, dt);
+        }
+        if narrow(velocity[1] - before[1]) > TAKE_OFF {
+            mover.posture.take_off();
+        }
+        let grounded = mover.posture.ground() == Ground::Standing;
+        let vertical = mover
+            .move_body(rays, velocity, normal, grounded, dt, carry)
+            .unwrap();
+        let accumulated = mover.posture.fall;
+        mover.posture.finish_fall(settings.gravity_scale, vertical);
+        let projection = mover.posture.fall_projection.as_ref().unwrap();
+        assert_eq!(projection.vertical, vertical);
+        assert_eq!(projection.accumulated.to_bits(), accumulated.to_bits());
+        mover.posture.fall = project_fall(accumulated, projection);
+
+        if input.throttles != [0; 2] {
+            mover.last_input = Some(command.frame);
+            mover.pose.input_throttles = input.throttles;
+        }
+        mover.pose.frame = Some(command.frame);
+        mover.pose.input_frame = match mover.last_input {
+            Some(frame) if frame == command.frame => None,
+            frame => Some(frame.unwrap_or(NO_INPUT)),
+        };
+        mover.pose.throttles = input.throttles;
+        mover.pose.yaw = input.yaw;
+        mover.pose.pitch = i32::from(input.pitch);
+        mover.pose.flags = mover.posture.flags;
+        mover.pose.air_ticks = mover.posture.air_ticks;
+        mover.pose.crouch_frame = mover.posture.crouch_end;
+        mover.pose.gravity = settings.gravity_scale;
+        mover.pose.spring = mover.posture.spring_steps().map(i32::from);
+        mover.pose.spring_speed = f64::from(mover.posture.spring_speed());
+        mover.pose.fall = mover.posture.fall;
+    }
+
+    /// The corpus's sole non-fall wire difference: 040000000000200B,
+    /// F19604 velocity.X. Reconstruct its recorded search direction through
+    /// CD9967's native witness normal, triangle normalization, three-normal
+    /// manifold sum, single-plane clip and grounded speed preservation.
+    /// The hardware estimate is evaluated on this CPU, not a captured CPU's.
+    fn native_gjk_corpus_velocity_x() -> f64 {
+        use crate::contact::math::{add, dot, normalize, scale, sub};
+
+        let vector = [1048855296, 1057356584, 3200942592].map(f32::from_bits);
+        let squared = dot(vector, vector);
+        let estimate = lucy_simd::reciprocal_sqrt_estimate(squared);
+        let half = (squared * 0.5) * (estimate * estimate);
+        let inverse = (0.5 - half) * estimate + estimate;
+        let triangle = normalize(scale(vector, inverse));
+        let plane = normalize(add(add(triangle, triangle), triangle));
+        let velocity = [3238031734, 2147483648, 1072921761].map(f32::from_bits);
+        let projected = sub(velocity, scale(plane, dot(plane, velocity)));
+        let [x, y, z] = projected.map(f64::from);
+        let factor = (((x * x + y * y) + z * z) / (x * x + z * z)).sqrt();
+        (x * factor * 1024.0).round() / 1024.0
+    }
+
     #[test]
     #[ignore = "requires a derived 104319 Practice Range movement cache"]
     fn practice_range_player_movement_records_match_python() {
@@ -1296,17 +1507,21 @@ mod tests {
                 [54.56507, 1.0, 42.14788]
             };
             let category = [0x08, 0x10, 0x18][i % 3];
-            let mut mover = Mover::new(
-                *settings.for_body(Some(body)),
-                Arc::clone(&world),
-                spawn,
-                -31010,
-                category,
-            )
-            .unwrap();
+            let new_mover = || {
+                Mover::new(
+                    *settings.for_body(Some(body)),
+                    Arc::clone(&world),
+                    spawn,
+                    -31010,
+                    category,
+                )
+                .unwrap()
+            };
+            let mut mover = new_mover();
+            let mut python_mover = new_mover();
+            let mut native_mover = new_mover();
             let first = 4000 + i as u32 * 500;
             let mut digest = Sha256::new();
-            let mut python_fall = 0.0_f32;
             let mut native_fall = 0.0_f32;
             let mut visited = 0;
             for n in 0..304 {
@@ -1336,7 +1551,6 @@ mod tests {
                                     * 0.016_f32)
                                     .to_bits()
                             );
-                            python_fall += added;
                             native_fall += added;
                         }
                         assert_eq!(
@@ -1352,9 +1566,44 @@ mod tests {
                             "native projection {body:016X} frame {}",
                             pose.frame
                         );
-                        python_fall = python_projected_fall(python_fall, input);
-                        let mut python_reference = mover.pose();
-                        python_reference.fall = python_fall;
+                        reference_pose(
+                            &mut native_mover,
+                            scene.triangles(),
+                            pose,
+                            0.016,
+                            kinematics::reference::native,
+                            native_projected_fall,
+                        );
+                        assert_eq!(
+                            mover.pose(),
+                            native_mover.pose(),
+                            "native full pose {body:016X} frame {}",
+                            pose.frame,
+                        );
+                        // A separate body, posture, velocity, contacts and
+                        // fall accumulator preserve the historical trajectory,
+                        // even when float32 integration crosses a grid cell.
+                        reference_pose(
+                            &mut python_mover,
+                            scene.triangles(),
+                            pose,
+                            0.016,
+                            kinematics::reference::python,
+                            python_projected_fall,
+                        );
+                        let mut python_reference = python_mover.pose();
+                        // Native distance-GJK RSQRTPS at 0x7FF789CD9967
+                        // changes only this field of this record. Check its
+                        // native kernel and wire rounding on this CPU, then
+                        // retain the Python field for the original full SHA.
+                        if body == 0x0400_0000_0000_200b && pose.frame == 19604 {
+                            assert_eq!(
+                                python_reference.velocity[0],
+                                native_gjk_corpus_velocity_x(),
+                                "native distance-GJK witness velocity"
+                            );
+                            python_reference.velocity[0] = -7.200_195_312_5;
+                        }
                         let record =
                             movement_record(&python_reference, Some(pose.frame + 2)).unwrap();
                         digest.update((record.bit_len() as u32).to_le_bytes());
@@ -1365,6 +1614,8 @@ mod tests {
                             &released
                         };
                         mover.track_modifiers(pose.frame, active);
+                        native_mover.track_modifiers(pose.frame, active);
+                        python_mover.track_modifiers(pose.frame, active);
                     })
                     .unwrap();
             }

@@ -467,9 +467,17 @@ fn verified_body_starts_fresh_instances_and_advances_only_its_own_retail_clock()
     );
     assert_eq!(snapshot.instances[&3].variables[&28], Value::Integer(1));
     assert_eq!(snapshot.variables[&1732], Value::Float(200.0));
-    assert_eq!(first.movement_modifiers().map(BTreeMap::len), Some(0));
+    assert_eq!(
+        first.movement_modifiers().map(MovementModifiers::is_empty),
+        Some(true)
+    );
     assert_eq!(first.world.position(spawn.entity), spawn.pose.position);
     assert_eq!(first.world.movement, spawn.pose);
+    let [x, y, z] = spawn.pose.position;
+    assert_eq!(
+        first.eye_position(),
+        Some([x, y + factory.combat.eyes.standing, z])
+    );
     assert_eq!(second.snapshot().unwrap().entity, spawn.entity + 1);
 
     let site = Site {
@@ -507,6 +515,11 @@ fn verified_body_starts_fresh_instances_and_advances_only_its_own_retail_clock()
     let sample = sample_movement_flags(&posed).expect("a regular posed movement record");
     assert_eq!(first.world.movement, posed);
     assert_eq!(first.world.movement_sample(site), Some(sample));
+    let [x, y, z] = posed.position;
+    assert_eq!(
+        first.eye_position(),
+        Some([x, y + factory.combat.eyes.height(mover.crouched()), z])
+    );
     assert_eq!(first.component.now_ms(), 102 * FRAME_MS - 1);
     assert_eq!(second.component.now_ms(), 101 * FRAME_MS - 1);
     let gap = Command {
@@ -562,6 +575,8 @@ fn verified_body_starts_fresh_instances_and_advances_only_its_own_retail_clock()
         .unwrap();
     assert_eq!(first.world.throttles, [0, 0]);
     assert_eq!(first.component.now_ms(), 202 * FRAME_MS - 1);
+    first.world.eye_height = None;
+    assert_eq!(first.eye_position(), None);
 }
 
 #[test]
@@ -621,6 +636,50 @@ fn posed_volley_keeps_the_authored_shot_frame_and_drains_unposed_reports() {
         .unwrap();
     assert!(runtime.take_shots(None, &mover).is_empty());
     assert!(runtime.take_shots(Some(timer), &mover).is_empty());
+}
+
+#[test]
+fn fire_record_aim_overrides_view_for_hitscan_and_projectiles() {
+    let (_, mut spawn) = fixture_body_factory();
+    spawn.slot = 2;
+    let mover = Mover::new(
+        MoverSettings::default(),
+        Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+        spawn.pose.position,
+        0,
+        0x18,
+    )
+    .unwrap();
+    for (button, factory) in [
+        (lucy_wire::commands::FIRE, fixture_hitscan_factory(20.0)),
+        (
+            lucy_wire::commands::SECONDARY,
+            fixture_projectile_factory(40.0),
+        ),
+    ] {
+        let mut runtime = factory.start(spawn).unwrap();
+        let command = Command {
+            frame: spawn.frame + 1,
+            buttons: button | lucy_wire::commands::SUBFRAME,
+            yaw: 16_384,
+            click: Some(lucy_wire::commands::Click {
+                subframe: 128,
+                yaw: 0,
+                pitch: 0,
+            }),
+            ..Command::default()
+        };
+        runtime.advance(command, &mover, BodyStep::Posed).unwrap();
+        let shots = runtime.take_shots(Some(command), &mover);
+        let direction = match shots.as_slice() {
+            [PosedShot::Hitscan(shot)] => shot.direction,
+            [PosedShot::Projectile(shot)] => shot.direction,
+            _ => panic!("expected one volley"),
+        };
+        // A505A0 uses the real-button fire record's angles, not the command's
+        // later view: zero yaw/pitch fires along +Z despite a quarter-turn +X.
+        assert_eq!(direction, [0.0, 0.0, 1.0]);
+    }
 }
 
 #[test]
@@ -752,6 +811,33 @@ fn projectile_volleys_fly_leased_for_damage_alone_or_not_at_all() {
     // Its launch lifts the flight, not the direction the record names.
     assert_eq!(bomb.lift, f64::from(0.1f32));
     assert_eq!(bomb.direction, aim_direction(&fire));
+
+    let mut shell = fixture_projectile_fields(50.0);
+    let mut child = fixture_projectile_fields(6.6);
+    child["m_projectileSpeed"] = json!(80.0);
+    child["m_projectileLifetime"] = json!(5.0);
+    child["m_numProjectilesPerShot"] = json!(25);
+    shell["m_projectileSpeed"] = json!(60.0);
+    shell["m_projectileLifetime"] = json!(0.15);
+    shell["m_747ECB51"] = json!({
+        "$":"STU_DB5FDC79", "m_756187FA":1,
+        "m_0E10C877":180.0, "m_774BACB7":180.0, "m_volley":child
+    });
+    let runtime = fixture_volley_factory(29, true, shell.clone())
+        .start(spawn)
+        .unwrap();
+    let native_entity = runtime
+        .projectile_leases()
+        .unwrap()
+        .entity(FIXTURE_PROJECTILE_DEFINITION, fire.frame, 0)
+        .unwrap();
+    let shell = shoot(shell).unwrap();
+    assert!(shell.leased);
+    let (entity, burst) = shell.expiry_volley.unwrap();
+    assert_eq!(entity, native_entity);
+    assert_eq!(burst.count, 25);
+    assert_eq!(burst.ballistics.direct.unwrap().amount, 6.6);
+    assert_eq!(burst.ballistics.speed, 80.0);
 
     let mut fields = fixture_projectile_fields(40.0);
     fields["m_projectileMotions"] = json!([{"$":"STU_7A5DFFF8"}]);
@@ -1752,6 +1838,7 @@ fn an_emote_choice_runs_the_emote_graphs() {
                 .movement_modifiers(world)
                 .unwrap()
                 .unwrap()
+                .scalars
                 .into_iter()
                 .filter(|(key, _)| key.instance == emote_instance)
                 .map(|(_, modifier)| (modifier.index, modifier.operation, modifier.value))
@@ -2058,14 +2145,17 @@ fn a_dead_body_counts_its_respawn_down_in_the_mode_body_script() {
     let killer = 0xa000_0201;
     let killer_controller = 0xa000_0200;
     runtime.set_target_candidates(&[TargetCandidate {
+        published_hero: None,
         entity: killer,
         team: Some(1),
         dead: false,
+        filter: crate::scene::body_filter(0x100_0000, false),
         controller: Some(killer_controller),
         player: None,
         ai: true,
         ai_control: None,
         feet: [0.0, 0.0, 6.0],
+        eye_position: None,
         height: 1.8,
         radius: 0.4,
         yaw: 0.0,
@@ -2432,14 +2522,17 @@ fn the_charge_graph_charges_soldier_s_ultimate() {
     assert_eq!(charge_of(&runtime), 10.0);
 
     let body = |entity, team| TargetCandidate {
+        published_hero: None,
         entity,
         team: Some(team),
         dead: false,
+        filter: crate::scene::body_filter(0x80_0000 << team, false),
         controller: None,
         player: None,
         ai: true,
         ai_control: None,
         feet: [0.0; 3],
+        eye_position: None,
         height: 1.8,
         radius: 0.4,
         yaw: 0.0,
@@ -2521,14 +2614,17 @@ fn doomfists_passive_grants_temporary_shields_that_drain() {
     const BEST_DEFENSE: u32 = 0x0ddd;
     let (mut runtime, spawn) = charge_body(DOOMFIST, None);
     runtime.set_target_candidates(&[TargetCandidate {
+        published_hero: None,
         entity: ENEMY,
         team: Some(1),
         dead: false,
+        filter: crate::scene::body_filter(0x100_0000, false),
         controller: None,
         player: None,
         ai: false,
         ai_control: None,
         feet: [0.0; 3],
+        eye_position: None,
         height: 1.8,
         radius: 0.4,
         yaw: 0.0,
@@ -2740,14 +2836,17 @@ fn anas_ultimate_puts_nano_boost_on_the_ally_in_her_sights() {
 /// A standing body in a body's target search.
 fn standing(entity: u32, team: u8, controller: u32, feet: [f64; 3]) -> TargetCandidate {
     TargetCandidate {
+        published_hero: None,
         entity,
         team: Some(team),
         dead: false,
+        filter: crate::scene::body_filter(0x80_0000 << team, false),
         controller: Some(controller),
         player: Some(controller),
         ai: false,
         ai_control: None,
         feet,
+        eye_position: None,
         height: 1.8,
         radius: 0.4,
         yaw: 0.0,
@@ -2756,6 +2855,22 @@ fn standing(entity: u32, team: u8, controller: u32, feet: [f64; 3]) -> TargetCan
         hardpoints: None,
         spawned: Vec::new(),
         movement_parent: None,
+    }
+}
+
+#[test]
+fn published_hero_metadata_reaches_the_existing_body_world_snapshot() {
+    const CASTER: u32 = 0xa000_0201;
+    let (factory, spawn) = fixture_body_factory();
+    let mut runtime = factory.start(spawn).unwrap();
+    for published_hero in [None, Some(None), Some(Some(SOLDIER))] {
+        let mut candidate = standing(CASTER, 0, 0xa000_0200, [0.0; 3]);
+        candidate.published_hero = published_hero;
+        runtime.set_target_candidates(&[candidate]);
+        let published = runtime.world.targets.as_deref().unwrap();
+        assert_eq!(published.len(), 1);
+        assert_eq!(published[0].entity, CASTER);
+        assert_eq!(published[0].published_hero, published_hero);
     }
 }
 
@@ -2902,14 +3017,17 @@ fn the_biotic_field_aura_heals_the_body_through_its_own_graph() {
     const FIELD: u32 = 0xa008_0000;
     let (mut runtime, spawn) = charge_body(SOLDIER, None);
     runtime.set_target_candidates(&[TargetCandidate {
+        published_hero: None,
         entity: spawn.entity,
         team: Some(0),
         dead: false,
+        filter: crate::scene::body_filter(0x80_0000, false),
         controller: Some(spawn.controller),
         player: Some(spawn.controller),
         ai: false,
         ai_control: None,
         feet: [0.0; 3],
+        eye_position: None,
         height: 1.8,
         radius: 0.4,
         yaw: 0.0,
@@ -2979,14 +3097,17 @@ fn the_healing_orbs_aura_heals_an_ally_for_its_thrower() {
     const ORB: u32 = 0xa00f_0000;
     let (mut runtime, spawn) = charge_body(SOLDIER, None);
     let body = |entity: u32, controller: u32, spawned| TargetCandidate {
+        published_hero: None,
         entity,
         team: Some(0),
         dead: false,
+        filter: crate::scene::body_filter(0x80_0000, false),
         controller: Some(controller),
         player: Some(controller),
         ai: false,
         ai_control: None,
         feet: [0.0; 3],
+        eye_position: None,
         height: 1.8,
         radius: 0.4,
         yaw: 0.0,

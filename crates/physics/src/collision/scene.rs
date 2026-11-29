@@ -1,8 +1,8 @@
-//! Placed static probe and ray geometry for retail build 104319.
+//! Placed static probe, ray and sphere-sweep geometry for retail build 104319.
 //!
 //! Ports `probe_triangles` from `ow174/game/collision.py` and the shape
-//! triangulation and placement math from `ow174/game/props.py`. Movement
-//! contacts have their own f32 representation and solver.
+//! triangulation and placement math from `ow174/game/props.py`. Sphere sweeps
+//! reuse native float32 GJK casts without changing the exact point-ray view.
 
 use std::collections::{BTreeSet, HashMap, hash_map::Entry};
 use std::error::Error;
@@ -11,8 +11,15 @@ use std::fmt;
 use crate::collision::cache::{
     CacheError, CollisionCache, Hull, Mesh, Placement, RayCacheIdentity, Shape,
 };
-use crate::collision::index::{IndexError, RayHit, SceneTriangle, TriangleIndex};
-use crate::static_ray::{Vec3, round_hit};
+use crate::collision::grid::{ColumnGrid, ColumnRange, GridBuilder};
+use crate::collision::index::{
+    IndexError, RayHit, SceneTriangle, SphereHit, TriangleIndex, sphere_sweep_bounds,
+};
+use crate::contact::gjk::sweep::{CastOptions, CastShape, shape_cast};
+use crate::contact::math::ContactFrame;
+use crate::contact::triangle::SKIN;
+use crate::nav::FastSet;
+use crate::static_ray::{MIN_SURFACE_DISTANCE, SurfaceStart, Vec3, round_hit_with_start};
 
 const PRISM_SIDES: usize = 12;
 const MAX_SCENE_SHAPES: usize = 2_000_000;
@@ -95,12 +102,23 @@ impl RoundProp {
             mask: self.mask,
         }
     }
+
+    fn bounds(self) -> [Vec3; 2] {
+        let [a, b] =
+            [self.a, self.b].map(|point| point.map(|component| f64::from(component as f32)));
+        let radius = f64::from((self.radius as f32).max(SKIN));
+        [
+            std::array::from_fn(|axis| a[axis].min(b[axis]) - radius),
+            std::array::from_fn(|axis| a[axis].max(b[axis]) + radius),
+        ]
+    }
 }
 
 #[derive(Debug)]
 pub struct CollisionScene {
     triangles: TriangleIndex,
     round_props: Vec<RoundProp>,
+    round_grid: ColumnGrid,
 }
 
 impl CollisionScene {
@@ -138,10 +156,7 @@ impl CollisionScene {
             placement,
             analytic,
         )?;
-        Ok(Self {
-            triangles: TriangleIndex::new(triangles)?,
-            round_props,
-        })
+        Self::new(triangles, round_props)
     }
 
     fn build(
@@ -184,9 +199,24 @@ impl CollisionScene {
                 analytic,
             )?;
         }
+        Self::new(triangles, round_props)
+    }
+
+    fn new(triangles: Vec<SceneTriangle>, round_props: Vec<RoundProp>) -> Result<Self, SceneError> {
+        let mut grid = GridBuilder::default();
+        for (number, prop) in round_props.iter().enumerate() {
+            let [min, max] = prop.bounds();
+            let range = ColumnRange::new([min[0], min[2]], [max[0], max[2]]).ok_or(
+                SceneError::InvalidGeometry("round prop is outside the collision grid"),
+            )?;
+            let number = u32::try_from(number).map_err(|_| IndexError::IndexLimit)?;
+            grid.insert(number, range)
+                .map_err(|_| IndexError::IndexLimit)?;
+        }
         Ok(Self {
             triangles: TriangleIndex::new(triangles)?,
             round_props,
+            round_grid: grid.build(),
         })
     }
 
@@ -202,16 +232,61 @@ impl CollisionScene {
         length: f64,
         category: u16,
     ) -> Result<Option<RayHit>, IndexError> {
-        let mut hit = self
-            .triangles
-            .cast_ray(origin, direction, length, category)?;
+        self.cast_ray_with_start(
+            origin,
+            direction,
+            length,
+            category,
+            SurfaceStart::After(MIN_SURFACE_DISTANCE),
+        )
+    }
+
+    /// First static hit in `0..=length`, including a zero-length origin contact.
+    /// Direction must be unit. Triangles win exact ties, then prop insertion order.
+    pub fn cast_ray_including_origin(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        length: f64,
+        category: u16,
+    ) -> Result<Option<RayHit>, IndexError> {
+        self.cast_ray_with_start(
+            origin,
+            direction,
+            length,
+            category,
+            SurfaceStart::IncludingOrigin,
+        )
+    }
+
+    fn cast_ray_with_start(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        length: f64,
+        category: u16,
+        surface_start: SurfaceStart,
+    ) -> Result<Option<RayHit>, IndexError> {
+        let mut hit = self.triangles.cast_ray_with_start(
+            origin,
+            direction,
+            length,
+            category,
+            surface_start,
+        )?;
         let mut best = hit.map_or(length, |hit| hit.distance);
         for prop in &self.round_props {
             if prop.mask & category == 0 {
                 continue;
             }
-            let Some(surface) = round_hit(origin, direction, best, prop.a, prop.b, prop.radius)
-            else {
+            let Some(surface) = round_hit_with_start(
+                origin,
+                direction,
+                best,
+                [prop.a, prop.b],
+                prop.radius,
+                surface_start,
+            ) else {
                 continue;
             };
             if hit.is_none() || surface.distance < best {
@@ -220,6 +295,87 @@ impl CollisionScene {
                     distance: best,
                     point: std::array::from_fn(|axis| origin[axis] + best * direction[axis]),
                     normal: surface.normal,
+                    mask: prop.mask,
+                    surface: 0,
+                });
+            }
+        }
+        Ok(hit)
+    }
+
+    /// Native float32 sphere sweep. Triangles win exact ties against analytic
+    /// round props, whose insertion order breaks their own ties.
+    pub fn sweep_sphere(
+        &self,
+        start: [f32; 3],
+        end: [f32; 3],
+        radius: f32,
+        category: u16,
+    ) -> Result<Option<SphereHit>, IndexError> {
+        if category == 0 {
+            return Ok(None);
+        }
+        let Some([min, max]) = sphere_sweep_bounds(start, end, radius) else {
+            return Ok(None);
+        };
+        let Some(range) = ColumnRange::new([min[0], min[2]], [max[0], max[2]]) else {
+            return Ok(None);
+        };
+        let mut seen = FastSet::default();
+        let mut candidates = Vec::new();
+        self.round_grid.visit(range, |number| {
+            let prop = self.round_props[number as usize];
+            if prop.mask & category == 0 || !seen.insert(number) {
+                return;
+            }
+            let [low, high] = prop.bounds();
+            if (0..3).all(|axis| low[axis] <= max[axis] && high[axis] >= min[axis]) {
+                candidates.push(number);
+            }
+        });
+        // Rays visit analytic props in insertion order, not grid-column order.
+        candidates.sort_unstable();
+        let mut hit = self.triangles.sweep_sphere(start, end, radius, category)?;
+        let mut best = hit.map_or(1.0, |hit| hit.fraction);
+        let moving = CastShape {
+            points: &[[0.0; 3]],
+            radius,
+            frame: Some(
+                ContactFrame {
+                    translation: start,
+                    ..ContactFrame::IDENTITY
+                }
+                .into(),
+            ),
+        };
+        let translation = std::array::from_fn(|axis| end[axis] - start[axis]);
+        for number in candidates {
+            let prop = self.round_props[number as usize];
+            let points = [prop.a, prop.b].map(|point| point.map(|component| component as f32));
+            let count = if prop.a == prop.b { 1 } else { 2 };
+            let contact = shape_cast(
+                CastShape {
+                    points: &points[..count],
+                    radius: prop.radius as f32,
+                    frame: None,
+                },
+                moving,
+                CastOptions {
+                    translation,
+                    max_fraction: best,
+                    hit_touching: true,
+                    shrink: false,
+                },
+            )
+            .expect("a round prop and a sphere fit the native support point limit");
+            if let Some(contact) =
+                contact.filter(|contact| hit.is_none() || contact.fraction < best)
+            {
+                best = contact.fraction;
+                hit = Some(SphereHit {
+                    fraction: contact.fraction,
+                    point: contact.point,
+                    normal: contact.normal,
                     mask: prop.mask,
                     surface: 0,
                 });
@@ -616,11 +772,139 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!((tie.distance, tie.surface), (1.0, 7));
+        assert_eq!(
+            mode.cast_ray_including_origin(ORIGIN, FORWARD, 8.0, TEAM0 | TEAM1),
+            Ok(Some(tie))
+        );
         let mesh = mode
             .cast_ray([4.0, 0.0, 0.0], FORWARD, 8.0, EXTRA)
             .unwrap()
             .unwrap();
         assert_eq!((mesh.distance, mesh.mask, mesh.surface), (3.0, EXTRA, 23));
+        let swept = mode
+            .sweep_sphere([0.0; 3], [0.0, 0.0, 8.0], 0.25, TEAM1)
+            .unwrap()
+            .unwrap();
+        assert!((swept.fraction - 0.76 / 8.0).abs() < 0.0001);
+        assert!((swept.point[2] - 1.0).abs() < 0.0001);
+        assert_eq!((swept.mask, swept.surface), (TEAM1, 0));
+        // The triangle's skin makes its contact 1 cm earlier than the round
+        // surface when their exact point-ray intersections tie.
+        let triangle = mode
+            .sweep_sphere([0.0; 3], [0.0, 0.0, 8.0], 0.25, TEAM0 | TEAM1)
+            .unwrap()
+            .unwrap();
+        assert_eq!((triangle.mask, triangle.surface), (TEAM0, 7));
+        assert!((triangle.fraction - 0.75 / 8.0).abs() < 0.0001);
+    }
+
+    #[test]
+    fn analytic_sphere_and_capsule_sweeps_keep_round_geometry_and_query_policy() {
+        for shape in [
+            Shape::Sphere {
+                center: [0.0; 3],
+                radius: 1.0,
+                mask: TEAM1,
+            },
+            Shape::Capsule {
+                a: [0.0, -1.0, 0.0],
+                b: [0.0, 1.0, 0.0],
+                radius: 1.0,
+                mask: TEAM1,
+            },
+        ] {
+            let scene = CollisionScene::placed_model(&[shape], placement(0, [1.0; 3])).unwrap();
+            let start = [0.0; 3];
+            let end = [0.0, 0.0, 4.0];
+            let hit = scene
+                .sweep_sphere(start, end, 0.25, TEAM1)
+                .unwrap()
+                .unwrap();
+            assert!((hit.fraction - 1.76 / 4.0).abs() < 0.0005);
+            assert!((hit.point[2] - 2.0).abs() < 0.00125);
+            assert!(hit.normal[2] < -0.999);
+            assert_eq!((hit.mask, hit.surface), (TEAM1, 0));
+            assert_eq!(scene.sweep_sphere(start, end, 0.25, TEAM0), Ok(None));
+            assert_eq!(scene.sweep_sphere(start, end, f32::NAN, TEAM1), Ok(None));
+            assert_eq!(
+                scene.sweep_sphere([f32::INFINITY; 3], end, 0.25, TEAM1),
+                Ok(None)
+            );
+            let ray = scene
+                .cast_ray(ORIGIN, FORWARD, 4.0, TEAM1)
+                .unwrap()
+                .unwrap();
+            assert_eq!((ray.distance, ray.point), (2.0, [0.0, 0.0, 2.0]));
+            let gap = 4.0 - f64::from(f32::from_bits(4.0_f32.to_bits() - 1));
+            let origin = [0.0, 0.0, 2.0 - gap];
+            let expected = RayHit {
+                distance: gap,
+                point: [0.0, 0.0, 2.0],
+                normal: [0.0, 0.0, -1.0],
+                mask: TEAM1,
+                surface: 0,
+            };
+            assert_eq!(scene.cast_ray(origin, FORWARD, gap, TEAM1), Ok(None));
+            assert_eq!(
+                scene.cast_ray_including_origin(origin, FORWARD, gap, TEAM1),
+                Ok(Some(expected))
+            );
+            assert_eq!(
+                scene.cast_ray_including_origin(origin, FORWARD, gap, TEAM0),
+                Ok(None)
+            );
+            assert_eq!(
+                scene.cast_ray_including_origin(
+                    origin,
+                    FORWARD,
+                    f64::from_bits(gap.to_bits() - 1),
+                    TEAM1,
+                ),
+                Ok(None)
+            );
+            for length in [0.0, gap] {
+                assert_eq!(
+                    scene.cast_ray_including_origin(expected.point, FORWARD, length, TEAM1),
+                    Ok(Some(RayHit {
+                        distance: 0.0,
+                        ..expected
+                    }))
+                );
+                assert_eq!(
+                    scene.cast_ray(expected.point, FORWARD, length, TEAM1),
+                    Ok(None)
+                );
+            }
+            let mut props = scene.round_props.clone();
+            props.push(RoundProp {
+                mask: TEAM0,
+                ..props[0]
+            });
+            let ordered = CollisionScene::new(vec![], props.clone()).unwrap();
+            assert_eq!(
+                ordered
+                    .cast_ray_including_origin(origin, FORWARD, gap, TEAM0 | TEAM1)
+                    .unwrap(),
+                Some(expected)
+            );
+            let triangles = vec![SceneTriangle {
+                vertices: [[-1.0, -1.0, 2.0], [1.0, -1.0, 2.0], [0.0, 1.0, 2.0]],
+                mask: TEAM0,
+                surface: 7,
+            }];
+            let tied = CollisionScene::new(triangles, props).unwrap();
+            for (origin, length, distance) in [(origin, gap, gap), (expected.point, 0.0, 0.0)] {
+                assert_eq!(
+                    tied.cast_ray_including_origin(origin, FORWARD, length, TEAM0 | TEAM1),
+                    Ok(Some(RayHit {
+                        distance,
+                        mask: TEAM0,
+                        surface: 7,
+                        ..expected
+                    }))
+                );
+            }
+        }
     }
 
     #[test]

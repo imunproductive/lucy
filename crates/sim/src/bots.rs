@@ -350,8 +350,7 @@ impl PatrolCollision {
     ) -> [f64; 3] {
         let start = standing_origin(from, self.lift);
         self.body.teleport(start);
-        self.body
-            .set_peers(peers.iter().map(|peer| peer.world_capsule()));
+        self.body.set_peers(peers.iter().copied());
         let delta = sub(standing_origin(to, self.lift), start);
         match self.body.move_capsule(delta, dt as f32) {
             Ok(moved) if moved.position == add(start, delta) => to,
@@ -613,6 +612,13 @@ impl Bot {
             .as_ref()
             .and_then(|flight| sample_movement_flags(&flight.mover.pose()))
             .unwrap_or(BOT_MOVEMENT_SAMPLE)
+    }
+
+    /// The live mover's stance in flight; native patrols walk standing.
+    pub(crate) fn crouched(&self) -> bool {
+        self.flight
+            .as_ref()
+            .is_some_and(|flight| flight.mover.crouched())
     }
 
     /// Walk to `goal`, the point its script asks for now

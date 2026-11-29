@@ -34,7 +34,7 @@ use crate::{
     contact::cache::CapsulePose,
     contact::gjk::{PointSetSize, sweep::MeshProbe},
     contact::math::{TINY, Vec3, add, cross, dot, scale, sub, unrotate},
-    contact::world::{ContactWorld, StaticGeometry, StaticShape},
+    contact::world::{ContactQuery, ContactWorld, StaticGeometry, StaticShape},
     mover::kinematics::top_speed,
     mover::settings::MoverSettings,
 };
@@ -123,6 +123,25 @@ impl GroundProbe {
         dt: f64,
         category: u16,
     ) -> Result<ProbeResult, PointSetSize> {
+        self.probe_in(
+            rays,
+            ContactQuery { world, peers: &[] },
+            settings,
+            pose,
+            dt,
+            category,
+        )
+    }
+
+    pub(crate) fn probe_in(
+        &self,
+        rays: &TriangleIndex,
+        world: ContactQuery<'_>,
+        settings: &MoverSettings,
+        pose: ProbePose,
+        dt: f64,
+        category: u16,
+    ) -> Result<ProbeResult, PointSetSize> {
         let [x, y, z] = pose.feet;
         let (radius, _) = capsule(settings, pose.crouched);
         let pogo = pogo(settings, pose.crouched);
@@ -167,18 +186,20 @@ impl GroundProbe {
         else {
             return Ok(result);
         };
-        let shape = &world.shapes()[cast.shape as usize];
+        let geometry = cast.shape.map(|id| &world.world.shapes()[id as usize]);
         let (mut point, mut normal, mut surface) =
             (cast.hit.point, cast.hit.normal.map(f64::from), 0);
-        match shape.geometry() {
-            StaticGeometry::Mesh(_) => {
-                let Some((face_normal, face_surface)) = self.face(shape, point, category) else {
+        match geometry.map(StaticShape::geometry) {
+            Some(StaticGeometry::Mesh(_)) => {
+                let Some((face_normal, face_surface)) =
+                    self.face(geometry.expect("mesh has a static shape"), point, category)
+                else {
                     return Ok(result);
                 };
                 normal = face_normal.map(f64::from);
                 surface = face_surface;
             }
-            StaticGeometry::Hull(_) => {
+            Some(StaticGeometry::Hull(_)) => {
                 let Some((ray_point, ray_normal, ray_surface)) =
                     self.rays(rays, world, start, point, cast.hit.normal, category)
                 else {
@@ -188,7 +209,7 @@ impl GroundProbe {
                 normal = ray_normal;
                 surface = ray_surface;
             }
-            StaticGeometry::Round { .. } => {}
+            Some(StaticGeometry::Round { .. }) | None => {}
         }
         result.non_ground_under |= surface & NOT_GROUND != 0;
         if surface & NOT_GROUND == 0 && normal[1] > f64::from(self.slope_cos32) {
@@ -206,7 +227,7 @@ impl GroundProbe {
                 mask: MOVER,
                 surface,
             });
-            result.shape = Some(cast.shape);
+            result.shape = cast.shape;
         }
         Ok(result)
     }
@@ -261,7 +282,7 @@ impl GroundProbe {
     fn rays(
         &self,
         rays: &TriangleIndex,
-        world: &ContactWorld,
+        world: ContactQuery<'_>,
         start: Vec3,
         point: Vec3,
         normal: Vec3,
@@ -321,7 +342,7 @@ pub fn pogo(settings: &MoverSettings, crouched: bool) -> f64 {
 /// ground is one (a platform the mover rides, `mover::platform`).
 fn ground_ray(
     rays: &TriangleIndex,
-    world: &ContactWorld,
+    world: ContactQuery<'_>,
     x: f64,
     z: f64,
     top: f64,
@@ -330,9 +351,7 @@ fn ground_ray(
 ) -> (Option<GroundHit>, Option<u32>) {
     let map = rays.ground(x, z, top, bottom, category);
     match world.ground(x, z, top, bottom, category) {
-        Some((placed, shape)) if map.is_none_or(|map| placed.y > map.y) => {
-            (Some(placed), Some(shape))
-        }
+        Some((placed, shape)) if map.is_none_or(|map| placed.y > map.y) => (Some(placed), shape),
         _ => (map, None),
     }
 }
@@ -460,6 +479,46 @@ mod tests {
         collision::scene::CollisionScene,
         contact::mesh::ContactMesh,
     };
+
+    #[test]
+    fn ownerless_peer_proxy_supports_the_centre_ray_without_a_platform_parent() {
+        let settings = MoverSettings::default();
+        let probe = GroundProbe::new(&settings).unwrap();
+        let rays = TriangleIndex::new([]).unwrap();
+        let world = Arc::new(ContactWorld::new(Vec::new()).unwrap());
+        // A native standing mover: feet 1, pogo 0.5, radius 0.5,
+        // upper centre 2.5 and cap at 3. The owned body capsule at
+        // actor Y=2 is deliberately not what the query sees.
+        let peer = standing_capsule(&settings, [0.0, 1.0, 0.0]);
+        assert_eq!(peer.world_capsule().b, [0.0, 2.5, 0.0]);
+        let mut body = standing_body(&settings, Arc::clone(&world), [0.0, 3.0, 0.0], 8);
+        body.set_peers([peer]);
+        let pose = ProbePose {
+            feet: [0.0, 3.0, 0.0],
+            velocity: [0.0; 3],
+            spring: 0.0,
+            crouched: false,
+            airborne: false,
+        };
+        let result = probe
+            .probe_in(&rays, body.query_world(), &settings, pose, 0.016, 8)
+            .unwrap();
+        let ground = result.ground.unwrap();
+        assert_eq!(ground.y, 3.0);
+        assert_eq!(ground.normal, [0.0, 1.0, 0.0]);
+        assert_eq!(ground.mask, 0x1498);
+        assert_eq!(result.shape, None);
+        assert!(!result.non_ground_under);
+        // Retirement/death removes support on the very next query.
+        body.set_peers([]);
+        assert_eq!(
+            probe
+                .probe_in(&rays, body.query_world(), &settings, pose, 0.016, 8)
+                .unwrap()
+                .ground,
+            None,
+        );
+    }
 
     #[test]
     fn edge_sweep_supports_walkable_faces_and_rejects_non_ground_surfaces() {

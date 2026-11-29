@@ -1023,6 +1023,7 @@ fn stu_v1_json(stu: &StuV1<'_>, at: usize, depth: usize) -> Value {
             Kind::F32 => (4, 4),
             Kind::F64 => (8, 8),
             Kind::Guid => (16, 8),
+            Kind::Bytes(16) if field.type_name == "teUUID" => (16, 8),
             Kind::Embed | Kind::String => (8, 8),
             _ => break,
         };
@@ -1051,6 +1052,11 @@ fn stu_v1_json(stu: &StuV1<'_>, at: usize, depth: usize) -> Value {
                 .u64(at + offset)
                 .map_or(Value::Null, |bits| json!(f64::from_bits(bits))),
             Kind::Guid => stu.asset_ref(at + offset).map_or(Value::Null, bundle_guid),
+            Kind::Bytes(16) if field.type_name == "teUUID" => {
+                stu.uuid(at + offset).map_or(Value::Null, |uuid| {
+                    json!(format!("{:032x}", u128::from_be_bytes(uuid)))
+                })
+            }
             Kind::Embed if depth < MAX_CONFIG_DEPTH => stu
                 .embedded(at + offset)
                 .map_or(Value::Null, |inner| stu_v1_json(stu, inner, depth + 1)),
@@ -1066,6 +1072,29 @@ fn stu_v1_json(stu: &StuV1<'_>, at: usize, depth: usize) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_placed_entity_reference_keeps_its_uuid_bytes() {
+        // STU_E3206AE9: config flags at +8, teUUID at +16 (the
+        // client's type descriptor, tools/stu.py). Use unequal bytes
+        // so no word or UUID-byte reordering can pass.
+        let mut bytes = [0u8; 48];
+        bytes[..4].copy_from_slice(b"DUTS");
+        bytes[16..20].copy_from_slice(&0xe320_6ae9u32.to_le_bytes());
+        let uuid = [
+            0xd8, 0xb7, 0xcf, 0x60, 0x2c, 0x9d, 0x5f, 0x47, 0xbd, 0xd8, 0x33, 0x9f, 0x4c, 0x31,
+            0x58, 0x1b,
+        ];
+        bytes[32..48].copy_from_slice(&uuid);
+        let stu = StuV1::new(&bytes, 0).unwrap();
+        assert_eq!(
+            stu_v1_json(&stu, 16, 0),
+            json!({
+                "$": "STUConfigVarEntityReference", "m_EE729DCB": 0,
+                "m_4A2AD74A": "d8b7cf602c9d5f47bdd8339f4c31581b",
+            })
+        );
+    }
 
     #[test]
     fn a_path_variant_starts_with_a_word_character() {

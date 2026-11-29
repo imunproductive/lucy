@@ -82,9 +82,10 @@ use crate::{
     wire::{Value, Variables},
 };
 use lucy_physics::mover::{
-    Behaviour, MoveTo, PathWalk, Rise, Speed,
+    Behaviour, Hover, MoveTo, PathWalk, Rise, Speed,
     modifiers::{
-        MOVE_HEADING, Modifier, ModifierKey, Operation, VectorOperation, VelocityElement, heading,
+        Modifier, ModifierKey, MovementModifiers, Operation, VectorModifier, VectorOperation,
+        VelocityElement,
     },
 };
 use lucy_wire::{commands::Command, entity::MAX_MOVEMENT_AXIS};
@@ -160,7 +161,7 @@ pub fn body_roots(body: &Body) -> Result<Vec<Root>, InitFault> {
         };
         let id = u16::try_from(offset + 1).map_err(|_| InitFault::InstanceIdExhausted)?;
         let mut root = Root::new(id, graph);
-        bind_values(&mut root, binding.sync.iter().flatten())?;
+        bind_values(&mut root, binding.sync.iter().flatten(), &mut EmptyContext)?;
         roots.push(root);
     }
     Ok(roots)
@@ -172,21 +173,20 @@ pub fn body_roots(body: &Body) -> Result<Vec<Root>, InitFault> {
 pub fn bind_values<'a>(
     root: &mut Root,
     entries: impl IntoIterator<Item = &'a Json>,
+    context: &mut impl Context,
 ) -> Result<(), InitFault> {
     for field in entries {
         let key = field
             .get("m_0D09D2D9")
             .and_then(asset_guid)
             .map_or(0, |guid| guid as u16);
-        let value = expr::evaluate(
-            field.get("m_value").unwrap_or(&Json::Null),
-            &mut EmptyContext,
-        )
-        .map_err(|error| InitFault::RootBinding {
-            id: root.id,
-            graph: root.graph,
-            error,
-        })?;
+        let value = expr::evaluate(field.get("m_value").unwrap_or(&Json::Null), context).map_err(
+            |error| InitFault::RootBinding {
+                id: root.id,
+                graph: root.graph,
+                error,
+            },
+        )?;
         root.variables.insert(u32::from(key), value);
     }
     Ok(())
@@ -204,7 +204,11 @@ pub fn bind_defaults(root: &mut Root, graph: &Graph) -> Result<(), InitFault> {
         .and_then(|schema| schema.get("m_entries"))
         .and_then(Json::as_array);
     let mut defaults = Root::new(root.id, root.graph);
-    bind_values(&mut defaults, entries.into_iter().flatten())?;
+    bind_values(
+        &mut defaults,
+        entries.into_iter().flatten(),
+        &mut EmptyContext,
+    )?;
     for (key, value) in defaults.variables {
         root.variables.entry(key).or_insert(value);
     }
@@ -290,11 +294,17 @@ pub struct TargetTagEffect {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TargetCandidate {
     pub entity: u32,
+    /// Actual published hero resource: unknown, known absent, or known GUID.
+    /// Never inferred from a template, owner or possession relation.
+    pub published_hero: Option<Option<u64>>,
     /// The actual native movement parent, not the entity's owner.
     pub movement_parent: Option<u32>,
     /// Its team; none in a free-for-all, where a body is only its own ally.
     pub team: Option<u8>,
     pub dead: bool,
+    /// The authoritative component26 word, including kind/routing and
+    /// current team, death and status bits. Never inferred from ownership.
+    pub filter: u64,
     /// The entity that controls it (its primary possessor, `STU_DB742151`):
     /// a player's controller, an AI hero's AI entity, a training bot's
     /// stand-in controller; none when the match has none.
@@ -315,6 +325,9 @@ pub struct TargetCandidate {
     /// Its capsule: from the feet up `height`, `radius` round (the match's
     /// `TargetPose`).
     pub feet: [f64; 3],
+    /// Its canonical world-space eye point, including native stance/eye
+    /// offsets. None when that body runtime or first-person profile is unknown.
+    pub eye_position: Option<[f64; 3]>,
     pub height: f64,
     pub radius: f64,
     /// Where it faces, in radians: forward is `[sin, 0, cos]` (the match's
@@ -343,6 +356,30 @@ pub struct TargetCandidate {
 /// A body's model hardpoints: each `0DC` GUID's point in the body's frame
 /// (`lucy_assets` `hitboxes`: the bots' idle pose, the heroes' rest).
 pub type Hardpoints = BTreeMap<u64, [f64; 3]>;
+
+/// The body's role in Lucy's model, independent of its owner or possessor.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BodyRole {
+    /// A player's or AI hero's body, including its hero forms.
+    Hero,
+    TrainingBot,
+    /// A controlled actor, deployable or pet, including RIP-Tire.
+    Actor,
+}
+
+/// Role-derived component26 categories, excluding kind, routing and status bits.
+///
+/// [INFERENCE: retail-server assignment, no capture]: hero-role bodies
+/// carry0x40000; heroes and Training Bots additionally carry0x4000, required
+/// by Hook/Whip's character searches. Actors retain their existing geometry
+/// bits instead. See MeleeLockOn.md's944-graph/1269-filter survey.
+pub const fn body_category_bits(role: BodyRole) -> u64 {
+    match role {
+        BodyRole::Hero => 0x4_4000,
+        BodyRole::TrainingBot => 0x4000,
+        BodyRole::Actor => 0,
+    }
+}
 
 /// A spawned entity a listed body's controller owns
 /// ([`TargetCandidate::spawned`]).
@@ -396,10 +433,9 @@ impl TargetCandidate {
         Some([fx + x * cos + z * sin, fy + y, fz - x * sin + z * cos])
     }
 
-    /// Its filter word as the target searches test it (`vm/targets.rs`
-    /// module notes: team bit, body kinds, dead).
+    /// Its authoritative filter word, forwarded unchanged to searches.
     pub fn filter_word(&self) -> u64 {
-        targets::filter_word(self)
+        self.filter
     }
 
     /// `STU_4049CF77` of this body or its controller: its AI's profile
@@ -859,6 +895,18 @@ pub trait World {
         None
     }
 
+    /// The canonical eye point, without requiring (or inventing) a facing.
+    /// Own-body queries use the same provider as grappling and weapon rays.
+    fn entity_eye_position(&self, site: Site, entity: u32) -> Option<[f64; 3]> {
+        if entity == site.entity {
+            return self.eye(site, entity).map(|(point, _)| point);
+        }
+        self.target_candidates(site)?
+            .iter()
+            .find(|body| body.entity == entity)?
+            .eye_position
+    }
+
     /// A body's yaw alone (its facing along the ground): the facing's, else
     /// a listed body's.
     fn entity_yaw(&self, site: Site, entity: u32) -> Option<i32> {
@@ -869,6 +917,24 @@ pub trait World {
             .iter()
             .find(|body| body.entity == entity)
             .map(TargetCandidate::yaw_units)
+    }
+
+    /// A component root or a known posed model node/hardpoint.
+    /// Position/yaw alone supply only the root; model-aware worlds override it.
+    fn entity_transform(
+        &self,
+        site: Site,
+        entity: u32,
+        bone: Option<u32>,
+        hardpoint: Option<u64>,
+    ) -> Option<expr::EntityTransform> {
+        if bone.is_some_and(|bone| bone != 0) || hardpoint.is_some() {
+            return None;
+        }
+        Some(expr::EntityTransform::from_position_yaw(
+            self.entity_position(site, entity)?,
+            self.entity_yaw(site, entity)?,
+        ))
     }
 
     /// The move-speed scale `entity`'s mover keeps (component 31 `+0x4D8`,
@@ -1675,6 +1741,10 @@ pub enum StateKind {
     /// block is in [`Component::move_requests`] while it runs, and each
     /// tick it writes the mover's rate to its output.
     Turn,
+    /// Hover Jets (`STU_A9C4FF83`, kind 6): its acceleration/damping block
+    /// is evaluated each frame and held in [`Component::move_requests`]
+    /// only while the state runs. No state payload.
+    Hover,
     /// Meteor Strike's flight (`STU_6154B909`, kind 13, `vm/state_kinds.rs`
     /// `rise_block`): its block, evaluated again each frame, is in
     /// [`Component::move_requests`] while it runs.
@@ -1761,6 +1831,9 @@ pub struct State {
     pub activation: u16,
     pub start_ms: u64,
     pub kind: StateKind,
+    /// A Stack value that reads a native or another volatile binding.
+    /// Its output must stay live for dependent states and the owner's client.
+    pub value_volatile: bool,
     pub chase: Option<ChasePayload>,
     pub ability_cooldown: Option<AbilityCooldown>,
     /// A target search's bodies, in the order they came in, while it runs
@@ -1795,6 +1868,7 @@ impl State {
             activation: 0,
             start_ms: 0,
             kind,
+            value_volatile: false,
             chase: None,
             ability_cooldown: None,
             tracked: Vec::new(),
@@ -2726,7 +2800,7 @@ impl Component {
     pub fn movement_modifiers(
         &mut self,
         world: &mut impl World,
-    ) -> Result<Option<BTreeMap<ModifierKey, Modifier>>, InitFault> {
+    ) -> Result<Option<MovementModifiers>, InitFault> {
         let world = erase(world);
         if self.halted {
             return Err(InitFault::Halted);
@@ -2734,7 +2808,7 @@ impl Component {
         if !self.machine.snapshot.initialization_complete() {
             return Ok(None);
         }
-        let mut modifiers = BTreeMap::new();
+        let mut modifiers = MovementModifiers::default();
         self.run(world, |vm| {
             modifiers = vm.collect_movement_modifiers()?;
             Ok(())
@@ -4545,6 +4619,16 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             self.state(key)
                 .is_some_and(|state| state.active && !state.ending)
         }) {
+            if polled
+                && matches!(
+                    self.state(watcher).expect("active watcher").kind,
+                    StateKind::Stack { .. }
+                )
+            {
+                self.state_mut(watcher)
+                    .expect("active watcher")
+                    .value_volatile = true;
+            }
             for key in reads {
                 self.watch(key, watcher);
             }
@@ -4569,6 +4653,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                             StateKind::BooleanSwitch(_)
                                 | StateKind::Switch { .. }
                                 | StateKind::Watch
+                                | StateKind::Stack { .. }
                         )
                 })
                 .map(|state| state.start_ms)
