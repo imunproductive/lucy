@@ -2497,6 +2497,24 @@ impl Component {
             .filter(|node| node.class == "STUStatescriptStateWeaponVolley")
     }
 
+    /// Queue native server feedback after a physical actor was admitted.
+    /// Publication waits until the next full entity snapshot is installed,
+    /// even if its membership/Arc is unchanged (an instant completion).
+    pub fn queue_projectile_entity_output(
+        &mut self, shot: ShotEvent, entity: u32,
+    ) -> Result<bool, EvalError> {
+        let Some(node) = self.shot_node(&shot) else { return Ok(false) };
+        let Some(target) = expr::lvalue(field(&node.fields, "m_505472EF"))? else {
+            return Ok(false);
+        };
+        self.machine.projectile_outputs.push((shot, target, entity));
+        Ok(true)
+    }
+
+    pub fn has_pending_projectile_outputs(&self) -> bool {
+        !self.machine.projectile_outputs.is_empty()
+    }
+
     pub fn evaluate_shot_config(
         &self,
         shot: &ShotEvent,
@@ -2737,6 +2755,14 @@ impl Component {
                 .and_then(|(_, variables)| variables.get(&id))
                 .unwrap_or(&Value::Null)
         }
+        // Stable snapshot order makes the common check linear. A producer
+        // reordering existing entries is not an existence change.
+        let membership_changed = previous.len() != current.len()
+            || (!previous.iter().map(|(entity, _)| entity)
+                .eq(current.iter().map(|(entity, _)| entity))
+                && previous.iter().any(|(entity, _)| {
+                    !current.iter().any(|(current, _)| current == entity)
+                }));
         let changed: Vec<_> = self
             .machine
             .foreign_watchers
@@ -2746,11 +2772,30 @@ impl Component {
             })
             .copied()
             .collect();
-        if changed.is_empty() {
+        if changed.is_empty() && !membership_changed && self.machine.projectile_outputs.is_empty() {
             return Ok(());
         }
         for (entity, id) in changed {
             self.foreign_variable_changed(entity, id, world)?;
+        }
+        if membership_changed {
+            self.natives_changed(&["STU_E72F6348"], world)?;
+        }
+        if !self.machine.projectile_outputs.is_empty() {
+            self.run(erase(world), |vm| {
+                for index in 0..vm.machine.projectile_outputs.len() {
+                    let (shot, target, entity) = vm.machine.projectile_outputs[index];
+                    if vm.machine.snapshot.entity != shot.entity
+                        || !vm.machine.snapshot.instances.get(&shot.instance)
+                            .is_some_and(|instance| instance.graph == shot.graph)
+                    {
+                        continue;
+                    }
+                    vm.write(source_key(shot.instance, target), Value::Entity(entity))?;
+                }
+                vm.machine.projectile_outputs.clear();
+                Ok(())
+            })?;
         }
         self.run_now(world)
     }
@@ -3480,6 +3525,7 @@ struct Machine {
     links: BTreeMap<VarKey, Vec<VariableLink>>,
     volleys: BTreeMap<StateKey, Volley>,
     shots: Vec<ShotEvent>,
+    projectile_outputs: Vec<(ShotEvent, Variable, u32)>,
     ability_presses: BTreeMap<StateKey, Vec<AbilityPress>>,
     /// Each instance's pending join inputs, in arrival order.
     joins: BTreeMap<u16, Vec<JoinArrival>>,

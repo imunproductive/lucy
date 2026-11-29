@@ -782,7 +782,7 @@ impl World for PlayerWorld {
 
     /// The body, its controller, the mode entity (when the mode has one),
     /// the bodies the match lists and the map's tagged placeables exist;
-    /// any other entity is unknown.
+    /// Missing valid handles return false, as the native object lookup does.
     fn entity_exists(&self, site: Site, entity: u32) -> Option<bool> {
         if !self.is_player_site(site) {
             return None;
@@ -796,9 +796,14 @@ impl World for PlayerWorld {
                     .mode_variables(self.mode, self.ruleset)
                     .is_some())
             || self.listed(entity).is_some()
-            || self.created_entities.contains_key(&entity)
+            || self.entity_changes.iter().any(|change| {
+                matches!(change, EntityChange::Create { entity: created, .. } if *created == entity)
+            })
+            || self.map_variables.as_ref().is_some_and(|snapshot| {
+                snapshot.iter().any(|(current, _)| *current == entity)
+            })
             || self.map_entity(entity).is_some();
-        known.then_some(true)
+        Some(known)
     }
 
     /// The body stands where its mover put it; the other bodies where the
@@ -1358,6 +1363,23 @@ impl PlayerWorld {
             .find(|body| body.entity == entity)
     }
 
+    /// Install the one shared current-entity snapshot. Creation positions
+    /// are only a same-command bridge until registry admission; an old
+    /// creator cache must not keep a retired or rejected entity alive.
+    pub fn install_foreign_snapshot(
+        &mut self,
+        variables: &Arc<[(u32, Variables)]>,
+    ) -> Option<Arc<[(u32, Variables)]>> {
+        let pending = &self.entity_changes;
+        self.created_entities.retain(|entity, _| {
+            variables.iter().any(|(current, _)| current == entity)
+                || pending.iter().any(|change| {
+                    matches!(change, EntityChange::Create { entity: created, .. } if created == entity)
+                })
+        });
+        self.map_variables.replace(Arc::clone(variables))
+    }
+
     /// A tagged placeable of the map.
     fn map_entity(&self, entity: u32) -> Option<&TaggedEntity> {
         self.map_tags.as_ref()?.get(entity)
@@ -1572,8 +1594,9 @@ mod tests {
         for entity in [BODY, CONTROLLER, 0xa000_0102] {
             assert_eq!(world.entity_exists(site, entity), Some(true));
         }
-        assert_eq!(world.entity_exists(site, 0xa000_0104), None);
-        assert_eq!(world.entity_exists(site, GAME_MODE_ENTITY), None);
+        // BF4B54..BF4B67: a valid handle absent from the native world is false.
+        assert_eq!(world.entity_exists(site, 0xa000_0104), Some(false));
+        assert_eq!(world.entity_exists(site, GAME_MODE_ENTITY), Some(false));
         assert_eq!(world.entity_position(site, BODY), Some([1.0, 2.0, 3.0]));
         assert_eq!(
             world.entity_position(site, 0xa000_0102),
@@ -1605,6 +1628,31 @@ mod tests {
             ..site
         };
         assert_eq!(world.entity_exists(other_site, BODY), None);
+    }
+
+    #[test]
+    fn published_actor_existence_follows_membership_not_health_or_creator_cache() {
+        let graphs = GraphStore::from_json(
+            br#"{"version":1,"graphs":[],"bodies":{},"missing":[]}"#,
+        ).unwrap();
+        let mut world = PlayerWorld::new(Arc::new(graphs), CONTROLLER, BODY, 0, 0, 0);
+        let site = Site { entity: BODY, instance: 1, graph: 1, node: None };
+        let actor = world.create_entity(site, EntityCreation {
+            definition: 0x0400_0000_0000_1234, ..EntityCreation::default()
+        }).unwrap();
+        assert_eq!(world.entity_exists(site, actor), Some(true));
+        world.take_entity_changes();
+        let published: Arc<[(u32, Variables)]> = Arc::from([(actor, Variables::new())]);
+        world.install_foreign_snapshot(&published);
+        assert_eq!(world.entity_exists(site, actor), Some(true));
+        assert!(world.entity_position(site, actor).is_some());
+        world.install_foreign_snapshot(&Arc::from([]));
+        assert_eq!(world.entity_exists(site, actor), Some(false));
+        assert_eq!(world.entity_position(site, actor), None);
+        // A foreign zero-variable actor needs no source body, health pool
+        // or local creation cache to exist in this world.
+        world.install_foreign_snapshot(&published);
+        assert_eq!(world.entity_exists(site, actor), Some(true));
     }
 
     /// An AI hero's body is possessed by its AI entity, which has component

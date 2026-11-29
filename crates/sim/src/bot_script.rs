@@ -45,7 +45,8 @@ use lucy_script::{
         MessageEnd, Motion, PlayRequest, Scaled, ShotEvent, Snapshot, TargetCandidate, Unknowns,
     },
     weapons::{
-        DamageTags, HitDefinition, ProjectileBallistics, authored_number, launch_lift, ray_profile,
+        ActorRadii, DamageTags, HitDefinition, ProjectileBallistics, authored_number,
+        contact_map_radius, launch_lift, ray_profile,
     },
 };
 use lucy_wire::entity::{Component, EntityUpdate};
@@ -118,6 +119,8 @@ pub enum BotShotKind {
         direction: [f64; 3],
         reach: f64,
         hit: HitDefinition,
+        actor_radii: ActorRadii,
+        map_radius: f64,
         /// The volley's ray profile (`lucy_script::weapons::ray_profile`).
         ray_profile: Option<u64>,
         shot_frame: u32,
@@ -1118,6 +1121,9 @@ fn shot_kind(body: &mut BotBody, shot: &ShotEvent, bot: &Bot) -> Option<(BotShot
                 direction,
                 reach: if reach == 0.0 { RANGE } else { reach },
                 hit,
+                actor_radii: ActorRadii::from_authored(node.field("m_6396149F")?, &mut evaluate)
+                    .ok()?,
+                map_radius: contact_map_radius(node.field("m_6396149F")?, &mut evaluate).ok()?,
                 ray_profile: ray_profile(node, &mut evaluate),
                 shot_frame: shot.frame,
             },
@@ -1815,7 +1821,7 @@ impl BotViews {
             .saturating_add(DELIVERY_GRACE);
         let Ok(mut projectile) = ObservedProjectile::new(
             rocket.source,
-            next_id(),
+            vec![next_id()],
             rocket.definition,
             &rocket.shot,
             rocket.volleys,
@@ -1855,7 +1861,7 @@ impl BotViews {
     /// keep DELIVERY_GRACE ticks for their launch.
     pub(crate) fn finish_rocket(&mut self, rocket: u64, tick: u32) {
         for copy in self.seen.iter_mut().filter(|copy| copy.rocket == rocket) {
-            copy.projectile.finish(tick, false, true);
+            copy.projectile.finish(0, tick, false, true);
         }
     }
 
@@ -1914,9 +1920,10 @@ impl BotViews {
 
     pub(crate) fn seen_current(&self, delivery: SeenDelivery, entity: u32) -> bool {
         match delivery {
-            SeenDelivery::Create { serial } | SeenDelivery::Launch { serial } => {
-                self.seen.iter().any(|copy| copy.serial == serial)
-            }
+            SeenDelivery::Create { serial } => self.seen.iter().any(|copy|
+                copy.serial == serial && copy.projectile.creation_current(entity)),
+            SeenDelivery::Launch { serial } => self.seen.iter().any(|copy|
+                copy.serial == serial && copy.projectile.launch_current()),
             SeenDelivery::Destroy { serial } => self.seen_destroys.get(&entity) == Some(&serial),
             // A bot's rocket runs no graphs of its own.
             SeenDelivery::Frame { .. } => false,
@@ -1937,7 +1944,7 @@ impl BotViews {
             SeenDelivery::Create { serial } | SeenDelivery::Launch { serial } => {
                 if let Some(copy) = self.seen.iter_mut().find(|copy| copy.serial == serial) {
                     if matches!(delivery, SeenDelivery::Create { .. }) {
-                        copy.projectile.creation_arrived();
+                        copy.projectile.creation_arrived(entity);
                     } else {
                         copy.projectile.launch_arrived();
                     }

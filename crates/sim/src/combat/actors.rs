@@ -9,8 +9,8 @@ use lucy_script::expr::team_from_filter;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct ActorContact {
-    entity: u32,
-    model: ModelHit,
+    pub(super) entity: u32,
+    pub(super) model: ModelHit,
 }
 
 /// Current authoritative actor-model query, independent of projectile identity.
@@ -127,44 +127,6 @@ fn query_actors(
         Ok(())
     })?;
     Ok(nearest)
-}
-
-/// Ordinary bodies win exact actor ties, as their existing iteration order
-/// does. A wall blocks only a strictly later contact, matching HitscanShot.
-/// The wall is queried once, also when an actor is the only dynamic contact.
-pub(super) fn nearest_hitscan(
-    ray: &HitscanShot,
-    body: Option<Impact>,
-    actor: Option<ActorContact>,
-    wall: impl FnOnce(
-        Vec3,
-        Vec3,
-        f64,
-    ) -> Result<Option<f64>, lucy_physics::collision::index::IndexError>,
-) -> Result<Option<Impact>, lucy_physics::collision::index::IndexError> {
-    let actor = actor.map(|hit| Impact {
-        entity: hit.entity,
-        distance: hit.model.distance,
-        damage: ray.hit.damage_at(hit.model.distance, false),
-        critical: false,
-        loadout: ray.hit.loadout,
-        tags: ray.hit.tags,
-        heal: ray.hit.ally_heal(),
-    });
-    let nearest = match (body, actor) {
-        (Some(body), Some(actor)) if actor.distance < body.distance => Some(actor),
-        (Some(body), _) => Some(body),
-        (None, actor) => actor,
-    };
-    let Some(hit) = nearest else {
-        return Ok(None);
-    };
-    if hit.distance > 0.0
-        && wall(ray.origin, ray.direction, hit.distance)?.is_some_and(|wall| wall < hit.distance)
-    {
-        return Ok(None);
-    }
-    Ok(Some(hit))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -590,10 +552,12 @@ mod tests {
     }
 
     #[test]
-    fn nearest_hitscan_compares_body_wall_and_actor_without_a_second_map_ray() {
+    fn native_model_hits_use_the_canonical_point_pass_and_one_map_query() {
         let (mut spawned, geometry) = fixture();
         let entity = spawn(&mut spawned, MODEL, OTHER, 1, 8.0);
         let contact = cast(&mut spawned, &geometry, &request(), 0, true, false);
+        let point = contact.map(|contact| (contact.model.distance, contact.entity));
+        assert_eq!(point, Some((7.0, entity)));
         let ray = HitscanShot::along(
             [0.0; 3],
             [0.0, 0.0, 1.0],
@@ -610,22 +574,27 @@ mod tests {
                 tags: [0x0d80_0000_0000_09a2].into_iter().collect(),
                 allies: AllyHits::All,
             },
+            lucy_script::weapons::ActorRadii::default(),
+            0.0,
         );
-        let body = |distance| Impact {
-            entity: 9,
+        let wall = |distance| crate::projectile_flight::WallHit {
             distance,
-            damage: 120.0,
-            critical: true,
-            loadout: None,
-            tags: DamageTags::NONE,
-            heal: 0.0,
+            point: [0.0, 0.0, distance],
+            normal: [0.0, 0.0, -1.0],
         };
-        let selected = nearest_hitscan(&ray, Some(body(9.0)), contact, |_, _, reach| {
-            assert_eq!(reach, 7.0);
-            Ok(Some(8.0))
-        })
-        .unwrap()
-        .unwrap();
+        let mut queries = 0;
+        let selected = ray
+            .resolve(&[], point, |origin, direction, reach, radius| {
+                queries += 1;
+                assert_eq!(origin, ray.origin);
+                assert_eq!(direction, ray.direction);
+                assert_eq!(reach, 20.0);
+                assert_eq!(radius, 0.0);
+                Ok(Some(wall(8.0)))
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(queries, 1);
         assert_eq!(selected.entity, entity);
         assert_eq!(selected.damage, 30.0);
         assert!(!selected.critical);
@@ -633,30 +602,29 @@ mod tests {
         assert_eq!(selected.tags, ray.hit.tags);
         assert_eq!(selected.heal, 40.0);
         assert_eq!(
-            nearest_hitscan(&ray, Some(body(6.0)), contact, |_, _, _| Ok(None)).unwrap(),
-            Some(body(6.0))
-        );
-        assert_eq!(
-            nearest_hitscan(&ray, Some(body(7.0)), contact, |_, _, _| Ok(Some(7.0))).unwrap(),
-            Some(body(7.0))
+            ray.resolve(&[], point, |_, _, _, _| Ok(Some(wall(7.0))))
+                .unwrap(),
+            Some(selected)
         );
         assert!(
-            nearest_hitscan(&ray, None, contact, |_, _, _| Ok(Some(6.0)))
+            ray.resolve(&[], point, |_, _, _, _| Ok(Some(wall(6.0))))
                 .unwrap()
                 .is_none()
         );
         assert_eq!(
-            nearest_hitscan(&ray, None, contact, |_, _, _| Ok(None))
-                .unwrap()
-                .unwrap()
-                .entity,
-            entity
+            ray.resolve(&[], point, |_, _, _, _| Ok(None)).unwrap(),
+            Some(selected)
         );
+        let mut empty_queries = 0;
         assert!(
-            nearest_hitscan(&ray, None, None, |_, _, _| panic!("no dynamic candidate"))
-                .unwrap()
-                .is_none()
+            ray.resolve(&[], None, |_, _, _, _| {
+                empty_queries += 1;
+                Ok(None)
+            })
+            .unwrap()
+            .is_none()
         );
+        assert_eq!(empty_queries, 1);
     }
 
     #[test]

@@ -48,8 +48,8 @@ use lucy_script::{
         TargetCandidate, TrackedStat, Unknowns, VoiceRequest, World,
     },
     weapons::{
-        DamageTags, ExpiryVolley, HitDefinition, ProjectileBallistics, launch_direction,
-        launch_lift, pellet_fan, pellet_rings, ray_profile,
+        ActorRadii, DamageTags, ExpiryVolley, HitDefinition, ProjectileBallistics,
+        contact_map_radius, launch_direction, launch_lift, pellet_fan, pellet_rings, ray_profile,
     },
     wire::{Value, Variables},
 };
@@ -700,6 +700,11 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         Ok(true)
     }
 
+    fn queue_projectile_output(&mut self, shot: ShotEvent, entity: u32) -> io::Result<bool> {
+        self.component.queue_projectile_entity_output(shot, entity)
+            .map_err(|error| io::Error::other(error.to_string()))
+    }
+
     fn take_knockbacks(&mut self) -> Vec<Knockback> {
         self.world.take_knockbacks()
     }
@@ -839,10 +844,11 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
             .map_variables
             .as_ref()
             .is_some_and(|old| Arc::ptr_eq(old, variables))
+            && !self.component.has_pending_projectile_outputs()
         {
             return Ok(());
         }
-        let previous = self.world.map_variables.replace(Arc::clone(variables));
+        let previous = self.world.install_foreign_snapshot(variables);
         self.component
             .foreign_snapshot_changed(
                 previous.as_deref().unwrap_or(&[]),
@@ -941,7 +947,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                 // The volley's growing spread turns the aim, each pellet its
                 // own way (a guessed seed; `weapon_spread::shot_directions`).
                 let pellets = projectiles_per_shot(node, &mut evaluate).ok()?;
-                let spreads = shot_directions(&shot, node, aim, pellets, &mut evaluate).ok()?;
+                let mut spreads = shot_directions(&shot, node, aim, pellets, &mut evaluate).ok()?;
                 let spread = spreads[0];
                 // Every direction the shot leaves along takes its launch's
                 // lift last (`weapon_spread::lifted`).
@@ -994,8 +1000,8 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                     // shooter's feet whatever its arc does.
                     let spawn = spawned_definitions(node).first().copied();
                     // A networked volley the client doesn't shoot itself:
-                    // the server flies its one projectile and shows it to
-                    // every client, its shooter's included, whose Volley
+                    // the server flies its authored projectile count and
+                    // shows the complete list to every client. Its Volley
                     // waits for the server's shot record
                     // (`projectiles::ServerCopies`; beyond Python), whether
                     // it deals damage where it hits or its entity does
@@ -1005,8 +1011,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                         && node.is_networked()
                         && !local_prediction(node)
                         && ballistics.definition.is_some()
-                        && spawn.is_none()
-                        && projectiles == 1;
+                        && spawn.is_none();
                     if !leased && !server_shown && !ballistics.damaging() {
                         return None;
                     }
@@ -1034,9 +1039,17 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                     // each of the shot's projectiles flies for its damage,
                     // along the client's layout around the direction (any
                     // sync).
-                    let pellets = launch_layout(&shot, node, direction, projectiles, &mut evaluate)
-                        .ok()?
-                        .unwrap_or_else(|| vec![direction]);
+                    let pellets = if let Some(layout) =
+                        launch_layout(&shot, node, direction, projectiles, &mut evaluate).ok()? {
+                        layout
+                    } else {
+                        // Keep the existing single-projectile launch direction,
+                        // and reuse the already-authored cone for every index.
+                        if projectiles == 1 {
+                            spreads[0] = direction;
+                        }
+                        spreads
+                    };
                     return Some(vec![PosedShot::Projectile(Box::new(PosedProjectile {
                         shot,
                         ballistics,
@@ -1059,6 +1072,10 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                 if hit.amount <= 0.0 {
                     return None;
                 }
+                let actor_radii =
+                    ActorRadii::from_authored(node.field("m_6396149F")?, &mut evaluate).ok()?;
+                let map_radius =
+                    contact_map_radius(node.field("m_6396149F")?, &mut evaluate).ok()?;
                 let reach = node.field("m_FEC435C6").unwrap_or(&Json::Null);
                 let reach = if reach.is_null() {
                     0.0
@@ -1091,6 +1108,8 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                                 shot_frame: shot.frame,
                                 reach,
                                 hit,
+                                actor_radii,
+                                map_radius,
                                 ray_profile,
                             })
                         })
