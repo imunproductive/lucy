@@ -730,21 +730,6 @@ mod tests {
                 assert_eq!(retired.end_frame, Some(3));
                 assert!(!component.snapshot().unwrap().instances[&1].states[&8].active);
             } else {
-                // Lose contact on a later command while still holding jump,
-                // not at the initial press's millisecond. AAACB65..AAACB94
-                // accepts a same-ms buffered press even with a null timeout;
-                // rid96/st34 would then correctly fire its down plug and
-                // end rid97/st35 immediately instead of waiting for a repress.
-                component
-                    .advance_command(
-                        Command {
-                            frame: 2,
-                            buttons: 0x40,
-                            ..Command::default()
-                        },
-                        &mut world,
-                    )
-                    .unwrap();
                 component
                     .set_entity_variable(1204, Value::Bool(false), &mut world)
                     .unwrap();
