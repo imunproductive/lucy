@@ -4600,10 +4600,9 @@ impl WorldDelivery {
         ) else {
             return false;
         };
-        snapshot
-            .instances
-            .iter()
-            .any(|(&id, instance)| instance.graph == graph && sent.state(id, state).is_some())
+        snapshot.instances.iter().any(|(&id, instance)| {
+            instance.graph == graph && sent.state(id, state).is_some_and(|state| state.is_active())
+        })
     }
 
     /// Tests: whether state `state` of the current body's instance of graph
@@ -4660,10 +4659,10 @@ impl WorldDelivery {
             return (false, ScriptValue::Null);
         };
         let running = script.runtime.snapshot().is_some_and(|snapshot| {
-            snapshot
-                .instances
-                .iter()
-                .any(|(&id, instance)| instance.graph == graph && base.state(id, state).is_some())
+            snapshot.instances.iter().any(|(&id, instance)| {
+                instance.graph == graph
+                    && base.state(id, state).is_some_and(|state| state.is_active())
+            })
         });
         let value = base
             .entity_variable(variable)
