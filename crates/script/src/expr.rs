@@ -27,6 +27,9 @@ use crate::{
 use lucy_core::guid::parse_guid;
 
 mod compiled;
+mod transform;
+
+pub use transform::{EntityTransform, ModelAttachmentPoint, ModelFrames};
 
 pub(crate) use compiled::ConfigTable;
 use compiled::{Config, Program};
@@ -328,6 +331,23 @@ pub trait Context {
     /// by default the facing's.
     fn entity_yaw(&mut self, entity: u32) -> Option<i32> {
         self.entity_facing(entity).map(|[yaw, _]| yaw)
+    }
+
+    /// The component root, a native model node, or an authored hardpoint.
+    /// The default knows only position/yaw: it cannot invent a skeleton frame.
+    fn entity_transform(
+        &mut self,
+        entity: u32,
+        bone: Option<u32>,
+        hardpoint: Option<u64>,
+    ) -> Option<EntityTransform> {
+        if bone.is_some_and(|bone| bone != 0) || hardpoint.is_some() {
+            return None;
+        }
+        Some(EntityTransform::from_position_yaw(
+            self.entity_position(entity)?,
+            self.entity_yaw(entity)?,
+        ))
     }
 
     /// The move-speed scale of `entity`'s mover (`STU_ED807E07`); None:

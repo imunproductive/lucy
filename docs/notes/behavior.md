@@ -528,3 +528,6 @@ existing shape caster. A peer hit enters the normal ground/spring transitions
 and has no platform parent: the client's proxy shape is ownerless.
 Research and native addresses: `D:/Work/Coding/refs/reports/PeerGroundSupport.md`.
 This entry describes implementation, not a completed live acceptance check.
+## Native world-frame query
+
+`World::entity_transform` and the expression context share one query for a component root, native model node, or hardpoint. The default derives only the root from the existing position and yaw callbacks: absent node and node0 resolve that root; a nonzero node or hardpoint remains unknown until its world supplies the posed model frame. The VM context marks the query as a native read and delegates it to the world. This API alone does not claim skeletal animation or actor attachment is implemented.

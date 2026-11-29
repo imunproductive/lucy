@@ -139,9 +139,14 @@ def acquire(args: argparse.Namespace) -> None:
 
 
 def release(args: argparse.Namespace) -> None:
+    """Drop the lock if `args.name` holds it; with `args.hold_pid`, only if that process took it (two
+    sessions of one agent share a name: one's close must not free the other's lock, 2026-11-29 effects)."""
     held = holder()
     if held and held[0] != args.name:
         sys.exit(f"the lock is {held[0]}'s, not {args.name}'s")
+    pid = getattr(args, "hold_pid", None)
+    if held and pid and recorded_pid(OWNER, 2) not in (None, pid):
+        sys.exit(f"the lock is {args.name}'s other process {recorded_pid(OWNER, 2)}'s, not {pid}'s")
     drop()
     print("released")
 
