@@ -2464,8 +2464,35 @@ impl Evaluator<'_> {
                     _ => Value::Null,
                 }
             }
+            // Native model/hardpoint basis getters: BE5480 publishes C29180's
+            // matrix +0x20 (Z), BE0410 its +0x10 (Y). Copy the full frame's
+            // basis, including scale; neither normalizes or adds translation.
+            "STU_24087C9E" | "STU_EE66D6C3"
+                if native_fields(config, &["m_entity", "m_hardPoint"]) =>
+            {
+                if let Some(value) = context.native(config) {
+                    return Ok(value);
+                }
+                let unsupported = || EvalError::UnsupportedConfig(class.into());
+                let hardpoint = match self.config(child(config, "m_hardPoint"), context, nested)? {
+                    Value::Null | Value::Asset(0) => None,
+                    Value::Asset(hardpoint) => Some(hardpoint),
+                    _ => return Err(unsupported()),
+                };
+                let entity = self.config(child(config, "m_entity"), context, nested)?;
+                match to_entity(&entity).filter(|&entity| valid_entity(entity)) {
+                    Some(entity) => {
+                        let frame = context
+                            .entity_transform(entity, None, hardpoint)
+                            .ok_or_else(unsupported)?;
+                        let axis = if class == "STU_24087C9E" { 2 } else { 1 };
+                        Value::Vector(std::array::from_fn(|i| frame.rows[i][axis]))
+                    }
+                    None => Value::Null,
+                }
+            }
             // Where an entity's model hardpoint `m_hardPoint` is
-            // (`Eval_STU_FC99C77E` 0x7FF789BEBDE0), as the world places it
+            // (`Eval_STU_FC99C77E` 0x7FF789C05440), as the world places it
             // (`World::hardpoint`); no entity gives null. Soldier: 76's
             // Tactical Visor aims its rifle at its target's `0DC.0001`
             // (`0254` st10's `m_E2FD6F04`). A world's own answer comes

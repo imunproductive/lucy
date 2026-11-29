@@ -978,3 +978,81 @@ fn barrier_scale_prefers_own_row_then_owner_then_one() {
         assert_eq!(world.queries, queries);
     }
 }
+
+#[test]
+fn model_basis_getters_preserve_hardpoint_rotation_and_scale() {
+    const HARDPOINT: u64 = 0x0dc0_0000_0000_0001;
+    struct BasisWorld {
+        replacement: Option<Value>,
+    }
+    impl Context for BasisWorld {
+        fn variable(&mut self, variable: Variable) -> Value {
+            match variable.id {
+                1 => Value::Entity(BODY),
+                2 => Value::Asset(HARDPOINT),
+                3 => Value::Asset(0),
+                4 => Value::Entity(0),
+                5 => Value::Entity(UNKNOWN),
+                6 => Value::Asset(HARDPOINT + 1),
+                _ => Value::Null,
+            }
+        }
+        fn native(&mut self, _config: &Json) -> Option<Value> {
+            self.replacement.clone()
+        }
+        fn entity_transform(
+            &mut self,
+            entity: u32,
+            bone: Option<u32>,
+            hardpoint: Option<u64>,
+        ) -> Option<EntityTransform> {
+            if entity != BODY || bone.is_some() {
+                return None;
+            }
+            match hardpoint {
+                None => Some(EntityTransform::IDENTITY),
+                // Rotation cycles X→Y→Z; local scales are2,3,4. Native
+                // C29180 stores these basis columns, not normalized axes.
+                Some(HARDPOINT) => Some(EntityTransform {
+                    rows: [[0.0, 0.0, 4.0], [2.0, 0.0, 0.0], [0.0, 3.0, 0.0]],
+                    translation: [101.0, 102.0, 103.0],
+                }),
+                _ => None,
+            }
+        }
+    }
+    let mut world = BasisWorld { replacement: None };
+    for (class, hardpoint_basis, root_basis) in [
+        ("STU_24087C9E", [4.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+        ("STU_EE66D6C3", [0.0, 0.0, 3.0], [0.0, 1.0, 0.0]),
+    ] {
+        let mut config = json!({
+            "$":class, "m_entity":var(1), "m_hardPoint":var(2), "m_EE729DCB":0,
+        });
+        assert_eq!(
+            evaluate(&config, &mut world),
+            Ok(Value::Vector(hardpoint_basis))
+        );
+        for hardpoint in [Json::Null, var(3)] {
+            config["m_hardPoint"] = hardpoint;
+            assert_eq!(evaluate(&config, &mut world), Ok(Value::Vector(root_basis)));
+        }
+        config["m_hardPoint"] = var(2);
+        for entity in [Json::Null, var(4)] {
+            config["m_entity"] = entity;
+            assert_eq!(evaluate(&config, &mut world), Ok(Value::Null));
+        }
+        config["m_entity"] = var(5);
+        let unsupported = Err(EvalError::UnsupportedConfig(class.into()));
+        assert_eq!(evaluate(&config, &mut world), unsupported);
+        config["m_entity"] = var(1);
+        config["m_hardPoint"] = var(6);
+        assert_eq!(evaluate(&config, &mut world), unsupported);
+        world.replacement = Some(Value::Vector([9.0, 8.0, 7.0]));
+        assert_eq!(
+            evaluate(&config, &mut world),
+            Ok(Value::Vector([9.0, 8.0, 7.0]))
+        );
+        world.replacement = None;
+    }
+}
