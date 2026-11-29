@@ -33,8 +33,10 @@ fn team_walls_stop_the_team_their_definition_and_script_name() {
                     .any(|binding| binding["graph"] == 0x0FA8)
             });
             let collision = models.get(definition).and_then(|shapes| shapes.as_array());
+            // State-placed definitions need their transform even without
+            // mover shapes (component 39's shape-less robot, for example).
             assert_eq!(
-                collision.is_some(),
+                collision.is_some() || placeable["state_placed"] == true,
                 placeable["rotation"].is_array() && placeable["scale"].is_array(),
                 "{key}: {definition}"
             );
