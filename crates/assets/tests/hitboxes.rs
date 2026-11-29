@@ -100,14 +100,47 @@ fn the_training_bot_hovers_with_its_arms_down_and_a_critical_head() {
 #[ignore = "requires an Overwatch 1.74 install (just test-game <install>)"]
 fn the_bodies_place_their_hardpoints() {
     let file = derived();
+    let heroes = derived_file("data/game_heroes_174.json");
+    let bots = derived_file("data/ai_spawners_174.json");
+    let avatars: std::collections::BTreeSet<&str> = heroes
+        .as_object()
+        .unwrap()
+        .values()
+        .chain(bots["heroes"].as_object().unwrap().values())
+        .map(|body| body["body"].as_str().unwrap())
+        .collect();
+    for body in &avatars {
+        assert!(file.get(*body).is_some(), "missing avatar {body}");
+    }
     let chest = |body: &str| -> [f64; 3] {
         let point = &file[body]["hardpoints"]["0x0DC0000000000001"];
         std::array::from_fn(|axis| point[axis].as_f64().unwrap())
     };
     for (body, entry) in file.as_object().unwrap() {
-        let [x, y, z] = chest(body);
-        assert!(x.abs() < 0.01 && z.abs() < 0.2, "{} {x} {z}", entry["name"]);
-        assert!((1.0..1.8).contains(&y), "{} {y}", entry["name"]);
+        let hardpoints = entry["hardpoints"].as_object().unwrap();
+        let bindings = entry["attachment_points"].as_object().unwrap();
+        assert_eq!(hardpoints.len(), bindings.len(), "{body}");
+        for (hardpoint, point) in hardpoints {
+            let point = point.as_array().unwrap();
+            assert_eq!(point.len(), 3, "{body} {hardpoint}");
+            assert!(
+                point
+                    .iter()
+                    .all(|axis| axis.as_f64().is_some_and(f64::is_finite)),
+                "{body} {hardpoint}"
+            );
+            let bone = bindings[hardpoint]["bone"].as_u64().unwrap();
+            assert!(
+                entry["bone_frames"].get(bone.to_string()).is_some(),
+                "{body} {hardpoint} bone {bone}"
+            );
+        }
+        // The expanded catalog also contains non-avatar actors, not chest rigs.
+        if avatars.contains(body.as_str()) {
+            let [x, y, z] = chest(body);
+            assert!(x.abs() < 0.01 && z.abs() < 0.2, "{} {x} {z}", entry["name"]);
+            assert!((1.0..1.8).contains(&y), "{} {y}", entry["name"]);
+        }
     }
     let bot = chest("0x0400000000001403");
     assert!((bot[1] - 1.3236).abs() < 1e-3, "{bot:?}");
