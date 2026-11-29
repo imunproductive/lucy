@@ -1399,9 +1399,7 @@ impl RawShape {
                     half_edges,
                 })
             }
-            Self::Capsule { mask, a, b, radius } => {
-                Shape::Capsule { mask, a, b, radius }
-            }
+            Self::Capsule { mask, a, b, radius } => Shape::Capsule { mask, a, b, radius },
             Self::Sphere {
                 mask,
                 center,
