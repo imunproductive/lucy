@@ -573,6 +573,8 @@ pub struct PlayerTarget {
     pub movement_parent: Option<u32>,
     pub team: u8,
     pub pose: TargetPose,
+    /// The body runtime's canonical eye point; no capsule/hero fallback.
+    pub eye_position: Option<[f64; 3]>,
     pub dead: bool,
     /// Its pools' health and their maximum, every kind together; none:
     /// unknown. A hit that strikes hurt allies strikes it while hurt
@@ -800,6 +802,7 @@ impl Combat {
                     ai,
                     ai_control: None,
                     feet: pose.feet,
+                    eye_position: None,
                     height: pose.height,
                     radius: pose.radius,
                     yaw: pose.yaw,
@@ -822,6 +825,7 @@ impl Combat {
                     spawned: self.spawned.owned_by(target.body),
                     hardpoints: target.hardpoints.clone(),
                     movement_parent: target.movement_parent,
+                    eye_position: target.eye_position,
                     ..candidate(
                         target.body,
                         target.team,
@@ -842,6 +846,10 @@ impl Combat {
                 TargetCandidate {
                     hardpoints: scene.body_hardpoints(bot.spawn.body),
                     movement_parent: bot.movement_parent(),
+                    eye_position: scene.body_eyes(bot.spawn.body).map(|eyes| {
+                        let [x, y, z] = bot.position;
+                        [x, y + eyes.height(bot.crouched()), z]
+                    }),
                     ..candidate(
                         bot.entity,
                         bot.spawn.team,

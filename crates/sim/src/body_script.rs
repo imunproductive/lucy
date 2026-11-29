@@ -492,6 +492,20 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         Some(&self.world.vitals)
     }
 
+    fn eye_position(&self) -> Option<[f64; 3]> {
+        self.world
+            .eye(
+                Site {
+                    entity: self.world.entity,
+                    instance: 0,
+                    graph: 0,
+                    node: None,
+                },
+                self.world.entity,
+            )
+            .map(|(point, _)| point)
+    }
+
     fn filter_word(&self) -> Option<u64> {
         Some(self.world.body_filter)
     }

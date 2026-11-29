@@ -312,6 +312,11 @@ pub trait Context {
         None
     }
 
+    /// The body's canonical eye point; None when unavailable in this world.
+    fn entity_eye_position(&mut self, _entity: u32) -> Option<[f64; 3]> {
+        None
+    }
+
     /// Where a body's model hardpoint (a `0DC` GUID) is in the world; None:
     /// the world doesn't know it.
     fn hardpoint(&mut self, _entity: u32, _hardpoint: u64) -> Option<[f64; 3]> {
@@ -2448,6 +2453,18 @@ impl Evaluator<'_> {
                             .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?,
                     ),
                     _ => Value::Null,
+                }
+            }
+            // BF47D0 -> C2A410: resolve the entity before reading its native
+            // first-person eye point. The operand may be a computed candidate.
+            "STU_21A13145" if native_shape(config, class, Some("m_entity")) => {
+                match to_entity(&self.config(child(config, "m_entity"), context, nested)?) {
+                    Some(entity) if valid_entity(entity) => Value::Vector(
+                        context
+                            .entity_eye_position(entity)
+                            .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?,
+                    ),
+                    _ => return Err(EvalError::UnsupportedConfig(class.into())),
                 }
             }
             // An entity's position (`Eval_STU_8CBDD81C` 0x7FF789BF6430 →

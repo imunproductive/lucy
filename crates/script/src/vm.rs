@@ -318,6 +318,9 @@ pub struct TargetCandidate {
     /// Its capsule: from the feet up `height`, `radius` round (the match's
     /// `TargetPose`).
     pub feet: [f64; 3],
+    /// Its canonical world-space eye point, including native stance/eye
+    /// offsets. None when that body runtime or first-person profile is unknown.
+    pub eye_position: Option<[f64; 3]>,
     pub height: f64,
     pub radius: f64,
     /// Where it faces, in radians: forward is `[sin, 0, cos]` (the match's
@@ -859,6 +862,18 @@ pub trait World {
     /// pitch: the view a Grappling Hook starts from (`vm/grapple.rs`).
     fn eye(&self, _site: Site, _entity: u32) -> Option<([f64; 3], [i32; 2])> {
         None
+    }
+
+    /// The canonical eye point, without requiring (or inventing) a facing.
+    /// Own-body queries use the same provider as grappling and weapon rays.
+    fn entity_eye_position(&self, site: Site, entity: u32) -> Option<[f64; 3]> {
+        if entity == site.entity {
+            return self.eye(site, entity).map(|(point, _)| point);
+        }
+        self.target_candidates(site)?
+            .iter()
+            .find(|body| body.entity == entity)?
+            .eye_position
     }
 
     /// A body's yaw alone (its facing along the ground): the facing's, else

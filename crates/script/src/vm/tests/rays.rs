@@ -730,3 +730,78 @@ fn the_grappling_hooks_cast_binds_its_start_until_its_end() {
     );
     assert_eq!(values[2], Value::Bool(false));
 }
+
+/// `1259` pos11 (also Hack's authored sight form): owner eye to candidate
+/// parameter92's eye. A 1.3 m wall at x=3 clears the 1.5 -> 1.25 m line
+/// (y=1.35 there), but blocks the 1.5 -> 1.0 m line (y=1.2).
+#[test]
+fn an_authored_sight_line_resolves_the_candidates_eye_parameter() {
+    let fields = json!({
+        "m_05BE62DD":vec3(0.0, 1.5, 0.0),
+        "m_radius":{"$":"STUConfigVarInt","m_value":10},
+        "m_filter":{
+            "$":"STUConfigVarFilter",
+            "m_84065FD1":64,
+            "m_1E14CCA8":16384,
+            "m_4EA686DB":148,
+            "m_27CF71D5":0,
+            "m_66747E7D":0,
+            "m_89831602":1
+        },
+        "m_8A2905A0":var(30, false),
+        "m_DD792FF0":0,
+        "m_95FFC3C5":1,
+        "m_47AB1887":[{
+            "$":"STU_97368A55",
+            "m_start":{
+                "$":"STU_21A13145",
+                "m_entity":{"$":"STU_B5A0CAF0","m_EE729DCB":0},
+                "m_EE729DCB":0
+            },
+            "m_83BE3F26":null,
+            "m_end":{
+                "$":"STU_21A13145",
+                "m_entity":{
+                    "$":"STU_919FD47C",
+                    "m_expression":{
+                        "$":"STUConfigVarExpressionData",
+                        "m_fragments":null,
+                        "m_opcodes":[13,0,0],
+                        "m_dynamicVars":[{
+                            "$":"STUConfigVarDynamic",
+                            "m_identifier":92,
+                            "m_60DB8F99":0,
+                            "m_EE729DCB":0
+                        }],
+                        "m_D99EF254":null
+                    },
+                    "m_configVars":null,
+                    "m_EE729DCB":0
+                },
+                "m_EE729DCB":0
+            }
+        }]
+    });
+    let found = |eye_position| {
+        let mut world = Range::new(Some(3.0));
+        world.wall_top = 1.3;
+        world.bodies[2].eye_position = eye_position;
+        world.bodies[2].filter = 0x0105_4041;
+        let component = start(
+            one_node("STUStatescriptStateTrackTargets", true, fields.clone()),
+            &mut world,
+        );
+        let snapshot = component.snapshot().unwrap();
+        snapshot.instances[&1]
+            .variables
+            .get(&30)
+            .unwrap_or_else(|| panic!("target search did not publish its result: {snapshot:?}"))
+            .clone()
+    };
+    assert_eq!(
+        found(Some([5.0, 1.25, 0.0])),
+        Value::Array(vec![Value::Entity(ENEMY)])
+    );
+    assert_eq!(found(Some([5.0, 1.0, 0.0])), Value::Array(Vec::new()));
+    assert_eq!(found(None), Value::Array(Vec::new()));
+}

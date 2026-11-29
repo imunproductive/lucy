@@ -5041,6 +5041,7 @@ fn body(entity: u32, team: u8, feet: [f64; 3]) -> TargetCandidate {
         ai: false,
         ai_control: None,
         feet,
+        eye_position: None,
         height: 1.8,
         radius: 0.4,
         yaw: 0.0,
@@ -6816,4 +6817,78 @@ fn mercys_damage_boost_is_the_beamed_bodys_and_credits_mercy() {
             .collect();
         assert_eq!(heard, [Some(vec![SEARCHER, MERCY])], "{aura:X}");
     }
+}
+
+#[test]
+fn a_computed_target_eye_reads_the_explicit_point_through_the_vm() {
+    let eye = [1.0, 3.125, 5.0];
+    let mut target = body(ENEMY, 1, [10.0, 20.0, 30.0]);
+    target.eye_position = Some(eye);
+    let mut world = Bodies(vec![target]);
+    let site = Site {
+        entity: SEARCHER,
+        instance: 1,
+        graph: 42,
+        node: None,
+    };
+    assert_eq!(world.eye(site, ENEMY), None);
+    assert_eq!(world.entity_eye_position(site, ENEMY), Some(eye));
+    assert_eq!(world.entity_eye_position(site, SECOND_ENEMY), None);
+    let fixture = graph(
+        42,
+        vec![
+            node(
+                0,
+                "STUStatescriptEntryGameMessage",
+                None,
+                json!({
+                    "m_gameMessage":{"m_gameMessage":"0x0240000000001234"},
+                    "m_outPlug":plug(&[(1,"m_inPlug")], &[]),
+                }),
+            ),
+            node(
+                1,
+                "STUStatescriptActionSetVar",
+                None,
+                json!({
+                    "m_out_Var":var(100,true),
+                    "m_value":{"$":"STU_21A13145","m_entity":var(92,true)},
+                }),
+            ),
+        ],
+        json!([]),
+        json!([0]),
+    );
+    let mut component = Component::start(
+        Arc::new(store(vec![fixture])),
+        SEARCHER,
+        Variables::from([(92, Value::Entity(ENEMY))]),
+        vec![Root::new(1, 42)],
+        0,
+        &mut world,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    component
+        .queue_message(1, 0x0240_0000_0000_1234, Variables::new())
+        .unwrap();
+    component.run_now(&mut world).unwrap();
+    let snapshot = component.snapshot().unwrap();
+    assert_eq!(snapshot.variables[&100], Value::Vector(eye));
+    assert!(snapshot.initialization_complete());
+    let moved_eye = [2.0, 4.25, 6.0];
+    world.0[0].eye_position = Some(moved_eye);
+    component
+        .queue_message(1, 0x0240_0000_0000_1234, Variables::new())
+        .unwrap();
+    component.run_now(&mut world).unwrap();
+    assert_eq!(
+        component.snapshot().unwrap().variables[&100],
+        Value::Vector(moved_eye)
+    );
+    world.0[0].eye_position = None;
+    assert_eq!(world.entity_eye_position(site, ENEMY), None);
+    world.0[0].entity = SEARCHER;
+    world.0[0].eye_position = Some(eye);
+    assert_eq!(world.entity_eye_position(site, SEARCHER), None);
 }
