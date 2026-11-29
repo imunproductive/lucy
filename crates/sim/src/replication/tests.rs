@@ -914,9 +914,32 @@ fn body(id: BodyId) -> Body {
     Body {
         id,
         hero: 7,
+        filter: crate::scene::body_filter(0x80_0000, false),
         skin: SkinTheme::default(),
         team_bit: 0x80_0000,
     }
+}
+
+#[test]
+fn filter_word_preserves_native_birth_bits_and_composes_current_life() {
+    let mut world = WorldDelivery::new(OWNER);
+    assert_eq!(world.filter_word(), None);
+    let mut current = body(avatar(1, 1));
+    // This producer supplied routing, not character kinds or a hero category.
+    current.filter = 0x80_0000 | 0x1_0000 | crate::scene::DEAD | SHIELDED;
+    world.body = Some(current);
+    assert_eq!(world.filter_word(), Some(0x81_0000));
+    world.death = Some(BodyDeath {
+        body: current.id,
+        killer: 0,
+        tick: 1,
+        died_at: Duration::ZERO,
+        due: None,
+        revive_at: None,
+    });
+    assert_eq!(world.filter_word(), Some(0x81_0010));
+    world.death = None;
+    assert_eq!(world.filter_word(), Some(0x81_0000));
 }
 
 fn record(entity: u32, delivery: Delivery) -> Record {
@@ -2291,6 +2314,10 @@ struct Mailbox {
 impl OwnerBodyRuntime for Mailbox {
     fn snapshot(&self) -> Option<&Snapshot> {
         self.owner.snapshot()
+    }
+
+    fn filter_word(&self) -> Option<u64> {
+        self.owner.filter_word()
     }
 
     fn encoder(&self) -> SnapshotEncoder<'_> {

@@ -573,6 +573,8 @@ pub struct BotReplacement {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlayerTarget {
     pub body: u32,
+    /// The authoritative current component26 word, also sent to clients.
+    pub filter: u64,
     pub movement_parent: Option<u32>,
     pub team: u8,
     pub pose: TargetPose,
@@ -792,23 +794,26 @@ impl Combat {
         let free_for_all = scene.map().free_for_all;
         let definitions = scene.graphs().ai_definitions();
         let candidate =
-            |entity, team, dead, controller, ai, pose: &TargetPose, tags, health| TargetCandidate {
-                entity,
-                team: (!free_for_all).then_some(team),
-                dead,
-                controller,
-                player: None,
-                ai,
-                ai_control: None,
-                feet: pose.feet,
-                height: pose.height,
-                radius: pose.radius,
-                yaw: pose.yaw,
-                tags,
-                health,
-                spawned: Vec::new(),
-                movement_parent: None,
-                hardpoints: None,
+            |entity, team, dead, filter, controller, ai, pose: &TargetPose, tags, health| {
+                TargetCandidate {
+                    entity,
+                    team: (!free_for_all).then_some(team),
+                    dead,
+                    filter,
+                    controller,
+                    player: None,
+                    ai,
+                    ai_control: None,
+                    feet: pose.feet,
+                    height: pose.height,
+                    radius: pose.radius,
+                    yaw: pose.yaw,
+                    tags,
+                    health,
+                    spawned: Vec::new(),
+                    movement_parent: None,
+                    hardpoints: None,
+                }
             };
         self.players
             .iter()
@@ -826,6 +831,7 @@ impl Combat {
                         target.body,
                         target.team,
                         target.dead,
+                        target.filter,
                         Some(controller),
                         target.ai.is_some_and(|ai| ai.has_component_92(definitions)),
                         &target.pose,
@@ -848,6 +854,10 @@ impl Combat {
                         bot.entity,
                         bot.spawn.team,
                         bot.dead,
+                        crate::scene::body_filter(
+                            crate::scene::team_bit(bot.spawn.team).expect("bot team is valid"),
+                            bot.dead,
+                        ),
                         controller,
                         true,
                         &pose,

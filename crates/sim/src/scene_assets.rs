@@ -2350,6 +2350,7 @@ mod tests {
             entity,
             team: Some(team),
             dead: false,
+            filter: crate::scene::body_filter(0x80_0000 << team, false),
             controller: None,
             player: None,
             ai: false,
@@ -2459,6 +2460,7 @@ mod tests {
             entity,
             team: Some(team),
             dead: false,
+            filter: crate::scene::body_filter(0x80_0000 << team, false),
             controller: None,
             player: None,
             ai: false,
@@ -2579,6 +2581,7 @@ mod tests {
         let player = |body, team, [dx, dz]: [f64; 2]| PlayerTarget {
             body,
             team,
+            filter: crate::scene::body_filter(0x80_0000 << team, false),
             pose: scene.player_target(hero, [x + dx, y, z + dz], 0, false),
             dead: false,
             health: None,
@@ -2874,6 +2877,7 @@ mod tests {
         let me = PlayerTarget {
             body: spawn.entity,
             team: 0,
+            filter: crate::scene::body_filter(0x80_0000, false),
             pose: scene.player_target(hero, feet, yaw, false),
             dead: false,
             health: None,

@@ -1231,6 +1231,7 @@ mod tests {
             entity,
             team,
             dead: false,
+            filter: (0x80_0000 << team.unwrap_or(4)) | 0x1_0041,
             controller: Some(entity & !0xff),
             player: Some(entity & !0xff),
             ai: false,
