@@ -985,6 +985,11 @@ impl World for PlayerWorld {
                 crate::vm::listed_relation(self.targets.as_deref().unwrap_or(&[]), relation, entity)
             };
         }
+        // A spawned actor's retained caster controller does not possess
+        // that actor. Foreign relations come from the published bodies.
+        if self.actor_owner.is_some() && entity != self.entity {
+            return crate::vm::listed_relation(self.targets.as_deref()?, relation, entity);
+        }
         if entity == self.entity && self.actor_owner.is_some() {
             return match relation {
                 EntityRelation::Owner => self.actor_owner,
@@ -1393,6 +1398,83 @@ mod tests {
             movement_parent: None,
             tags: None,
         }
+    }
+
+    #[test]
+    fn actor_foreign_controllers_resolve_only_their_published_bodies() {
+        const ACTOR: u32 = 0x8f01_2345;
+        const CASTER_CONTROLLER: u32 = 0xa000_fa10;
+        const CASTER_BODY: u32 = 0xa000_1327;
+        const CASTER_PLAYER: u32 = 0xa000_33a8;
+        const SHOOTER: u32 = 0xa000_8185;
+        const UNLISTED: u32 = 0xa000_7790;
+        let graphs =
+            GraphStore::from_json(br#"{"version":1,"graphs":[],"bodies":{},"missing":[]}"#)
+                .unwrap();
+        let mut world = PlayerWorld::new(
+            Arc::new(graphs),
+            CASTER_CONTROLLER,
+            ACTOR,
+            0x0004_0001,
+            0,
+            0,
+        );
+        world.projectile_shooter = Some(SHOOTER);
+        world.targets = Some(vec![TargetCandidate {
+            controller: Some(CASTER_CONTROLLER),
+            player: Some(CASTER_PLAYER),
+            ..body(CASTER_BODY, Some(0), [0.0; 3])
+        }]);
+        let site = Site {
+            entity: ACTOR,
+            instance: 1,
+            graph: 42,
+            node: None,
+        };
+        // Explicit unrelated IDs prohibit a participant-prefix/body+1 shortcut.
+        // A non-pet actor has the same foreign queries and native null Owner.
+        for owner in [CASTER_CONTROLLER, 0] {
+            world.actor_owner = Some(owner);
+            assert_eq!(
+                world.related_entity(site, EntityRelation::Owner, ACTOR),
+                Some(owner)
+            );
+            assert_eq!(
+                world.related_entity(site, EntityRelation::Shooter, ACTOR),
+                Some(SHOOTER)
+            );
+            assert_eq!(
+                world.related_entity(site, EntityRelation::Controller, ACTOR),
+                Some(0)
+            );
+            assert_eq!(
+                world.related_entity(site, EntityRelation::CurrentPossessor, ACTOR),
+                Some(0)
+            );
+            for controller in [CASTER_CONTROLLER, CASTER_PLAYER] {
+                assert_eq!(
+                    world.related_entity(site, EntityRelation::PossessedBody, controller),
+                    Some(CASTER_BODY),
+                );
+            }
+            assert_eq!(
+                world.related_entity(site, EntityRelation::Controller, CASTER_BODY),
+                Some(CASTER_CONTROLLER),
+            );
+            assert_eq!(
+                world.related_entity(site, EntityRelation::CurrentPossessor, CASTER_BODY),
+                Some(CASTER_CONTROLLER),
+            );
+            assert_eq!(
+                world.related_entity(site, EntityRelation::PossessedBody, UNLISTED),
+                None
+            );
+        }
+        world.targets = None;
+        assert_eq!(
+            world.related_entity(site, EntityRelation::PossessedBody, CASTER_CONTROLLER),
+            None,
+        );
     }
 
     /// The body's own facts come from its world; other bodies' from the
