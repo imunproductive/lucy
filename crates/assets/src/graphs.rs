@@ -1200,7 +1200,10 @@ fn body_record(asset: &Asset, hero: Json, name: Json) -> Result<(Map<String, Jso
     record.insert("graphs".into(), Json::Array(graphs));
     record.insert("manager".into(), manager);
     record.insert("weapons".into(), Json::Array(weapons));
-    record.insert("pet".into(), component(asset, "STUPetComponent")?.is_some().into());
+    record.insert(
+        "pet".into(),
+        component(asset, "STUPetComponent")?.is_some().into(),
+    );
     Ok((record, used.into_iter().collect()))
 }
 
