@@ -6382,7 +6382,7 @@ impl WorldDelivery {
                 // Native 4C01F0 queues at that impact command and the mover
                 // consumes the impulse at the following command. A target
                 // already posed needs owner replay; this queue cannot rewind.
-                let impact_frame = flight.owner_impact_frame().unwrap_or(tick);
+                let impact_frame = physical.flight.owner_impact_frame().unwrap_or(tick);
                 let apply_frame = impact_frame.saturating_add(1);
                 tracing::debug!(
                     target: "lucy::hits",
