@@ -89,9 +89,18 @@ impl SpawnedEntities {
         map_rays: Option<Arc<dyn MapRays>>,
     ) -> Self {
         Self {
-            graphs, codecs: CodecTable::client(), mode, ruleset, mode_random, map_rays,
-            candidates: Vec::new(), spawned: Vec::new(), retired: Vec::new(),
-            ended: Vec::new(), ended_flights: Vec::new(), auras: Vec::new(),
+            graphs,
+            codecs: CodecTable::client(),
+            mode,
+            ruleset,
+            mode_random,
+            map_rays,
+            candidates: Vec::new(),
+            spawned: Vec::new(),
+            retired: Vec::new(),
+            ended: Vec::new(),
+            ended_flights: Vec::new(),
+            auras: Vec::new(),
             projectile_births: Vec::new(),
             messages: Vec::new(),
             message_ends: Vec::new(),
@@ -402,7 +411,8 @@ impl SpawnedEntities {
             // Canonical physical existence does not require an initial graph:
             // the production spawn index omits empty-root definitions.
             if self.spawned.iter().any(|item| item.origin == origin)
-                || self.retired.contains(&flight.key) {
+                || self.retired.contains(&flight.key)
+            {
                 continue;
             }
             let source = Site {
@@ -787,9 +797,8 @@ mod tests {
         let data = lucy_testkit::runtime_dir().join("data");
         let graphs = Arc::new(GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap());
         let mut spawned = SpawnedEntities::new(graphs, 0, 0, 0.0, None);
-        let foreign: Arc<[(u32, Variables)]> = Arc::from([
-            (SOURCE, Variables::from([(253, Value::Float(200.0))])),
-        ]);
+        let foreign: Arc<[(u32, Variables)]> =
+            Arc::from([(SOURCE, Variables::from([(253, Value::Float(200.0))]))]);
         spawned.set_foreign_variables(&foreign);
         let flight = ProjectileActorFlight {
             key: ProjectileActorKey {
@@ -949,9 +958,10 @@ mod tests {
         let data = lucy_testkit::runtime_dir().join("data");
         let graphs = Arc::new(GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap());
         let mut spawned = SpawnedEntities::new(graphs, 0, 0, 0.0, None);
-        let foreign: Arc<[(u32, lucy_script::wire::Variables)]> = Arc::from([
-            (SOURCE, lucy_script::wire::Variables::from([(253, Value::Float(100.0))])),
-        ]);
+        let foreign: Arc<[(u32, lucy_script::wire::Variables)]> = Arc::from([(
+            SOURCE,
+            lucy_script::wire::Variables::from([(253, Value::Float(100.0))]),
+        )]);
         spawned.set_foreign_variables(&foreign);
         let site = Site {
             entity: SOURCE,
@@ -1052,13 +1062,7 @@ mod tests {
         const OPEN: u32 = 100;
         let data = lucy_testkit::runtime_dir().join("data");
         let graphs = Arc::new(GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap());
-        let mut fields = SpawnedEntities::new(
-            Arc::clone(&graphs),
-            0,
-            0,
-            0.0,
-            None,
-        );
+        let mut fields = SpawnedEntities::new(Arc::clone(&graphs), 0, 0, 0.0, None);
         let shot = (
             BodyId {
                 entity: SOLDIER,
@@ -1288,19 +1292,29 @@ mod tests {
     #[test]
     fn physical_projectiles_of_one_shot_keep_distinct_ids_and_lifetimes() {
         let definition = 0x0400_0000_0000_1234;
-        let graphs = Arc::new(GraphStore::from_json(
-            &serde_json::to_vec(&serde_json::json!({
-                "version": 1, "graphs": [], "bodies": {}, "missing": [],
-                "entities": { "0x0400000000001234": {
-                    "hero": null, "name": "physical", "graphs": [],
-                    "manager": null, "weapons": [], "target_tags": []
-                }}
-            })).unwrap(),
-        ).unwrap());
+        let graphs = Arc::new(
+            GraphStore::from_json(
+                &serde_json::to_vec(&serde_json::json!({
+                    "version": 1, "graphs": [], "bodies": {}, "missing": [],
+                    "entities": { "0x0400000000001234": {
+                        "hero": null, "name": "physical", "graphs": [],
+                        "manager": null, "weapons": [], "target_tags": []
+                    }}
+                }))
+                .unwrap(),
+            )
+            .unwrap(),
+        );
         // Real derivation omits this empty-root definition from the legacy
         // graph index. Metadata alone must admit both physical identities.
         let mut spawned = SpawnedEntities::new(graphs, 0, 0, 0.0, None);
-        let shot = (BodyId { entity: 0xa000_0101, generation: 7 }, ProjectileToken::server(17));
+        let shot = (
+            BodyId {
+                entity: 0xa000_0101,
+                generation: 7,
+            },
+            ProjectileToken::server(17),
+        );
         let first = ProjectileActorFlight {
             key: ProjectileActorKey { shot, index: 0 },
             entity: 0x8001_0000,
