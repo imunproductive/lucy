@@ -3,7 +3,7 @@
 //! cleanup; the match supplies native transform/ownership and routes the
 //! graphs' outputs, rather than implementing each hero's ability again.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 use lucy_script::{
     codecs::CodecTable,
@@ -26,10 +26,6 @@ use crate::{
 
 mod actor;
 pub use actor::Actor;
-
-/// Initial graph indexes retained for projectile admission. Runtime roots
-/// and bindings come from the complete definition in GraphStore.
-pub type SpawnGraphs = BTreeMap<u64, Vec<u32>>;
 
 /// One physical projectile's canonical identity and immutable birth
 /// provenance, independent of which viewer has ACKed its create.
@@ -64,7 +60,6 @@ struct Spawned {
 pub struct SpawnedEntities {
     graphs: Arc<GraphStore>,
     codecs: CodecTable,
-    spawn_graphs: Arc<SpawnGraphs>,
     mode: u64,
     ruleset: u64,
     mode_random: f32,
@@ -88,7 +83,6 @@ pub struct SpawnedEntities {
 impl SpawnedEntities {
     pub fn new(
         graphs: Arc<GraphStore>,
-        spawn_graphs: Arc<SpawnGraphs>,
         mode: u64,
         ruleset: u64,
         mode_random: f32,
@@ -97,7 +91,6 @@ impl SpawnedEntities {
         Self {
             graphs,
             codecs: CodecTable::client(),
-            spawn_graphs,
             mode,
             ruleset,
             mode_random,
@@ -800,8 +793,7 @@ mod tests {
         const SOURCE: u32 = 0xa000_0101;
         let data = lucy_testkit::runtime_dir().join("data");
         let graphs = Arc::new(GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap());
-        let mut spawned =
-            SpawnedEntities::new(graphs, Arc::new(SpawnGraphs::new()), 0, 0, 0.0, None);
+        let mut spawned = SpawnedEntities::new(graphs, 0, 0, 0.0, None);
         let foreign: Arc<[(u32, Variables)]> =
             Arc::from([(SOURCE, Variables::from([(253, Value::Float(200.0))]))]);
         spawned.set_foreign_variables(&foreign);
@@ -962,7 +954,7 @@ mod tests {
         const ACTOR: u32 = 0x8f00_0042;
         let data = lucy_testkit::runtime_dir().join("data");
         let graphs = Arc::new(GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap());
-        let mut spawned = SpawnedEntities::new(graphs, Arc::default(), 0, 0, 0.0, None);
+        let mut spawned = SpawnedEntities::new(graphs, 0, 0, 0.0, None);
         let foreign: Arc<[(u32, lucy_script::wire::Variables)]> = Arc::from([(
             SOURCE,
             lucy_script::wire::Variables::from([(253, Value::Float(100.0))]),
@@ -1067,7 +1059,7 @@ mod tests {
         const OPEN: u32 = 100;
         let data = lucy_testkit::runtime_dir().join("data");
         let graphs = Arc::new(GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap());
-        let mut fields = SpawnedEntities::new(Arc::clone(&graphs), Arc::default(), 0, 0, 0.0, None);
+        let mut fields = SpawnedEntities::new(Arc::clone(&graphs), 0, 0, 0.0, None);
         let shot = (
             BodyId {
                 entity: SOLDIER,
@@ -1160,7 +1152,6 @@ mod tests {
     /// One of Moira's Biotic Orbs, for [`orb_spends_its_pool`].
     struct Orb {
         definition: u64,
-        graph: u32,
         /// The other body's team: Moira's (1) for the healing orb.
         team: u8,
         aura: u64,
@@ -1193,10 +1184,8 @@ mod tests {
         const ORB_DONE: u64 = 0x0240_0000_0000_060e;
         let data = lucy_testkit::runtime_dir().join("data");
         let graphs = Arc::new(GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap());
-        let spawn_graphs = Arc::new(SpawnGraphs::from([(orb.definition, vec![orb.graph])]));
         let mut spawned = SpawnedEntities::new(
             Arc::clone(&graphs),
-            spawn_graphs,
             PRACTICE_RANGE_MODE,
             PRACTICE_RANGE_RULESET,
             0.0,
@@ -1310,8 +1299,7 @@ mod tests {
         );
         // Real derivation omits this empty-root definition from the legacy
         // graph index. Metadata alone must admit both physical identities.
-        let mut spawned =
-            SpawnedEntities::new(graphs, Arc::new(SpawnGraphs::new()), 0, 0, 0.0, None);
+        let mut spawned = SpawnedEntities::new(graphs, 0, 0, 0.0, None);
         let shot = (
             BodyId {
                 entity: 0xa000_0101,
@@ -1381,7 +1369,6 @@ mod tests {
     fn the_damaging_orb_hurts_the_enemy_near_it_until_its_pool_is_spent() {
         orb_spends_its_pool(Orb {
             definition: 0x0400_0000_0000_1e61,
-            graph: 0x1100,
             team: 2,
             aura: 0x04a0_0000_0000_02d5,
             rate: Value::Integer(50),
@@ -1399,7 +1386,6 @@ mod tests {
     fn the_healing_orb_heals_the_hurt_ally_near_it_until_its_pool_is_spent() {
         orb_spends_its_pool(Orb {
             definition: 0x0400_0000_0000_1e60,
-            graph: 0x10ff,
             team: 1,
             aura: 0x04a0_0000_0000_02a1,
             rate: Value::Integer(65),
