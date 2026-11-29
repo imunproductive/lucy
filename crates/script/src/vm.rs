@@ -290,6 +290,9 @@ pub struct TargetTagEffect {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TargetCandidate {
     pub entity: u32,
+    /// Actual published hero resource: unknown, known absent, or known GUID.
+    /// Never inferred from a template, owner or possession relation.
+    pub published_hero: Option<Option<u64>>,
     /// The actual native movement parent, not the entity's owner.
     pub movement_parent: Option<u32>,
     /// Its team; none in a free-for-all, where a body is only its own ally.

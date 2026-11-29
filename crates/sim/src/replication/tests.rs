@@ -914,6 +914,7 @@ fn body(id: BodyId) -> Body {
     Body {
         id,
         hero: 7,
+        hero_resource: Some(7),
         filter: crate::scene::body_filter(0x80_0000, false),
         skin: SkinTheme::default(),
         team_bit: 0x80_0000,
@@ -1047,7 +1048,11 @@ fn synthetic_owner(entity: u32, frame: u32, failed: Arc<AtomicBool>) -> Syntheti
 }
 
 fn activate_script(world: &mut WorldDelivery, id: BodyId, hero: u64, failed: Arc<AtomicBool>) {
-    let body = Body { hero, ..body(id) };
+    let body = Body {
+        hero,
+        hero_resource: Some(hero),
+        ..body(id)
+    };
     world.body = Some(body);
     world.bound = None;
     world

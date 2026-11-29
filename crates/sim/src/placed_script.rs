@@ -800,6 +800,7 @@ mod tests {
             world.pickups().any(|pickup| pickup.entity == pack)
         };
         range.scene.set_placed_target_candidates(&[TargetCandidate {
+            published_hero: None,
             entity: BODY,
             team: Some(0),
             dead: false,
@@ -1004,6 +1005,7 @@ mod tests {
             .unwrap();
         let [x, y, z] = console.position;
         range.scene.set_placed_target_candidates(&[TargetCandidate {
+            published_hero: None,
             entity: BODY,
             team: Some(0),
             dead: false,
@@ -1221,6 +1223,7 @@ mod tests {
             range.mode.held()
         );
         let body = |entity: u32, team: u8, dead: bool, feet: [f64; 3]| TargetCandidate {
+            published_hero: None,
             entity,
             team: Some(team),
             dead,
@@ -1352,6 +1355,7 @@ mod tests {
         world.set_tracks(BTreeMap::from([(LIFT, Arc::clone(&track))]));
         world.place([definition.placement()]);
         let mut rider = TargetCandidate {
+            published_hero: None,
             entity: 0xa000_0101,
             team: Some(0),
             dead: false,

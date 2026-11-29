@@ -2286,6 +2286,7 @@ mod tests {
         };
         let [x, y, z] = spawn.pose.position;
         let body = |entity, team, dx: f64| TargetCandidate {
+            published_hero: None,
             entity,
             team: Some(team),
             dead: false,
@@ -2397,6 +2398,7 @@ mod tests {
         let [x, y, z] = spawn.pose.position;
         // Yaw 0 looks along +z.
         let body = |entity, team, [dx, dz]: [f64; 2]| TargetCandidate {
+            published_hero: None,
             entity,
             team: Some(team),
             dead: false,
@@ -2520,6 +2522,7 @@ mod tests {
         let enemies: Vec<u32> = (2..6).map(|slot| 0xa000_0001 | slot << 8).collect();
         let [x, y, z] = spawn.pose.position;
         let player = |body, team, [dx, dz]: [f64; 2]| PlayerTarget {
+            published_hero: None,
             body,
             team,
             filter: crate::scene::body_filter(0x80_0000 << team, false),
@@ -2817,6 +2820,7 @@ mod tests {
             .set_entity_variables(&Variables::from([(342, ScriptValue::Float(2310.0))]))
             .unwrap();
         let me = PlayerTarget {
+            published_hero: None,
             body: spawn.entity,
             team: 0,
             filter: crate::scene::body_filter(0x80_0000, false),

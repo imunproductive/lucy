@@ -477,6 +477,7 @@ mod tests {
 
     fn body(entity: u32, team: u8, feet: [f64; 3]) -> TargetCandidate {
         TargetCandidate {
+            published_hero: None,
             entity,
             team: Some(team),
             dead: false,
