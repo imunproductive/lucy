@@ -868,9 +868,11 @@ mod tests {
 
     #[test]
     #[ignore = "requires the derived 104319 data"]
-    fn blizzard_terminal_contact_arms_its_authored_chase_and_target_search() {
+    fn blizzard_terminal_contact_waits_then_requests_its_authored_move() {
+        use lucy_physics::mover::{Behaviour, MoveTo, Speed};
+
         let (mut spawned, flight) = contact_actor(0x0400_0000_0000_0946);
-        let armed = |spawned: &SpawnedEntities| {
+        let state_active = |spawned: &SpawnedEntities, raw| {
             spawned
                 .actors()
                 .next()
@@ -883,28 +885,76 @@ mod tests {
                 .find(|instance| instance.graph == 0x065e)
                 .unwrap()
                 .states
-                .get(&13)
+                .get(&raw)
                 .is_some_and(|state| state.active)
         };
-        assert!(!armed(&spawned));
+        assert_eq!(spawned.actors().next().unwrap().component.now_ms(), 15);
+        assert!(!state_active(&spawned, 8));
+        assert!(!state_active(&spawned, 13));
         spawned.receive_projectile_contacts(0, [terminal_contact(flight)]);
-        // 065E rid10's 059D starts rid18/st13, whose subgraph starts
-        // TrackTargets/st1. No Rust replacement timer/aura is involved.
-        assert!(armed(&spawned));
-        let snapshot = spawned
-            .actors()
-            .next()
-            .unwrap()
-            .component
-            .snapshot()
-            .unwrap();
-        let script = snapshot
+        // 065E's 059D starts Wait/st8 at 15 ms; its 0.2 s is due at215.
+        // MoveTo/st0 starts next. Its real MoveEnd, not contact itself,
+        // must eventually start ChaseVar/st13 and TrackTargets/st1.
+        assert!(state_active(&spawned, 8));
+        assert!(!state_active(&spawned, 13));
+        assert!(!state_active(&spawned, 1));
+        for tick in 1..=12 {
+            spawned.advance(tick, vec![], [], &[]);
+        }
+        assert_eq!(spawned.actors().next().unwrap().component.now_ms(), 207);
+        assert!(state_active(&spawned, 8));
+        assert!(
+            spawned
+                .actors()
+                .next()
+                .unwrap()
+                .component
+                .move_requests()
+                .is_empty()
+        );
+        spawned.advance(13, vec![], [], &[]);
+        assert!(!state_active(&spawned, 8));
+        assert!(state_active(&spawned, 0));
+        assert!(!state_active(&spawned, 13));
+        assert!(!state_active(&spawned, 1));
+        let actor = spawned.actors().next().unwrap();
+        assert_eq!(actor.component.now_ms(), 223);
+        let snapshot = actor.component.snapshot().unwrap();
+        let (&instance, script) = snapshot
             .instances
-            .values()
-            .find(|instance| instance.graph == 0x065e)
+            .iter()
+            .find(|(_, instance)| instance.graph == 0x065e)
             .unwrap();
-        assert!(script.states.get(&1).is_some_and(|state| state.active));
-        spawned.advance(1, vec![], [], &[]);
+        assert_eq!(script.states[&0].start_ms, 215);
+        let requests = actor.component.move_requests();
+        let [request] = requests.as_slice() else {
+            panic!("one authored MoveTo request: {requests:?}");
+        };
+        assert_eq!(request.instance, instance);
+        assert_eq!(request.raw_state, 0);
+        assert_eq!(request.activation, script.states[&0].activation);
+        // Native STUConfigVarFloat values are f32, widened by the VM.
+        assert_eq!(
+            request.params,
+            Behaviour::MoveTo(MoveTo {
+                destination: [1.0, 4.0, 3.0],
+                surface: [0.0; 3],
+                free_spot: false,
+                speed: Speed::Seconds(f64::from(0.2_f32)),
+                acceleration: 999.0,
+                slow_radius: 0.0,
+                lateral_seconds: 0.0,
+                stuck_distance: f64::from(0.2_f32),
+                stuck_seconds: f64::from(0.05_f32),
+                exit_horizontal: 0.0,
+                exit_vertical: 0.0,
+                exit_total: 0.0,
+                exit_on_end: true,
+                abort_past: false,
+            })
+        );
+        // Actor MoveTo/MoveEnd is the HeroForms-owned movement loose end;
+        // do not fabricate a completion to activate the later states.
         assert_eq!(spawned.entities(), [flight.entity]);
     }
 
@@ -993,15 +1043,17 @@ mod tests {
                 .unwrap(),
             &foreign,
         ));
+        // 00FC's typed entry binds parameter0044 to local587 and0494 to
+        // local567; resource IDs are not instance-variable override keys.
         assert!(spawned.play_script(
             &PlayRequest {
                 target: ACTOR,
                 graph: 0x00fc,
-                variables: Variables::from([
-                    (0x0044, Value::Integer(700)),
-                    (0x0494, Value::Float(8.0)),
-                ]),
-                parameters: Vec::new(),
+                variables: Variables::new(),
+                parameters: vec![
+                    (0x0a40_0000_0000_0044, Value::Integer(700)),
+                    (0x0a40_0000_0000_0494, Value::Float(8.0)),
+                ],
                 creator: SOURCE,
                 caller: SOURCE,
                 policy: 0,
