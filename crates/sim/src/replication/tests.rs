@@ -2005,10 +2005,11 @@ fn own_projectile_impulse_waits_for_native_posed_command_boundary() {
             definition: None,
             direct: None,
             blast: None,
-            radius: 0.0,
+            actor_radii: lucy_script::weapons::ActorRadii::default(),
+            body_continuations: 0,
             map_radius: 0.0,
             gravity: 0.0,
-            fuse: None,
+            stick: None,
             bounce: None,
             landing: None,
             unmodelled: Vec::new(),
@@ -2025,10 +2026,28 @@ fn own_projectile_impulse_waits_for_native_posed_command_boundary() {
         .as_mut()
         .unwrap()
         .flights
-        .push((None, flight));
+        .push(PhysicalProjectile {
+            token: None,
+            shot: lucy_script::vm::ShotEvent {
+                entity: id.entity,
+                instance: 1,
+                graph: 42,
+                raw_state: 0,
+                frame: 4677,
+                time_ms: 4677 * FRAME_MS,
+                activation: 1,
+                activation_ms: 4677 * FRAME_MS,
+                ordinal: 0,
+                spread: None,
+            },
+            index: 0,
+            entity: None,
+            flight,
+        });
     let mut hit_callbacks = 0;
     world
-        .advance_projectiles(4681, |source, flight| {
+        .advance_projectiles(4681, |source, identity, flight| {
+            assert_eq!(identity, None);
             assert_eq!(source, id.entity);
             hit_callbacks += 1;
             // Room dispatch begins at4680, independently of shot4677.

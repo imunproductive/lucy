@@ -3440,13 +3440,16 @@ fn crossfade_follows_foreign_song_and_amp_changes() {
     let (mut runtime, spawn) = charge_body(SOLDIER, None);
     runtime.set_target_candidates(&[TargetCandidate {
         entity: LUCIO,
+        published_hero: None,
         team: Some(0),
         dead: false,
+        filter: crate::scene::body_filter(0x80_0000, false),
         controller: Some(LUCIO & !0xff),
         player: Some(LUCIO & !0xff),
         ai: false,
         ai_control: None,
         feet: [0.0; 3],
+        eye_position: None,
         height: 1.8,
         radius: 0.4,
         yaw: 0.0,
