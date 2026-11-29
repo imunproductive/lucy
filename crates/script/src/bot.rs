@@ -527,6 +527,9 @@ impl World for BotWorld {
             if possessed {
                 match class {
                     "STU_71A87E92" => return self.owner_position.map(Value::Vector),
+                    "STU_2200A66D" => {
+                        return Some(Value::Vector(crate::expr::aim([self.yaw, 0])));
+                    }
                     // This NPC has no player possessor.
                     "STU_295D117D" => return Some(Value::Null),
                     _ => (),
@@ -1811,6 +1814,26 @@ mod tests {
         let possessed = json!({"$":"STU_0AC15F78","m_entity":{"$":"STU_B5A0CAF0"}});
         let position = json!({"$":"STU_71A87E92","m_entity":possessed});
         let possessor = json!({"$":"STU_295D117D","m_entity":possessed});
+        let facing = json!({"$":"STU_2200A66D","m_entity":possessed});
+        world.yaw = 0;
+        assert_eq!(
+            world.native(site(FIRING_GRAPH), &facing),
+            Some(Value::Vector([0.0, 0.0, 1.0]))
+        );
+        world.yaw = 16_384;
+        assert_eq!(
+            world.native(site(FIRING_GRAPH), &facing),
+            Some(Value::Vector([1.0, 0.0, std::f64::consts::FRAC_PI_2.cos()]))
+        );
+        assert_eq!(
+            world.related_entity(site(FIRING_GRAPH), EntityRelation::PossessedBody, ENTITY),
+            None,
+            "the collapsed-host native adapter is not native body self-possession"
+        );
+        assert_eq!(world.native(site(WEAPON), &facing), None);
+        let mut foreign_facing = facing.clone();
+        foreign_facing["m_entity"]["m_entity"] = json!({"$":"STU_1FF67CA6"});
+        assert_eq!(world.native(site(FIRING_GRAPH), &foreign_facing), None);
         assert_eq!(world.selects_ai_behavior(site(FIRING_GRAPH)), Some(true));
         assert_eq!(
             world.native(site(FIRING_GRAPH), &position),
@@ -1830,6 +1853,7 @@ mod tests {
         );
         assert_eq!(world.selects_ai_behavior(site(FIRING_GRAPH)), Some(false));
         assert_eq!(world.native(site(FIRING_GRAPH), &position), None);
+        assert_eq!(world.native(site(FIRING_GRAPH), &facing), None);
 
         world.owner_position = Some([1.0, 2.0, 3.0]);
         let mut candidate = TargetCandidate {
