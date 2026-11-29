@@ -19,7 +19,7 @@ from tools import paths
 from tools.owdbg import win32 as w
 from tools.owdbg.game import STATE_ITEMS, USER_STATE, _GameLock, capture, find_window, post_click, post_key
 
-from .client import Probe
+from .client import Probe, ProbeError
 from .screenshot import screenshot
 
 
@@ -212,7 +212,7 @@ class Session:
         import argparse
         from tools import gamelock
         try:
-            gamelock.release(argparse.Namespace(name=self.owner))
+            gamelock.release(argparse.Namespace(name=self.owner, hold_pid=os.getpid()))
         except SystemExit as error:
             self.log(f"[owprobe] could not release the game lock: {error}")
         self._team_locked = False
@@ -454,7 +454,15 @@ class Session:
         inst = self._hero_select_instance()
         if not inst:
             return None
-        values = ss.host_entity_variables(self.probe, inst["host"], {PICKED, PICKED_HERO, CURRENT_HERO})
+        try:
+            values = ss.host_entity_variables(self.probe, inst["host"], {PICKED, PICKED_HERO, CURRENT_HERO})
+        except ProbeError as error:
+            # The screen's host can be freed between finding the instance and reading it while the client
+            # loads or tears hero select down (2026-11-29, SpawnDoors4 on Hanamura); a lost probe still raises.
+            if "closed the connection" in str(error):
+                raise
+            self._hero_select = None  # refind the instance and its host next time
+            return None
         hero = values.get(PICKED_HERO)
         if not isinstance(hero, dict) or hero.get("type") != 4:
             return None
