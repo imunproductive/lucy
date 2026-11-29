@@ -1507,10 +1507,6 @@ impl PreparedScene {
         &self.spawn_graphs
     }
 
-    pub(crate) fn ray_body_mask(&self, profile: Option<u64>) -> u16 {
-        self.ray_profiles.body_mask(profile)
-    }
-
     /// A player's body as a target (combat.py `_targets`): standing, the
     /// hero's own hit shapes (`game_hitboxes_174.json`, the model's rest
     /// pose: the arms down and out, the head where the client's is) turned
