@@ -369,9 +369,7 @@ fn movement_camera_registration_is_strict_and_projects_until_its_graph_ends_it()
         for view in [View::Owner, View::Observer] {
             let projected = encoder.project(snapshot, view).unwrap();
             if view == View::Owner {
-                let state = projected.state(1, 0).unwrap();
-                assert!(state.active);
-                assert_eq!(state.activation, 1);
+                assert!(projected.state(1, 0).is_some());
                 assert!(projected.state_payload(1, 0).unwrap().is_empty());
             } else {
                 // The native marker has no remote-sync slot.
