@@ -1857,11 +1857,11 @@ impl BotViews {
             .collect()
     }
 
-    /// The rocket landed (projectiles.py `flown` for an NPC shot): its copies
-    /// keep DELIVERY_GRACE ticks for their launch.
+    /// The rocket exploded (projectiles.py `flown` for an NPC shot): its copies
+    /// keep DELIVERY_GRACE ticks for their launch and a one-impact release.
     pub(crate) fn finish_rocket(&mut self, rocket: u64, tick: u32) {
         for copy in self.seen.iter_mut().filter(|copy| copy.rocket == rocket) {
-            copy.projectile.finish(0, tick, false, true);
+            copy.projectile.finish(0, tick, true, true);
         }
     }
 

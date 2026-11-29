@@ -16,6 +16,72 @@ use lucy_wire::entity::{ComponentValue, EntityUpdate, Operation};
 
 const OWNER: u32 = 0xa000_0100;
 
+#[test]
+fn a_landed_legacy_bot_rocket_keeps_its_single_explosion_release() {
+    let started = 1000;
+    let shot = lucy_script::vm::ShotEvent {
+        entity: BOT_ENTITY,
+        instance: 11,
+        graph: 0x0254,
+        raw_state: 30,
+        frame: started,
+        time_ms: u64::from(started) * 16,
+        activation: 2,
+        activation_ms: u64::from(started) * 16,
+        ordinal: 0,
+        spread: None,
+    };
+    let mut ids = crate::projectiles::SeenIds::new();
+    let entity = ids.next();
+    let mut projectile = ObservedProjectile::new(
+        BOT_ENTITY,
+        vec![entity],
+        0x0400_0000_0000_1476,
+        &shot,
+        0x101,
+        [1.0, 2.0, 3.0],
+        [0.0, 0.0, 1.0],
+        started,
+        started + 100,
+    )
+    .unwrap();
+    assert!(matches!(
+        projectile.open(true).as_slice(),
+        [ObservedOut::Create(_)]
+    ));
+    projectile.creation_arrived(entity);
+    assert_eq!(projectile.advance(started + 1, true, true, true).len(), 1);
+    projectile.launch_arrived();
+    let mut views = BotViews::default();
+    views.seen.push(SeenCopy {
+        serial: 1,
+        rocket: 7,
+        projectile,
+    });
+    views.finish_rocket(7, started + 3);
+    // Its copy launched one tick late, so its three-tick flight ends at +4.
+    let ended = started + 4;
+    let out = views.seen[0].projectile.advance(ended, true, true, true);
+    let [ObservedOut::Destroy(update), ObservedOut::Done] = out.as_slice() else {
+        panic!("completed rocket: {out:?}");
+    };
+    assert_eq!(update.entity, entity);
+    assert_eq!(update.operation, Some(Operation::Destroy));
+    // ObservedProjectile's release frame stays 4096 ticks ahead; only the
+    // native impact count distinguishes this explosion from a quiet finish.
+    assert_eq!(
+        update.ch2,
+        Some(
+            crate::projectile_wire::release(
+                ended + 4096,
+                1,
+                crate::projectile_wire::HIDDEN_POSITION,
+            )
+            .unwrap()
+        )
+    );
+}
+
 /// Send everything the client may get now and let all of it arrive.
 fn deliver(world: &mut WorldDelivery) -> Vec<EntityUpdate> {
     let ready = world.ready();
