@@ -381,6 +381,29 @@ impl Actor {
             previous,
             self.component.now_ms(),
         );
+        tracing::debug!(
+            target: "lucy::actor_pose",
+            entity = self.entity,
+            script_ms = self.component.now_ms(),
+            parent_root = ?pose.movement.parent.and_then(|parent| {
+                self.world
+                    .targets
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .find(|target| target.entity == parent.entity)
+                    .and_then(|target| target.transform)
+            }),
+            parent = ?pose.movement.parent,
+            local_position = ?pose.movement.position,
+            local_yaw = pose.movement.yaw,
+            local_pitch = pose.movement.euler_pitch,
+            local_roll = pose.movement.euler_roll,
+            world_rows = ?pose.frame.rows,
+            world_position = ?pose.frame.translation,
+            world_rotation = ?pose.rotation,
+            "native actor attachment pose"
+        );
         self.world.position = pose.frame.translation;
         self.world.model_transform = Some(pose.frame);
         self.world.movement = pose.movement;
