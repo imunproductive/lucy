@@ -20,6 +20,157 @@ mod placement;
 mod rays;
 mod track;
 
+/// Quick Draw's actual emote pose channels drive `023A`'s Watch nodes,
+/// which send `17E9`/`17EA` to the existing `01D2` weapon graph. No test
+/// injects either ammo message or writes a weapon variable.
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog and animation samples"]
+fn quick_draw_runs_its_authored_unload_and_each_insert_message() {
+    use crate::wheel::{ACTION_PARAMETER, FLAG_PARAMETER, SELECTION_MESSAGE};
+    use lucy_wire::entity::WheelLoadout;
+
+    const BODY: u64 = 0x0400_0000_0000_02a3;
+    const QUICK_DRAW: u64 = 0x0250_0000_0000_4c8c;
+    let data = lucy_testkit::runtime_dir().join("data");
+    let graphs = Arc::new(GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap());
+    let body = &graphs.bodies()[&BODY];
+    let hero = lucy_core::guid::parse_guid(body.hero.as_deref().unwrap()).unwrap();
+    let cosmetics = graphs.wheel_cosmetics(&WheelLoadout {
+        emotes: [QUICK_DRAW; 4],
+        ..WheelLoadout::default()
+    });
+    let alias = cosmetics.emote_aliases[0];
+    let tree = cosmetics.emote_blend_trees[0];
+    assert_eq!(
+        (alias, tree),
+        (0x0c80_0000_0000_045c, 0x0040_0000_0000_0d30)
+    );
+    let length = graphs
+        .anim_lengths()
+        .length(BODY, &[tree], alias, 0)
+        .unwrap();
+    let emote_frames = (length * 1000.0 / 16.0).ceil() as u32 + 40;
+    let ammo_var = Variable {
+        scope: Scope::Instance,
+        id: 53,
+    };
+
+    for spent in [0, 2] {
+        let mut world = PlayerWorld::new(
+            Arc::clone(&graphs),
+            0xa000_0100,
+            0xa000_0101,
+            TEAM_ONE,
+            PRACTICE_RANGE_MODE,
+            hero,
+        );
+        world.pool_types_known = true;
+        world.target_tags = body.target_tags.clone();
+        world.cosmetics = cosmetics.clone();
+        let mut component = Component::start(
+            Arc::clone(&graphs),
+            world.entity,
+            player_entity_variables(body, 225.0, 225.0),
+            player_roots(body, &graphs).unwrap(),
+            999,
+            &mut world,
+            MAX_INIT_WORK,
+        )
+        .unwrap();
+        component.advance_frame(999, &mut world).unwrap();
+        let weapon = *component
+            .snapshot()
+            .unwrap()
+            .instances
+            .iter()
+            .find(|(_, instance)| instance.graph == 0x01d2)
+            .unwrap()
+            .0;
+        for frame in 1000..1100 {
+            component
+                .advance_command(
+                    Command {
+                        frame,
+                        buttons: u32::from(spent != 0 && matches!(frame, 1000 | 1040)),
+                        ..Command::default()
+                    },
+                    &mut world,
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            expr::to_float(&component.resolved_variable(weapon, ammo_var).unwrap()),
+            6.0 - f64::from(spent)
+        );
+        let mut frame = 1100;
+        // A second play checks named-channel and Watch lifecycle reset.
+        for _ in 0..2 {
+            component
+                .receive_message(
+                    0,
+                    SELECTION_MESSAGE,
+                    Variables::from([
+                        (ACTION_PARAMETER, Value::Asset(0x0a90_0000_0000_01a1)),
+                        (FLAG_PARAMETER, Value::Bool(false)),
+                    ]),
+                    &mut world,
+                )
+                .unwrap();
+            let mut zero = false;
+            let mut previous = None;
+            let mut inserted = Vec::new();
+            for _ in 0..emote_frames {
+                component
+                    .advance_command(
+                        Command {
+                            frame,
+                            ..Command::default()
+                        },
+                        &mut world,
+                    )
+                    .unwrap();
+                frame += 1;
+                let ammo = expr::to_float(&component.resolved_variable(weapon, ammo_var).unwrap());
+                if ammo == 0.0 {
+                    zero = true;
+                } else if zero && previous.is_some_and(|previous| ammo > previous) {
+                    inserted.push(ammo);
+                }
+                previous = Some(ammo);
+                assert!(
+                    component.snapshot().unwrap().diagnostics.is_empty(),
+                    "{:?}",
+                    component.snapshot().unwrap().diagnostics
+                );
+            }
+            assert!(zero, "the authored unload reaches zero");
+            assert_eq!(inserted, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+            assert!(
+                !component
+                    .snapshot()
+                    .unwrap()
+                    .instances
+                    .values()
+                    .any(|instance| instance.graph == 0x023a)
+            );
+        }
+        component
+            .advance_command(
+                Command {
+                    frame,
+                    buttons: 1,
+                    ..Command::default()
+                },
+                &mut world,
+            )
+            .unwrap();
+        assert_eq!(
+            expr::to_float(&component.resolved_variable(weapon, ammo_var).unwrap()),
+            5.0
+        );
+    }
+}
+
 #[test]
 fn body_roles_contribute_only_the_authored_character_categories() {
     // Hook/Whip require4000 for characters; Duplicate additionally requires40000.
@@ -6991,14 +7142,18 @@ impl World for Animations {
         })
     }
 
-    fn animation_scalar(
+    fn animation_output(
         &self,
         _site: Site,
         _trees: &[u64],
-        alias: u64,
-        _category: u64,
-    ) -> Option<f64> {
-        (alias == ANIMATED_ALIAS).then_some(0.75)
+        query: AnimationQuery,
+    ) -> Option<Value> {
+        (query.alias == ANIMATED_ALIAS).then_some(match query.slot {
+            1 => Value::Vector([if query.time >= 0.5 { 2.0 } else { 0.0 }, 0.0, 0.0]),
+            2 => Value::Float(0.75),
+            5 => Value::Bool(query.time >= 0.5),
+            _ => Value::Null,
+        })
     }
 }
 
@@ -7079,11 +7234,34 @@ fn an_anim_that_skips_its_timer_stays_on() {
     let fields = json!({
         "m_37EE887D":{"$":"STUConfigVarBool","m_value":1},
         "m_86701C3E":{"$":"STUConfigVarFloat","m_value":0.025},
+        "m_EBEFB4A7":var(8, false),
     });
     let mut component = start_anim(anim_alias(ANIMATED), fields, &mut Animations);
     assert_eq!(anim_timers(&component), []);
+    let output = Variable {
+        scope: Scope::Instance,
+        id: 8,
+    };
+    // Frame100 ends at1615 ms: .015/.025 gives phase=.6;
+    // native output velocity is scaled by model length / play length=50.
+    component.advance_frame(100, &mut Animations).unwrap();
+    assert_eq!(
+        component.resolved_variable(1, output),
+        Some(Value::Vector([100.0, 0.0, 0.0]))
+    );
     component.advance_frame(200, &mut Animations).unwrap();
     assert_eq!(active(component.snapshot().unwrap(), 1), [0]);
+    // Frame200 ends at3215 ms, so phase=64.6 still samples the high lane.
+    assert_eq!(
+        component.resolved_variable(1, output),
+        Some(Value::Vector([100.0, 0.0, 0.0]))
+    );
+    component.advance_frame(201, &mut Animations).unwrap();
+    // m37 loops the playback clock independently of the clip record flags.
+    assert_eq!(
+        component.resolved_variable(1, output),
+        Some(Value::Vector([0.0; 3]))
+    );
 }
 
 /// The client's timer `0x7FF789BD1E70`: timer 1 comes at the length's end
@@ -7144,12 +7322,17 @@ fn an_anim_the_data_cant_time_never_ends_and_a_zero_alias_ends_at_once() {
     assert_eq!(active(snapshot, 1), Vec::<u16>::new());
 }
 
-/// `m_EBEFB4A7` reads the animation's scalar (output slot 2) while the
+/// `m_D44E0893` reads the animation's scalar (output slot 2) while the
 /// state runs, and is let go when it ends.
 #[test]
 fn an_anim_outputs_its_scalar_while_it_runs() {
     let fields = json!({
-        "m_EBEFB4A7":var(7, false),
+        "m_D44E0893":var(7, false),
+        "m_EBEFB4A7":var(8, false),
+        "m_C2F82271":[{
+            "m_EDACD840":{"$":"STUConfigVarIdentifier","m_identifier":"0x0D80000000008814"},
+            "m_F94DAB61":var(9, false),
+        }],
         "m_86701C3E":{"$":"STUConfigVarFloat","m_value":0.025},
     });
     let mut component = start_anim(anim_alias(ANIMATED), fields, &mut Animations);
@@ -7161,9 +7344,37 @@ fn an_anim_outputs_its_scalar_while_it_runs() {
         component.resolved_variable(1, output),
         Some(Value::Float(0.75))
     );
+    let vector = Variable {
+        scope: Scope::Instance,
+        id: 8,
+    };
+    let named = Variable {
+        scope: Scope::Instance,
+        id: 9,
+    };
+    assert_eq!(
+        component.resolved_variable(1, vector),
+        Some(Value::Vector([0.0; 3]))
+    );
+    assert_eq!(
+        component.resolved_variable(1, named),
+        Some(Value::Bool(false))
+    );
+    component.advance_frame(100, &mut Animations).unwrap();
+    // Native BD0850 scales velocity by model_length / play_length: 1.25/.025 = 50.
+    assert_eq!(
+        component.resolved_variable(1, vector),
+        Some(Value::Vector([100.0, 0.0, 0.0]))
+    );
+    assert_eq!(
+        component.resolved_variable(1, named),
+        Some(Value::Bool(true))
+    );
     component.advance_frame(102, &mut Animations).unwrap();
     assert_eq!(active(component.snapshot().unwrap(), 1), Vec::<u16>::new());
     assert_eq!(component.resolved_variable(1, output), Some(Value::Null));
+    assert_eq!(component.resolved_variable(1, vector), Some(Value::Null));
+    assert_eq!(component.resolved_variable(1, named), Some(Value::Null));
 }
 
 /// An `Anim` that plays stores its handle in `m_7CCEC4F0`, and
@@ -7767,6 +7978,47 @@ fn nested_recipient_plays_use_caller_overrides_defaults_and_entry_parameters() {
     assert_eq!(reacted.variables[&103], Value::Integer(11));
     assert_eq!(reacted.variables[&40], Value::Entity(ENEMY));
     assert!(reacted.states[&0].active);
+}
+
+#[test]
+fn an_untimed_anim_keeps_its_handle_when_its_output_model_is_unknown() {
+    let component = start_anim(
+        anim_alias("0x0C80000000000002"),
+        json!({
+            "m_37EE887D":{"$":"STUConfigVarBool","m_value":1},
+            "m_7CCEC4F0":var(7, false),
+            "m_EBEFB4A7":var(8, false),
+        }),
+        &mut Animations,
+    );
+    assert_eq!(
+        component.resolved_variable(
+            1,
+            Variable {
+                scope: Scope::Instance,
+                id: 7
+            }
+        ),
+        Some(Value::Handle {
+            kind: 3, // Native Anim kind; see timers::ANIMATION_HANDLE.
+            instance: 1,
+            state: 0,
+            extra: 0,
+        })
+    );
+    assert_eq!(
+        component.resolved_variable(
+            1,
+            Variable {
+                scope: Scope::Instance,
+                id: 8
+            }
+        ),
+        Some(Value::Null)
+    );
+    assert!(!component.snapshot().unwrap().bindings.contains_key(&(1, 8)));
+    assert_eq!(anim_timers(&component), []);
+    assert_eq!(active(component.snapshot().unwrap(), 1), [0]);
 }
 
 /// Weapon predicates read the firing instance and the candidate's real

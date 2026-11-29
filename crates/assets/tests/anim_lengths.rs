@@ -18,8 +18,9 @@ fn derived() -> Value {
 /// Soldier: 76's set (`011C.021`) doesn't list the alias.
 /// The Training Bot's alias `0451` (graph `0BA8`'s reset) is 2.67 s
 /// through a selector that inherits, so it is listed for no category and
-/// for each category of the install, without `any`. Every scalar the
-/// bodies' sets give is 0. The 292 emotes' sets are listed too (none is a
+/// for each category of the install, without `any`. The bodies' eight
+/// authored scalar tracks are constant 0; absent tracks mean native 0.
+/// The 292 emotes' sets are listed too (none is a
 /// body's): Soldier: 76's default emote (`0250.0904`) plays `045C` from
 /// `06AD.021` for 5 s.
 #[test]
@@ -38,7 +39,10 @@ fn the_bodies_aliases_have_their_lengths() {
     assert!(soldier.get("0x0C8000000000045C").is_none());
     assert_eq!(
         sets["0x00400000000006AD"]["0x0C8000000000045C"],
-        json!({"lengths": {"any": 5.0000005}, "scalars": {"any": 0.0}})
+        json!({
+            "lengths": {"any": 5.0000005},
+            "samples": {"any": {"looping": false, "named": null}}
+        })
     );
     assert_eq!(bodies["0x0400000000000022"], json!("0x0040000000000007"));
     assert_eq!(
@@ -52,12 +56,21 @@ fn the_bodies_aliases_have_their_lengths() {
     assert!(!reset.contains_key("any"));
     assert!(reset.values().all(|seconds| *seconds == json!(2.6666667)));
     assert_eq!(reset["0x0000000000000000"], json!(2.6666667));
-    let scalars: Vec<_> = bodies
+    let samples: Vec<_> = bodies
         .values()
         .flat_map(|set| sets[set.as_str().unwrap()].as_object().unwrap().values())
-        .filter_map(|alias| alias.get("scalars"))
-        .flat_map(|scalars| scalars.as_object().unwrap().values())
+        .filter_map(|alias| alias.get("samples"))
+        .flat_map(|samples| samples.as_object().unwrap().values())
         .collect();
-    assert!(!scalars.is_empty());
-    assert!(scalars.iter().all(|scalar| **scalar == json!(0.0)));
+    assert_eq!(samples.len(), 21_776);
+    let zero_scalar = json!({"times": [0.0], "values": [0.0]});
+    let mut scalar_tracks = 0;
+    for sample in samples {
+        let fields = sample.as_object().expect("compiled body sample");
+        if let Some(scalar) = fields.get("scalar") {
+            assert_eq!(scalar, &zero_scalar);
+            scalar_tracks += 1;
+        }
+    }
+    assert_eq!(scalar_tracks, 8);
 }

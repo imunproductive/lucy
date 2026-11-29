@@ -73,8 +73,10 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 self.exit_subgraph(id, node, "m_underSubgraphPlug", depth + 1)?;
                 self.unlink_single_output(key, depth + 1)?;
             }
-            StateKind::CosmeticEntity | StateKind::Anim => {
-                self.unlink_single_output(key, depth + 1)?
+            StateKind::CosmeticEntity => self.unlink_single_output(key, depth + 1)?,
+            StateKind::Anim => {
+                self.machine.animations.remove(&key);
+                self.unlink_outputs(key, depth + 1)?;
             }
             StateKind::ChaseVar => self.finish_chase(key, depth + 1)?,
             StateKind::WeaponVolley { .. } => self.finish_volley(key, depth + 1)?,
@@ -361,6 +363,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             self.machine.joins.remove(&id);
             self.machine.movements.retain(|key, _| key.instance != id);
             self.machine.grapples.retain(|key, _| key.instance != id);
+            self.machine.animations.retain(|key, _| key.instance != id);
             self.machine.received.retain(|key, _| key.instance != id);
             self.machine
                 .hero_selects

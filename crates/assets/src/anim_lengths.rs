@@ -50,13 +50,13 @@
 //! ("strict"), for each key's category, and also for `any` when every one
 //! resolves; otherwise for every category of the install, by its parents.
 //!
-//! **The scalar.** The leaf also names a sample row (`m_76E8D211`, used
-//! when `m_3A9A1E85` is set) of the set's model data (`m_D1467FCA`,
-//! `STU_B38E3226`, rows `m_A867458D`), whose track `m_3D2FFAAA` has times
-//! (`m_4DC48800`) and values (`m_1EB5B02B`). The scalar is 0 without a row
-//! or with an empty track, the value of a one-key track, and `null` (no
-//! answer, which also hides `any`) for a longer track; the same walk picks
-//! it. An `Anim` state writes it to its `m_EBEFB4A7` output.
+//! **Outputs.** The leaf selects a model sample row (`m_76E8D211`, when
+//! `m_3A9A1E85` is nonzero). Native `AC8970` samples vector position
+//! `m_F0192D16` linearly, vector velocity `m_1BAAC6B0` stepwise, scalar
+//! `m_3D2FFAAA` linearly and scalar `m_E6D1B317` stepwise. They bind Anim
+//! slots0/1/2/3; slot1 is `m_EBEFB4A7` (not a scalar). Named slots5..12
+//! use the selected pose's packed identifier bitmap (`anim_events.rs`).
+//! Both use the same alias/category walk as lengths; no bone pose is needed.
 //!
 //! **An alias the set lacks.** The client's lookup (`BB8970`, from the
 //! `Anim` state's `CBFE20`) fails for it and gives the length 0, so the
@@ -76,7 +76,7 @@
 //! give a scalar other than 0.
 //!
 //! The file: `{"bodies": {body: set}, "sets": {set: {alias: {"lengths":
-//! {category: seconds}, "scalars": {category: scalar | null}}}}}`, sorted,
+//! {category: seconds}, "samples": {category: compiled_tracks}}}}}`, sorted,
 //! numbers as `f32`, empty maps left out (an alias without either is `{}`),
 //! a set whose aliases can't be read left out, written without indentation
 //! (selectors that inherit list every category of the install: about
@@ -96,6 +96,9 @@ use crate::{
     guid_hex,
     heroes::{Assets, bodies, movers::float, parse_guid},
 };
+
+#[path = "anim_events.rs"]
+mod events;
 
 const ENTITY: u16 = 0x003;
 const CATEGORY: u16 = 0x015;
@@ -232,71 +235,68 @@ impl Reading for Lengths<'_> {
     }
 }
 
-/// A sample row's track (upstream `scalar_track`; with a sample group the
-/// client's `F517F0` writes the row index plus one).
-#[derive(Clone, Debug, PartialEq)]
-struct Track {
-    times: Vec<f64>,
-    values: Vec<f64>,
-}
-
-impl Track {
-    const EMPTY: Self = Self {
-        times: Vec::new(),
-        values: Vec::new(),
-    };
-
-    /// The scalar an `Anim` state outputs: 0 for an empty track, the
-    /// value of a one-key track, none for a longer one (upstream
-    /// `wheel_animation_scalars`).
-    fn scalar(&self) -> Option<f64> {
-        match self.values[..] {
-            [] => Some(0.0),
-            [value] => Some(value),
-            _ => None,
-        }
-    }
-}
-
-struct Scalars<'a> {
+/// Native model query AC8970 samples the selected leaf's model row, not
+/// the rendered root bone. Times are normalized animation time.
+struct Samples<'a> {
     set: &'a Asset,
 }
 
-impl Reading for Scalars<'_> {
-    type Record = Track;
+fn sample_track(set: &Asset, row: &Object, hash: u32, vector: bool) -> Option<serde_json::Value> {
+    let Some(track) = field(row, hash).and_then(|value| set.resolve(value)) else {
+        return Some(json!({"times": [], "values": []}));
+    };
+    if track.class != if vector { 0x7645_DFAE } else { TRACK } {
+        return None;
+    }
+    let times = numbers(track, TIMES)?;
+    let values: Vec<serde_json::Value> = items(track, VALUES)
+        .iter()
+        .map(|value| match value {
+            Value::Float(value) if !vector && value.is_finite() => Some(float(*value)),
+            Value::Floats(parts) if vector && parts.len() >= 3 => parts[..3]
+                .iter()
+                .all(|value| value.is_finite())
+                .then(|| json!(&parts[..3])),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    if times.len() != values.len()
+        || !times.iter().all(|time| time.is_finite())
+        || times.windows(2).any(|pair| pair[0] > pair[1])
+    {
+        return None;
+    }
+    Some(json!({"times": times, "values": values}))
+}
 
-    fn read(&self, _data: &Object, leaf: &Object) -> Option<Track> {
+impl Reading for Samples<'_> {
+    type Record = serde_json::Value;
+
+    fn read(&self, data: &Object, leaf: &Object) -> Option<Self::Record> {
+        let record = self.set.resolve(
+            items(data, RECORDS).get(usize::try_from(integer(leaf, LEAF_RECORD)).ok()?)?,
+        )?;
+        let mut sample = json!({"looping": integer(record, 0x7EEF_B57A) & 1 != 0});
         let index = integer(leaf, LEAF_ROW);
-        if index < 0 || integer(leaf, LEAF_ROW_SET) == 0 {
-            return Some(Track::EMPTY);
+        if index >= 0 && integer(leaf, LEAF_ROW_SET) != 0 {
+            let model = self
+                .set
+                .root()
+                .and_then(|root| field(root, SET_MODEL))
+                .and_then(|model| self.set.resolve(model))
+                .filter(|model| model.class == MODEL_DATA)?;
+            let row = self
+                .set
+                .resolve(items(model, ROWS).get(usize::try_from(index).ok()?)?)
+                .filter(|row| row.class == ROW)?;
+            sample["has_row"] = json!(integer(row, 0x584D_EF6E) != 0);
+            sample["position"] = sample_track(self.set, row, 0xF019_2D16, true)?;
+            sample["velocity"] = sample_track(self.set, row, 0x1BAA_C6B0, true)?;
+            sample["scalar"] = sample_track(self.set, row, TRACK_FIELD, false)?;
+            sample["step"] = sample_track(self.set, row, 0xE6D1_B317, false)?;
         }
-        let model = self
-            .set
-            .root()
-            .and_then(|root| field(root, SET_MODEL))
-            .and_then(|model| self.set.resolve(model))
-            .filter(|model| model.class == MODEL_DATA)?;
-        let row = self
-            .set
-            .resolve(items(model, ROWS).get(usize::try_from(index).ok()?)?)
-            .filter(|row| row.class == ROW)?;
-        let Some(track) = field(row, TRACK_FIELD).and_then(|track| self.set.resolve(track)) else {
-            return Some(Track::EMPTY);
-        };
-        if track.class != TRACK {
-            return None;
-        }
-        let (times, values) = (numbers(track, TIMES)?, numbers(track, VALUES)?);
-        if values.is_empty() {
-            return Some(Track::EMPTY);
-        }
-        if times.len() != values.len()
-            || !times.iter().chain(&values).all(|value| value.is_finite())
-            || times.windows(2).any(|pair| pair[0] > pair[1])
-        {
-            return None;
-        }
-        Some(Track { times, values })
+        sample["named"] = events::derive(self.set, data, leaf)?;
+        Some(sample)
     }
 }
 
@@ -521,18 +521,15 @@ fn set_table(
                 .into_iter()
                 .map(|(category, seconds)| (category_key(category), float(f64::from(seconds))))
                 .collect();
-            let scalars: Map<_, _> = records(set, item, categories, &Scalars { set })
-                .into_iter()
-                .map(|(category, track)| {
-                    let scalar = track.scalar().map_or(serde_json::Value::Null, float);
-                    (category_key(category), scalar)
-                })
-                .collect();
             if !lengths.is_empty() {
                 entry.insert("lengths".into(), lengths.into());
             }
-            if !scalars.is_empty() {
-                entry.insert("scalars".into(), scalars.into());
+            let samples: Map<_, _> = records(set, item, categories, &Samples { set })
+                .into_iter()
+                .map(|(category, sample)| (category_key(category), sample))
+                .collect();
+            if !samples.is_empty() {
+                entry.insert("samples".into(), samples.into());
             }
         }
         table.insert(guid_hex(alias), entry.into());
@@ -780,10 +777,10 @@ mod tests {
             vec![blend(&[0.0, 1.0]), leaf(0), leaf(1)],
             vec![record(2.0), record(3.0)],
         );
-        // The leaves' scalars (no sample row: 0) still agree.
+        // Missing sample rows still agree even when their animation lengths differ.
         assert_eq!(
             table(&differ, &BTreeMap::new()),
-            json!({"scalars": {"any": 0.0}})
+            json!({"samples": {"any": {"looping":false,"named":null}}})
         );
         let unordered = set(
             vec![blend(&[1.0, 1.0]), leaf(0), leaf(1)],
@@ -830,23 +827,40 @@ mod tests {
         );
     }
 
-    /// The leaf's sample row: 0 without one, the value of a one-key track,
-    /// `null` for a longer one.
+    /// Every scalar key is retained, including time-varying tracks.
     #[test]
-    fn the_scalar_is_a_constant_track() {
+    fn the_sample_tracks_keep_every_authored_key() {
         let row = |values: &[f64]| {
             let floats =
                 |values: &[f64]| Value::Array(values.iter().map(|&v| Value::Float(v)).collect());
             let times: Vec<f64> = (0..values.len()).map(|t| t as f64).collect();
             Value::Object(Object::new(
                 ROW,
-                vec![(
-                    TRACK_FIELD,
-                    Value::Object(Object::new(
-                        TRACK,
-                        vec![(TIMES, floats(&times)), (VALUES, floats(values))],
-                    )),
-                )],
+                vec![
+                    (
+                        TRACK_FIELD,
+                        Value::Object(Object::new(
+                            TRACK,
+                            vec![(TIMES, floats(&times)), (VALUES, floats(values))],
+                        )),
+                    ),
+                    (
+                        0x1BAA_C6B0,
+                        Value::Object(Object::new(
+                            0x7645_DFAE,
+                            vec![
+                                (TIMES, floats(&[0.0, 0.5])),
+                                (
+                                    VALUES,
+                                    Value::Array(vec![
+                                        Value::Floats(vec![0.0, 0.0, 0.0, 0.0]),
+                                        Value::Floats(vec![0.0, 0.0, 1.25, 0.0]),
+                                    ]),
+                                ),
+                            ],
+                        )),
+                    ),
+                ],
             ))
         };
         let sampled = |row: i64| {
@@ -878,13 +892,27 @@ mod tests {
             .unwrap()
             .fields
             .push((SET_MODEL, Value::Instance(model)));
+        let samples = table(&asset, &BTreeMap::new())["samples"].clone();
+        let tracks: Map<_, _> = samples
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(category, sample)| (category.clone(), sample["scalar"].clone()))
+            .collect();
         assert_eq!(
-            table(&asset, &BTreeMap::new())["scalars"],
+            tracks,
+            serde_json::from_value::<Map<String, serde_json::Value>>(json!({
+                "0x0000000000000000": null,
+                "0x0280000000000001": {"times":[0.0],"values":[0.5]},
+                "0x0280000000000002": {"times":[0.0,1.0],"values":[0.5,1.0]},
+                "any": null
+            }))
+            .unwrap()
+        );
+        assert_eq!(
+            samples["0x0280000000000002"]["velocity"],
             json!({
-                "0x0000000000000000": 0.0,
-                "0x0280000000000001": 0.5,
-                "0x0280000000000002": null,
-                "any": 0.0,
+                "times":[0.0,0.5], "values":[[0.0,0.0,0.0],[0.0,0.0,1.25]],
             })
         );
     }

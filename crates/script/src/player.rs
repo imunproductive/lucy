@@ -296,17 +296,14 @@ impl World for PlayerWorld {
             .length(body, trees, alias, category)
     }
 
-    fn animation_scalar(
+    fn animation_output(
         &self,
         site: Site,
         trees: &[u64],
-        alias: u64,
-        category: u64,
-    ) -> Option<f64> {
+        query: crate::vm::AnimationQuery,
+    ) -> Option<Value> {
         let body = self.body.filter(|_| site.entity == self.entity)?;
-        self.graphs
-            .anim_lengths()
-            .scalar(body, trees, alias, category)
+        self.graphs.anim_lengths().output(body, trees, query)
     }
 
     fn equipped_cosmetic(&self, site: Site, entity: u32, kind: Cosmetic, slot: i64) -> Option<u64> {

@@ -1670,12 +1670,14 @@ impl<'a> SnapshotEncoder<'a> {
             // (begin `0x7FF78AAAF430` → `0x7FF78AA82F90`/`0x7FF78AA83570`,
             // 1), a cooldown's (restart `0x7FF789BBB110` → `0x7FF78AA849B0`,
             // 1), a RayCast's (`0x7FF789B940E0`, 1), a placement selector's
-            // (`0x7FF78980EA60`, 1) and a GrappleCast's outputs
-            // (`0x7FF789BA1AA0`, 1); an ability's stack push
-            // (`0x7FF789BA6D40`, 0). A Stack's is volatile when its value
-            // read something volatile (`0x7FF78AA822B0`), including a
-            // derived Stack. A frame's binding replaces the client's; a
-            // non-volatile replacement freezes its first evaluated value.
+            // (`0x7FF78980EA60`, 1), a GrappleCast's (`0x7FF789BA1AA0`, 1),
+            // and Anim's built-in/named outputs
+            // (`0x7FF789BCD510` → `0x7FF78AA82F90`, volatile=1).
+            // An ability's stack push (`0x7FF789BA6D40`, 0) is not volatile.
+            // A Stack's is volatile when its value read something volatile
+            // (`0x7FF78AA822B0`), including a derived Stack. A frame's binding
+            // replaces the client's; a non-volatile replacement freezes its
+            // first evaluated value.
             let volatile = match source.states.get(&binding.raw_state) {
                 Some(state) if state.active => match (state.kind, binding.slot) {
                     (StateKind::Stack { .. }, 0) => state.value_volatile,
@@ -1683,6 +1685,7 @@ impl<'a> SnapshotEncoder<'a> {
                     (StateKind::ChaseVar | StateKind::Ability { .. }, 0)
                     | (StateKind::GrappleCast, 0 | 1)
                     | (StateKind::Ray, 0..=3)
+                    | (StateKind::Anim, 0..=12)
                     | (StateKind::Placement { .. }, 0..=6) => true,
                     _ => return Err(invalid()),
                 },

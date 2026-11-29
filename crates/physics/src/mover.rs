@@ -1083,10 +1083,10 @@ mod tests {
         assert!(mover.push.is_none());
         assert!(mover.once.is_empty() && mover.velocity_changes.is_empty());
         let active = mover.modifiers.at(command.frame);
+        let active_vectors = mover.vector_modifiers.at(command.frame);
         let settings = active.settings(&mover.base);
         mover.speed_scale = active.speed_scale();
         mover.knockback_scale = active.intent(KNOCKBACK_SCALE, 1.0).max(0.0);
-        let active_vectors = mover.vector_modifiers.at(command.frame);
         let input = MotionInput::new(&command, &active, &active_vectors);
         let start = mover.ride_in_world(dt as f32);
         let [sx, sy, sz] = start.shift.map(f64::from);

@@ -1,5 +1,5 @@
-//! How long the animation an alias plays runs on each body, and the scalar
-//! it outputs: the derived file `game_anim_lengths_174.json` (the
+//! How long an alias plays and its compiled animation outputs: the derived
+//! file `game_anim_lengths_174.json` (the
 //! `lucy-assets` derivation `game_anim_lengths`, which documents how the
 //! data is read). A statescript `Anim` state without an authored length
 //! runs for this length.
@@ -24,6 +24,26 @@ use std::{
 
 use serde::Deserialize;
 
+#[path = "anim_samples.rs"]
+mod samples;
+
+use crate::expr::Value;
+use crate::vm::AnimationQuery;
+
+/// Native f32 fractional time used by animation playback and row sampling.
+pub(crate) fn wrap_time(time: f32) -> f32 {
+    let sign = if time < 0.0 { -1.0 } else { 1.0 };
+    let mut shifted = sign * time + 1.0;
+    let exponent = ((shifted.to_bits() >> 23) & 0xFF) as i32 - 127;
+    if exponent > 0 {
+        shifted = f32::from_bits(
+            (shifted.to_bits().wrapping_shl(exponent as u32) & 0x7F_FFFF) | 0x3F80_0000,
+        );
+    }
+    let result = (shifted - 1.0) * sign;
+    if time < 0.0 { result + 1.0 } else { result }
+}
+
 pub const ANIM_LENGTHS_FILE: &str = "game_anim_lengths_174.json";
 
 /// The category key of the length for every category.
@@ -41,9 +61,7 @@ pub struct AnimLengths {
     aliases: HashMap<u64, HashSet<u64>>,
     /// Seconds by set, alias and category.
     lengths: HashMap<Key, f64>,
-    /// The scalar by set, alias and category; none where the data has no
-    /// single value (which hides the `any` entry).
-    scalars: HashMap<Key, Option<f64>>,
+    samples: HashMap<Key, samples::Sample>,
 }
 
 #[derive(Deserialize)]
@@ -57,7 +75,7 @@ struct RawAlias {
     #[serde(default)]
     lengths: HashMap<String, f64>,
     #[serde(default)]
-    scalars: HashMap<String, Option<f64>>,
+    samples: HashMap<String, samples::Sample>,
 }
 
 fn invalid(error: impl ToString) -> io::Error {
@@ -97,11 +115,11 @@ impl AnimLengths {
                 .collect::<io::Result<_>>()?,
             ..Self::default()
         };
-        for (set, aliases) in &raw.sets {
-            let set = guid(set)?;
+        for (set, aliases) in raw.sets {
+            let set = guid(&set)?;
             let listed = table.aliases.entry(set).or_default();
             for (alias, entry) in aliases {
-                let alias = guid(alias)?;
+                let alias = guid(&alias)?;
                 listed.insert(alias);
                 for (key, &seconds) in &entry.lengths {
                     if seconds.is_finite() && 0.0 < seconds && seconds <= MAX_SECONDS {
@@ -110,9 +128,8 @@ impl AnimLengths {
                             .insert((set, alias, category(key)?), f32_value(seconds));
                     }
                 }
-                for (key, &scalar) in &entry.scalars {
-                    let scalar = scalar.filter(|value| value.is_finite()).map(f32_value);
-                    table.scalars.insert((set, alias, category(key)?), scalar);
+                for (key, sample) in entry.samples {
+                    table.samples.insert((set, alias, category(&key)?), sample);
                 }
             }
         }
@@ -120,7 +137,7 @@ impl AnimLengths {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.lengths.is_empty() && self.scalars.is_empty()
+        self.lengths.is_empty() && self.samples.is_empty()
     }
 
     /// The set that answers for `alias` on `body` with the blend tree sets
@@ -155,14 +172,25 @@ impl AnimLengths {
             .copied()
     }
 
-    /// The scalar `alias` outputs on `body`, with the blend tree sets
-    /// `trees` layered on it, with `category` set; none when the data
-    /// can't tell.
-    pub fn scalar(&self, body: u64, trees: &[u64], alias: u64, category: u64) -> Option<f64> {
-        let (set, _) = self.set_for(body, trees, alias)?;
-        match self.scalars.get(&(set, alias, category)) {
-            Some(scalar) => *scalar,
-            None => self.scalars.get(&(set, alias, ANY)).copied().flatten(),
+    /// Compiled model-row output, at normalized animation time. The
+    /// layered set/category selection is shared with the length lookup.
+    pub fn output(&self, body: u64, trees: &[u64], query: AnimationQuery) -> Option<Value> {
+        let (set, listed) = self.set_for(body, trees, query.alias)?;
+        if !listed {
+            return if query.slot >= 5 {
+                Some(Value::Bool(false))
+            } else {
+                samples::Sample::default().output(query.time, query.slot)
+            };
+        }
+        let sample = self
+            .samples
+            .get(&(set, query.alias, query.category))
+            .or_else(|| self.samples.get(&(set, query.alias, ANY)))?;
+        if query.slot >= 5 {
+            sample.named(query.time, query.identifier)
+        } else {
+            sample.output(query.time, query.slot)
         }
     }
 }
@@ -186,12 +214,15 @@ mod tests {
                 "sets": {"0x0040000000000123": {
                     "0x0C8000000000043C": {
                         "lengths": {"0x0000000000000000": 1.5, "0x028000000000011B": 0.7, "any": 1.5},
-                        "scalars": {"any": 0.25, "0x028000000000011B": null}
+                        "samples": {
+                            "any": {"scalar":{"times":[0.0],"values":[0.25]}},
+                            "0x028000000000011B": {"scalar":{"times":[0.0,1.0],"values":[0.0,1.0]}}
+                        }
                     },
                     "0x0C80000000000001": {"lengths": {"any": 7200.0, "0x028000000000011B": 0.1}},
                     "0x0C80000000000002": {}
                 }, "0x0040000000000644": {
-                    "0x0C8000000000045C": {"lengths": {"any": 3.0}, "scalars": {"any": 0.5}},
+                    "0x0C8000000000045C": {"lengths": {"any": 3.0}, "samples": {"any": {"scalar":{"times":[0.0],"values":[0.5]}}}},
                     "0x0C8000000000043C": {"lengths": {"any": 2.0}}
                 }}
             }"#,
@@ -225,7 +256,20 @@ mod tests {
         let table = table();
         assert_eq!(table.length(BODY, &[], EMOTE_ALIAS, 0), Some(0.0));
         assert_eq!(table.length(BODY, &[EMOTE], EMOTE_ALIAS, 0), Some(3.0));
-        assert_eq!(table.scalar(BODY, &[EMOTE], EMOTE_ALIAS, 0), Some(0.5));
+        assert_eq!(
+            table.output(
+                BODY,
+                &[EMOTE],
+                AnimationQuery {
+                    alias: EMOTE_ALIAS,
+                    category: 0,
+                    time: 0.0,
+                    slot: 2,
+                    identifier: 0,
+                }
+            ),
+            Some(Value::Float(0.5))
+        );
         assert_eq!(table.length(BODY, &[EMOTE], ALIAS, 0), Some(2.0));
         assert_eq!(
             table.length(BODY, &[EMOTE], OTHER, CATEGORY),
@@ -245,14 +289,40 @@ mod tests {
         );
     }
 
-    /// Upstream `wheel_animation_scalars`: a category whose track has no
-    /// single value hides the scalar for every category.
+    /// A category's dynamic track overrides the all-category constant.
     #[test]
-    fn an_unknown_scalar_hides_every_category() {
+    fn a_dynamic_output_uses_its_category_and_normalized_time() {
         let table = table();
-        assert_eq!(table.scalar(BODY, &[], ALIAS, 0), Some(0.25));
-        assert_eq!(table.scalar(BODY, &[], ALIAS, CATEGORY), None);
-        assert_eq!(table.scalar(BODY, &[], OTHER, 0), None);
+        let query = AnimationQuery {
+            alias: ALIAS,
+            category: 0,
+            time: 0.5,
+            slot: 2,
+            identifier: 0,
+        };
+        assert_eq!(table.output(BODY, &[], query), Some(Value::Float(0.25)));
+        assert_eq!(
+            table.output(
+                BODY,
+                &[],
+                AnimationQuery {
+                    category: CATEGORY,
+                    ..query
+                }
+            ),
+            Some(Value::Float(0.5))
+        );
+        assert_eq!(
+            table.output(
+                BODY,
+                &[],
+                AnimationQuery {
+                    alias: OTHER,
+                    ..query
+                }
+            ),
+            None
+        );
         assert!(!table.is_empty() && AnimLengths::default().is_empty());
     }
 }

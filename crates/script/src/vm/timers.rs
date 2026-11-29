@@ -49,6 +49,25 @@ enum AnimationRun {
     },
 }
 
+#[derive(Clone, Copy)]
+struct AnimationBinding {
+    target: VarKey,
+    slot: u8,
+    identifier: u64,
+    sticky: bool,
+}
+
+pub(super) struct AnimationPlayback {
+    alias: u64,
+    category: u64,
+    trees: Vec<u64>,
+    start_ms: u64,
+    seconds: f32,
+    speed: f32,
+    looping: bool,
+    outputs: [Option<AnimationBinding>; 13],
+}
+
 impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W> {
     pub(super) fn register_tick(&mut self, key: StateKey, start_ms: u64) {
         self.machine
@@ -112,6 +131,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                     Some(StateKind::Switch { .. }) => self.post(id, Event::Reevaluate(raw))?,
                     Some(StateKind::Ability { .. }) => self.activate_ability(key, 0)?,
                     Some(StateKind::ChaseVar) => self.tick_chase(key)?,
+                    Some(StateKind::Anim) => self.tick_animation(key, 0)?,
                     Some(StateKind::Watch) => self.check_watch(key)?,
                     Some(StateKind::Stack { .. }) => self.update_stack(key)?,
                     Some(StateKind::WaitFrames { target }) if target <= self.machine.frame => {
@@ -392,31 +412,9 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         layers.into_iter().map(|(_, _, tree)| tree).collect()
     }
 
-    /// `Anim` (leafall903/ORPHEUS `c239a84`, `src/ow174/game/script/nodes.py`
-    /// `Anim`, the client's `CC19A0`/`CC1E70`). On begin, an `m_EBEFB4A7`
-    /// output reads the animation's scalar (slot 2) while the state runs,
-    /// when the body's data has one. A true `m_37EE887D` arms no timer.
-    /// Otherwise the state runs for its authored length `m_86701C3E`; a
-    /// length under 1000 × `f32::EPSILON` (none authored reads 0) is the
-    /// model's: the animation's length on this body with the running blend
-    /// trees ([`Self::blend_trees`]) times `m_speedScalar` (1 without
-    /// one). Then timer 1 follows `m_A3B86BB0` and, unless `m_2DEAE6A9` is
-    /// true, the state finishes: the client's timer `0x7FF789BD1E70` posts
-    /// timer 1 (`0x7FF78AA814E0`) at the length's end always, and the
-    /// finish (`0x7FF78AA812E0`) only when the begin (`0x7FF789BCD510`)
-    /// found `m_2DEAE6A9` false (state `+835`): with it the state, and its
-    /// animation layer, stays on until something else ends it
-    /// (`m_154DBA91` is a play parameter, `0x7FF789BD19A0` `+56`). An
-    /// alias the body's set lacks is 0 s long (the client's lookup fails),
-    /// so that state ends in the frame it began, as the client's does
-    /// (OwnerPrediction.md "DayFirstShot2"), unless it holds. An alias
-    /// whose length the data can't tell, with no authored length, never
-    /// ends by itself (an assumption, as the Python reference:
-    /// docs/notes/behavior.md). A state that plays (it has time left, it
-    /// holds, or it has no timer) stores its handle in `m_7CCEC4F0`: the
-    /// client's play `0x7FF789BD5810` writes `{3, instance, state, 0}` (a
-    /// type 7 value, `0x7FF78AAB4A10`), which `STU_6E18DEA0` reads to
-    /// restart it ([`Self::restart_animation`]).
+    /// Native Anim outputs: BCD510 binds slots0..4 and up to eight named
+    /// channels. BD5D70 refreshes the compiled game-data sample each host
+    /// frame. These are vectors/scalars/identifiers, not a fixed scalar.
     pub(super) fn arm_animation(
         &mut self,
         key: StateKey,
@@ -425,44 +423,117 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
     ) -> Result<(), InitFault> {
         let id = key.instance;
         let site = self.site(id, node);
-        let mut alias = None;
-        let target = match expr::lvalue(field(&node.fields, "m_EBEFB4A7")) {
-            Ok(target) => target.map(|target| source_key(id, target)),
-            Err(error) => {
-                self.report(site, Issue::Expression(error));
-                None
-            }
-        };
-        if let Some(target) = target {
-            let Some(played) = self.animation_alias(id, node) else {
-                return Ok(());
-            };
-            alias = Some(played);
-            let scalar = match played {
-                AnimAlias::Zero => Some(0.0),
-                AnimAlias::Played(alias, category) => {
-                    let trees = self.blend_trees();
-                    self.world.animation_scalar(site, &trees, alias, category)
-                }
-                AnimAlias::Unknown => None,
-            };
-            if let Some(scalar) = scalar {
-                self.state_mut(key).expect("active anim").linked_variable = Some(target);
-                self.insert_link(
-                    target,
-                    VariableLink {
-                        state: key,
-                        priority: LINK_PRIORITY,
-                        output: LinkValue::Fixed(Value::Float(scalar)),
-                        stack: false,
-                    },
-                    depth,
-                )?;
-            }
-        }
-        let Some(run) = self.animation_run(id, node, alias) else {
+        let played = self.animation_alias(id, node);
+        let Some(run) = self.animation_run(id, node, played) else {
             return Ok(());
         };
+        if let Some(AnimAlias::Played(alias, category)) = played {
+            let fields = [
+                "m_3A3A95AA",
+                "m_EBEFB4A7",
+                "m_D44E0893",
+                "m_23C9E1D5",
+                "m_E84F7DD7",
+            ];
+            let mut outputs = [None; 13];
+            for (slot, name) in fields.into_iter().enumerate() {
+                outputs[slot] = self
+                    .output_key(id, node, name)
+                    .map(|target| AnimationBinding {
+                        target,
+                        slot: slot as u8,
+                        identifier: 0,
+                        sticky: false,
+                    });
+            }
+            let mut named = 0;
+            for channel in array_field(&node.fields, "m_C2F82271") {
+                if named == 8 {
+                    break;
+                }
+                let target = match expr::lvalue(field(channel, "m_F94DAB61")) {
+                    Ok(Some(target)) => source_key(id, target),
+                    Ok(None) => continue,
+                    Err(error) => {
+                        self.report(site, Issue::Expression(error));
+                        continue;
+                    }
+                };
+                let Some(Value::Asset(identifier)) =
+                    self.evaluate(id, node, field(channel, "m_EDACD840"), None)
+                else {
+                    continue;
+                };
+                if outputs[5..5 + named]
+                    .iter()
+                    .flatten()
+                    .any(|binding| binding.identifier == identifier)
+                {
+                    continue;
+                }
+                let sticky = field(channel, "m_271043A5");
+                let sticky = !sticky.is_null()
+                    && self
+                        .evaluate(id, node, sticky, None)
+                        .is_some_and(|value| truthy(&value));
+                outputs[5 + named] = Some(AnimationBinding {
+                    target,
+                    slot: (5 + named) as u8,
+                    identifier,
+                    sticky,
+                });
+                named += 1;
+            }
+            if outputs.iter().any(Option::is_some) {
+                let trees = self.blend_trees();
+                if let Some(length) = self.world.animation_length(site, &trees, alias, category) {
+                    let length = length as f32;
+                    let speed = field(&node.fields, "m_speedScalar");
+                    let speed = if speed.is_null() {
+                        1.0
+                    } else {
+                        self.evaluate(id, node, speed, None)
+                            .map_or(1.0, |value| expr::to_float(&value) as f32)
+                    };
+                    let seconds = match run {
+                        AnimationRun::Timed { seconds, .. } => seconds,
+                        _ => {
+                            // m37 suppresses the finish timer, not an authored
+                            // play length (BD19A0 -> BD5810's independent clock).
+                            let authored = self
+                                .evaluate(id, node, field(&node.fields, "m_86701C3E"), None)
+                                .map_or(0.0, |value| expr::to_float(&value) as f32);
+                            if authored >= MODEL_LENGTH_BELOW as f32 {
+                                authored
+                            } else {
+                                length * speed
+                            }
+                        }
+                    };
+                    self.machine.animations.insert(
+                        key,
+                        AnimationPlayback {
+                            alias,
+                            category,
+                            trees,
+                            start_ms: self.machine.now_ms,
+                            seconds,
+                            speed: if seconds > MODEL_LENGTH_BELOW as f32 {
+                                length / seconds
+                            } else {
+                                1.0
+                            },
+                            looping: matches!(run, AnimationRun::Untimed),
+                            outputs,
+                        },
+                    );
+                    self.tick_animation(key, depth)?;
+                    self.register_tick(key, self.machine.now_ms);
+                } else {
+                    self.report(site, Issue::UnsupportedField("animation output timing"));
+                }
+            }
+        }
         let plays = match run {
             AnimationRun::Untimed | AnimationRun::Endless => true,
             AnimationRun::Timed {
@@ -485,6 +556,92 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             }
         }
         self.arm_animation_timer(key, run)
+    }
+
+    pub(super) fn tick_animation(&mut self, key: StateKey, depth: usize) -> Result<(), InitFault> {
+        let Some(animation) = self.machine.animations.get(&key) else {
+            return Ok(());
+        };
+        let node = self
+            .graph(key.instance)
+            .state(usize::from(key.raw))
+            .expect("animation");
+        let site = self.site(key.instance, node);
+        let elapsed = self.machine.now_ms.saturating_sub(animation.start_ms) as f32 * 0.001_f32;
+        let time = if animation.seconds > MODEL_LENGTH_BELOW as f32 {
+            elapsed / animation.seconds
+        } else {
+            0.0
+        };
+        let time = if animation.looping {
+            crate::anim_lengths::wrap_time(time)
+        } else {
+            time
+        };
+        let values: [Option<(AnimationBinding, Value)>; 13] = std::array::from_fn(|i| {
+            let binding = animation.outputs[i]?;
+            let mut value = self.world.animation_output(
+                site,
+                &animation.trees,
+                AnimationQuery {
+                    alias: animation.alias,
+                    category: animation.category,
+                    time,
+                    slot: binding.slot,
+                    identifier: binding.identifier,
+                },
+            )?;
+            if binding.slot == 1 {
+                if let Value::Vector(parts) = &mut value {
+                    *parts = parts.map(|part| f64::from(part as f32 * animation.speed));
+                }
+            } else if binding.slot == 3
+                && let Value::Float(part) = &mut value
+            {
+                *part = f64::from(*part as f32 * animation.speed);
+            }
+            Some((binding, value))
+        });
+        for (binding, value) in values.into_iter().flatten() {
+            let old = self.machine.value(binding.target, None);
+            let retained = binding.sticky
+                && self
+                    .machine
+                    .links
+                    .get(&binding.target)
+                    .and_then(|links| links.iter().find(|link| link.state == key))
+                    .is_some_and(|link| truthy(&self.machine.link_value(link)));
+            if retained && !truthy(&value) {
+                continue;
+            }
+            if let Some(link) = self
+                .machine
+                .links
+                .get_mut(&binding.target)
+                .and_then(|links| links.iter_mut().find(|link| link.state == key))
+            {
+                link.output = LinkValue::Output {
+                    slot: binding.slot,
+                    value,
+                };
+                self.notify_value(binding.target, &old, Some(key))?;
+            } else {
+                self.insert_link(
+                    binding.target,
+                    VariableLink {
+                        state: key,
+                        priority: LINK_PRIORITY,
+                        output: LinkValue::Output {
+                            slot: binding.slot,
+                            value,
+                        },
+                        stack: false,
+                    },
+                    depth,
+                )?;
+            }
+        }
+        Ok(())
     }
 
     /// Posts an `Anim` state's timer 1 and its finish.
@@ -630,6 +787,10 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             instance,
             |_, event| !matches!(event, Event::Timer(raw, 1) | Event::Finish(raw) if *raw == state),
         );
+        if let Some(animation) = self.machine.animations.get_mut(&key) {
+            animation.start_ms = now;
+            animation.seconds = seconds;
+        }
         self.arm_animation_timer(key, run)
     }
 
