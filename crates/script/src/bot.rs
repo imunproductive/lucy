@@ -1823,7 +1823,11 @@ mod tests {
         world.yaw = 16_384;
         assert_eq!(
             world.native(site(FIRING_GRAPH), &facing),
-            Some(Value::Vector([1.0, 0.0, std::f64::consts::FRAC_PI_2.cos()]))
+            Some(Value::Vector([
+                1.0,
+                0.0,
+                f64::from(std::f64::consts::FRAC_PI_2.cos() as f32)
+            ]))
         );
         assert_eq!(
             world.related_entity(site(FIRING_GRAPH), EntityRelation::PossessedBody, ENTITY),
