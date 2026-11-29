@@ -101,6 +101,7 @@ impl Actor {
                 creation.definition
             ))
         })?;
+        let pet = definition.pet;
         let tags = definition.target_tags.clone();
         let roots = player_roots(definition, &graphs).map_err(io::Error::other)?;
         let variables = player_entity_variables(definition, 0.0, 0.0);
@@ -110,7 +111,7 @@ impl Actor {
             .unwrap_or(0);
         let mut world = PlayerWorld::new(Arc::clone(&graphs), owner, entity, team_bit, mode, hero);
         world.body = Some(creation.definition);
-        world.actor_owner = Some(creation.owner.unwrap_or(owner));
+        world.actor_owner = Some(if pet { creation.owner.unwrap_or(owner) } else { 0 });
         world.projectile_shooter = projectile.then_some(source.entity);
         world.map_rays = map_rays;
         world.map_variables = Some(Arc::clone(foreign_variables));
@@ -144,15 +145,15 @@ impl Actor {
         });
         *candidates = world.targets.take().unwrap_or_default();
         let component = started.map_err(io::Error::other)?;
-        let mut components = vec![
-            filter_component(team_bit),
-            WireComponent {
+        let mut components = vec![filter_component(team_bit)];
+        if pet {
+            components.push(WireComponent {
                 index: 72,
                 fields: vec![Some(ComponentValue::Entity(
                     creation.owner.unwrap_or(owner),
                 ))],
-            },
-        ];
+            });
+        }
         if world.vitals.maximum() > 0.0 {
             components.push(world.vitals.component());
         }
@@ -350,13 +351,13 @@ impl Actor {
 mod tests {
     use super::*;
 
-    fn actor_at(frame: u32) -> Actor {
+    fn actor_at(frame: u32, pet: bool) -> Actor {
         let graphs = Arc::new(
             GraphStore::from_json(
                 &serde_json::to_vec(&serde_json::json!({
                     "version": 1, "graphs": [], "bodies": {}, "missing": [],
                     "entities": { "0x0400000000001234": {
-                        "hero": null, "name": "clock", "graphs": [],
+                        "hero": null, "name": "clock", "graphs": [], "pet": pet,
                         "manager": null, "weapons": [], "target_tags": []
                     }}
                 }))
@@ -394,7 +395,7 @@ mod tests {
 
     #[test]
     fn the_birth_frame_is_advanced_exactly_once() {
-        let mut actor = actor_at(42);
+        let mut actor = actor_at(42, false);
         actor.advance_frame(42, &mut Vec::new()).unwrap();
         assert_eq!(actor.last_advanced_frame, 42);
         // Birth frame42 already consumed42*16+15=687ms, not merely its
@@ -408,7 +409,7 @@ mod tests {
 
     #[test]
     fn an_older_frame_still_fails_after_the_next_frame() {
-        let mut actor = actor_at(42);
+        let mut actor = actor_at(42, false);
         actor.advance_frame(43, &mut Vec::new()).unwrap();
         // The next frame consumed43*16+15=703ms. Only duplicate current
         // frames are skipped; stale frames retain the VM's exact error.
@@ -417,5 +418,26 @@ mod tests {
             error.to_string(),
             "statescript frame 42 starts before 703 ms"
         );
+    }
+
+    #[test]
+    fn native_owner_component_requires_the_authored_pet_capability() {
+        let pet = actor_at(42, true);
+        assert_eq!(
+            pet.create.components.iter().map(|component| component.index).collect::<Vec<_>>(),
+            [26, 72],
+        );
+        assert_eq!(
+            pet.create.components[1].fields,
+            [Some(ComponentValue::Entity(0xa000_0100))],
+        );
+        assert_eq!(pet.world.actor_owner, Some(0xa000_0100));
+
+        let non_pet = actor_at(42, false);
+        assert_eq!(
+            non_pet.create.components.iter().map(|component| component.index).collect::<Vec<_>>(),
+            [26],
+        );
+        assert_eq!(non_pet.world.actor_owner, Some(0));
     }
 }

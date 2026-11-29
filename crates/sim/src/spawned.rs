@@ -1289,7 +1289,7 @@ mod tests {
                 &serde_json::to_vec(&serde_json::json!({
                     "version": 1, "graphs": [], "bodies": {}, "missing": [],
                     "entities": { "0x0400000000001234": {
-                        "hero": null, "name": "physical", "graphs": [],
+                        "hero": null, "name": "physical", "graphs": [], "pet": true,
                         "manager": null, "weapons": [], "target_tags": []
                     }}
                 }))

@@ -236,8 +236,8 @@ pub struct PlayerWorld {
     plays: Vec<PlayRequest>,
     /// The knockbacks the body's graphs reported (`STU_AFBB59E9`).
     knockbacks: Vec<Knockback>,
-    /// A spawned actor's component-72 owner and optional projectile source.
-    /// None for an ordinary possessed hero body.
+    /// A spawned actor's component-72 owner (0 when it has no native pet
+    /// component) and optional projectile source. None for a possessed body.
     pub actor_owner: Option<u32>,
     pub projectile_shooter: Option<u32>,
     pub projectile_speed: f64,
