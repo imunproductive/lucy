@@ -631,7 +631,7 @@ mod tests {
         // 0.8 m in a single contact-solver move, not walking substeps.
         let dt = 0.016;
         let displacement = [50.0 * dt, 0.0, 0.0];
-        let peer = |position| CapsulePose { position, ..pose }.world_capsule();
+        let peer = |position| CapsulePose { position, ..pose };
         let mut straight = CharacterBody::new(Arc::clone(&world), pose, 0x08);
         straight.set_peers([peer([1.5, 0.0, 0.0])]);
         let stopped = straight.move_capsule(displacement, dt).unwrap();
@@ -700,7 +700,7 @@ mod tests {
             position: [0.45, 0.0, 1.22],
             ..pose
         };
-        let bot = bot_pose.world_capsule();
+        let bot = bot_pose;
         let swept = expanded(pose.swept_bounds(displacement), PROXY_MARGIN);
         assert!(!overlaps(
             swept.low.map(f64::from),

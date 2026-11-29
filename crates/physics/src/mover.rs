@@ -1082,8 +1082,7 @@ mod tests {
         velocity_step: fn(&VelocityStep<'_>, [f64; 3]) -> [f64; 3],
         project_fall: fn(f32, &posture::FallProjection) -> f32,
     ) {
-        assert!(mover.move_to.is_none() && mover.walk.is_none() && mover.turn.is_none());
-        assert!(mover.rise.is_none() && mover.motion.is_none());
+        assert!(mover.native.rows.is_empty() && mover.motion.is_none());
         assert!(mover.push.is_none());
         assert!(mover.once.is_empty() && mover.velocity_changes.is_empty());
         let active = mover.modifiers.at(command.frame);

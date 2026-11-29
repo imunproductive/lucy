@@ -314,8 +314,8 @@ impl Mover {
             if !moved {
                 // Scalar 27 changes capsule displacement time only, not
                 // behavior velocity, gravity, or the spring update.
-                let move_dt = (dt as f32)
-                    * (active.intent(MOVE_TIME_SCALE, 1.0).clamp(0.0, 100.0) as f32);
+                let move_dt =
+                    (dt as f32) * (active.intent(MOVE_TIME_SCALE, 1.0).clamp(0.0, 100.0) as f32);
                 if driven {
                     let [x, y, z] = velocity.map(|axis| axis as f32);
                     let delta = move_dt;
@@ -329,7 +329,12 @@ impl Mover {
                     vertical = velocity[1];
                 } else {
                     vertical = self.move_body(
-                        rays, velocity, normal, grounded, f64::from(move_dt), carry,
+                        rays,
+                        velocity,
+                        normal,
+                        grounded,
+                        f64::from(move_dt),
+                        carry,
                     )?;
                 }
             }
