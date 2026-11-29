@@ -79,7 +79,7 @@ use lucy_script::{
         ParentWrite, Pickup, PlayRequest, RaisedCriteria, Revision, Scaled, ScopeChange,
         ScopeSource, Snapshot, TargetCandidate, TrackedStat, VoiceRequest, combat_scale,
     },
-    weapons::{DamageTags, ProjectileBallistics},
+    weapons::DamageTags,
     wire::{Value as ScriptValue, Variables},
 };
 use lucy_wire::{
@@ -943,40 +943,6 @@ impl BodyScript {
             projectile.direction,
             projectile.pellets
         );
-        let rings = projectile.pellets.len() > 1;
-        let pellets: Vec<_> = if rings && damaging {
-            projectile
-                .pellets
-                .iter()
-                .filter_map(|&pellet| {
-                    ProjectileFlight::new(
-                        projectile.ballistics.clone(),
-                        projectile.origin,
-                        crate::weapon_spread::lifted(pellet, projectile.lift),
-                        None,
-                    )
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let tracked = if rings {
-            ProjectileBallistics {
-                direct: None,
-                blast: None,
-                ..projectile.ballistics
-            }
-        } else {
-            projectile.ballistics
-        };
-        let Some(flight) = ProjectileFlight::new(
-            tracked,
-            projectile.origin,
-            crate::weapon_spread::lifted(projectile.direction, projectile.lift),
-            None,
-        ) else {
-            return;
-        };
         let token = match (&mut self.projectiles, definition) {
             (Some(projectiles), Some(definition)) if projectile.leased => {
                 match (projectile.field, projectile.spawn) {
@@ -1001,6 +967,50 @@ impl BodyScript {
             }
             _ => None,
         };
+        // A rejected duplicate of a predicted shot must not start an
+        // unleased damage flight (and hence another expiry child volley).
+        if projectile.leased && token.is_none() {
+            return;
+        }
+        let rings = projectile.pellets.len() > 1;
+        let pellets: Vec<_> = if rings && damaging {
+            projectile
+                .pellets
+                .iter()
+                .filter_map(|&pellet| {
+                    ProjectileFlight::new(
+                        projectile.ballistics.clone(),
+                        projectile.origin,
+                        crate::weapon_spread::lifted(pellet, projectile.lift),
+                        None,
+                    )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut tracked = projectile.ballistics;
+        if rings {
+            tracked.direct = None;
+            // The independent pellets do the damage, but the tracked aim
+            // flight still needs the authored explosion kind and timing.
+            if let Some(blast) = &mut tracked.blast {
+                blast.hit.amount = 0.0;
+                blast.aura = None;
+                blast.knockback = None;
+            }
+        }
+        let Some(mut flight) = ProjectileFlight::new(
+            tracked,
+            projectile.origin,
+            crate::weapon_spread::lifted(projectile.direction, projectile.lift),
+            None,
+        ) else {
+            return;
+        };
+        if let Some((entity, volley)) = projectile.expiry_volley {
+            flight.set_expiry_volley(volley, entity, projectile.shot.frame);
+        }
         self.flights
             .extend(pellets.into_iter().map(|pellet| (None, pellet)));
         if token.is_none() && (rings || !damaging) {
@@ -6100,10 +6110,7 @@ impl WorldDelivery {
         let mover = &mut self.mover;
         let knocks = &mut self.knocks;
         let id = script.id;
-        let mut deliveries = Vec::new();
-        let projectiles = &mut script.projectiles;
-        let events = &mut self.projectile_events;
-        script.flights.retain_mut(|(token, flight)| {
+        let mut advance = |flight: &mut ProjectileFlight| {
             let result = step(id.entity, flight);
             if let (
                 Ok(Some(FlightEnd {
@@ -6116,13 +6123,35 @@ impl WorldDelivery {
                 mover.push(*knockback);
                 knocks.own_push();
             }
+            result
+        };
+        let mut deliveries = Vec::new();
+        let projectiles = &mut script.projectiles;
+        let events = &mut self.projectile_events;
+        let mut children = Vec::new();
+        script.flights.retain_mut(|(token, flight)| {
+            let result = advance(flight);
+            // Native expiry dispatch creates independent child flights.
+            // They keep flying after this parent lease is released. Owner
+            // confirmation aliases never create another physics flight.
+            children.extend(flight.take_expiry_children());
             if let Some(token) = token.filter(|token| token.is_server()) {
-                let exploded = match &result {
+                let (exploded, drain) = match &result {
                     Ok(None) => return true,
-                    Ok(Some(end)) => end.exploded.then(|| end.point.map(|value| value as f32)),
-                    Err(_) => None,
+                    Ok(Some(end)) => (
+                        end.exploded.then(|| end.point.map(|value| value as f32)),
+                        true,
+                    ),
+                    Err(_) => (None, false),
                 };
-                events.push((id, ProjectileEvent::ServerEnded { token, exploded }));
+                events.push((
+                    id,
+                    ProjectileEvent::ServerEnded {
+                        token,
+                        exploded,
+                        drain,
+                    },
+                ));
                 return false;
             }
             let (Some(token), Some(projectiles)) = (*token, projectiles.as_mut()) else {
@@ -6140,6 +6169,15 @@ impl WorldDelivery {
                 }
             }
         });
+        // A catch-up parent may have expired before this update's target.
+        // Advance those children through the remaining command frames
+        // now; children born at `tick` must wait for the following one.
+        children.retain_mut(|flight| {
+            !flight.needs_advance(tick) || matches!(advance(flight), Ok(None))
+        });
+        script
+            .flights
+            .extend(children.into_iter().map(|flight| (None, flight)));
         let Some(projectiles) = &mut script.projectiles else {
             return Ok(());
         };
@@ -6275,8 +6313,10 @@ impl WorldDelivery {
         token: ProjectileToken,
         tick: u32,
         explode: bool,
+        drain: bool,
     ) {
-        self.others.finish_projectile(body, token, tick, explode);
+        self.others
+            .finish_projectile(body, token, tick, explode, drain);
     }
 
     /// A server projectile's flight ended (`ProjectileEvent::ServerEnded`):
@@ -6287,10 +6327,12 @@ impl WorldDelivery {
         token: ProjectileToken,
         tick: u32,
         exploded: Option<[f32; 3]>,
+        drain: bool,
     ) {
         self.others
-            .finish_server_projectile(body, token, tick, exploded);
-        self.server_copies.finish(body, token, tick, exploded);
+            .finish_server_projectile(body, token, tick, exploded, drain);
+        self.server_copies
+            .finish(body, token, tick, exploded, drain);
     }
 
     /// The graphs of a server projectile's entity have a frame
