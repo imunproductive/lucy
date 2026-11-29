@@ -212,9 +212,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         Ok(())
     }
 
-    pub(super) fn collect_movement_modifiers(
-        &mut self,
-    ) -> Result<BTreeMap<ModifierKey, Modifier>, InitFault> {
+    pub(super) fn collect_movement_modifiers(&mut self) -> Result<MovementModifiers, InitFault> {
         let states: Vec<_> = self
             .machine
             .snapshot
@@ -227,7 +225,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 })
             })
             .collect();
-        let mut modifiers = BTreeMap::new();
+        let mut modifiers = MovementModifiers::default();
         for key in states {
             let id = key.instance;
             let node = self
@@ -237,44 +235,48 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             for (slot, config) in array_field(&node.fields, "m_BC5E91CF").iter().enumerate() {
                 self.spend("movement modifier")?;
                 let shape = config.get("$").and_then(Json::as_str);
-                // The vector form of set (`STU_09F9B1FE`) on channel 2 turns
-                // the direction forward throttle moves in: the mover keeps
-                // it in its list at +0x7D0 as type 2 and reads it after
-                // mods 17..19 (0x7FF789B43A94..0x7FF789B43D50), flat and
-                // unit, so only its heading counts and it goes to the mover
-                // as one ([`MOVE_HEADING`]). Rocket Punch's dash (`0D06`
-                // st42, the release facing #2083) is its only use in 1.74;
-                // the add and multiply forms (`STU_56F54BF7`,
-                // `STU_09441550`) and other channels are not modelled.
-                if shape == Some("STU_09F9B1FE")
-                    && config.get("m_CFEC5F76").and_then(Json::as_u64) == Some(2)
-                {
-                    let vector = match self.evaluate(id, node, field(config, "m_9B7A63EA"), None) {
-                        Some(Value::Vector(vector)) => vector,
-                        Some(_) => {
-                            self.report(
-                                self.site(id, node),
-                                Issue::UnsupportedField("movement direction"),
-                            );
-                            continue;
+                let vector_operation = match shape {
+                    Some("STU_56F54BF7") => Some((VectorOperation::Add, [0.0; 3])),
+                    Some("STU_09441550") => Some((VectorOperation::Multiply, [1.0; 3])),
+                    Some("STU_09F9B1FE") => Some((VectorOperation::Set, [0.0; 3])),
+                    _ => None,
+                };
+                if let Some((operation, default)) = vector_operation {
+                    // AA821B0/E75E70: a non-vector value uses the supplied
+                    // default, not a conversion to a scalar heading.
+                    let config_value = field(config, "m_9B7A63EA");
+                    let value = if config_value.is_null() {
+                        default
+                    } else {
+                        match self.evaluate(id, node, config_value, None) {
+                            Some(Value::Vector(value)) => value.map(|part| f64::from(part as f32)),
+                            Some(Value::Entity(entity)) => self.world.position(entity),
+                            Some(_) | None => default,
                         }
-                        None => continue,
+                    };
+                    let channel = config.get("m_CFEC5F76").and_then(Json::as_u64).unwrap_or(0);
+                    let Ok(channel) = u8::try_from(channel) else {
+                        self.report(
+                            self.site(id, node),
+                            Issue::UnsupportedField("movement vector channel"),
+                        );
+                        continue;
                     };
                     let Some(priority) =
                         self.movement_number(id, node, field(config, "m_priority"), 0.0)
                     else {
                         continue;
                     };
-                    modifiers.insert(
+                    modifiers.vectors.insert(
                         ModifierKey {
                             instance: id,
                             state: key.raw,
                             slot,
                         },
-                        Modifier {
-                            index: MOVE_HEADING,
-                            operation: Operation::Set,
-                            value: heading(vector),
+                        VectorModifier {
+                            channel,
+                            operation,
+                            value,
                             priority,
                         },
                     );
@@ -331,7 +333,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 else {
                     continue;
                 };
-                modifiers.insert(
+                modifiers.scalars.insert(
                     ModifierKey {
                         instance: id,
                         state: key.raw,

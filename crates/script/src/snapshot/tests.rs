@@ -650,6 +650,28 @@ fn initial_owner_delta_matches_python_stack_bindings_and_payloads() {
     assert_eq!(*delta.instances[&1].variables.value(100), Value::Integer(9));
     assert!(!delta.variables.has_links());
     assert!(!delta.instances[&1].variables.has_links());
+    // A binding-only volatility change must resend the binding without
+    // replacing its variable's own value; constant Stacks stay non-volatile.
+    let mut live = snapshot;
+    live.instances
+        .get_mut(&1)
+        .unwrap()
+        .states
+        .get_mut(&0)
+        .unwrap()
+        .value_volatile = true;
+    let live = encoder.project(&live, View::Owner).unwrap();
+    assert!(live.instances[&1].variables.bindings[&100][0].volatile);
+    assert!(
+        live.variables.bindings[&7]
+            .iter()
+            .all(|binding| !binding.volatile)
+    );
+    let delta = encoder
+        .differences(&owner, &live, &BTreeSet::new(), &BTreeSet::new())
+        .unwrap();
+    assert!(delta.instances[&1].variables.has_links());
+    assert_eq!(*delta.instances[&1].variables.value(100), Value::Integer(9));
 }
 
 /// A Stack that adds to its own variable (Ana's `0B94` st77: `#23184e +
