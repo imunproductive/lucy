@@ -2482,6 +2482,58 @@ fn winstons_jump_landing_effect_repeats_without_a_damage_target() {
     );
 }
 
+/// Slam's real search st60 carries slot55's custom seconds. Its empty
+/// output still admits transition st62, aborting the search and beginning
+/// the authored ground shockwave st44 without any invented timeout.
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog"]
+fn doomfists_slam_ground_state_follows_an_empty_supported_search() {
+    const DOOMFIST: u64 = 0x02e0_0000_0000_012f;
+    let (mut runtime, spawn) = hero_body(DOOMFIST, None, None);
+    // No enemy is nearby, but the native relation filter still needs its
+    // searcher's body in the world to determine the owning team.
+    runtime.set_target_candidates(&[standing(
+        spawn.entity,
+        0,
+        spawn.entity & !0xff,
+        spawn.pose.position,
+    )]);
+    runtime.world.take_health_changes();
+    let instance = runtime
+        .snapshot()
+        .unwrap()
+        .instances
+        .iter()
+        .find_map(|(&id, instance)| (instance.graph == 0x0b27).then_some(id))
+        .expect("Doomfist's Slam root");
+    assert!(
+        runtime
+            .component
+            .begin_state(instance, 60, &mut runtime.world)
+            .unwrap()
+    );
+    let targets = runtime.component.resolved_variable(
+        instance,
+        lucy_script::expr::Variable {
+            scope: lucy_script::expr::Scope::Instance,
+            id: 1182,
+        },
+    );
+    assert_eq!(
+        targets,
+        Some(Value::Array(Vec::new())),
+        "{:#?}",
+        runtime.snapshot().unwrap().instances[&instance]
+    );
+    runtime.component.run_now(&mut runtime.world).unwrap();
+    let snapshot = runtime.snapshot().unwrap();
+    let slam = &snapshot.instances[&instance];
+    assert!(!slam.states[&60].active);
+    assert_eq!(slam.states[&62].activation, 1);
+    assert_eq!(slam.states[&44].activation, 1);
+    assert!(runtime.world.take_health_changes().is_empty());
+}
+
 /// Storm Bow `00B9` st7 chases #677 toward 1 at 1.375/s; release captures
 /// it in #18954 before st4 fires at 25 + 85 * charge metres per second.
 #[test]
