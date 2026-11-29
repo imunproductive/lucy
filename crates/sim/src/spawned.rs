@@ -1024,6 +1024,20 @@ mod tests {
             [first.position, second.position],
         );
         assert!(spawned.actors().all(|actor| actor.world.actor_owner == Some(first.owner)));
+        // Empty roots still produce a live snapshot: membership is physical,
+        // not a consequence of having an active graph instance.
+        for actor in spawned.actors() {
+            let snapshot = actor.component.snapshot().expect("a live empty-root actor");
+            assert!(snapshot.instances.is_empty());
+        }
+        assert_eq!(
+            spawned
+                .entity_variables()
+                .into_iter()
+                .map(|(entity, _)| entity)
+                .collect::<Vec<_>>(),
+            [first.entity, second.entity],
+        );
         let moved = ProjectileActorFlight { position: [8.0, 9.0, 10.0], ..second };
         spawned.advance(11, vec![], [], &[moved]);
         assert!(spawned.take_projectile_births().next().is_none());
@@ -1031,6 +1045,18 @@ mod tests {
         assert_eq!(spawned.actors().next().unwrap().world.position, moved.position);
         assert_eq!(spawned.take_ended_flights(), [first.key]);
         assert_eq!(spawned.flight_speeds().collect::<Vec<_>>(), [(second.key, 1.0)]);
+        assert_eq!(
+            spawned
+                .entity_variables()
+                .into_iter()
+                .map(|(entity, _)| entity)
+                .collect::<Vec<_>>(),
+            [second.entity],
+        );
+        spawned.advance(12, vec![], [], &[]);
+        assert!(spawned.entities().is_empty());
+        assert!(spawned.entity_variables().is_empty());
+        assert_eq!(spawned.take_ended_flights(), [second.key]);
     }
 
     /// The damaging orb (`1E61.003`, graph `1100`): `02D5` (50 a second)
