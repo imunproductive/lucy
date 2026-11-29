@@ -55,6 +55,10 @@ struct ProbedBody {
 }
 
 impl OwnerBodyRuntime for ProbedBody {
+    fn filter_word(&self) -> Option<u64> {
+        self.body.filter_word()
+    }
+
     fn snapshot(&self) -> Option<&Snapshot> {
         self.body.snapshot()
     }

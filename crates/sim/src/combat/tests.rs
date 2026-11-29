@@ -476,6 +476,7 @@ fn shooters_hit_other_teams_and_everyone_in_a_free_for_all() {
         target: PlayerTarget {
             body,
             team,
+            filter: crate::scene::body_filter(0x80_0000 << team, dead),
             pose: TargetPose {
                 feet: [0.0; 3],
                 height: 1.8,
@@ -580,6 +581,7 @@ fn target_searches_see_the_players_then_the_bots() {
     let player = PlayerTarget {
         body: SHOOTER.source,
         team: 1,
+        filter: crate::scene::body_filter(0x100_0000, true),
         pose: pose.clone(),
         dead: true,
         health: None,
@@ -598,6 +600,7 @@ fn target_searches_see_the_players_then_the_bots() {
             entity: SHOOTER.source,
             team: Some(1),
             dead: true,
+            filter: crate::scene::body_filter(0x100_0000, true),
             controller: Some(SHOOTER.source & !0xff),
             player: Some(SHOOTER.source & !0xff),
             ai: false,
@@ -656,6 +659,7 @@ fn a_players_shot_on_another_player_carries_its_tags_and_way() {
     let player = |body, team, feet| PlayerTarget {
         body,
         team,
+        filter: crate::scene::body_filter(0x80_0000 << team, false),
         pose: TargetPose {
             feet,
             height: 1.8,
@@ -818,6 +822,7 @@ fn the_biotic_rifle_heals_hurt_allies_and_damages_enemies() {
     let player = |hurt| PlayerTarget {
         body: 0xa000_0201,
         team: 0,
+        filter: crate::scene::body_filter(0x80_0000, false),
         pose: TargetPose {
             feet: [x - 4.0, y, z],
             height: 1.8,
@@ -934,6 +939,7 @@ fn a_projectile_deals_with_the_modifiers_of_its_launch() {
     let player = |body, dealt| PlayerTarget {
         body,
         team: 0,
+        filter: crate::scene::body_filter(0x80_0000, false),
         pose: TargetPose {
             feet: [x - 20.0, y, z + 10.0],
             height: 1.8,
