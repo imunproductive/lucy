@@ -470,6 +470,11 @@ fn verified_body_starts_fresh_instances_and_advances_only_its_own_retail_clock()
     assert_eq!(first.movement_modifiers().map(BTreeMap::len), Some(0));
     assert_eq!(first.world.position(spawn.entity), spawn.pose.position);
     assert_eq!(first.world.movement, spawn.pose);
+    let [x, y, z] = spawn.pose.position;
+    assert_eq!(
+        first.eye_position(),
+        Some([x, y + factory.combat.eyes.standing, z])
+    );
     assert_eq!(second.snapshot().unwrap().entity, spawn.entity + 1);
 
     let site = Site {
@@ -507,6 +512,11 @@ fn verified_body_starts_fresh_instances_and_advances_only_its_own_retail_clock()
     let sample = sample_movement_flags(&posed).expect("a regular posed movement record");
     assert_eq!(first.world.movement, posed);
     assert_eq!(first.world.movement_sample(site), Some(sample));
+    let [x, y, z] = posed.position;
+    assert_eq!(
+        first.eye_position(),
+        Some([x, y + factory.combat.eyes.height(mover.crouched()), z])
+    );
     assert_eq!(first.component.now_ms(), 102 * FRAME_MS - 1);
     assert_eq!(second.component.now_ms(), 101 * FRAME_MS - 1);
     let gap = Command {
@@ -562,6 +572,8 @@ fn verified_body_starts_fresh_instances_and_advances_only_its_own_retail_clock()
         .unwrap();
     assert_eq!(first.world.throttles, [0, 0]);
     assert_eq!(first.component.now_ms(), 202 * FRAME_MS - 1);
+    first.world.eye_height = None;
+    assert_eq!(first.eye_position(), None);
 }
 
 #[test]
@@ -2138,6 +2150,7 @@ fn a_dead_body_counts_its_respawn_down_in_the_mode_body_script() {
         ai: true,
         ai_control: None,
         feet: [0.0, 0.0, 6.0],
+        eye_position: None,
         height: 1.8,
         radius: 0.4,
         yaw: 0.0,
@@ -2513,6 +2526,7 @@ fn the_charge_graph_charges_soldier_s_ultimate() {
         ai: true,
         ai_control: None,
         feet: [0.0; 3],
+        eye_position: None,
         height: 1.8,
         radius: 0.4,
         yaw: 0.0,
@@ -2603,6 +2617,7 @@ fn doomfists_passive_grants_temporary_shields_that_drain() {
         ai: false,
         ai_control: None,
         feet: [0.0; 3],
+        eye_position: None,
         height: 1.8,
         radius: 0.4,
         yaw: 0.0,
@@ -2823,6 +2838,7 @@ fn standing(entity: u32, team: u8, controller: u32, feet: [f64; 3]) -> TargetCan
         ai: false,
         ai_control: None,
         feet,
+        eye_position: None,
         height: 1.8,
         radius: 0.4,
         yaw: 0.0,
@@ -2986,6 +3002,7 @@ fn the_biotic_field_aura_heals_the_body_through_its_own_graph() {
         ai: false,
         ai_control: None,
         feet: [0.0; 3],
+        eye_position: None,
         height: 1.8,
         radius: 0.4,
         yaw: 0.0,
@@ -3064,6 +3081,7 @@ fn the_healing_orbs_aura_heals_an_ally_for_its_thrower() {
         ai: false,
         ai_control: None,
         feet: [0.0; 3],
+        eye_position: None,
         height: 1.8,
         radius: 0.4,
         yaw: 0.0,

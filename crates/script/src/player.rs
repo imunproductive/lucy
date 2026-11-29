@@ -946,14 +946,6 @@ impl World for PlayerWorld {
                     ai.has_component_92(self.graphs.ai_definitions())
                 })))
             }
-            // Where the body's eye is (quick melee `0043` st5 measures the
-            // eye's height above the feet with it, and looks from it,
-            // `m_D59188D5`): its feet and the eye's height as the match
-            // gives it. Fairly sure, from that use.
-            "STU_21A13145" if self.is_player_site(site) && is_owner(config.get("m_entity")) => {
-                let [x, y, z] = self.position;
-                self.eye_height.map(|eye| Value::Vector([x, y + eye, z]))
-            }
             // The body's knockback scale (the mover's mod 26, as the match
             // gives it): Rocket Punch's victim graph `0D07` scales its
             // push by it (rid54's velocity action, after rid46/rid61;
@@ -1222,6 +1214,7 @@ mod tests {
             ai: false,
             ai_control: None,
             feet,
+            eye_position: None,
             height: 1.8,
             radius: 0.4,
             yaw: 0.0,

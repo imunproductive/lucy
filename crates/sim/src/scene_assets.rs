@@ -1074,6 +1074,11 @@ impl PreparedScene {
         self.hitboxes.hardpoints(body)
     }
 
+    /// The body's derived first-person profile, without fallback-hero eyes.
+    pub(crate) fn body_eyes(&self, body: u64) -> Option<lucy_content::heroes::Eyes> {
+        self.eyes.get(body)
+    }
+
     pub fn heroes(&self) -> &HeroCatalog {
         &self.heroes
     }
@@ -2290,6 +2295,7 @@ mod tests {
             ai: false,
             ai_control: None,
             feet: [x + dx, y, z],
+            eye_position: None,
             height: 1.8,
             radius: 0.4,
             yaw: 0.0,
@@ -2400,6 +2406,7 @@ mod tests {
             ai: false,
             ai_control: None,
             feet: [x + dx, y, z + dz],
+            eye_position: None,
             height: 1.8,
             radius: 0.4,
             yaw: 0.0,
@@ -2517,6 +2524,7 @@ mod tests {
             team,
             filter: crate::scene::body_filter(0x80_0000 << team, false),
             pose: scene.player_target(hero, [x + dx, y, z + dz], 0, false),
+            eye_position: None,
             dead: false,
             health: None,
             hardpoints: None,
@@ -2813,6 +2821,7 @@ mod tests {
             team: 0,
             filter: crate::scene::body_filter(0x80_0000, false),
             pose: scene.player_target(hero, feet, yaw, false),
+            eye_position: None,
             dead: false,
             health: None,
             hardpoints: scene.body_hardpoints(hero.body),

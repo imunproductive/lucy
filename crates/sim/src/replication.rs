@@ -385,6 +385,12 @@ pub trait OwnerBodyRuntime: Send {
         None
     }
 
+    /// The body's canonical native eye point, including its live stance
+    /// and graph-owned eye offsets. None when this runtime cannot provide it.
+    fn eye_position(&self) -> Option<[f64; 3]> {
+        None
+    }
+
     /// New health revisions supersede older ones, including any slot clears.
     fn take_health_update(&mut self) -> Option<WorldComponent> {
         None
@@ -4771,6 +4777,12 @@ impl WorldDelivery {
             body: body.id.entity,
             filter: self.filter_word()?,
             movement_parent: mover.record().parent.map(|parent| parent.entity),
+            eye_position: scene.body_eyes(hero.body).and_then(|_| {
+                self.body_script
+                    .as_ref()
+                    .filter(|script| script.id == body.id)
+                    .and_then(|script| script.runtime.eye_position())
+            }),
             team,
             pose: {
                 let pose = mover.pose();

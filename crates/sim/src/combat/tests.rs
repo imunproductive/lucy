@@ -485,6 +485,7 @@ fn shooters_hit_other_teams_and_everyone_in_a_free_for_all() {
                 yaw: 0.0,
                 shapes: None,
             },
+            eye_position: None,
             dead,
             health: Some([if hurt { 100.0 } else { 200.0 }, 200.0]),
             hardpoints: None,
@@ -583,6 +584,7 @@ fn target_searches_see_the_players_then_the_bots() {
         team: 1,
         filter: crate::scene::body_filter(0x100_0000, true),
         pose: pose.clone(),
+        eye_position: Some([1.0, 3.125, 3.0]),
         dead: true,
         health: None,
         hardpoints: None,
@@ -606,6 +608,7 @@ fn target_searches_see_the_players_then_the_bots() {
             ai: false,
             ai_control: None,
             feet: pose.feet,
+            eye_position: Some([1.0, 3.125, 3.0]),
             height: pose.height,
             radius: pose.radius,
             yaw: pose.yaw,
@@ -632,6 +635,13 @@ fn target_searches_see_the_players_then_the_bots() {
         assert_eq!(
             (candidate.feet, candidate.height, candidate.radius),
             (target.feet, target.height, target.radius)
+        );
+        let [x, y, z] = bot.position;
+        assert_eq!(
+            candidate.eye_position,
+            scene
+                .body_eyes(bot.spawn.body)
+                .map(|eyes| [x, y + eyes.standing, z])
         );
     }
 }
@@ -668,6 +678,7 @@ fn a_players_shot_on_another_player_carries_its_tags_and_way() {
             yaw: 0.0,
             shapes: None,
         },
+        eye_position: None,
         dead: false,
         health: None,
         hardpoints: None,
@@ -831,6 +842,7 @@ fn the_biotic_rifle_heals_hurt_allies_and_damages_enemies() {
             yaw: 0.0,
             shapes: None,
         },
+        eye_position: None,
         dead: false,
         health: Some([if hurt { 100.0 } else { 200.0 }, 200.0]),
         hardpoints: None,
@@ -948,6 +960,7 @@ fn a_projectile_deals_with_the_modifiers_of_its_launch() {
             yaw: 0.0,
             shapes: None,
         },
+        eye_position: None,
         dead: false,
         health: None,
         hardpoints: None,
