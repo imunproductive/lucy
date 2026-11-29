@@ -1369,6 +1369,28 @@ mod tests {
         mover.pose.fall = mover.posture.fall;
     }
 
+    /// The corpus's sole non-fall wire difference: 040000000000200B,
+    /// F19604 velocity.X. Reconstruct its recorded search direction through
+    /// CD9967's native witness normal, triangle normalization, three-normal
+    /// manifold sum, single-plane clip and grounded speed preservation.
+    /// The hardware estimate is evaluated on this CPU, not a captured CPU's.
+    fn native_gjk_corpus_velocity_x() -> f64 {
+        use crate::contact::math::{add, dot, normalize, scale, sub};
+
+        let vector = [1048855296, 1057356584, 3200942592].map(f32::from_bits);
+        let squared = dot(vector, vector);
+        let estimate = lucy_simd::reciprocal_sqrt_estimate(squared);
+        let half = (squared * 0.5) * (estimate * estimate);
+        let inverse = (0.5 - half) * estimate + estimate;
+        let triangle = normalize(scale(vector, inverse));
+        let plane = normalize(add(add(triangle, triangle), triangle));
+        let velocity = [3238031734, 2147483648, 1072921761].map(f32::from_bits);
+        let projected = sub(velocity, scale(plane, dot(plane, velocity)));
+        let [x, y, z] = projected.map(f64::from);
+        let factor = (((x * x + y * y) + z * z) / (x * x + z * z)).sqrt();
+        (x * factor * 1024.0).round() / 1024.0
+    }
+
     #[test]
     #[ignore = "requires a derived 104319 Practice Range movement cache"]
     fn practice_range_player_movement_records_match_python() {
@@ -1491,8 +1513,21 @@ mod tests {
                             kinematics::reference::python,
                             python_projected_fall,
                         );
+                        let mut python_reference = python_mover.pose();
+                        // Native distance-GJK RSQRTPS at 0x7FF789CD9967
+                        // changes only this field of this record. Check its
+                        // native kernel and wire rounding on this CPU, then
+                        // retain the Python field for the original full SHA.
+                        if body == 0x0400_0000_0000_200b && pose.frame == 19604 {
+                            assert_eq!(
+                                python_reference.velocity[0],
+                                native_gjk_corpus_velocity_x(),
+                                "native distance-GJK witness velocity"
+                            );
+                            python_reference.velocity[0] = -7.200_195_312_5;
+                        }
                         let record =
-                            movement_record(&python_mover.pose(), Some(pose.frame + 2)).unwrap();
+                            movement_record(&python_reference, Some(pose.frame + 2)).unwrap();
                         digest.update((record.bit_len() as u32).to_le_bytes());
                         digest.update(record.as_bytes());
                         let active = if (12..35).contains(&((pose.frame - first) % 72)) {
