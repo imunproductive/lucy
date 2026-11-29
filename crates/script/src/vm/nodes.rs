@@ -1213,6 +1213,14 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             }
             "STUStatescriptStateAnim" => StateKind::Anim,
             "STU_691BFA55" | "STU_7CA2FBAF" => StateKind::Effect,
+            // Record 741, vtable 0x7FF78B55EA78: begin/update/event and
+            // writer/reader/block are nullsubs. After-begin 0x7FF7899CFBD0
+            // removes and rebuilds component 83's client look stacks
+            // (0x7FF7899D0F20/0x7FF7899D0470); dependency changes repeat
+            // that hook. End only cleans up renderer records, never
+            // finishes the state. No component mirror or server output:
+            // keep the graph's activity, not guessed targets or colours.
+            "STU_DC80F7E6" => StateKind::LookModifier,
             "STU_38EE1100" => StateKind::SendMessage,
             "STUStatescriptStateCosmeticEntity" => StateKind::CosmeticEntity,
             "STUStatescriptStateChaseVar" => StateKind::ChaseVar,
@@ -1492,6 +1500,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             StateKind::Plain
             | StateKind::MovementMod
             | StateKind::Effect
+            | StateKind::LookModifier
             | StateKind::ActiveQuery
             | StateKind::StatTime => {}
         }

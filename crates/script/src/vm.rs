@@ -1591,6 +1591,11 @@ pub enum StateKind {
         level: u8,
     },
     Effect,
+    /// `STU_DC80F7E6`: client component 83's look-modifier stack. Its
+    /// targets, rows and reactive bindings belong to the client's renderer;
+    /// the server keeps only the authored plugs and activation lifetime.
+    /// All three native codec slots are empty (record 741).
+    LookModifier,
     SendMessage,
     CosmeticEntity,
     ChaseVar,
