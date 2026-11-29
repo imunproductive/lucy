@@ -33,6 +33,7 @@ mod lists;
 mod map_areas;
 mod map_chunk;
 mod mode_props;
+pub mod model_pose;
 mod navigation;
 mod objectives;
 mod preload;

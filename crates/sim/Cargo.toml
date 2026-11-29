@@ -13,6 +13,7 @@ lucy-content.workspace = true
 lucy-core.workspace = true
 lucy-physics.workspace = true
 lucy-script.workspace = true
+lucy-simd.workspace = true
 lucy-wire.workspace = true
 lucy-workshop.workspace = true
 serde.workspace = true
