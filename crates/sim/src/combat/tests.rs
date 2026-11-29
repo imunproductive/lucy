@@ -1386,7 +1386,7 @@ fn zero_amount_healing_hits_deliver_aura_without_enemy_damage_or_combat_credit()
         .position(|bot| bot.spawn.team == 1)
         .unwrap();
     let [x, y, z] = scene.bots()[friendly].position;
-    scene.bots_mut()[enemy].position = [x + 2.0, y, z];
+    scene.bots_mut()[enemy].position = [x - 2.0, y, z];
     let friendly_body = scene.bots()[friendly].entity;
     let mut combat = Combat::new(&scene);
     let context = ShotContext {
@@ -1397,12 +1397,15 @@ fn zero_amount_healing_hits_deliver_aura_without_enemy_damage_or_combat_credit()
     combat.record_poses(&scene, &[], context.tick);
     let before = combat.targets[enemy].vitals.lock().unwrap().total();
     let shot = PosedHitscan {
-        actor_radii: ActorRadii::default(),
+        actor_radii: ActorRadii {
+            enemy: 0.0,
+            ally: f64::from(0.3_f32),
+        },
         map_radius: 0.0,
         shot: None,
         source: SHOOTER.source,
-        origin: [x + 10.0, y + 1.2, z],
-        direction: [-1.0, 0.0, 0.0],
+        origin: [x - 8.0, y + 1.2, z],
+        direction: [1.0, 0.0, 0.0],
         command: Command {
             frame: 1000,
             ..Command::default()
@@ -1454,7 +1457,7 @@ fn zero_amount_healing_hits_deliver_aura_without_enemy_damage_or_combat_credit()
             definition: None,
             direct: Some(shot.hit),
             blast: None,
-            actor_radii: ActorRadii::default(),
+            actor_radii: shot.actor_radii,
             body_continuations: 0,
             map_radius: 0.0,
             gravity: 0.0,

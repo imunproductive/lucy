@@ -7180,8 +7180,10 @@ fn weapon_hit_filters_read_live_health_relationship_and_actor_masks() {
         (0x206, 1, 64, health(100.0)),
         (0x207, 0, 2, health(100.0)),
     ]);
+    // 1932's native branches are A ? hurt : !(E || A64), not A || E || A64.
+    // Here A/E are the kind1 ally/hostile tests, A64 the kind64 ally test.
     for (filter, expected) in [
-        (bap, [true, false, true, true, true, false, false]),
+        (bap, [true, false, false, false, false, true, true]),
         (ana, [true, false, true, true, false, true, true]),
     ] {
         let fixture = graph(
