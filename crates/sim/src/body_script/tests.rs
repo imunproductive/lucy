@@ -3227,6 +3227,9 @@ fn crossfade_follows_foreign_song_and_amp_changes() {
     const LUCIO: u32 = 0xa000_0201;
     let (mut runtime, spawn) = charge_body(SOLDIER, None);
     runtime.set_target_candidates(&[TargetCandidate {
+        published_hero: None,
+        filter: 0,
+        eye_position: None,
         entity: LUCIO,
         team: Some(0),
         dead: false,

@@ -839,6 +839,9 @@ mod tests {
             .add_pool(lucy_script::vitals::PoolKind::Health, 100.0, 100.0)
             .unwrap();
         let body = |entity, team| TargetCandidate {
+            published_hero: None,
+            filter: 0,
+            eye_position: None,
             entity,
             team: Some(team),
             dead: false,
