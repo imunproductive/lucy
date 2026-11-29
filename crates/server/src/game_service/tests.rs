@@ -1232,6 +1232,7 @@ fn exercise_prepared_world(fixture: PreparedFixture) {
         ])
     };
     let mut outgoing = Vec::new();
+    let mut bot_entities = HashSet::new();
     let result = dispatch_scene(
         &request,
         &login,
@@ -1247,6 +1248,7 @@ fn exercise_prepared_world(fixture: PreparedFixture) {
         (&assets, &collection),
         |map| {
             let mut scene = assets.prepare(map)?;
+            bot_entities.extend(scene.bots().iter().map(|bot| bot.entity));
             if let PreparedFixture::Projectile = fixture {
                 let [x, y, z] = scene.map().spawn_point(0, 0).unwrap().0;
                 let bots = scene.bots_mut();
@@ -1367,12 +1369,9 @@ fn exercise_prepared_world(fixture: PreparedFixture) {
     let mut mode = false;
     let mut controller = false;
     let mut controller_frames = ControllerFrames::default();
-    // The mode's and the controller's first script chunks (the Training
-    // Partner's player, `player_entity(1)`, and his body have their own,
-    // as do the server placeables whose scripts run whole and the
-    // entities their graphs make (the health packs' visuals, running
-    // `0EB9`), once their creates arrived (`placed_script.rs`): not
-    // checked here).
+    // The mode's and controller's first chunks are checked here. Training
+    // Partner, native Training Bot and placeable scripts now start whole
+    // too; their own acknowledged-create prerequisite is checked below.
     let mut first_script = |record: &WorldRecord, mode: &mut bool, controller: &mut bool| {
         let Some(script) = &record.script else {
             return;
@@ -1381,7 +1380,11 @@ fn exercise_prepared_world(fixture: PreparedFixture) {
         let made = (lucy_script::placed::MADE_FIRST
             ..lucy_script::placed::MADE_FIRST + lucy_script::placed::MADE_SPAN)
             .contains(&record.entity);
-        if record.entity & !0xFF == player_entity(1) || placeable || made {
+        if record.entity & !0xFF == player_entity(1)
+            || bot_entities.contains(&record.entity)
+            || placeable
+            || made
+        {
             return;
         }
         if record.entity == GAME_MODE_ENTITY {

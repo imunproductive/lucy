@@ -3558,7 +3558,10 @@ fn controller_and_training_bot_supported_startup_edges_match_python() {
         assert_eq!(bot.instances[&2].graph, 0x0d24);
         assert_eq!(bot.instances[&2].parent, Some((1, 3)));
         assert_eq!(active(&bot, 2), [56, 76]);
-        assert!(!bot.initialization_complete());
+        // The sourced empty-payload LookModifier now admits 0C18's last
+        // startup state; the controller's separate unsupported edge above
+        // remains unchanged.
+        assert!(bot.initialization_complete(), "{:?}", bot.diagnostics);
     }
 }
 

@@ -483,6 +483,14 @@ impl World for BotWorld {
         self.targets.as_deref()
     }
 
+    fn entity_filter_flags(&self, _site: Site, entity: u32) -> Option<u64> {
+        self.targets
+            .as_deref()?
+            .iter()
+            .find(|body| body.entity == entity)
+            .map(TargetCandidate::filter_word)
+    }
+
     /// A bot has no player: it sees the bodies where they are.
     fn seen_bodies(&self, _site: Site) -> Option<SeenBodies<'_>> {
         Some(SeenBodies::Listed)
@@ -1987,6 +1995,15 @@ mod tests {
         };
         bot.set_target_candidates(std::slice::from_ref(&candidate));
         assert_eq!(
+            bot.world
+                .entity_filter_flags(site(REBUILD_GRAPH), ENTITY + 1),
+            Some(candidate.filter_word())
+        );
+        assert_eq!(
+            bot.world.entity_filter_flags(site(REBUILD_GRAPH), ENTITY),
+            None
+        );
+        assert_eq!(
             bot.world.entity_position(site(REBUILD_GRAPH), ENTITY),
             Some([1.0, 2.0, 3.0])
         );
@@ -2011,6 +2028,10 @@ mod tests {
         assert_eq!(bot.world.owner_position, Some([1.0, 2.0, 3.0]));
         candidate.entity = ENTITY;
         bot.set_target_candidates(std::slice::from_ref(&candidate));
+        assert_eq!(
+            bot.world.entity_filter_flags(site(REBUILD_GRAPH), ENTITY),
+            Some(candidate.filter_word())
+        );
         assert_eq!(
             bot.world.entity_position(site(REBUILD_GRAPH), ENTITY),
             Some([4.0, 5.0, 6.0])
