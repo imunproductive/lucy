@@ -49,6 +49,13 @@ fn the_bodies_aliases_have_their_lengths() {
         set("0x0400000000000022")["0x0C8000000000043C"]["lengths"],
         json!({"any": 4.766667})
     );
+    // Ball's roll-entry state 1203/25 selects category006E through a
+    // pass-through node below the compiled selector, then starts its
+    // untimed closed-pose state24 when this native0.6s clip finishes.
+    assert_eq!(
+        set("0x040000000000200B")["0x0C800000000005A5"]["lengths"]["0x028000000000006E"],
+        json!(0.6)
+    );
     let reset = set("0x0400000000001403")["0x0C80000000000451"]["lengths"]
         .as_object()
         .unwrap();
