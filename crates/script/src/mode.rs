@@ -454,9 +454,10 @@ impl World for ModeWorld {
                 .map_tags
                 .as_ref()
                 .is_some_and(|tags| tags.get(entity).is_some())
-            || self.map_variables.as_ref().is_some_and(|snapshot| {
-                snapshot.iter().any(|(current, _)| *current == entity)
-            });
+            || self
+                .map_variables
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.iter().any(|(current, _)| *current == entity));
         Some(known)
     }
 
@@ -476,10 +477,15 @@ impl World for ModeWorld {
                 .foreign
                 .get(&(entity, id))
                 .cloned()
-                .or_else(|| self.map_variables.as_ref()
-                    .and_then(|snapshot| snapshot.iter().find(|(current, _)| *current == entity))
-                    .and_then(|(_, variables)| variables.get(&id))
-                    .cloned())
+                .or_else(|| {
+                    self.map_variables
+                        .as_ref()
+                        .and_then(|snapshot| {
+                            snapshot.iter().find(|(current, _)| *current == entity)
+                        })
+                        .and_then(|(_, variables)| variables.get(&id))
+                        .cloned()
+                })
                 .unwrap_or(Value::Null);
         }
         self.graphs
@@ -1060,14 +1066,24 @@ impl ModeScript {
 
     /// Full shared snapshot, distinct from incremental objective updates
     /// above, which retain their existing per-entity settle ordering.
-    pub fn set_map_variables(&mut self, variables: &Arc<[(u32, Variables)]>) -> Result<(), InitFault> {
-        if self.world.map_variables.as_ref().is_some_and(|old| Arc::ptr_eq(old, variables))
-            && !self.component.has_pending_projectile_outputs() {
+    pub fn set_map_variables(
+        &mut self,
+        variables: &Arc<[(u32, Variables)]>,
+    ) -> Result<(), InitFault> {
+        if self
+            .world
+            .map_variables
+            .as_ref()
+            .is_some_and(|old| Arc::ptr_eq(old, variables))
+            && !self.component.has_pending_projectile_outputs()
+        {
             return Ok(());
         }
         let previous = self.world.map_variables.replace(Arc::clone(variables));
         self.component.foreign_snapshot_changed(
-            previous.as_deref().unwrap_or(&[]), variables, &mut self.world,
+            previous.as_deref().unwrap_or(&[]),
+            variables,
+            &mut self.world,
         )?;
         self.settle_quietly().map(drop)
     }
@@ -1552,11 +1568,17 @@ mod tests {
 
     #[test]
     fn mode_native_actor_membership_includes_empty_snapshots_and_retirement() {
-        let graphs = Arc::new(GraphStore::from_json(
-            br#"{"version":1,"graphs":[],"bodies":{},"missing":[]}"#,
-        ).unwrap());
+        let graphs = Arc::new(
+            GraphStore::from_json(br#"{"version":1,"graphs":[],"bodies":{},"missing":[]}"#)
+                .unwrap(),
+        );
         let mut world = ModeWorld::new(graphs, 0, Unknowns::Refuse);
-        let site = Site { entity: GAME_MODE_ENTITY, instance: 1, graph: 1, node: None };
+        let site = Site {
+            entity: GAME_MODE_ENTITY,
+            instance: 1,
+            graph: 1,
+            node: None,
+        };
         let actor = 0x8001_0000;
         assert_eq!(world.entity_exists(site, actor), Some(false));
         world.map_variables = Some(Arc::from([(actor, Variables::new())]));

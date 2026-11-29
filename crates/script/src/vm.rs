@@ -2501,9 +2501,13 @@ impl Component {
     /// Publication waits until the next full entity snapshot is installed,
     /// even if its membership/Arc is unchanged (an instant completion).
     pub fn queue_projectile_entity_output(
-        &mut self, shot: ShotEvent, entity: u32,
+        &mut self,
+        shot: ShotEvent,
+        entity: u32,
     ) -> Result<bool, EvalError> {
-        let Some(node) = self.shot_node(&shot) else { return Ok(false) };
+        let Some(node) = self.shot_node(&shot) else {
+            return Ok(false);
+        };
         let Some(target) = expr::lvalue(field(&node.fields, "m_505472EF"))? else {
             return Ok(false);
         };
@@ -2758,11 +2762,13 @@ impl Component {
         // Stable snapshot order makes the common check linear. A producer
         // reordering existing entries is not an existence change.
         let membership_changed = previous.len() != current.len()
-            || (!previous.iter().map(|(entity, _)| entity)
+            || (!previous
+                .iter()
+                .map(|(entity, _)| entity)
                 .eq(current.iter().map(|(entity, _)| entity))
-                && previous.iter().any(|(entity, _)| {
-                    !current.iter().any(|(current, _)| current == entity)
-                }));
+                && previous
+                    .iter()
+                    .any(|(entity, _)| !current.iter().any(|(current, _)| current == entity)));
         let changed: Vec<_> = self
             .machine
             .foreign_watchers
@@ -2786,7 +2792,11 @@ impl Component {
                 for index in 0..vm.machine.projectile_outputs.len() {
                     let (shot, target, entity) = vm.machine.projectile_outputs[index];
                     if vm.machine.snapshot.entity != shot.entity
-                        || !vm.machine.snapshot.instances.get(&shot.instance)
+                        || !vm
+                            .machine
+                            .snapshot
+                            .instances
+                            .get(&shot.instance)
                             .is_some_and(|instance| instance.graph == shot.graph)
                     {
                         continue;

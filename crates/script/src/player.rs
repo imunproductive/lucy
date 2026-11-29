@@ -44,6 +44,9 @@ use lucy_physics::mover::{
 };
 use lucy_wire::entity::{GAME_MODE_ENTITY, Movement};
 
+/// Shared native component-1 translation velocities, keyed by source entity.
+pub type EntityTranslationVelocities = Arc<[(u32, [f64; 3])]>;
+
 /// The hero body graphs that raise the body's voice reactions: `01CA` and
 /// `14B1`, the two subgraphs `004B` st27 chooses between by `06A3.025`
 /// (every hero body starts `004B`). Each takes the damage message
@@ -97,9 +100,6 @@ pub fn allocate_entity() -> Option<u32> {
         }
     }
 }
-
-/// Immutable component-1 translation vectors published for an entity frame.
-pub type EntityTranslationVelocitySnapshot = Arc<[(u32, [f64; 3])]>;
 
 pub struct PlayerWorld {
     pub graphs: Arc<GraphStore>,
@@ -185,7 +185,7 @@ pub struct PlayerWorld {
     /// Native component1+0x1D0 vectors, at this command's frame, keyed by
     /// source entity. `STU_A851EEDD` reads the movement parent's vector;
     /// a known parent absent from this table stays unknown.
-    pub entity_translation_velocities: Option<EntityTranslationVelocitySnapshot>,
+    pub entity_translation_velocities: Option<EntityTranslationVelocities>,
     /// How the body treats graph content the VM doesn't implement; by
     /// default as every script does ([`Unknowns::for_build`]).
     pub unknowns: Unknowns,
@@ -1632,14 +1632,25 @@ mod tests {
 
     #[test]
     fn published_actor_existence_follows_membership_not_health_or_creator_cache() {
-        let graphs = GraphStore::from_json(
-            br#"{"version":1,"graphs":[],"bodies":{},"missing":[]}"#,
-        ).unwrap();
+        let graphs =
+            GraphStore::from_json(br#"{"version":1,"graphs":[],"bodies":{},"missing":[]}"#)
+                .unwrap();
         let mut world = PlayerWorld::new(Arc::new(graphs), CONTROLLER, BODY, 0, 0, 0);
-        let site = Site { entity: BODY, instance: 1, graph: 1, node: None };
-        let actor = world.create_entity(site, EntityCreation {
-            definition: 0x0400_0000_0000_1234, ..EntityCreation::default()
-        }).unwrap();
+        let site = Site {
+            entity: BODY,
+            instance: 1,
+            graph: 1,
+            node: None,
+        };
+        let actor = world
+            .create_entity(
+                site,
+                EntityCreation {
+                    definition: 0x0400_0000_0000_1234,
+                    ..EntityCreation::default()
+                },
+            )
+            .unwrap();
         assert_eq!(world.entity_exists(site, actor), Some(true));
         world.take_entity_changes();
         let published: Arc<[(u32, Variables)]> = Arc::from([(actor, Variables::new())]);

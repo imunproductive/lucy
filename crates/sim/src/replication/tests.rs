@@ -48,19 +48,25 @@ fn actor_movement_waits_for_create_ack_and_uses_only_the_latest_live_pose() {
         pitch: 200,
         euler_pitch: -400,
         euler_roll: 300,
-        parent: Some(MovementParent { entity: 0x8000_0010, node: 7 }),
+        parent: Some(MovementParent {
+            entity: 0x8000_0010,
+            node: 7,
+        }),
         input_frame: Some(NO_INPUT),
         ..Movement::default()
     };
     create.movement = Some(parented);
     let update = |world: &mut WorldDelivery, create: &Create| {
-        world.update_made(MadeBy::Spawned, &[MadeView {
-            entity: ACTOR,
-            definition: 1,
-            position: [0.0; 3],
-            frame: None,
-            create: Some(create),
-        }]);
+        world.update_made(
+            MadeBy::Spawned,
+            &[MadeView {
+                entity: ACTOR,
+                definition: 1,
+                position: [0.0; 3],
+                frame: None,
+                create: Some(create),
+            }],
+        );
     };
     update(&mut world, &create);
     assert!(world.actor_movements().next().is_none());
@@ -69,18 +75,29 @@ fn actor_movement_waits_for_create_ack_and_uses_only_the_latest_live_pose() {
     let index = ready.index;
     world.sent(&[index]);
     assert!(world.actor_movements().next().is_none());
-    world.acknowledge(DeliveryReport {
-        requeued_reliable: 0,
-        packets: vec![PacketDelivery {
-            sequence: 0,
-            arrived: true,
-            records: vec![record],
-        }],
-    }, Duration::ZERO);
-    assert_eq!(world.actor_movements().collect::<Vec<_>>(), [EntityUpdate {
-        entity: ACTOR, movement: Some(parented), ..EntityUpdate::default()
-    }]);
-    assert!(world.ready().is_empty(), "movement must not enter reliable queues");
+    world.acknowledge(
+        DeliveryReport {
+            requeued_reliable: 0,
+            packets: vec![PacketDelivery {
+                sequence: 0,
+                arrived: true,
+                records: vec![record],
+            }],
+        },
+        Duration::ZERO,
+    );
+    assert_eq!(
+        world.actor_movements().collect::<Vec<_>>(),
+        [EntityUpdate {
+            entity: ACTOR,
+            movement: Some(parented),
+            ..EntityUpdate::default()
+        }]
+    );
+    assert!(
+        world.ready().is_empty(),
+        "movement must not enter reliable queues"
+    );
 
     let moved = Movement {
         position: [4.0, 5.0, 6.0],
@@ -89,15 +106,28 @@ fn actor_movement_waits_for_create_ack_and_uses_only_the_latest_live_pose() {
     };
     create.movement = Some(moved);
     update(&mut world, &create);
-    assert_eq!(world.actor_movements().collect::<Vec<_>>(), [EntityUpdate {
-        entity: ACTOR, movement: Some(moved), ..EntityUpdate::default()
-    }]);
-    assert!(world.ready().is_empty(), "a pose change must not repeat the create");
+    assert_eq!(
+        world.actor_movements().collect::<Vec<_>>(),
+        [EntityUpdate {
+            entity: ACTOR,
+            movement: Some(moved),
+            ..EntityUpdate::default()
+        }]
+    );
+    assert!(
+        world.ready().is_empty(),
+        "a pose change must not repeat the create"
+    );
 
     world.update_made(MadeBy::Spawned, &[]);
     assert!(world.actor_movements().next().is_none());
     assert!(world.spawned_movement.is_empty());
-    assert!(world.ready().iter().all(|ready| ready.record.update.movement.is_none()));
+    assert!(
+        world
+            .ready()
+            .iter()
+            .all(|ready| ready.record.update.movement.is_none())
+    );
 }
 
 #[test]
@@ -1181,6 +1211,7 @@ fn projectile_retirement_retries_destroys_and_ignores_stale_confirmations() {
             id,
             ProjectileEvent::Ended {
                 token,
+                index: 0,
                 explode: false,
                 drain: false
             }
@@ -1339,8 +1370,7 @@ fn expiry_children_outlive_parent_aliases_without_duplicating_the_shot() {
         "the two aliases do not emit two bursts"
     );
     assert!(script.flights.iter().all(|physical| {
-        physical.token.is_none()
-            && physical.flight.definition() == Some(0x0400_0000_0000_029a)
+        physical.token.is_none() && physical.flight.definition() == Some(0x0400_0000_0000_029a)
     }));
     // The canonical shell ends at109 (native birth-frame deadline), its
     // +1-frame alias at110. All25 children still fly after both.
@@ -1458,7 +1488,12 @@ fn tracked_pellets_each_keep_their_explosion_without_duplicating_damage_or_auras
             flight.blast_aura(&targets[0].pose, no_wall).unwrap(),
             Some(0x0530_0000_0000_0001)
         );
-        assert!(flight.blast_push(&targets[0].pose, no_wall).unwrap().is_some());
+        assert!(
+            flight
+                .blast_push(&targets[0].pose, no_wall)
+                .unwrap()
+                .is_some()
+        );
     }
     assert_eq!(tracked, 2);
     assert_eq!(damage, 80.0);
@@ -1625,7 +1660,8 @@ fn owner_health_waits_for_creation_and_discards_superseded_lifetimes() {
         .insert(id.entity, (id.generation, Lifetime::Live));
     let runtime = synthetic_owner(id.entity, 100, Arc::default());
     let pending = Arc::clone(&runtime.health_update);
-    world.body_script = Some(BodyScript::new(body(id), 100, Box::new(runtime), world.owner, 0).unwrap());
+    world.body_script =
+        Some(BodyScript::new(body(id), 100, Box::new(runtime), world.owner, 0).unwrap());
     world.push(record(id.entity, Delivery::CreateBody(id)));
 
     let mut egress = GameEgress::default();
@@ -2249,34 +2285,68 @@ fn every_physical_index_keeps_its_damage_and_frozen_canonical_identity() {
     const DEFINITION: u64 = 0x0400_0000_0000_072c;
     let id = avatar(1, 1);
     let leases = ProjectileLeases::new(0, 100, [(DEFINITION, 6)]).unwrap();
-    let entities: Vec<_> = (0..6).map(|index| leases.entity(DEFINITION, 100, index).unwrap()).collect();
+    let entities: Vec<_> = (0..6)
+        .map(|index| leases.entity(DEFINITION, 100, index).unwrap())
+        .collect();
     let runtime = Box::new(synthetic_owner(id.entity, 100, Arc::default()));
     let mut world = scripted_world(OWNER, id, runtime);
     let script = world.body_script.as_mut().unwrap();
     script.projectiles = Some(OwnerProjectiles::new(id.entity, leases));
     script.launch_projectile(PosedProjectile {
         shot: ShotEvent {
-            entity: id.entity, instance: 1, graph: 42, raw_state: 0,
-            frame: 100, time_ms: 1600, activation: 1, activation_ms: 1600,
-            ordinal: 0, spread: None,
+            entity: id.entity,
+            instance: 1,
+            graph: 42,
+            raw_state: 0,
+            frame: 100,
+            time_ms: 1600,
+            activation: 1,
+            activation_ms: 1600,
+            ordinal: 0,
+            spread: None,
         },
         ballistics: ProjectileBallistics {
-            speed: 50.0, lifetime: 2.0, range: None, definition: Some(DEFINITION),
+            speed: 50.0,
+            lifetime: 2.0,
+            range: None,
+            definition: Some(DEFINITION),
             direct: Some(HitDefinition {
-                amount: 40.0, loadout: None, critical: 1.0, falloff: None,
-                tags: Default::default(), allies: AllyHits::None,
+                amount: 40.0,
+                loadout: None,
+                critical: 1.0,
+                falloff: None,
+                tags: Default::default(),
+                allies: AllyHits::None,
             }),
-            blast: None, actor_radii: Default::default(), body_continuations: 0,
-            map_radius: 0.0, gravity: 0.0, stick: None,
-            bounce: None, landing: None, unmodelled: Vec::new(), ray_profile: None,
+            blast: None,
+            actor_radii: Default::default(),
+            body_continuations: 0,
+            map_radius: 0.0,
+            gravity: 0.0,
+            stick: None,
+            bounce: None,
+            landing: None,
+            unmodelled: Vec::new(),
+            ray_profile: None,
         },
-        origin: [0.0, 1.0, 0.0], direction: [0.0, 0.0, 1.0],
-        leased: true, server_shown: false, spawn: None, field: false,
-        feet: [0.0; 3], volleys: 1, projectiles: 6,
+        origin: [0.0, 1.0, 0.0],
+        direction: [0.0, 0.0, 1.0],
+        leased: true,
+        server_shown: false,
+        spawn: None,
+        field: false,
+        feet: [0.0; 3],
+        volleys: 1,
+        projectiles: 6,
         pellets: [
-            [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0],
-            [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0],
-        ].to_vec(),
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, -1.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, -1.0],
+        ]
+        .to_vec(),
         lift: 0.0,
         expiry_volley: None,
     });
@@ -2291,13 +2361,25 @@ fn every_physical_index_keeps_its_damage_and_frozen_canonical_identity() {
     let actors: Vec<_> = world.projectile_flights(100).collect();
     assert_eq!(actors.len(), 6);
     for (index, actor) in actors.iter().enumerate() {
-        assert_eq!(actor.key, ProjectileActorKey { shot: (id, actors[0].key.token()), index: index as u8 });
+        assert_eq!(
+            actor.key,
+            ProjectileActorKey {
+                shot: (id, actors[0].key.token()),
+                index: index as u8
+            }
+        );
         assert_eq!(actor.entity, entities[index]);
         assert_eq!((actor.hero, actor.owner, actor.team), (7, OWNER, 0));
         assert_eq!(world.projectile_shot(actor.key).unwrap().frame, 100);
     }
     let token = actors[0].key.token();
-    let owner = world.body_script.as_mut().unwrap().projectiles.as_mut().unwrap();
+    let owner = world
+        .body_script
+        .as_mut()
+        .unwrap()
+        .projectiles
+        .as_mut()
+        .unwrap();
     assert_eq!(owner.advance(100).len(), 6);
     owner.owner_sent(7, 100, |_, _| Some((1, 1600)), |_, _| false);
     owner.owner_arrival(7, true);
@@ -2305,35 +2387,62 @@ fn every_physical_index_keeps_its_damage_and_frozen_canonical_identity() {
         owner.create_arrived(token, entity);
     }
     let targets: Vec<_> = [
-        (2, [0.0, 0.0, 0.5]), (3, [0.5, 0.0, 0.0]), (4, [0.0, 0.0, -0.5]),
-    ].into_iter().map(|(entity, feet)| crate::hitscan::ActorTarget {
+        (2, [0.0, 0.0, 0.5]),
+        (3, [0.5, 0.0, 0.0]),
+        (4, [0.0, 0.0, -0.5]),
+    ]
+    .into_iter()
+    .map(|(entity, feet)| crate::hitscan::ActorTarget {
         entity,
         pose: TargetPose {
-            feet, height: 2.0, radius: 0.1, eye: 1.55, yaw: 0.0, shapes: None,
+            feet,
+            height: 2.0,
+            radius: 0.1,
+            eye: 1.55,
+            yaw: 0.0,
+            shapes: None,
         },
         relation: crate::hitscan::TargetRelation::Enemy,
-    }).collect();
+    })
+    .collect();
     let mut impacts = Vec::new();
     let mut contacts = Vec::new();
     for tick in 101..=104 {
         let before = impacts.len();
-        world.advance_projectiles(tick, |source, actor, flight| {
-            assert_eq!(source, id.entity);
-            let (key, entity) = actor.expect("every real leased index retains its actor identity");
-            let step = flight.advance(tick, &targets, |_, _, _, _, _| Ok(None))
-                .map_err(io::Error::other)?;
-            contacts.extend(step.contacts.iter().copied().map(|contact| {
-                crate::projectile_flight::ProjectileActorContact { key, entity, contact }
-            }));
-            impacts.extend(step.impacts);
-            Ok(step.end)
-        }).unwrap();
+        world
+            .advance_projectiles(tick, |source, actor, flight| {
+                assert_eq!(source, id.entity);
+                let (key, entity) =
+                    actor.expect("every real leased index retains its actor identity");
+                let step = flight
+                    .advance(tick, &targets, |_, _, _, _, _| Ok(None))
+                    .map_err(io::Error::other)?;
+                contacts.extend(step.contacts.iter().copied().map(|contact| {
+                    crate::projectile_flight::ProjectileActorContact {
+                        key,
+                        entity,
+                        contact,
+                    }
+                }));
+                impacts.extend(step.impacts);
+                Ok(step.end)
+            })
+            .unwrap();
         if impacts.len() != before {
             // Even an immediately finished flight is admitted this tick.
             let completed: Vec<_> = world.projectile_flights(tick).collect();
             assert_eq!(completed.len(), 6);
-            assert!(world.body_script.as_ref().unwrap().projectiles.as_ref().unwrap()
-                .canonical_entity(token, 0).is_none());
+            assert!(
+                world
+                    .body_script
+                    .as_ref()
+                    .unwrap()
+                    .projectiles
+                    .as_ref()
+                    .unwrap()
+                    .canonical_entity(token, 0)
+                    .is_none()
+            );
             for actor in completed {
                 // The pending network group is gone: context comes from the
                 // physical terminal record, not a surviving ACK/id lookup.
@@ -2343,9 +2452,11 @@ fn every_physical_index_keeps_its_damage_and_frozen_canonical_identity() {
                 // completion into immediate cancellation or another end.
                 assert!(!world.end_projectile_flight(actor.key).unwrap());
             }
-            world.advance_projectiles(tick, |_, _, _| {
-                panic!("a completed physical flight cannot step twice")
-            }).unwrap();
+            world
+                .advance_projectiles(tick, |_, _, _| {
+                    panic!("a completed physical flight cannot step twice")
+                })
+                .unwrap();
             assert_eq!(world.projectile_flights(tick).count(), 6);
         }
     }
@@ -2354,7 +2465,10 @@ fn every_physical_index_keeps_its_damage_and_frozen_canonical_identity() {
     for (index, contact) in contacts.iter().enumerate() {
         assert_eq!(contact.key, actors[index].key);
         assert_eq!(contact.entity, entities[index]);
-        assert_eq!(contact.contact.disposition, crate::projectile_flight::ContactDisposition::End);
+        assert_eq!(
+            contact.contact.disposition,
+            crate::projectile_flight::ContactDisposition::End
+        );
         assert!(matches!(
             contact.contact.kind,
             crate::projectile_flight::ContactKind::Body { entity, .. }
@@ -2362,7 +2476,11 @@ fn every_physical_index_keeps_its_damage_and_frozen_canonical_identity() {
         ));
     }
     for entity in [2, 3, 4] {
-        let damage: Vec<_> = impacts.iter().filter(|hit| hit.entity == entity).map(|hit| hit.damage).collect();
+        let damage: Vec<_> = impacts
+            .iter()
+            .filter(|hit| hit.entity == entity)
+            .map(|hit| hit.damage)
+            .collect();
         assert_eq!(damage, [40.0, 40.0]);
     }
     assert!(world.projectile_flights(105).next().is_none());

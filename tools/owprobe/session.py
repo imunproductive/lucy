@@ -520,9 +520,14 @@ class Session:
         self.probe.sampler(every=0)
         end = time.monotonic() + timeout
         next_portrait, selects = 0.0, 0
+        seen_select = False
         while time.monotonic() < end:
             shown = self.hero_select_shown()
-            picked = None if shown else self.picked_hero()
+            if shown:
+                seen_select = True
+            # H opens the screen asynchronously; the old locked hero is not
+            # the result of this pick until this invocation has seen it open.
+            picked = None if shown or not seen_select else self.picked_hero()
             if picked:
                 self.log(f"[owprobe] t={self.elapsed():.0f}s picked hero {picked:016X}")
                 if wanted is not None and picked & 0xFFFF_FFFF_FFFF != wanted:

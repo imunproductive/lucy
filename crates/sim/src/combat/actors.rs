@@ -362,15 +362,7 @@ mod tests {
             )
             .unwrap(),
         );
-        let spawned = SpawnedEntities::new(
-            graphs,
-            Arc::default(),
-            Arc::clone(&geometry),
-            0,
-            0,
-            0.0,
-            None,
-        );
+        let spawned = SpawnedEntities::new(graphs, Arc::clone(&geometry), 0, 0, 0.0, None);
         (spawned, geometry)
     }
 
