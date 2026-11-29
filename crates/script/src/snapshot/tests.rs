@@ -3127,7 +3127,10 @@ fn look_modifiers_keep_their_lifetime_and_empty_owner_and_remote_payloads() {
         let restarted = views.map(|view| encoder.project(snapshot, view).unwrap());
         for index in 0..views.len() {
             assert_eq!(begun[index].state_payload(1, 0), Some(&StatePayload::new()));
-            assert!(ended[index].state(1, 0).is_none());
+            // Canonical netstates retains an explicit off row: absence
+            // means unchanged to native 91C620, not state termination.
+            assert!(!ended[index].state(1, 0).unwrap().is_active());
+            assert_eq!(ended[index].state_payload(1, 0), Some(&StatePayload::new()));
             assert_eq!(
                 restarted[index].state_payload(1, 0),
                 Some(&StatePayload::new())
