@@ -176,5 +176,21 @@ mod tests {
         let many = planes.repeat(3);
         assert_eq!(clip_velocity(velocity, &many), [0.0; 3]);
         assert_eq!(clip_velocity([1.0, 2.0, 3.0], &many), [1.0, 2.0, 3.0]);
+
+        // Game8 F4587's output, recaptured with CCAB00's ordered inputs at
+        // native2 F4570. This isolates clipping from normal generation.
+        let planes = [
+            ([0xbf44_544e, 0x3c08_b342, 0xbf24_465f], 0xc26c_ca05),
+            ([0x3f72_3d5c, 0x3e95_ed2c, 0xbe0c_a707], 0x41ac_ac80),
+            ([0xbf47_f38b, 0x3e58_1b75, 0x3f16_745b], 0x4137_df56),
+        ]
+        .map(|(normal, offset)| ContactPlane {
+            normal: normal.map(f32::from_bits),
+            offset: f32::from_bits(offset),
+        });
+        assert_eq!(
+            clip_velocity([0, 0xbe8f_5c29, 0].map(f32::from_bits), &planes,).map(f32::to_bits),
+            [0x3679_0860, 0xb896_6540, 0x3800_bbb0],
+        );
     }
 }
