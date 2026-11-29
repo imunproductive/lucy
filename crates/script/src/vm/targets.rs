@@ -95,16 +95,11 @@
 //!     free-for-all body, which lists no team) are hostile to everyone
 //!     else. The client uses another test for candidates with word bit
 //!     `0x10000000`; no body carries it.
-//!   - The candidate's word is the client's component 25 `+0x58`; the
-//!     server takes it to be the body's filter bits as it sends them
-//!     (component 26, `lucy_sim::scene::body_filter`): its team's bit
-//!     `0x800000 << team` (team 4 in a free-for-all), the kinds `0x41` (1 a
-//!     hero, 64 a body that can be hit) and 16 once dead. So `m_84065FD1` 1
-//!     or 64 finds bodies, `m_4EA686DB` 16 leaves the dead out, the
-//!     objective graph `1225`'s `m_1E14CCA8` `0x800000 << team` finds a
-//!     team's bodies, and bits no body carries (none-of 4 in the hits,
-//!     `0x200000` in heals) change nothing. Assumption: the two words are
-//!     the same (`lucy_sim::scene` module notes).
+//!   - The candidate's word is the client's component25 `+0x58`. The server
+//!     carries the authoritative component26 word as
+//!     [`TargetCandidate::filter`], including producer kind/routing and
+//!     current team, death and status fields, without reconstructing kinds
+//!     from the body's owner or its controller.
 //!   - The client's filter test (`ScriptHost_EntityPassesFilter`
 //!     0x7FF789C1DA20) also requires component 97 when a mask is set and
 //!     the any-of mask isn't every kind (bodies have it), then tests the
@@ -244,12 +239,7 @@ const UNMODELLED_FILTER: &[&str] = &[
 /// `0x7FF789C1EC70` tests them.
 pub(super) const TAG_LISTS: [&str; 3] = ["m_9C7BD8B8", "m_B486603E", "m_8B2A4DF3"];
 
-/// A body's filter word (see the module notes): its team's bit
-/// `TEAM_BIT << team`, team 4 in a free-for-all, the kinds of a living body
-/// and [`DEAD`] once it died.
-const TEAM_BIT: u64 = 0x0080_0000;
-const FREE_FOR_ALL_TEAM: u8 = 4;
-const BODY_KINDS: u64 = 0x1_0041;
+/// The dead-body bit in the authoritative filter word (see module notes).
 pub(crate) const DEAD: u64 = 0x10;
 
 /// The line of sight (see the module notes): the switch, its origin, the
@@ -623,13 +613,6 @@ fn fnv1a(value: u32) -> u32 {
     value.to_le_bytes().iter().fold(0x811C_9DC5, |hash, &byte| {
         (hash ^ u32::from(byte)).wrapping_mul(16_777_619)
     })
-}
-
-/// A body's filter word, as the match sends it (see the module notes).
-pub(crate) fn filter_word(candidate: &TargetCandidate) -> u64 {
-    let team = candidate.team.unwrap_or(FREE_FOR_ALL_TEAM);
-    let dead = if candidate.dead { DEAD } else { 0 };
-    TEAM_BIT << team | BODY_KINDS | dead
 }
 
 impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W> {

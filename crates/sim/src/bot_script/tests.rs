@@ -540,6 +540,7 @@ fn a_firing_bots_rocket_hits_the_player_in_front_of_it() {
     let player = PlayerTarget {
         body,
         team: 0,
+        filter: crate::scene::body_filter(0x80_0000, false),
         pose: TargetPose {
             feet: [x, y, z],
             height: 1.8,
@@ -645,6 +646,7 @@ fn nano_boost_halves_the_damage_a_bot_takes_and_boosts_what_it_deals() {
     let player = PlayerTarget {
         body,
         team: 0,
+        filter: crate::scene::body_filter(0x80_0000, false),
         pose: TargetPose {
             feet: [0.0; 3],
             height: 1.8,
@@ -753,6 +755,7 @@ fn a_bots_target_tags_go_out_as_its_component_76() {
         entity,
         team: Some(team),
         dead: false,
+        filter: crate::scene::body_filter(0x80_0000 << team, false),
         controller: Some(entity & !0xff),
         player: Some(entity & !0xff),
         ai: false,
@@ -858,6 +861,7 @@ fn the_damaging_orbs_aura_hurts_a_bot_for_its_thrower() {
         entity,
         team: Some(team),
         dead: false,
+        filter: crate::scene::body_filter(0x80_0000 << team, false),
         controller: Some(entity & !0xff),
         player: Some(entity & !0xff),
         ai: false,

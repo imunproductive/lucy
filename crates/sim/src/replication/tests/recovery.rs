@@ -18,6 +18,10 @@ impl OwnerBodyRuntime for Faulting {
         self.inner.snapshot()
     }
 
+    fn filter_word(&self) -> Option<u64> {
+        self.inner.filter_word()
+    }
+
     fn encoder(&self) -> SnapshotEncoder<'_> {
         self.inner.encoder()
     }

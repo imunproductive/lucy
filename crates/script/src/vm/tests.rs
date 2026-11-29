@@ -5069,6 +5069,7 @@ fn body(entity: u32, team: u8, feet: [f64; 3]) -> TargetCandidate {
         entity,
         team: Some(team),
         dead: false,
+        filter: (0x80_0000 << team) | 0x1_0041,
         controller: None,
         player: None,
         ai: false,
@@ -5205,6 +5206,39 @@ fn found(component: &Component) -> (Vec<u32>, Value, Value, StateKind) {
     )
 }
 
+#[test]
+fn target_search_uses_supplied_filter_words_not_participant_ownership() {
+    let mut filter = allies_filter();
+    filter["m_84065FD1"] = json!(64);
+    let mut actor = body(ALLY, 0, [3.0, 0.0, 0.0]);
+    actor.controller = Some(0xa000_0200);
+    actor.player = actor.controller;
+    // Routing and an independently supplied category do not imply kind64.
+    actor.filter = 0x80_0000 | 0x1_0000 | 0x4_0000;
+    let mut world = Bodies(vec![body(SEARCHER, 0, [0.0; 3]), actor]);
+    let mut component = Component::start(
+        Arc::new(search_fixture(filter, json!({}))),
+        SEARCHER,
+        Variables::new(),
+        vec![Root::new(1, 42)],
+        0,
+        &mut world,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    assert!(found(&component).0.is_empty());
+    world.0[1].filter |= 64;
+    component.advance_frame(1, &mut world).unwrap();
+    assert_eq!(found(&component).0, vec![ALLY]);
+    world.0[1].controller = None;
+    world.0[1].player = None;
+    component.advance_frame(2, &mut world).unwrap();
+    assert_eq!(found(&component).0, vec![ALLY]);
+    world.0[1].filter &= !64;
+    component.advance_frame(3, &mut world).unwrap();
+    assert!(found(&component).0.is_empty());
+}
+
 /// A body entering the sphere joins the targets and one leaving it, or
 /// dying, goes; each change rewrites the outputs, and the switch reading
 /// the count follows. The searcher, the enemy, the dead and the far ally
@@ -5220,6 +5254,7 @@ fn a_target_search_follows_bodies_in_and_out_of_its_sphere() {
     let graphs = Arc::new(search_fixture(allies_filter(), json!({})));
     let mut dead = body(DEAD_ALLY, 0, [1.0, 0.0, 0.0]);
     dead.dead = true;
+    dead.filter |= targets::DEAD;
     let mut world = Bodies(vec![
         body(SEARCHER, 0, [0.0; 3]),
         body(ALLY, 0, [3.0, 0.0, 0.0]),
@@ -5292,6 +5327,7 @@ fn a_target_search_follows_bodies_in_and_out_of_its_sphere() {
 
     // The other dies: nobody is left, and the switch turns.
     world.0[3].dead = true;
+    world.0[3].filter |= targets::DEAD;
     component.advance_frame(3, &mut world).unwrap();
     assert_eq!(
         found(&component),
@@ -5535,6 +5571,7 @@ fn a_target_search_filters_by_team_and_the_searcher_as_authored() {
             .map(|mut candidate| {
                 if !teams {
                     candidate.team = None;
+                    candidate.filter = (candidate.filter & !0x0f80_0000) | 0x0800_0000;
                 }
                 candidate
             })

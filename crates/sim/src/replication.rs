@@ -360,6 +360,8 @@ pub(crate) struct BodyId {
 struct Body {
     id: BodyId,
     hero: u64,
+    /// The full creation word, retained when there is no native VM.
+    filter: u64,
     skin: SkinTheme,
     /// The filter bit of the player's team (`scene::player_team_bit`).
     team_bit: u64,
@@ -375,6 +377,11 @@ pub trait OwnerBodyRuntime: Send {
     fn frame_ms(&self) -> u32;
 
     fn vitals(&self) -> Option<&Vitals> {
+        None
+    }
+
+    /// The native component26 word when this runtime owns one.
+    fn filter_word(&self) -> Option<u64> {
         None
     }
 
@@ -2520,6 +2527,7 @@ impl WorldDelivery {
                 let hero = scene.heroes().get(body.hero)?;
                 Some(RemoteBody {
                     id: body.id,
+                    filter: self.filter_word()?,
                     hero,
                     gravity: scene.mover(hero.body).gravity_scale,
                     skin: body.skin,
@@ -3937,26 +3945,23 @@ impl WorldDelivery {
             return;
         }
         let health = match (&mut self.body_script, &mut self.plain_vitals) {
-            (Some(script), _) => script.runtime.take_health_update().map(|health| {
-                let dead = script.runtime.vitals().and_then(Vitals::death).is_some();
-                (script.id.entity, health, dead)
-            }),
+            (Some(script), _) => script
+                .runtime
+                .take_health_update()
+                .map(|health| (script.id.entity, health)),
             (None, Some(vitals)) if vitals.has_changed() => {
                 vitals.clear_changed();
-                self.body.map(|body| {
-                    let dead = vitals.death().is_some();
-                    (body.id.entity, vitals.cumulative_component(), dead)
-                })
+                self.body
+                    .map(|body| (body.id.entity, vitals.cumulative_component()))
             }
             _ => None,
         };
-        if let Some((entity, health, dead)) = health {
+        if let Some((entity, health)) = health {
             let mut components = vec![health];
-            // Both transitions matter: a revival removes DEAD on the same
-            // entity. Preserve the live body's invulnerability status.
-            if let Some(body) = self.body.filter(|body| body.id.entity == entity) {
-                let bits = body_filter(body.team_bit, dead)
-                    | if !dead && self.shield.0 { SHIELDED } else { 0 };
+            // The VM, owner and observers read the same current native word,
+            // including revival on the same entity.
+            if self.body.is_some_and(|body| body.id.entity == entity) {
+                let bits = self.filter_word().expect("current body has a filter word");
                 components.push(filter_component(bits));
             }
             self.body_health += 1;
@@ -4719,6 +4724,33 @@ impl WorldDelivery {
         self.blockers_from = from;
     }
 
+    /// The current body's native kind/routing/category word, with its
+    /// authoritative current life and invulnerability bits.
+    pub fn filter_word(&self) -> Option<u64> {
+        let body = self.body?;
+        let runtime = self
+            .body_script
+            .as_ref()
+            .filter(|script| script.id == body.id)
+            .map(|script| &*script.runtime);
+        let base = runtime
+            .and_then(|runtime| runtime.filter_word())
+            .unwrap_or(body.filter);
+        let vitals = runtime
+            .and_then(|runtime| runtime.vitals())
+            .or(self.plain_vitals.as_ref());
+        let dead = vitals.map_or_else(
+            || self.death.is_some_and(|death| death.body == body.id),
+            |vitals| vitals.death().is_some(),
+        );
+        let shielded = !dead && self.body_effects().is_some_and(BodyEffects::invulnerable);
+        Some(
+            (base & !(crate::scene::DEAD | SHIELDED))
+                | if dead { crate::scene::DEAD } else { 0 }
+                | if shielded { SHIELDED } else { 0 },
+        )
+    }
+
     /// The player's body as a target this tick (combat.py `_targets`: a
     /// player in the world with a body), hurt when its pools are below
     /// their maximum.
@@ -4737,6 +4769,7 @@ impl WorldDelivery {
         };
         Some(PlayerTarget {
             body: body.id.entity,
+            filter: self.filter_word()?,
             movement_parent: mover.record().parent.map(|parent| parent.entity),
             team,
             pose: {
@@ -5065,7 +5098,7 @@ impl WorldDelivery {
         }
         let revision = self.shield.1 + 1;
         self.shield = (shielded, revision);
-        let bits = body_filter(body.team_bit, false) | if shielded { SHIELDED } else { 0 };
+        let bits = self.filter_word().expect("current body has a filter word");
         self.push(Record::new(
             EntityUpdate {
                 entity: body.id.entity,
@@ -6745,14 +6778,15 @@ impl WorldDelivery {
             .ok_or_else(|| invalid("player body lifetime exhausted"))?;
         let id = BodyId { entity, generation };
         let team_bit = player_team_bit(scene.map(), viewer.team)?;
+        // A new body is alive; preserve exactly the word its create carries.
+        let body_filter = body_filter(team_bit, false);
         let body = Body {
             id,
             hero: hero.guid,
+            filter: body_filter,
             skin,
             team_bit,
         };
-        // A new body is alive (`scene` module notes).
-        let body_filter = body_filter(team_bit, false);
         let start_frame = self.input.processed.unwrap_or(tick);
         let wheel = viewer.card.wheel.get(&hero.guid).copied();
         let mut script = scene

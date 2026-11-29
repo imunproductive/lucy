@@ -295,6 +295,9 @@ pub struct TargetCandidate {
     /// Its team; none in a free-for-all, where a body is only its own ally.
     pub team: Option<u8>,
     pub dead: bool,
+    /// The authoritative component26 word, including kind/routing and
+    /// current team, death and status bits. Never inferred from ownership.
+    pub filter: u64,
     /// The entity that controls it (its primary possessor, `STU_DB742151`):
     /// a player's controller, an AI hero's AI entity, a training bot's
     /// stand-in controller; none when the match has none.
@@ -420,10 +423,9 @@ impl TargetCandidate {
         Some([fx + x * cos + z * sin, fy + y, fz - x * sin + z * cos])
     }
 
-    /// Its filter word as the target searches test it (`vm/targets.rs`
-    /// module notes: team bit, body kinds, dead).
+    /// Its authoritative filter word, forwarded unchanged to searches.
     pub fn filter_word(&self) -> u64 {
-        targets::filter_word(self)
+        self.filter
     }
 
     /// `STU_4049CF77` of this body or its controller: its AI's profile

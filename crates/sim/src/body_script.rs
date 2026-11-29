@@ -492,6 +492,10 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         Some(&self.world.vitals)
     }
 
+    fn filter_word(&self) -> Option<u64> {
+        Some(self.world.body_filter)
+    }
+
     fn take_health_update(&mut self) -> Option<EntityComponent> {
         let vitals = &mut self.world.vitals;
         if !vitals.has_changed() {
