@@ -2789,9 +2789,7 @@ fn look_modifiers_keep_their_lifetime_and_empty_owner_and_remote_payloads() {
         }
     }
 
-    let dynamic = |id| {
-        json!({"$":"STUConfigVarDynamic","m_identifier":id,"m_60DB8F99":true})
-    };
+    let dynamic = |id| json!({"$":"STUConfigVarDynamic","m_identifier":id,"m_60DB8F99":true});
     // First: the bot's actual 0C18 rows. Second: dynamic type/colour and
     // the other authored modifier families (01CB, 224E and Workshop 29F0).
     // Neither shape needs a server renderer, config evaluation or payload.
@@ -2812,9 +2810,8 @@ fn look_modifiers_keep_their_lifetime_and_empty_owner_and_remote_payloads() {
             {"$":"STU_634A73B4","m_4E8012E4":dynamic(84)}
         ]),
     ] {
-        let output = |position, path: &str| {
-            json!({"$":"Plug","links":[[position,path]],"m_FF3DAF1E":[]})
-        };
+        let output =
+            |position, path: &str| json!({"$":"Plug","links":[[position,path]],"m_FF3DAF1E":[]});
         let fields = json!({
             "m_targets":{"$":"STU_B5A0CAF0"},
             "m_4FCD59EB":rows,
@@ -2830,22 +2827,37 @@ fn look_modifiers_keep_their_lifetime_and_empty_owner_and_remote_payloads() {
         let definition = graph(
             42,
             vec![
-                node(0, "STUStatescriptEntry", None, json!({
-                    "m_outPlug":{"$":"Plug","links":[[1,"m_beginPlug"],[8,"m_beginPlug"]]}
-                })),
+                node(
+                    0,
+                    "STUStatescriptEntry",
+                    None,
+                    json!({
+                        "m_outPlug":{"$":"Plug","links":[[1,"m_beginPlug"],[8,"m_beginPlug"]]}
+                    }),
+                ),
                 look,
                 node(2, "STUStatescriptState", Some(1), json!({})),
                 node(3, "STUStatescriptState", Some(2), json!({})),
                 node(4, "STUStatescriptState", Some(3), json!({})),
                 node(5, "STUStatescriptState", Some(4), json!({})),
-                node(6, "STUStatescriptEntryGameMessage", None, json!({
-                    "m_gameMessage":{"m_gameMessage":"0x0240000000000042"},
-                    "m_outPlug":output(1,"m_F198FD3A")
-                })),
-                node(7, "STUStatescriptEntryGameMessage", None, json!({
-                    "m_gameMessage":{"m_gameMessage":"0x0240000000000043"},
-                    "m_outPlug":output(1,"m_beginPlug")
-                })),
+                node(
+                    6,
+                    "STUStatescriptEntryGameMessage",
+                    None,
+                    json!({
+                        "m_gameMessage":{"m_gameMessage":"0x0240000000000042"},
+                        "m_outPlug":output(1,"m_F198FD3A")
+                    }),
+                ),
+                node(
+                    7,
+                    "STUStatescriptEntryGameMessage",
+                    None,
+                    json!({
+                        "m_gameMessage":{"m_gameMessage":"0x0240000000000043"},
+                        "m_outPlug":output(1,"m_beginPlug")
+                    }),
+                ),
                 local,
             ],
             json!([1, 2, 3, 4, 5, 8]),
@@ -2867,10 +2879,17 @@ fn look_modifiers_keep_their_lifetime_and_empty_owner_and_remote_payloads() {
         assert!(codec.verified() && codec.empty() && !codec.stec());
         for full in [false, true] {
             for mode in [
-                PayloadMode::Owner { full, frame_time: 0, frame_ms: 16 },
+                PayloadMode::Owner {
+                    full,
+                    frame_time: 0,
+                    frame_ms: 16,
+                },
                 PayloadMode::Remote { full },
             ] {
-                assert_eq!(codec.payload(&StatePayload::new(), mode).unwrap().bit_len(), 0);
+                assert_eq!(
+                    codec.payload(&StatePayload::new(), mode).unwrap().bit_len(),
+                    0
+                );
             }
         }
         let encoder = SnapshotEncoder::new(&graphs, &codecs).with_unknowns(Unknowns::Refuse);
@@ -2886,7 +2905,11 @@ fn look_modifiers_keep_their_lifetime_and_empty_owner_and_remote_payloads() {
         )
         .unwrap();
         let views = [View::Owner, View::Observer];
-        let begun = views.map(|view| encoder.project(component.snapshot().unwrap(), view).unwrap());
+        let begun = views.map(|view| {
+            encoder
+                .project(component.snapshot().unwrap(), view)
+                .unwrap()
+        });
         let snapshot = component.snapshot().unwrap();
         assert!(snapshot.initialization_complete());
         assert!(snapshot.assumptions.is_empty());
@@ -2899,10 +2922,17 @@ fn look_modifiers_keep_their_lifetime_and_empty_owner_and_remote_payloads() {
         assert!(!states.get(&5).is_some_and(|state| state.active));
         // Changing a renderer operand neither finishes nor restarts the
         // server state. The client's own dependency list rebuilds its rows.
-        component.set_entity_variable(82, Value::Null, &mut world).unwrap();
+        component
+            .set_entity_variable(82, Value::Null, &mut world)
+            .unwrap();
         component.advance_frame(101, &mut world).unwrap();
-        assert_eq!(component.snapshot().unwrap().instances[&1].states[&0].activation, 1);
-        component.queue_message(1, 0x0240_0000_0000_0042, Variables::new()).unwrap();
+        assert_eq!(
+            component.snapshot().unwrap().instances[&1].states[&0].activation,
+            1
+        );
+        component
+            .queue_message(1, 0x0240_0000_0000_0042, Variables::new())
+            .unwrap();
         component.run_now(&mut world).unwrap();
         let snapshot = component.snapshot().unwrap();
         let states = &snapshot.instances[&1].states;
@@ -2910,7 +2940,9 @@ fn look_modifiers_keep_their_lifetime_and_empty_owner_and_remote_payloads() {
         assert!(states[&2].active && states[&3].active);
         assert!(!states.get(&4).is_some_and(|state| state.active));
         let ended = views.map(|view| encoder.project(snapshot, view).unwrap());
-        component.queue_message(1, 0x0240_0000_0000_0043, Variables::new()).unwrap();
+        component
+            .queue_message(1, 0x0240_0000_0000_0043, Variables::new())
+            .unwrap();
         component.run_now(&mut world).unwrap();
         let snapshot = component.snapshot().unwrap();
         assert!(snapshot.initialization_complete() && snapshot.assumptions.is_empty());
@@ -2919,7 +2951,10 @@ fn look_modifiers_keep_their_lifetime_and_empty_owner_and_remote_payloads() {
         for index in 0..views.len() {
             assert_eq!(begun[index].state_payload(1, 0), Some(&StatePayload::new()));
             assert!(ended[index].state(1, 0).is_none());
-            assert_eq!(restarted[index].state_payload(1, 0), Some(&StatePayload::new()));
+            assert_eq!(
+                restarted[index].state_payload(1, 0),
+                Some(&StatePayload::new())
+            );
             assert!(begun[index].state(1, 5).is_none());
             for projection in [&begun[index], &ended[index], &restarted[index]] {
                 assert!(encoder.full(projection).unwrap().bit_len() > 0);
@@ -2927,7 +2962,11 @@ fn look_modifiers_keep_their_lifetime_and_empty_owner_and_remote_payloads() {
             let (kind, mode) = match views[index] {
                 View::Owner => (
                     DeltaKind::Correction(102),
-                    PayloadMode::Owner { full: false, frame_time: 0, frame_ms: 16 },
+                    PayloadMode::Owner {
+                        full: false,
+                        frame_time: 0,
+                        frame_ms: 16,
+                    },
                 ),
                 View::Observer => (
                     DeltaKind::Observer { resend: false },
@@ -2938,8 +2977,16 @@ fn look_modifiers_keep_their_lifetime_and_empty_owner_and_remote_payloads() {
                 (&begun[index], &ended[index], false),
                 (&ended[index], &restarted[index], true),
             ] {
-                let delta = encoder.differences(before, after, &BTreeSet::new(), &BTreeSet::new()).unwrap();
-                assert!(encoder.delta_frame(after, &delta, kind, 16, &[]).unwrap().bit_len() > 0);
+                let delta = encoder
+                    .differences(before, after, &BTreeSet::new(), &BTreeSet::new())
+                    .unwrap();
+                assert!(
+                    encoder
+                        .delta_frame(after, &delta, kind, 16, &[])
+                        .unwrap()
+                        .bit_len()
+                        > 0
+                );
                 let changed = &delta.instances[&1].states[&0];
                 assert_eq!(changed.as_ref().is_some_and(|state| state.active), active);
                 // Exactly the state mask and A bit: no renderer payload,
@@ -2947,9 +2994,15 @@ fn look_modifiers_keep_their_lifetime_and_empty_owner_and_remote_payloads() {
                 let only_look = BTreeMap::from([(0, changed.clone())]);
                 let graph = graphs.graph(42).unwrap();
                 let mut actual = BitWriter::new();
-                encoder.delta_states(&mut actual, 1, graph, &only_look, mode).unwrap();
+                encoder
+                    .delta_states(&mut actual, 1, graph, &only_look, mode)
+                    .unwrap();
                 let mut expected = BitWriter::new();
-                let width = if views[index] == View::Owner { graph.states.len() } else { graph.remote_nodes.len() };
+                let width = if views[index] == View::Owner {
+                    graph.states.len()
+                } else {
+                    graph.remote_nodes.len()
+                };
                 write_mask(&mut expected, width, &BTreeSet::from([0]));
                 expected.bit(active);
                 assert_eq!(actual.bit_len(), expected.bit_len());
