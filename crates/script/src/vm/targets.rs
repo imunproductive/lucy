@@ -1141,7 +1141,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         let candidates = self.world.target_candidates(site).ok_or(Gap::NoBodies)?;
         // An owner that is a controller (a spawned entity's) counts as the
         // body it possesses.
-        let owner = candidates
+        let listed_owner = candidates
             .iter()
             .find(|candidate| candidate.entity == owner)
             .or_else(|| {
@@ -1149,13 +1149,20 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                     .iter()
                     .find(|candidate| candidate.controller == Some(owner))
             });
-        if filter.relations() && owner.is_none() {
+        let owner_entity = listed_owner.map_or(owner, |owner| owner.entity);
+        // Source metadata exists before the source is a query target.
+        // A listed teamless owner is a known FFA body, not unknown data.
+        let owner_team = self
+            .world
+            .entity_team(site, owner_entity)
+            .or_else(|| listed_owner.map(|owner| owner.team.map_or(4, i64::from)));
+        if filter.relations() && owner_team.is_none() {
             return Err(Gap::Filter("m_66747E7D"));
         }
         let hostile = |candidate: &TargetCandidate| {
-            owner.is_some_and(|owner| {
-                candidate.entity != owner.entity
-                    && (owner.team.is_none() || owner.team != candidate.team)
+            owner_team.is_some_and(|team| {
+                candidate.entity != owner_entity
+                    && (matches!(team, -1 | 4) || candidate.team.map(i64::from) != Some(team))
             })
         };
         Ok(candidates

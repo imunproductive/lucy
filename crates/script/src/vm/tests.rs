@@ -5682,6 +5682,56 @@ fn a_target_search_runs_on_its_rate_frames_and_keeps_bodies_without_recheck() {
 }
 
 #[test]
+fn a_target_search_uses_known_source_team_before_source_is_query_listed() {
+    struct KnownSource {
+        bodies: Vec<TargetCandidate>,
+        team: Option<i64>,
+    }
+
+    impl World for KnownSource {
+        fn target_candidates(&self, _site: Site) -> Option<&[TargetCandidate]> {
+            Some(&self.bodies)
+        }
+
+        fn entity_team(&self, _site: Site, entity: u32) -> Option<i64> {
+            (entity == SEARCHER).then_some(self.team).flatten()
+        }
+
+        fn entity_position(&self, _site: Site, entity: u32) -> Option<[f64; 3]> {
+            (entity == SEARCHER).then_some([0.0; 3])
+        }
+    }
+
+    let graphs = Arc::new(search_fixture(allies_filter(), json!({})));
+    for (team, expected) in [
+        (Some(0), vec![ALLY]),
+        (Some(1), vec![ENEMY]),
+        (Some(-1), vec![]),
+        (Some(4), vec![]),
+        (None, vec![]),
+    ] {
+        let mut world = KnownSource {
+            bodies: vec![
+                body(ALLY, 0, [3.0, 0.0, 0.0]),
+                body(ENEMY, 1, [3.0, 0.0, 0.0]),
+            ],
+            team,
+        };
+        let component = Component::start(
+            Arc::clone(&graphs),
+            SEARCHER,
+            Variables::new(),
+            vec![Root::new(1, 42)],
+            0,
+            &mut world,
+            MAX_INIT_WORK,
+        )
+        .unwrap();
+        assert_eq!(found(&component).0, expected, "source team {team:?}");
+    }
+}
+
+#[test]
 fn a_target_search_started_before_the_body_list_keeps_its_authored_cadence() {
     let graphs = Arc::new(search_fixture(allies_filter(), json!({"m_DD792FF0":3})));
     let mut component = Component::start(
