@@ -894,6 +894,36 @@ fn a_tag_query_with_only_a_filter_lists_the_entities_that_pass_it() {
     );
     let first = json!({"$": "STU_B3E67A36", "m_filter": filter});
     assert_eq!(evaluate(&first, &mut Match), Ok(Value::Entity(2)));
+    // C1DA20 skips ADAAE0's mask test only when all six mask words are
+    // zero. A tag-only direct-hit predicate must still test its tags.
+    let mut tag_only = json!({"$": "STUConfigVarFilter", "m_84065FD1": 0,
+        "m_1E14CCA8": 0, "m_4EA686DB": 0, "m_27CF71D5": 0,
+        "m_66747E7D": 0, "m_89831602": 0, "m_8B2A4DF3": tag_config(MERCY)});
+    assert!(!FilterMasks::words(&tag_only).passes_none());
+    assert_eq!(
+        passes_filter_as_candidate(&tag_only, 4, &mut Match),
+        Ok(true)
+    );
+    assert_eq!(
+        passes_filter_as_candidate(&tag_only, 2, &mut Match),
+        Ok(false)
+    );
+    tag_only["m_8B2A4DF3"] = Json::Null;
+    tag_only["m_condition"] = json!({"$": "STUConfigVarBool", "m_value": 0});
+    assert_eq!(
+        passes_filter_as_candidate(&tag_only, 4, &mut Match),
+        Ok(false)
+    );
+    // Any nonzero restriction re-enables the ordinary mask admission;
+    // in particular any=0 is not a wildcard for a require-only filter.
+    for field in ["m_1E14CCA8", "m_4EA686DB", "m_66747E7D", "m_89831602"] {
+        let restricted = json!({"$": "STUConfigVarFilter", (field): 1});
+        assert!(FilterMasks::words(&restricted).passes_none(), "{field}");
+        assert_eq!(
+            passes_filter_as_candidate(&restricted, 4, &mut Match),
+            Ok(false)
+        );
+    }
     // A filter with a condition is not run.
     let conditioned = json!({"$": "STU_B3E67A36", "m_filter": {"$": "STUConfigVarFilter",
         "m_84065FD1": 1, "m_B486603E": tag_config(MERCY), "m_condition": {"$": "STUConfigVarBool", "m_value": 1}}});

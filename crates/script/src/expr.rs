@@ -1262,24 +1262,33 @@ impl FilterMasks {
         }
     }
 
+    /// ScriptHost_EntityPassesFilter (0x7FF789C1DA20) skips the entire mask
+    /// stage when all six words are zero; tags and conditions still run.
+    fn is_empty(&self) -> bool {
+        self.any | self.all | self.none | self.include | self.require | self.exclude == 0
+    }
+
     /// Whether the masks read the entity's filter word.
     fn read_word(&self) -> bool {
-        self.any != ALL_KINDS || self.all != 0 || self.none != 0
+        !self.is_empty() && (self.any != ALL_KINDS || self.all != 0 || self.none != 0)
     }
 
     pub(crate) fn relations(&self) -> bool {
         self.include | self.require | self.exclude != 0
     }
 
-    /// Whether nothing can pass: no any-of mask and no include word.
+    /// Whether an active mask stage has no any-of mask or include word.
     pub(crate) fn passes_none(&self) -> bool {
-        self.any == 0 && self.include == 0
+        !self.is_empty() && self.any == 0 && self.include == 0
     }
 
     /// The client's test: `word` the entity's filter word (unread when
     /// [`Self::read_word`] is false), `friendly` and `searcher` its
     /// relation to the evaluating entity (unread without relation words).
     pub(crate) fn passes(&self, word: u64, friendly: bool, searcher: bool) -> bool {
+        if self.is_empty() {
+            return true;
+        }
         let relation = |bits: u64| {
             (bits & FRIENDLY != 0 && friendly)
                 || (bits & HOSTILE != 0 && !friendly)

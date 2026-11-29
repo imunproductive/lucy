@@ -417,8 +417,19 @@ impl World for BotWorld {
     /// entity's owner, and a projectile's shooter (the damaging Biotic
     /// Orb's aura `1101` on a bot names its instigator
     /// `STU_2B2E2F6D(#40, 0)`, the body that threw the orb).
+    /// Bodies have no component 72, so their pet/deployable owner is known
+    /// to be entity 0, including this body before targets exist at Entry.
     fn related_entity(&mut self, site: Site, relation: EntityRelation, entity: u32) -> Option<u32> {
         match relation {
+            EntityRelation::Owner
+                if entity == self.entity
+                    || self
+                        .targets
+                        .as_deref()
+                        .is_some_and(|bodies| bodies.iter().any(|body| body.entity == entity)) =>
+            {
+                Some(0)
+            }
             EntityRelation::PossessedBody
                 if site.graph == PATROL_GRAPH && entity == site.entity =>
             {
@@ -1642,6 +1653,71 @@ mod tests {
             target_tags: TargetTags::default(),
             map_rays: None,
         };
+        // Entry runs before the match supplies target candidates. A known
+        // body has no component 72; an unknown entity is not a known null.
+        assert_eq!(
+            world.related_entity(site(REBUILD_GRAPH), EntityRelation::Owner, ENTITY),
+            Some(0)
+        );
+        assert_eq!(
+            world.related_entity(site(REBUILD_GRAPH), EntityRelation::Owner, ENTITY + 1),
+            None
+        );
+        let other = ENTITY + 1;
+        let controller = ENTITY + 2;
+        let projectile = ENTITY + 3;
+        let deployable = ENTITY + 4;
+        world.targets = Some(vec![TargetCandidate {
+            entity: other,
+            movement_parent: None,
+            team: Some(1),
+            dead: false,
+            controller: Some(controller),
+            player: Some(controller),
+            ai: false,
+            ai_control: None,
+            feet: [0.0; 3],
+            height: 1.8,
+            radius: 0.4,
+            yaw: 0.0,
+            tags: None,
+            health: None,
+            spawned: vec![
+                crate::vm::OwnedEntity {
+                    entity: projectile,
+                    projectile: true,
+                },
+                crate::vm::OwnedEntity {
+                    entity: deployable,
+                    projectile: false,
+                },
+            ],
+            hardpoints: None,
+        }]);
+        for (relation, entity, expected) in [
+            (EntityRelation::Owner, ENTITY, Some(0)),
+            (EntityRelation::Owner, other, Some(0)),
+            (EntityRelation::Owner, projectile, Some(controller)),
+            (EntityRelation::Owner, deployable, Some(controller)),
+            (EntityRelation::Owner, ENTITY + 5, None),
+            (EntityRelation::Shooter, projectile, Some(other)),
+            (EntityRelation::Shooter, deployable, Some(0)),
+            (EntityRelation::Shooter, other, Some(0)),
+            (EntityRelation::Shooter, ENTITY + 5, None),
+            (EntityRelation::Controller, other, Some(controller)),
+            (EntityRelation::PossessedBody, controller, Some(other)),
+            (EntityRelation::PossessedBody, ENTITY, None),
+        ] {
+            assert_eq!(
+                world.related_entity(site(REBUILD_GRAPH), relation, entity),
+                expected,
+                "{relation:?} of {entity:08X}"
+            );
+        }
+        assert_eq!(
+            world.related_entity(site(PATROL_GRAPH), EntityRelation::PossessedBody, ENTITY),
+            Some(ENTITY)
+        );
         assert_eq!(
             world.native(site(PRACTICE_NAMEPLATE_PARENT), &gate),
             Some(Value::Bool(true))
@@ -1682,11 +1758,10 @@ mod tests {
         assert_eq!(world.native(site(FIRING_GRAPH), &position), None);
     }
 
-    /// The pack's Training Bot in the Practice Range, unknown content read as
-    /// the Python reference did: the firing behavior runs out of sight, the
-    /// stock nameplate mounts under 0C18 with the bot's name as its text and
-    /// the observers' full frame carries that name; the death raises the
-    /// dead flag and runs to its end.
+    /// Every authored Range spawner must start without diagnostics and
+    /// produce an observer frame, as the match's readiness gate requires.
+    /// The firing Training Bot also mounts its nameplate, sends its name
+    /// to observers, and runs its death to the end.
     #[test]
     #[ignore = "requires the derived game data's bot graph bundle"]
     fn the_practice_training_bot_starts_its_behavior_and_dies() {
@@ -1694,6 +1769,75 @@ mod tests {
         let graphs =
             Arc::new(GraphStore::load_runtime(&data, "game_graphs_bots_174.json.gz").unwrap());
         let codecs = CodecTable::client();
+        let catalog = lucy_testkit::runtime_json("data/ai_spawners_174.json");
+        let map = format!("0x{:016X}", lucy_content::maps::PRACTICE_RANGE_MAP);
+        let range = &catalog["maps"][map.as_str()];
+        let guid = |value: &Json| {
+            u64::from_str_radix(value.as_str().unwrap().strip_prefix("0x").unwrap(), 16).unwrap()
+        };
+        let point = |value: &Json| [0, 1, 2].map(|index| value[index].as_f64().unwrap());
+        let mut started = 0;
+        for row in range["spawners"].as_array().unwrap() {
+            if !row["identifier"].is_null() {
+                continue;
+            }
+            let hero = &catalog["heroes"][row["hero"].as_str().unwrap()];
+            let has_graph = |graph| {
+                row["graphs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|value| guid(value) as u32 == graph)
+            };
+            let route: Vec<_> = row["vars"]["0x0D80000000001B23"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|hint| point(&range["hints"][hint.as_str().unwrap()]))
+                .collect();
+            let position = point(&row["position"]);
+            let bot = BotBody::start(
+                Arc::clone(&graphs),
+                BotSpawn {
+                    body: guid(&hero["body"]),
+                    hero: guid(&row["hero"]),
+                    name: hero["name"].as_str().unwrap(),
+                    position,
+                    ruleset: lucy_content::maps::PRACTICE_RANGE_RULESET,
+                    vitals: Arc::new(std::sync::Mutex::new(crate::vitals::Vitals::new(
+                        hero["health"].as_f64().unwrap(),
+                        hero["armor"].as_f64().unwrap(),
+                        hero["shields"].as_f64().unwrap(),
+                    ))),
+                    firing_position: has_graph(FIRING_GRAPH).then_some(position),
+                    patrol: has_graph(PATROL_GRAPH).then(|| Patrol {
+                        route: &route,
+                        index: row["vars"]["0x0D80000000000027"].as_i64().unwrap(),
+                    }),
+                    ..spawn(None)
+                },
+                Unknowns::Tolerate,
+            )
+            .unwrap();
+            let snapshot = bot.snapshot().expect("a running Range body");
+            assert!(
+                snapshot.initialization_complete(),
+                "Range spawner {} (body {:016X}): {:?}",
+                row["placeable"],
+                bot.world().body,
+                snapshot.diagnostics
+            );
+            assert!(!snapshot.instances.is_empty(), "Range spawner {row:?}");
+            let encoder = bot.encoder(&graphs, &codecs);
+            let observed = encoder
+                .project(snapshot, crate::snapshot::View::Observer)
+                .unwrap();
+            assert!(observed.instance_count() > 0, "Range spawner {row:?}");
+            let full = encoder.full(&observed).unwrap();
+            assert!(full.bit_len() > 0);
+            started += 1;
+        }
+        assert_eq!(started, 15, "every standard Range spawner must be ready");
         let mut bot = BotBody::start(
             Arc::clone(&graphs),
             spawn(Some([0.0, 0.0, 3.0])),
