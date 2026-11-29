@@ -133,6 +133,182 @@ fn a_line_of_sight_sees_a_body_by_its_chest_hardpoint() {
     assert_eq!(found(None), (Some(Value::Array(Vec::new())), true));
 }
 
+#[test]
+fn authored_sight_points_are_candidate_relative_and_respect_occlusion() {
+    let found = |middle: f64, extra: Json| {
+        let mut fields = json!({
+            "m_05BE62DD":vec3(0.0, 1.5, 0.0),
+            "m_radius":{"$":"STUConfigVarInt","m_value":10},
+            "m_filter":body_enemies(), "m_8A2905A0":var(30, false),
+            "m_95FFC3C5":1, "m_294660A6":{"$":"STUConfigVarBool","m_value":true},
+            "m_48837057":vec3(5.0, middle, 0.0),
+        });
+        for (name, value) in extra.as_object().unwrap() {
+            fields[name] = value.clone();
+        }
+        let mut world = Range::new(Some(3.0));
+        world.wall_top = 1.3;
+        world.bodies[2].hardpoints = Some(Arc::new(Hardpoints::from([
+            (0x0dc0_0000_0000_0001, [0.0, 0.5, 0.0]),
+            (0x0dc0_0000_0000_0012, [0.0, 1.8, 0.0]),
+        ])));
+        let component = start(
+            one_node("STUStatescriptStateTrackTargets", true, fields),
+            &mut world,
+        );
+        component.snapshot().unwrap().instances[&1]
+            .variables
+            .get(&30)
+            .cloned()
+    };
+    let hidden = Some(Value::Array(Vec::new()));
+    let visible = Some(Value::Array(vec![Value::Entity(ENEMY)]));
+    assert_eq!(found(0.5, json!({})), hidden);
+    assert_eq!(found(1.8, json!({})), visible);
+    assert_eq!(
+        found(
+            0.5,
+            json!({
+                "m_229DD034":{"$":"STUConfigVarHardPoint","m_hardPoint":"0x0DC0000000000012"}
+            })
+        ),
+        visible
+    );
+    assert_eq!(
+        found(0.5, json!({"m_9E1426F6":vec3(0.0, 1.8, 0.0)})),
+        visible
+    );
+    assert_eq!(
+        found(0.5, json!({"m_BA6C9F75":vec3(5.0, 0.4, 0.0)})),
+        hidden
+    );
+    let blocked_line = json!({
+        "m_47AB1887":[{"m_start":vec3(0.0, 1.0, 0.0),"m_end":vec3(5.0, 0.4, 0.0)}],
+    });
+    assert_eq!(found(1.8, blocked_line.clone()), visible);
+    let mut required_line = blocked_line;
+    required_line["m_E8474EE8"] = json!({"$":"STUConfigVarBool","m_value":true});
+    assert_eq!(found(1.8, required_line), hidden);
+}
+
+#[test]
+fn a_scalar_sight_hardpoint_accepts_the_hack_search_shape() {
+    // 0B1B pos50: a scalar 01D5 hardpoint, candidate-relative 01D6
+    // replacement point, and an unset switch that leaves it inactive.
+    let point = json!({"$":"STU_FC99C77E",
+        "m_entity":{"$":"STU_919FD47C","m_expression":{
+            "m_opcodes":[13,0,0],"m_dynamicVars":[var(92,false)]}},
+        "m_hardPoint":{"$":"STUConfigVarHardPoint",
+            "m_hardPoint":"0x0DC00000000001D6"}});
+    let term = |class: &str| {
+        json!({"$":class,
+        "m_ABC68B33":{"$":"STUConfigVarInt","m_value":0},
+        "m_2AFC083F":{"$":"STUConfigVarInt","m_value":10}})
+    };
+    let fields = json!({
+        "m_05BE62DD":vec3(0.0, 1.5, 0.0),
+        "m_radius":{"$":"STUConfigVarInt","m_value":10},
+        "m_filter":body_enemies(), "m_8A2905A0":var(30, false),
+        "m_95FFC3C5":1,"m_48837057":point,"m_294660A6":null,
+        "m_229DD034":{"$":"STUConfigVarHardPoint",
+            "m_hardPoint":"0x0DC00000000001D5"},
+        "m_C39691D9":{"$":"STUConfigVarInt","m_value":1},
+        "m_43478CAD":3,
+        "m_84E5DE4E":{"$":"STU_B61DA2A5","m_503F0304":[
+            {"m_84E5DE4E":term("STU_2FD4C482"),
+             "m_weight":{"$":"STUConfigVarInt","m_value":1}},
+            {"m_84E5DE4E":term("STU_AD7331B0"),
+             "m_weight":{"$":"STUConfigVarFloat","m_value":0.1}}
+        ]}
+    });
+    let found = |listed_height, inactive_height| {
+        let mut world = Range::new(Some(3.0));
+        world.wall_top = 1.3;
+        world.bodies[2].hardpoints = Some(Arc::new(Hardpoints::from([
+            (0x0dc0_0000_0000_01d5, [0.0, listed_height, 0.0]),
+            (0x0dc0_0000_0000_01d6, [0.0, inactive_height, 0.0]),
+            (0x0dc0_0000_0000_0001, [0.0, 0.5, 0.0]),
+            (0x0dc0_0000_0000_01cd, [0.0, 0.5, 0.0]),
+        ])));
+        let component = start(
+            one_node("STUStatescriptStateTrackTargets", true, fields.clone()),
+            &mut world,
+        );
+        let snapshot = component.snapshot().unwrap();
+        assert!(!assumed(
+            &component,
+            "STUStatescriptStateTrackTargets m_48837057"
+        ));
+        snapshot.instances[&1].variables.get(&30).cloned()
+    };
+    assert_eq!(
+        found(1.8, 0.4),
+        Some(Value::Array(vec![Value::Entity(ENEMY)]))
+    );
+    assert_eq!(found(0.4, 1.8), Some(Value::Array(Vec::new())));
+}
+
+#[test]
+fn a_screen_anchor_score_orders_targets_from_the_authored_screen_point() {
+    let mut world = Range::new(None);
+    world.bodies[2].feet = [5.0, 0.0, 2.0];
+    world.bodies.push(body(SECOND_ENEMY, 1, [5.0, 0.0, -2.0]));
+    let fields = json!({
+        "m_05BE62DD":vec3(0.0, 1.5, 0.0),
+        "m_radius":{"$":"STUConfigVarInt","m_value":10},
+        "m_filter":body_enemies(), "m_8A2905A0":var(30, false),
+        "m_C39691D9":{"$":"STUConfigVarInt","m_value":1},
+        "m_84E5DE4E":{"$":"STU_E3EF9AFE",
+            "m_B3C3FC65":vec3(1.0, 0.5, 0.0), "m_D860501E":1,
+            "m_ABC68B33":{"$":"STUConfigVarInt","m_value":0},
+            "m_2AFC083F":{"$":"STUConfigVarInt","m_value":99999}},
+    });
+    let component = start(
+        one_node("STUStatescriptStateTrackTargets", true, fields),
+        &mut world,
+    );
+    assert_eq!(
+        component.snapshot().unwrap().instances[&1]
+            .variables
+            .get(&30),
+        Some(&Value::Array(vec![Value::Entity(SECOND_ENEMY)]))
+    );
+}
+
+#[test]
+fn authored_screen_scores_use_native_orthographic_projection() {
+    let mut world = Range::new(None);
+    world.bodies[2].feet = [3.0, 0.0, 1.0];
+    world.bodies.push(body(SECOND_ENEMY, 1, [20.0, 0.0, 2.0]));
+    let fields = json!({
+        "m_05BE62DD":vec3(0.0, 1.5, 0.0),
+        "m_radius":{"$":"STUConfigVarInt","m_value":30},
+        "m_filter":body_enemies(), "m_8A2905A0":var(30, false),
+        "m_C39691D9":{"$":"STUConfigVarInt","m_value":1},
+        "m_84E5DE4E":{"$":"STU_2FD4C482",
+            "m_ABC68B33":{"$":"STUConfigVarInt","m_value":0},
+            "m_2AFC083F":{"$":"STUConfigVarInt","m_value":99999}},
+    });
+    let component = start(
+        one_node("STUStatescriptStateTrackTargets", true, fields),
+        &mut world,
+    );
+    // Orthographic projection prefers the physically closer axis point;
+    // perspective division would prefer the second body's smaller angle.
+    assert_eq!(
+        component.snapshot().unwrap().instances[&1]
+            .variables
+            .get(&30),
+        Some(&Value::Array(vec![Value::Entity(ENEMY)]))
+    );
+}
+
+/// A body-search predicate, deliberately without a ray-cast profile.
+fn body_enemies() -> Json {
+    json!({"$":"STUConfigVarFilter","m_84065FD1":1,"m_1E14CCA8":0,"m_4EA686DB":16,
+        "m_27CF71D5":0,"m_66747E7D":0,"m_89831602":1,"m_condition":null})
+}
+
 fn vec3(x: f64, y: f64, z: f64) -> Json {
     json!({"$":"STUConfigVarVec3","m_value":{"X":x,"Y":y,"Z":z}})
 }
@@ -729,4 +905,79 @@ fn the_grappling_hooks_cast_binds_its_start_until_its_end() {
         "{values:?}"
     );
     assert_eq!(values[2], Value::Bool(false));
+}
+
+/// `1259` pos11 (also Hack's authored sight form): owner eye to candidate
+/// parameter92's eye. A 1.3 m wall at x=3 clears the 1.5 -> 1.25 m line
+/// (y=1.35 there), but blocks the 1.5 -> 1.0 m line (y=1.2).
+#[test]
+fn an_authored_sight_line_resolves_the_candidates_eye_parameter() {
+    let fields = json!({
+        "m_05BE62DD":vec3(0.0, 1.5, 0.0),
+        "m_radius":{"$":"STUConfigVarInt","m_value":10},
+        "m_filter":{
+            "$":"STUConfigVarFilter",
+            "m_84065FD1":64,
+            "m_1E14CCA8":16384,
+            "m_4EA686DB":148,
+            "m_27CF71D5":0,
+            "m_66747E7D":0,
+            "m_89831602":1
+        },
+        "m_8A2905A0":var(30, false),
+        "m_DD792FF0":0,
+        "m_95FFC3C5":1,
+        "m_47AB1887":[{
+            "$":"STU_97368A55",
+            "m_start":{
+                "$":"STU_21A13145",
+                "m_entity":{"$":"STU_B5A0CAF0","m_EE729DCB":0},
+                "m_EE729DCB":0
+            },
+            "m_83BE3F26":null,
+            "m_end":{
+                "$":"STU_21A13145",
+                "m_entity":{
+                    "$":"STU_919FD47C",
+                    "m_expression":{
+                        "$":"STUConfigVarExpressionData",
+                        "m_fragments":null,
+                        "m_opcodes":[13,0,0],
+                        "m_dynamicVars":[{
+                            "$":"STUConfigVarDynamic",
+                            "m_identifier":92,
+                            "m_60DB8F99":0,
+                            "m_EE729DCB":0
+                        }],
+                        "m_D99EF254":null
+                    },
+                    "m_configVars":null,
+                    "m_EE729DCB":0
+                },
+                "m_EE729DCB":0
+            }
+        }]
+    });
+    let found = |eye_position| {
+        let mut world = Range::new(Some(3.0));
+        world.wall_top = 1.3;
+        world.bodies[2].eye_position = eye_position;
+        world.bodies[2].filter = 0x0105_4041;
+        let component = start(
+            one_node("STUStatescriptStateTrackTargets", true, fields.clone()),
+            &mut world,
+        );
+        let snapshot = component.snapshot().unwrap();
+        snapshot.instances[&1]
+            .variables
+            .get(&30)
+            .unwrap_or_else(|| panic!("target search did not publish its result: {snapshot:?}"))
+            .clone()
+    };
+    assert_eq!(
+        found(Some([5.0, 1.25, 0.0])),
+        Value::Array(vec![Value::Entity(ENEMY)])
+    );
+    assert_eq!(found(Some([5.0, 1.0, 0.0])), Value::Array(Vec::new()));
+    assert_eq!(found(None), Value::Array(Vec::new()));
 }

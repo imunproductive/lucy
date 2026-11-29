@@ -55,6 +55,14 @@ struct ProbedBody {
 }
 
 impl OwnerBodyRuntime for ProbedBody {
+    fn filter_word(&self) -> Option<u64> {
+        self.body.filter_word()
+    }
+
+    fn eye_position(&self) -> Option<[f64; 3]> {
+        self.body.eye_position()
+    }
+
     fn snapshot(&self) -> Option<&Snapshot> {
         self.body.snapshot()
     }
@@ -103,7 +111,7 @@ impl OwnerBodyRuntime for ProbedBody {
         self.body.projectile_leases()
     }
 
-    fn movement_modifiers(&self) -> Option<&BTreeMap<ModifierKey, Modifier>> {
+    fn movement_modifiers(&self) -> Option<&MovementModifiers> {
         self.body.movement_modifiers()
     }
 

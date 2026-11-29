@@ -21,7 +21,18 @@ import subprocess
 import sys
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parent.parent
+# The main checkout, wherever this copy of the script runs from: run from inside a worktree, the script's own
+# checkout is that worktree, and `<it>.parent / "lucy-wt"` nested new worktrees in lucy-wt/lucy-wt, where
+# `list` and `remove` from the main checkout never saw them (2026-11-29).
+REPO = Path(
+    subprocess.run(
+        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        cwd=Path(__file__).resolve().parent,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+).parent
 WORKTREES = REPO.parent / "lucy-wt"
 
 

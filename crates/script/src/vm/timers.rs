@@ -113,6 +113,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                     Some(StateKind::Ability { .. }) => self.activate_ability(key, 0)?,
                     Some(StateKind::ChaseVar) => self.tick_chase(key)?,
                     Some(StateKind::Watch) => self.check_watch(key)?,
+                    Some(StateKind::Stack { .. }) => self.update_stack(key)?,
                     Some(StateKind::WaitFrames { target }) if target <= self.machine.frame => {
                         self.post(id, Event::Finish(raw))?;
                     }
@@ -146,6 +147,10 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                     }
                     Some(StateKind::Shockwave) => self.update_shockwave(key)?,
                     Some(StateKind::FilterArray) => self.refresh_filter_array(key)?,
+                    Some(StateKind::Hover) => {
+                        let node = self.graph(id).state(usize::from(raw)).expect("hover");
+                        self.hover_block(key, node);
+                    }
                     Some(StateKind::Rise) => {
                         let node = self.graph(id).state(usize::from(raw)).expect("rise");
                         self.rise_block(key, node);

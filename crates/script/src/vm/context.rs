@@ -7,14 +7,17 @@ impl<W: World + ?Sized> InstanceContext<'_, W> {
         if !self.reads.contains(&key) {
             self.reads.push(key);
         }
-        // A volley's outputs are volatile bindings (StartFiring binds them
-        // with the flag `+0x29` set: `0x7FF78AA83310`/`0x7FF78AA831F0`
-        // argument 6), so the client's read of the variable puts the reader
-        // on its instance's update list (`0x7FF78AA82AD0`).
+        // Time-varying outputs carry the client's volatile binding flag
+        // (+0x29). A Stack inherits it from the values its expression read.
         if self.machine.links.get(&key).is_some_and(|entries| {
-            entries
-                .iter()
-                .any(|entry| matches!(entry.output, LinkValue::Volley(_)))
+            entries.iter().any(|entry| match entry.output {
+                LinkValue::Volley(_) | LinkValue::Chase | LinkValue::Cooldown => true,
+                LinkValue::Fixed(_) => {
+                    self.machine.snapshot.instances[&entry.state.instance].states[&entry.state.raw]
+                        .value_volatile
+                }
+                _ => false,
+            })
         }) {
             self.read_volatile = true;
         }
@@ -277,6 +280,11 @@ impl<W: World + ?Sized> Context for InstanceContext<'_, W> {
     fn parent_translation_velocity(&mut self, entity: u32) -> Option<[f64; 3]> {
         self.read_native = true;
         self.world.parent_translation_velocity(self.site, entity)
+    }
+
+    fn entity_eye_position(&mut self, entity: u32) -> Option<[f64; 3]> {
+        self.read_native = true;
+        self.world.entity_eye_position(self.site, entity)
     }
 
     fn hardpoint(&mut self, entity: u32, hardpoint: u64) -> Option<[f64; 3]> {
