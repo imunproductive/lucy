@@ -1035,6 +1035,13 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             // `RegisteredState` in `nodes.py`), without a status effect: a
             // plain state, sent like a status without a link.
             "STU_25CBEFB0" => StateKind::Plain,
+            // ModelLook is a client scene/model-look registration: native
+            // 8BAFA0 adds it, 8BB7C0 replaces changed target/look bindings,
+            // and 8BB6D0 removes it. Its reader/writer/block are all empty.
+            // Keep the authored lifetime and sync values for that client
+            // implementation; a headless server must not invent a renderer
+            // or a property payload (BarrierServerNatives.md).
+            "STU_7D71FDF3" => StateKind::Plain,
             // The death layer `01CB`'s cameras (codec `none`, no update of
             // their own). STU_D75CDECC's own begin (0x7FF7898CF220) and end
             // (0x7FF7898CF840) post 014B/014C to the viewing client's HUD
