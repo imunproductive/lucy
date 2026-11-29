@@ -5,6 +5,29 @@ use std::io::Read;
 use lucy_assets::{DERIVATIONS, Install, Output, first_difference};
 use serde_json::Value;
 
+#[test]
+fn graph_backed_physical_catalogs_follow_their_inputs() {
+    let position = |name| {
+        DERIVATIONS
+            .iter()
+            .position(|derivation| derivation.name == name)
+            .expect("the derivation is registered")
+    };
+    let graphs = position("graphs");
+    for input in ["game_heroes", "ai_spawners", "game_map_areas"] {
+        assert!(
+            position(input) < graphs,
+            "{input} must be derived before graphs"
+        );
+    }
+    for catalog in ["hitboxes", "game_movers", "game_body_data"] {
+        assert!(
+            graphs < position(catalog),
+            "{catalog} needs the completed graph bundle"
+        );
+    }
+}
+
 /// Graphs the derivation adds to the pack's bundles (hero and bot): the initial graphs
 /// of the entities hero weapon volleys spawn, which the Python extractor
 /// didn't follow (it had only `0258`, the Biotic Field's, as a root), and the
