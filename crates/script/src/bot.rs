@@ -422,7 +422,7 @@ impl World for BotWorld {
     fn related_entity(&mut self, site: Site, relation: EntityRelation, entity: u32) -> Option<u32> {
         match relation {
             EntityRelation::Owner
-                if entity == self.entity
+                if entity == site.entity
                     || self
                         .targets
                         .as_deref()
@@ -1802,7 +1802,6 @@ mod tests {
                     body: guid(&hero["body"]),
                     hero: guid(&row["hero"]),
                     name: hero["name"].as_str().unwrap(),
-                    position,
                     ruleset: lucy_content::maps::PRACTICE_RANGE_RULESET,
                     vitals: Arc::new(std::sync::Mutex::new(crate::vitals::Vitals::new(
                         hero["health"].as_f64().unwrap(),
