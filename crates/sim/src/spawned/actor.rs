@@ -113,14 +113,16 @@ impl Actor {
             });
         *candidates = world.targets.take().unwrap_or_default();
         let component = started.map_err(io::Error::other)?;
-        let mut components = vec![filter_component(team_bit)];
+        let health = world.vitals.maximum() > 0.0;
+        let mut components = Vec::with_capacity(1 + usize::from(pet) + usize::from(health));
+        components.push(filter_component(team_bit));
         if pet {
             components.push(WireComponent {
                 index: 72,
                 fields: vec![Some(ComponentValue::Entity(creation.owner.unwrap_or(owner)))],
             });
         }
-        if world.vitals.maximum() > 0.0 {
+        if health {
             components.push(world.vitals.component());
         }
         let mut create = Create::new(creation.definition, components);
