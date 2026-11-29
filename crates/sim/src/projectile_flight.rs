@@ -886,6 +886,14 @@ impl ProjectileFlight {
             .ballistics
             .stick
             .expect("the authored policy accepted this attachment");
+        if stick.modifier_2829d9bf.is_none() {
+            tracing::warn!(
+                target: "lucy::script",
+                source = ?self.source,
+                field = "m_55E8761C.m_2829D9BF",
+                "unsupported attachment-only configuration remains unknown"
+            );
+        }
         self.attachment_count += 1;
         // C88EB3 starts map attachment at raw hit+00 (the obstacle
         // witness), deliberately replacing the backed-off centre at +70.
@@ -1244,6 +1252,7 @@ mod tests {
         Stick {
             surfaces: [true; 3],
             body: true,
+            modifier_2829d9bf: Some(false),
             max_attachments: 1,
             release_threshold: 0,
             pause_lifetime: false,
@@ -2818,9 +2827,12 @@ mod tests {
     /// it passed.
     #[test]
     fn a_sticking_projectile_rides_its_target_until_its_capped_native_age() {
+        let mut ballistics = pulse_bomb(0.0);
+        // An unknown attachment-only modifier cannot suppress direct HP
+        // delivery or pretend to be a known false flag at contact.
+        ballistics.stick.as_mut().unwrap().modifier_2829d9bf = None;
         let mut flight =
-            ProjectileFlight::new(pulse_bomb(0.0), [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], Some(999))
-                .unwrap();
+            ProjectileFlight::new(ballistics, [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], Some(999)).unwrap();
         let mut bot = target(0.0, 3.0);
         let behind = target(-3.0, 0.0);
         let mut stuck = None;

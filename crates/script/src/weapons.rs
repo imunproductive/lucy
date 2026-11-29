@@ -301,6 +301,9 @@ pub fn contact_map_radius(
 pub struct Stick {
     pub surfaces: [bool; 3],
     pub body: bool,
+    /// Unmodelled attachment-only flag. None preserves a failed native
+    /// evaluation; it must never be substituted with false or reject a shot.
+    pub modifier_2829d9bf: Option<bool>,
     pub max_attachments: u32,
     pub release_threshold: u32,
     pub pause_lifetime: bool,
@@ -326,16 +329,16 @@ impl Stick {
         // These attachment modifiers require native bone/model witnesses or
         // response flags the current body kernels do not expose. Keep them
         // visible rather than inventing their semantics.
-        for name in [
-            "m_C176AA10",
-            "m_5A05F629",
-            "m_EBCED433",
-            "m_2829D9BF",
-            "m_12654E6E",
-        ] {
+        for name in ["m_C176AA10", "m_5A05F629", "m_EBCED433", "m_12654E6E"] {
             if authored_number(config.get(name), 0.0, &mut evaluate)? != 0.0 {
                 unmodelled.push(name.to_owned());
             }
+        }
+        let modifier_2829d9bf = authored_number(config.get("m_2829D9BF"), 0.0, &mut evaluate)
+            .ok()
+            .map(|value| value != 0.0);
+        if modifier_2829d9bf == Some(true) {
+            unmodelled.push("m_2829D9BF".to_owned());
         }
         Ok(Some(Self {
             surfaces: [
@@ -344,6 +347,7 @@ impl Stick {
                 authored_number(config.get("m_1A15C84F"), 0.0, &mut evaluate)? != 0.0,
             ],
             body: authored_number(config.get("m_283B8D7D"), 0.0, &mut evaluate)? != 0.0,
+            modifier_2829d9bf,
             max_attachments: authored_number(config.get("m_E02616D1"), 1.0, &mut evaluate)?.max(0.0)
                 as u32,
             release_threshold: authored_number(config.get("m_89D71A4D"), 0.0, &mut evaluate)?
@@ -1742,6 +1746,39 @@ mod tests {
         assert_eq!(read(&motion).body_continuations, 0);
         motion["m_projectileMotions"] = json!([]);
         assert_eq!(read(&motion).body_continuations, 999);
+    }
+
+    #[test]
+    fn an_unknown_attachment_modifier_does_not_discard_the_projectile() {
+        let fields = json!({
+            "m_projectileSpeed":125.0,
+            "m_6396149F":{"m_modifyHealth":{"m_amount":70.0}},
+            "m_55E8761C":{"m_283B8D7D":true,
+                "m_2829D9BF":{"$":"STU_FA710F16"}}
+        });
+        let read = |fields: &Json| {
+            ProjectileBallistics::from_fields(fields, |value| evaluate(value, &mut EmptyContext))
+        };
+        let projectile = read(&fields).unwrap().unwrap();
+        assert_eq!(projectile.speed, 125.0);
+        assert_eq!(projectile.direct.unwrap().amount, 70.0);
+        assert_eq!(projectile.stick.unwrap().modifier_2829d9bf, None);
+        for value in [false, true] {
+            let mut fields = fields.clone();
+            fields["m_55E8761C"]["m_2829D9BF"] = json!(value);
+            assert_eq!(
+                read(&fields)
+                    .unwrap()
+                    .unwrap()
+                    .stick
+                    .unwrap()
+                    .modifier_2829d9bf,
+                Some(value)
+            );
+        }
+        let mut unsupported_speed = fields;
+        unsupported_speed["m_projectileSpeed"] = json!({"$":"STU_FA710F16"});
+        assert!(read(&unsupported_speed).is_err());
     }
 
     #[test]

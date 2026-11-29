@@ -983,8 +983,16 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                 let speed = node.field("m_projectileSpeed").unwrap_or(&Json::Null);
                 if !speed.is_null() && to_float(&evaluate(speed).ok()?) != 0.0 {
                     let projectiles = pellets;
-                    let ballistics =
-                        ProjectileBallistics::from_authored(node, &mut evaluate).ok()??;
+                    let ballistics = ProjectileBallistics::from_authored(node, &mut evaluate)
+                        .inspect_err(|error| {
+                            log_assumption(
+                                shot.graph,
+                                Some(node.pos),
+                                &error.to_string(),
+                                "unsupported shot configuration; projectile not launched",
+                            );
+                        })
+                        .ok()??;
                     // The native burst seed names the parent projectile,
                     // not the shooter's body. Capture the evaluated child
                     // config and canonical predicted identity together.
