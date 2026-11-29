@@ -1779,6 +1779,98 @@ fn an_owner_delta_ends_a_plain_state_that_began_and_ended_between_snapshots() {
     assert_eq!(send(&mut stream, &ended_again, 1021), None);
 }
 
+/// Native 91BE30 reads no payload after a non-StEC off. Even a default
+/// switch payload adds a bit and shifts the next instance's variables.
+#[test]
+fn a_full_observer_off_switch_preserves_the_following_instance_variables() {
+    let definition = graph(
+        42,
+        vec![
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({"m_outPlug":{"$":"Plug","links":[[1,"m_beginPlug"]]}}),
+            ),
+            node(
+                1,
+                "STUStatescriptStateBooleanSwitch",
+                Some(0),
+                json!({"m_condition":{"$":"STUConfigVarBool","m_value":true}}),
+            ),
+        ],
+        json!([1]),
+        json!([0]),
+        json!([1]),
+        json!([]),
+    );
+    let following = graph(
+        43,
+        vec![],
+        json!([]),
+        json!([]),
+        json!([]),
+        json!([[100, 0, 0]]),
+    );
+    let graphs = GraphStore::from_json(
+        &serde_json::to_vec(&json!({
+            "version":1, "graphs":[definition,following], "bodies":{}, "missing":[]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let codecs = CodecTable::from_json(CODECS).unwrap();
+    let encoder = SnapshotEncoder::new(&graphs, &codecs);
+    let mut next_root = Root::new(2, 43);
+    next_root.variables.insert(100, Value::Integer(90));
+    let mut snapshot = initialize(
+        &graphs,
+        ENTITY,
+        Variables::new(),
+        vec![Root::new(1, 42), next_root],
+        &mut EmptyWorld,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    assert!(snapshot.initialization_complete(), "{snapshot:?}");
+    let state = snapshot
+        .instances
+        .get_mut(&1)
+        .unwrap()
+        .states
+        .get_mut(&0)
+        .unwrap();
+    assert!(state.active);
+    state.active = false;
+    let observed = encoder.project(&snapshot, View::Observer).unwrap();
+    assert!(!observed.instances[&1].states[&0].active);
+    assert_eq!(
+        observed.instances[&2].variables.values[&100],
+        Value::Integer(90)
+    );
+
+    let mut expected = Vec::new();
+    for id in [1, 2] {
+        let instance = &observed.instances[&id];
+        let layout = Layout::try_from(graphs.graph(instance.graph).unwrap()).unwrap();
+        let mut wire = Instance::new(id, layout, instance.parent);
+        wire.creator = instance.creator;
+        wire.scope = instance.scope;
+        wire.variables = instance.variables.values.clone();
+        if id == 1 {
+            let mut off = BitWriter::new();
+            off.bit(true); // X: present
+            off.bit(false); // inactive non-StEC: no payload
+            wire.states.insert(0, off);
+        }
+        expected.push(wire);
+    }
+    let expected = wire::remote_full(&expected, &Variables::new()).unwrap();
+    let actual = encoder.full(&observed).unwrap();
+    assert_eq!(actual.bit_len(), expected.bit_len());
+    assert_eq!(actual.as_bytes(), expected.as_bytes());
+}
+
 /// A listed StEC state with a present bit of 0 changes nothing on the owner's
 /// client (0x7FF78991C620), so a running one that leaves the projection goes
 /// out as an explicit off with the payload it had: the same entry as its
