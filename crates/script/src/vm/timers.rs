@@ -113,6 +113,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                     Some(StateKind::Ability { .. }) => self.activate_ability(key, 0)?,
                     Some(StateKind::ChaseVar) => self.tick_chase(key)?,
                     Some(StateKind::Watch) => self.check_watch(key)?,
+                    Some(StateKind::Stack { .. }) => self.update_stack(key)?,
                     Some(StateKind::WaitFrames { target }) if target <= self.machine.frame => {
                         self.post(id, Event::Finish(raw))?;
                     }

@@ -164,6 +164,11 @@ impl EyeCatalog {
         Ok(Self { by_body, fallback })
     }
 
+    /// The body's derived first-person profile, without a fallback body's eyes.
+    pub fn get(&self, body: u64) -> Option<Eyes> {
+        self.by_body.get(&body).copied()
+    }
+
     pub fn for_body(&self, body: u64) -> Eyes {
         self.by_body.get(&body).copied().unwrap_or(self.fallback)
     }
@@ -330,6 +335,8 @@ mod tests {
         let catalog = EyeCatalog::from_json(text, 0x0400_0000_0000_03cf).unwrap();
         let bot = catalog.for_body(0x0400_0000_0000_1403);
         assert_eq!((bot.height(false), bot.height(true)), (2.0, 1.0));
+        assert_eq!(catalog.get(0x0400_0000_0000_1403), Some(bot));
+        assert_eq!(catalog.get(0x99), None);
         assert_eq!(
             catalog.for_body(0x99),
             catalog.for_body(0x0400_0000_0000_03cf)

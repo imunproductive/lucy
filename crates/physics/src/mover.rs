@@ -405,8 +405,7 @@ impl Mover {
     /// ([`CharacterBody::set_peers`]), each a capsule as [`Mover::capsule`]
     /// gives it.
     pub fn set_peers(&mut self, peers: &[CapsulePose]) {
-        self.body
-            .set_peers(peers.iter().map(|peer| peer.world_capsule()));
+        self.body.set_peers(peers.iter().copied());
     }
 
     pub fn track_modifiers(&mut self, frame: u32, active: &BTreeMap<ModifierKey, Modifier>) {
@@ -693,10 +692,7 @@ fn along_ground([x, z]: [f64; 2], [nx, ny, nz]: [f64; 3]) -> [f64; 3] {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        collections::BTreeSet,
-        fs::{self, File},
-    };
+    use std::{collections::BTreeSet, fs::File};
 
     use sha2::{Digest, Sha256};
 
@@ -1086,8 +1082,9 @@ mod tests {
         fall
     }
 
-    // Replay the common production mover, including its lifecycle and records.
-    // Only velocity and fall-projection arithmetic differ between the models.
+    // Test-only ordinary-mover replay for this corpus. Contact resolution,
+    // posture and unchanged modifiers stay shared; velocity arithmetic and
+    // fall projection are independent oracles. No production legacy switch.
     fn reference_pose(
         mover: &mut Mover,
         rays: &TriangleIndex,
@@ -1096,16 +1093,135 @@ mod tests {
         velocity_step: fn(&VelocityStep<'_>, [f64; 3]) -> [f64; 3],
         project_fall: fn(f32, &posture::FallProjection) -> f32,
     ) {
-        mover
-            .step_pose_requests_with(
+        assert!(mover.native.rows.is_empty() && mover.motion.is_none());
+        assert!(mover.push.is_none());
+        assert!(mover.once.is_empty() && mover.velocity_changes.is_empty());
+        let active = mover.modifiers.at(command.frame);
+        let settings = active.settings(&mover.base);
+        mover.speed_scale = active.speed_scale();
+        mover.knockback_scale = active.intent(KNOCKBACK_SCALE, 1.0).max(0.0);
+        let active_vectors = mover.vector_modifiers.at(command.frame);
+        let input = MotionInput::new(&command, &active, &active_vectors);
+        let start = mover.ride_in_world(dt as f32);
+        let [sx, sy, sz] = start.shift.map(f64::from);
+        let [x, y, z] = mover.pose.position;
+        let probe = mover
+            .probe
+            .probe_in(
                 rays,
-                command,
+                mover.body.query_world(),
+                &settings,
+                ProbePose {
+                    feet: [x + sx, y + sy, z + sz],
+                    velocity: mover.pose.velocity,
+                    spring: mover.posture.spring_offset(),
+                    crouched: mover.posture.crouched(),
+                    airborne: mover.posture.ground() != Ground::Standing,
+                },
                 dt,
-                std::iter::empty(),
-                velocity_step,
-                project_fall,
+                mover.category,
             )
             .unwrap();
+        let carry = mover.reparent(probe.ground.and(probe.shape), start, dt as f32);
+        mover
+            .posture
+            .advance(
+                PostureStep {
+                    command: &command,
+                    base: &mover.base,
+                    values: &settings,
+                    mods: &active,
+                    probe,
+                    dt,
+                    aim_held: input.aim_held,
+                    driven: false,
+                },
+                &mut mover.pose.position,
+                &mut mover.pose.velocity,
+                |radius, top| mover.body.try_resize(radius, top),
+            )
+            .unwrap();
+        let normal = probe.ground.map_or([0.0, 1.0, 0.0], |hit| hit.normal);
+        let ground = mover.posture.ground();
+        let before = velocity_step(
+            &VelocityStep {
+                base: &mover.base,
+                settings: &settings,
+                input,
+                ground,
+                crouched: mover.posture.crouched(),
+                dt,
+            },
+            mover.pose.velocity,
+        );
+        let parent_velocity = mover
+            .riding
+            .map_or([0.0; 3], |riding| riding.carry.map(f64::from));
+        let velocity = active_vectors.velocity(
+            active.limit_velocity(before, settings.jump_speed),
+            parent_velocity,
+            &[],
+        );
+        if ground != Ground::Standing {
+            mover.posture.apply_fall(settings.gravity_scale, dt);
+        }
+        if narrow(velocity[1] - before[1]) > TAKE_OFF {
+            mover.posture.take_off();
+        }
+        let grounded = mover.posture.ground() == Ground::Standing;
+        let vertical = mover
+            .move_body(rays, velocity, normal, grounded, dt, carry)
+            .unwrap();
+        let accumulated = mover.posture.fall;
+        mover
+            .posture
+            .finish_fall(settings.gravity_scale, vertical, posture::project_fall);
+        let projection = mover.posture.fall_projection.as_ref().unwrap();
+        assert_eq!(projection.vertical, vertical);
+        assert_eq!(projection.accumulated.to_bits(), accumulated.to_bits());
+        mover.posture.fall = project_fall(accumulated, projection);
+
+        if input.throttles != [0; 2] {
+            mover.last_input = Some(command.frame);
+            mover.pose.input_throttles = input.throttles;
+        }
+        mover.pose.frame = Some(command.frame);
+        mover.pose.input_frame = match mover.last_input {
+            Some(frame) if frame == command.frame => None,
+            frame => Some(frame.unwrap_or(NO_INPUT)),
+        };
+        mover.pose.throttles = input.throttles;
+        mover.pose.yaw = input.yaw;
+        mover.pose.pitch = i32::from(input.pitch);
+        mover.pose.flags = mover.posture.flags;
+        mover.pose.air_ticks = mover.posture.air_ticks;
+        mover.pose.crouch_frame = mover.posture.crouch_end;
+        mover.pose.gravity = settings.gravity_scale;
+        mover.pose.spring = mover.posture.spring_steps().map(i32::from);
+        mover.pose.spring_speed = f64::from(mover.posture.spring_speed());
+        mover.pose.fall = mover.posture.fall;
+    }
+
+    /// The corpus's sole non-fall wire difference: 040000000000200B,
+    /// F19604 velocity.X. Reconstruct its recorded search direction through
+    /// CD9967's native witness normal, triangle normalization, three-normal
+    /// manifold sum, single-plane clip and grounded speed preservation.
+    /// The hardware estimate is evaluated on this CPU, not a captured CPU's.
+    fn native_gjk_corpus_velocity_x() -> f64 {
+        use crate::contact::math::{add, dot, normalize, scale, sub};
+
+        let vector = [1048855296, 1057356584, 3200942592].map(f32::from_bits);
+        let squared = dot(vector, vector);
+        let estimate = lucy_simd::reciprocal_sqrt_estimate(squared);
+        let half = (squared * 0.5) * (estimate * estimate);
+        let inverse = (0.5 - half) * estimate + estimate;
+        let triangle = normalize(scale(vector, inverse));
+        let plane = normalize(add(add(triangle, triangle), triangle));
+        let velocity = [3238031734, 2147483648, 1072921761].map(f32::from_bits);
+        let projected = sub(velocity, scale(plane, dot(plane, velocity)));
+        let [x, y, z] = projected.map(f64::from);
+        let factor = (((x * x + y * y) + z * z) / (x * x + z * z)).sqrt();
+        (x * factor * 1024.0).round() / 1024.0
     }
 
     #[test]
@@ -1146,9 +1262,7 @@ mod tests {
         let catalog_path = runtime.join("data/game_movers_174.json");
         // mover.py `SOLDIER_BODY`, the fallback body.
         let settings = MoverCatalog::load(&catalog_path, 0x0400_0000_0000_03cf).unwrap();
-        let records: BTreeMap<String, serde_json::Value> =
-            serde_json::from_slice(&fs::read(catalog_path).unwrap()).unwrap();
-        assert_eq!(records.len(), 38);
+        let records = ported_tests::python_mover_records();
         let sprint = BTreeMap::from([(
             ModifierKey {
                 instance: 1,
@@ -1256,8 +1370,21 @@ mod tests {
                             kinematics::reference::python,
                             python_projected_fall,
                         );
+                        let mut python_reference = python_mover.pose();
+                        // Native distance-GJK RSQRTPS at 0x7FF789CD9967
+                        // changes only this field of this record. Check its
+                        // native kernel and wire rounding on this CPU, then
+                        // retain the Python field for the original full SHA.
+                        if body == 0x0400_0000_0000_200b && pose.frame == 19604 {
+                            assert_eq!(
+                                python_reference.velocity[0],
+                                native_gjk_corpus_velocity_x(),
+                                "native distance-GJK witness velocity"
+                            );
+                            python_reference.velocity[0] = -7.200_195_312_5;
+                        }
                         let record =
-                            movement_record(&python_mover.pose(), Some(pose.frame + 2)).unwrap();
+                            movement_record(&python_reference, Some(pose.frame + 2)).unwrap();
                         digest.update((record.bit_len() as u32).to_le_bytes());
                         digest.update(record.as_bytes());
                         let active = if (12..35).contains(&((pose.frame - first) % 72)) {

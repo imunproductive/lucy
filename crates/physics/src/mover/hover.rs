@@ -74,7 +74,7 @@ mod tests {
     const KEY: MoveKey = MoveKey {
         instance: 1,
         raw_state: 6,
-        node_rid: 6,
+        node_rid: 6, // This synthetic Hover state uses compiled RID 6.
         activation: 1,
     };
 

@@ -2,10 +2,6 @@
 use super::native::{Request, Rows, Run};
 use super::*;
 
-fn native_velocity(step: &VelocityStep<'_>, previous: [f64; 3]) -> [f64; 3] {
-    step.advance(previous)
-}
-
 impl Mover {
     /// All native requests remain installed. A hook's handled bit is ORed
     /// across rows; individual handlers decide whether to honor it.
@@ -16,29 +12,10 @@ impl Mover {
         dt: f64,
         requests: impl Iterator<Item = Request<'a>> + Clone,
     ) -> Result<(), HullContactError> {
-        self.step_pose_requests_with(
-            rays,
-            command,
-            dt,
-            requests,
-            native_velocity,
-            posture::project_fall,
-        )
-    }
-
-    pub(super) fn step_pose_requests_with<'a>(
-        &mut self,
-        rays: &TriangleIndex,
-        command: Command,
-        dt: f64,
-        requests: impl Iterator<Item = Request<'a>> + Clone,
-        velocity_step: impl FnOnce(&VelocityStep<'_>, [f64; 3]) -> [f64; 3],
-        project_fall: impl FnOnce(f32, &posture::FallProjection) -> f32,
-    ) -> Result<(), HullContactError> {
         let mut rows = std::mem::take(&mut self.native);
-        let result = rows.sync(self, requests, command.frame).and_then(|()| {
-            self.step_native_rows(rays, command, dt, &mut rows, velocity_step, project_fall)
-        });
+        let result = rows
+            .sync(self, requests, command.frame)
+            .and_then(|()| self.step_native_rows(rays, command, dt, &mut rows));
         self.native = rows;
         result
     }
@@ -53,8 +30,6 @@ impl Mover {
         command: Command,
         dt: f64,
         rows: &mut Rows,
-        velocity_step: impl FnOnce(&VelocityStep<'_>, [f64; 3]) -> [f64; 3],
-        project_fall: impl FnOnce(f32, &posture::FallProjection) -> f32,
     ) -> Result<(), HullContactError> {
         let rewinding = self.rewinding();
         let once = std::mem::take(&mut self.once);
@@ -167,9 +142,9 @@ impl Mover {
             let start = self.ride_in_world(dt as f32);
             let [sx, sy, sz] = start.shift.map(f64::from);
             let [x, y, z] = self.pose.position;
-            let probe = self.probe.probe(
+            let probe = self.probe.probe_in(
                 rays,
-                self.body.world(),
+                self.body.query_world(),
                 &settings,
                 ProbePose {
                     feet: [x + sx, y + sy, z + sz],
@@ -220,6 +195,16 @@ impl Mover {
                         );
                         handled = true;
                     }
+                    Run::Hover(hover) => {
+                        let previous = velocity.map(|axis| axis as f32);
+                        let advanced = hover.advance(previous, dt as f32);
+                        velocity = advanced.map(f64::from);
+                        // Kind 6's slot 11 returns false: take off before
+                        // ordinary friction/gravity, after the spring update.
+                        if advanced[1] - previous[1] > TAKE_OFF as f32 {
+                            self.posture.take_off();
+                        }
+                    }
                     Run::Path(run) if rows.nav_present => {
                         match run.step(
                             &mut rows.nav_path,
@@ -268,16 +253,6 @@ impl Mover {
                             path_walk::Velocity::Default => {}
                         }
                     }
-                    Run::Hover(hover) => {
-                        let previous = velocity.map(|axis| axis as f32);
-                        let advanced = hover.advance(previous, dt as f32);
-                        velocity = advanced.map(f64::from);
-                        // Kind 6 does not claim slot11: ordinary velocity
-                        // still runs after its acceleration/damping.
-                        if advanced[1] - previous[1] > TAKE_OFF as f32 {
-                            self.posture.take_off();
-                        }
-                    }
                     Run::Wall(run) if rows.wall_present && !handled && !row.posture_claimed => {
                         let phase = rows.wall.phase;
                         if matches!(phase, 3 | 4) && run.active(&rows.wall) {
@@ -302,17 +277,15 @@ impl Mover {
             }
             let ground = self.posture.ground();
             if !handled {
-                velocity = velocity_step(
-                    &VelocityStep {
-                        base: &self.base,
-                        settings: &settings,
-                        input,
-                        ground,
-                        crouched: self.posture.crouched(),
-                        dt,
-                    },
-                    velocity,
-                );
+                velocity = VelocityStep {
+                    base: &self.base,
+                    settings: &settings,
+                    input,
+                    ground,
+                    crouched: self.posture.crouched(),
+                    dt,
+                }
+                .advance(velocity);
             }
             let before = velocity;
             // Kind1's slot13 suppresses the common velocity modifiers while
@@ -375,7 +348,7 @@ impl Mover {
                 }
             }
             self.posture
-                .finish_fall(settings.gravity_scale, vertical, project_fall);
+                .finish_fall(settings.gravity_scale, vertical, posture::project_fall);
             // Slot18 completion is independent of the slot11 winner.
             for row in &mut rows.rows {
                 let end = match &mut row.run {

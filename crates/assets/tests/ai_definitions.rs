@@ -97,6 +97,31 @@ fn bastion_lists_his_graphs_and_profiles() {
             .values()
             .all(|definition| definition["component_92"] == true)
     );
+    // Compare every derived AI template with its actual component map,
+    // rather than assuming one hero's AI layout applies to all the others.
+    let install = lucy_assets::Install::open(&lucy_testkit::game_dir(), "enUS").unwrap();
+    for (guid, definition) in definitions {
+        let asset = install
+            .stu(u64::from_str_radix(guid.strip_prefix("0x").unwrap(), 16).unwrap())
+            .unwrap();
+        let root = asset.root().unwrap();
+        let component_123 = match root.get("m_componentMap") {
+            None | Some(lucy_stu::Value::Null) => false,
+            Some(lucy_stu::Value::Map(entries)) => entries.iter().any(|(_, index)| {
+                index
+                    .and_then(|index| asset.instances.get(index))
+                    .and_then(Option::as_ref)
+                    .is_some_and(|component| component.class_name() == Some("STU_BE62FADC"))
+            }),
+            _ => panic!("{guid}: invalid entity component map"),
+        };
+        assert_eq!(
+            definition["component_123"].as_bool(),
+            Some(component_123),
+            "{guid}"
+        );
+        assert!(!component_123, "{guid}: AI template gained component 123");
+    }
 }
 
 /// A profile's values are its own over its parent's: Soldier: 76's weapon

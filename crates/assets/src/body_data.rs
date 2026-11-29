@@ -79,11 +79,23 @@ fn eyes(install: &Install, out: &Path) -> Result<Json> {
     };
     let (eye_default, crouched_default) = (defaults(EYE)?, defaults(EYE_CROUCHED)?);
     let mut table = BTreeMap::new();
-    for hero in crate::heroes::bodies(out)? {
+    let bodies = crate::heroes::bodies(out)?;
+    let referenced = crate::heroes::referenced_bodies(out)?;
+    let primary = bodies.iter().map(|hero| -> Result<_> {
         let key = hero
             .get("body")
             .and_then(Json::as_str)
             .ok_or_else(|| asset_error(format!("a hero without a body: {hero}")))?;
+        Ok((key, hero.get("name").and_then(Json::as_str), false))
+    });
+    let actors = referenced
+        .iter()
+        .map(|(key, body)| Ok((key.as_str(), Some(body.name.as_str()), true)));
+    for body in primary.chain(actors) {
+        let (key, name, actor) = body?;
+        if actor && table.contains_key(key) {
+            continue;
+        }
         let Some(asset) = assets.read(install, parse_guid(key)?)? else {
             continue;
         };
@@ -92,6 +104,9 @@ fn eyes(install: &Install, out: &Path) -> Result<Json> {
             .iter()
             .flatten()
             .find(|object| object.class == FIRST_PERSON);
+        if actor && component.is_none() {
+            continue;
+        }
         let height = |name, default: &Value| match component
             .map_or(default, |object| field(object, name).unwrap_or(default))
         {
@@ -101,7 +116,7 @@ fn eyes(install: &Install, out: &Path) -> Result<Json> {
         table.insert(
             key.to_owned(),
             json!({
-                "name": hero.get("name").cloned().unwrap_or_default(),
+                "name": name,
                 "eye": height(EYE, &eye_default)?,
                 "eye_crouched": height(EYE_CROUCHED, &crouched_default)?,
             }),

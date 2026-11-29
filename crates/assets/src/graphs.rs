@@ -6,8 +6,8 @@
 //! statescript component's initial graphs and their weapon scripts) and from
 //! the controller, hero select, HUD and mode graphs, following every graph
 //! reference (a GUID of type `01B` anywhere in a kept graph) and the initial
-//! graphs of every entity a kept weapon volley spawns (its projectile and
-//! what the projectile leaves where it lands). It also holds
+//! graphs and root bindings of every entity a kept weapon volley or native
+//! creation node spawns (including the projectile's landed entity). It also holds
 //! each mode's initial variables, the mode-level values of the game
 //! rulesets that set any, and each body's authored target tags. The
 //! bot bundle adds the Practice Range bot bodies with their target tags and
@@ -238,7 +238,12 @@ fn bundle(install: &Install, out: &Path, bots: bool) -> Result<Bundle> {
         let record = graph.record(index)?;
         queue.extend(graph.graph_refs());
         queue.extend(aura_graphs(&assets, &record, &mut auras)?);
-        queue.extend(spawned_graphs(&assets, &record, &mut spawned)?);
+        queue.extend(spawned_graphs(
+            &assets,
+            &record,
+            &mut spawned,
+            &mut entities,
+        )?);
         graphs.insert(index, record);
     }
 
@@ -1198,43 +1203,52 @@ fn body_record(asset: &Asset, hero: Json, name: Json) -> Result<(Map<String, Jso
     Ok((record, used.into_iter().collect()))
 }
 
-/// The initial graphs (`STUStatescriptComponent.m_B634821A[].m_graph`) of
-/// the entities a hero weapon volley spawns and the bundle hasn't followed
-/// yet: its projectile (`m_projectileEntity`) and what the projectile leaves
-/// where it lands (`m_49CBA3BC`), each an `STU_8556841E` definition.
-/// `0045.003`, Tracer's Pulse Bomb, starts `0C1B`; `03DC.003`, the Biotic
-/// Field, starts `0258`. A definition the install lacks adds nothing.
-fn spawned_graphs(assets: &Assets, record: &Json, seen: &mut BTreeSet<u64>) -> Result<Vec<u64>> {
-    let mut entities = BTreeSet::new();
-    for node in record["nodes"].as_array().into_iter().flatten() {
-        if node["class"] != "STUStatescriptStateWeaponVolley" {
-            continue;
-        }
-        for name in ["m_projectileEntity", "m_49CBA3BC"] {
-            entity_definitions(&node["fields"][name], &mut entities);
-        }
-    }
+/// Keep the complete definition record of an entity created by a graph,
+/// not only its graph indexes: the root bindings carry the entity's
+/// health, lifetime and ability parameters.
+fn spawned_graphs(
+    assets: &Assets,
+    record: &Json,
+    seen: &mut BTreeSet<u64>,
+    records: &mut Map<String, Json>,
+) -> Result<Vec<u64>> {
     let mut out = Vec::new();
-    for entity in entities {
+    for entity in spawned_definitions(record) {
         if !seen.insert(entity) || !assets.entities.contains_key(&entity) {
             continue;
         }
-        let asset = assets.entity(entity)?;
-        let Some(component) = component(&asset, "STUStatescriptComponent")? else {
+        let key = format!("0x{:016X}", 0x0400_0000_0000_0000 | entity);
+        if records.contains_key(&key) {
             continue;
-        };
-        let Some(Value::Array(entries)) = field(component, "m_B634821A") else {
-            continue;
-        };
-        for entry in entries.iter().filter_map(|entry| asset.resolve(entry)) {
-            if let Some(Value::Guid(graph)) = field(entry, "m_graph") {
-                if *graph != 0 && guid_type(*graph) == GRAPH {
-                    out.push(graph & INDEX);
-                }
-            }
         }
+        let asset = assets.entity(entity)?;
+        let (mut record, used) =
+            body_record(&asset, Json::Null, format!("entity {entity:04X}").into())?;
+        record.insert("target_tags".into(), target_tags(&asset)?.into());
+        records.insert(key, Json::Object(record));
+        out.extend(used);
     }
     Ok(out)
+}
+
+/// Creation fields, rather than every definition-valued expression in a
+/// graph: a cosmetic preview is not a server-owned actor.
+fn spawned_definitions(record: &Json) -> BTreeSet<u64> {
+    let mut entities = BTreeSet::new();
+    for node in record["nodes"].as_array().into_iter().flatten() {
+        let fields: &[&str] = match node["class"].as_str() {
+            Some("STUStatescriptStateWeaponVolley") => &["m_projectileEntity", "m_49CBA3BC"],
+            Some("STU_B6E3C77D" | "STU_2CBEBF06") => &["m_entityDefinition"],
+            Some("STUStatescriptActionCreateEntity" | "STUStatescriptStateCreateEntity") => {
+                &["m_entityDef"]
+            }
+            _ => &[],
+        };
+        for name in fields {
+            entity_definitions(&node["fields"][name], &mut entities);
+        }
+    }
+    entities
 }
 
 /// The auras a graph applies (each `STU_0E766B33` in its nodes: an
@@ -1651,4 +1665,37 @@ fn ai_graph_roots(path: &Path) -> Result<BTreeSet<u64>> {
         }
     }
     Ok(roots)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn created_definitions_include_native_pets_and_both_volley_outcomes() {
+        let definition =
+            |id| json!({"$": "STU_8556841E", "m_entityDef": format!("0x040000000000{id:04X}")});
+        let record = json!({"nodes": [
+            {"class": "STU_B6E3C77D", "fields": {
+                "m_entityDefinition": definition(0x01c3)
+            }},
+            {"class": "STU_2CBEBF06", "fields": {
+                "m_entityDefinition": definition(0x0407)
+            }},
+            {"class": "STUStatescriptStateWeaponVolley", "fields": {
+                "m_projectileEntity": {"m_entityDef": definition(0x29a8)},
+                "m_49CBA3BC": {"m_entityDefinition": definition(0x29a9)}
+            }},
+            {"class": "STUStatescriptActionCreateEntity", "fields": {
+                "m_entityDef": {"m_configVars": [definition(0x304a), definition(0x304b)]}
+            }},
+            {"class": "STUStatescriptStateCosmeticEntity", "fields": {
+                "m_entityDefinition": definition(0x09d2)
+            }}
+        ]});
+        assert_eq!(
+            spawned_definitions(&record),
+            BTreeSet::from([0x01c3, 0x0407, 0x29a8, 0x29a9, 0x304a, 0x304b])
+        );
+    }
 }

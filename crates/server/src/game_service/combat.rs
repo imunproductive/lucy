@@ -136,14 +136,22 @@ impl RoomState {
                     match shot {
                         PosedShot::Hitscan(shot) => {
                             let frame = shot.command.frame;
-                            let visible = |entity| peer.world.bot_shown(entity, frame);
                             let shooter = Shooter {
                                 source: shot.source,
                                 team,
                                 bot: false,
                             };
                             if let Ok(Some(hit)) =
-                                combat.hitscan(&mut world.scene, shot, shooter, context, visible)
+                                peer.world.with_weapon_query(frame, |visible, accepts| {
+                                    combat.hitscan(
+                                        &mut world.scene,
+                                        shot,
+                                        shooter,
+                                        context,
+                                        visible,
+                                        accepts,
+                                    )
+                                })
                             {
                                 hits.push(hit);
                             }
@@ -502,7 +510,12 @@ impl RoomState {
             return;
         }
         let bot_hits = {
-            let Room { players, world, .. } = &mut self.room;
+            let Room {
+                players,
+                world,
+                mode,
+                ..
+            } = &mut self.room;
             let world = world.as_mut().expect("room with a world");
             let targets: Vec<_> = room_peers(&mut self.peers, &self.seats, players.len())
                 .into_iter()
@@ -522,11 +535,24 @@ impl RoomState {
             let candidates = combat.target_candidates(&world.scene);
             world.scene.set_bot_target_candidates(&candidates);
             world.scene.set_placed_target_candidates(&candidates);
-            // The health packs the bodies' searches find (`0033` st11),
-            // and the placeables' entity variables their graphs read.
+            // One coherent snapshot: linked values override stored bases,
+            // and every script sees bodies, controllers and spawned actors.
             let pickups = world.scene.pickups();
-            let map_variables: Arc<[(u32, lucy_script::wire::Variables)]> =
-                world.scene.placed_scripts().entity_variables().into();
+            let mut variables = world.scene.entity_variables();
+            variables.extend(combat.spawned_entity_variables());
+            variables.extend(
+                self.peers
+                    .values()
+                    .flat_map(|peer| peer.world.entity_variables()),
+            );
+            if let Some(ModeRunner::Graph { script, .. }) = mode.as_ref()
+                && let Some(snapshot) = script.snapshot()
+            {
+                variables.push((snapshot.entity, snapshot.entity_variables()));
+            }
+            let map_variables: Arc<[(u32, lucy_script::wire::Variables)]> = variables.into();
+            world.scene.set_foreign_variables(&map_variables);
+            combat.set_foreign_variables(&map_variables);
             for peer in self.peers.values_mut() {
                 peer.world.set_target_candidates(&candidates);
                 peer.world.set_pickups(&pickups);
@@ -570,10 +596,13 @@ impl RoomState {
                         }
                     }
                     BotShotKind::Hitscan {
+                        source,
                         origin,
                         direction,
                         reach,
                         hit,
+                        actor_radii,
+                        map_radius,
                         ray_profile,
                         ..
                     } => {
@@ -589,8 +618,11 @@ impl RoomState {
                             direction,
                             reach,
                             hit,
+                            actor_radii,
+                            map_radius,
                             ray_profile,
                             context,
+                            Some(source),
                         ) {
                             hits.push(hit);
                         }
@@ -615,23 +647,41 @@ impl RoomState {
             };
             let world = room.world.as_mut().expect("room with a world");
             let mut hits = Vec::new();
-            let _ = peer.world.advance_projectiles(tick, |source, flight| {
-                let combat = world
-                    .combat
-                    .get_or_insert_with(|| Combat::new(&world.scene));
-                let shooter = Shooter {
-                    source,
-                    team,
-                    bot: false,
-                };
-                combat.step_projectile(&mut world.scene, shooter, flight, context, &mut hits)
-            });
+            let _ = peer
+                .world
+                .advance_projectiles(tick, |source, flight, runtime| {
+                    let combat = world
+                        .combat
+                        .get_or_insert_with(|| Combat::new(&world.scene));
+                    let shooter = Shooter {
+                        source,
+                        team,
+                        bot: false,
+                    };
+                    combat.step_projectile(
+                        &mut world.scene,
+                        shooter,
+                        flight,
+                        context,
+                        &mut hits,
+                        |shot, path, entity| runtime.passes_weapon_filter(shot, path, entity),
+                    )
+                });
             struck.push((connection, hits));
         }
         for (connection, hits) in struck {
             self.deliver_bot_hits(Some(connection), hits);
         }
         self.apply_auras(tick, now);
+        let pool_changes = {
+            let world = self.room.world.as_mut().expect("room with a world");
+            world
+                .combat
+                .as_mut()
+                .map(|combat| combat.take_bot_pool_changes(&world.scene))
+                .unwrap_or_default()
+        };
+        self.deliver_bot_hits(None, pool_changes);
         // The environment kills a living body whose capsule centre is in
         // a death zone (`lucy_sim::map_areas`), with the tick's hits.
         {
@@ -738,7 +788,7 @@ fn bot_hit_script(scene: &mut PreparedScene, hit: &BotHit) {
     match hit.death {
         Some(death) => scene.bot_died(&death),
         None => {
-            scene.bot_health(hit.bot, hit.remaining);
+            scene.bot_health(hit.bot);
             if let Some(damage) = &hit.damage {
                 scene.bot_hurt(hit.bot, damage);
             }

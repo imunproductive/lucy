@@ -154,6 +154,22 @@ impl SpawnedEntities {
             .collect()
     }
 
+    pub fn entity_variables(&self) -> Vec<(u32, lucy_script::wire::Variables)> {
+        self.world
+            .entities()
+            .iter()
+            .filter(|entity| entity.running())
+            .map(|entity| (entity.entity, entity.entity_variables()))
+            .collect()
+    }
+
+    pub fn set_foreign_variables(
+        &mut self,
+        variables: &Arc<[(u32, lucy_script::wire::Variables)]>,
+    ) {
+        self.world.set_foreign_variables(variables);
+    }
+
     /// One update at `tick`: the server projectiles move to where their
     /// `flights` are (those no longer in flight go), the running graphs
     /// advance with the bodies as `candidates` lists them, then the fields
@@ -477,14 +493,17 @@ mod tests {
 
     fn body(entity: u32, team: u8, feet: [f64; 3]) -> TargetCandidate {
         TargetCandidate {
+            published_hero: None,
             entity,
             team: Some(team),
             dead: false,
+            filter: crate::scene::body_filter(0x80_0000 << team, false),
             controller: Some(entity & !0xff),
             player: Some(entity & !0xff),
             ai: false,
             ai_control: None,
             feet,
+            eye_position: None,
             height: 1.8,
             radius: 0.4,
             yaw: 0.0,
@@ -507,9 +526,9 @@ mod tests {
     /// `#567`, `#422`, `#375` (the targets) and `#2712`. A frame `F` runs
     /// the events due in its 16 ms (`Component::advance_frame`), so st1's
     /// Wait (`#567 - 0.5` = 4.5 s) ends st5 in frame 281 (4496-4511 ms), a
-    /// new frame without st5; st4's 0.5 s later (5 s) the field removes
-    /// itself in frame 312 (4992-5007 ms), which takes both auras off and
-    /// ends its shot. At its opening rid14 counts "Biotic Fields Deployed"
+    /// new frame with st5 explicitly stopped; st4's 0.5 s later (5 s) the
+    /// field removes itself in frame 312 (4992-5007 ms), takes both auras off
+    /// and ends its shot. At its opening rid14 counts "Biotic Fields Deployed"
     /// (`035C`) once for `STU_0340A42A(owner())`: Soldier: 76's player
     /// entity, whose stats the match credits.
     #[test]
@@ -584,7 +603,11 @@ mod tests {
             let projected = projected(fields);
             assert_eq!(projected.instance(1), Some((0x0258, None)));
             (0..64)
-                .filter(|&state| projected.state(1, state).is_some())
+                .filter(|&state| {
+                    projected
+                        .state(1, state)
+                        .is_some_and(|state| state.is_active())
+                })
                 .collect()
         };
         assert_eq!(fields.frame(shot).map(|frame| frame.serial), Some(1));
@@ -605,6 +628,10 @@ mod tests {
             let serial = fields.frame(shot).map(|frame| frame.serial);
             if serial.is_some_and(|serial| serial > 1 + changed.len() as u64) {
                 assert_eq!(states(&fields), [2, 3, 8], "{tick}");
+                // The end must remain on the wire, but is not a running ring.
+                let frame = projected(&fields);
+                let fading = frame.state(1, 5).expect("the ring's explicit stopped row");
+                assert!(!fading.is_active(), "{tick}: st5 stopped");
                 changed.push(tick - OPEN);
             }
             let auras = fields.take_auras();
@@ -650,6 +677,7 @@ mod tests {
     /// which ends its flight, and tells its shooter (`060E.025`).
     fn orb_spends_its_pool(orb: Orb) {
         use lucy_content::maps::{PRACTICE_RANGE_MODE, PRACTICE_RANGE_RULESET};
+        use lucy_script::vitals::{PoolKind, Vitals};
         const MOIRA: u32 = 0x1000_0010;
         const MOIRA_HERO: u64 = 0x02e0_0000_0000_01a2;
         const OTHER: u32 = 0x1000_0210;
@@ -674,12 +702,16 @@ mod tests {
             },
             ProjectileToken::server(1),
         );
+        let full_health = Vitals::new(200.0, 0.0, 0.0).health_snapshot();
+        let mut hurt = Vitals::empty();
+        hurt.add_pool(PoolKind::Health, 200.0, 100.0).unwrap();
+        let hurt_health = hurt.health_snapshot();
         let candidates = |spawned: &SpawnedEntities| {
             let mut moira = body(MOIRA, 1, [0.0; 3]);
             moira.spawned = spawned.owned_by(MOIRA);
-            moira.health = Some([200.0, 200.0]);
+            moira.health = Some(full_health);
             let mut other = body(OTHER, orb.team, [2.0, 0.0, 0.0]);
-            other.health = Some([100.0, 200.0]);
+            other.health = Some(hurt_health);
             vec![moira, other]
         };
         let flight = [ServerFlight {

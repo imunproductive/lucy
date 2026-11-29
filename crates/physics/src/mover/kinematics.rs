@@ -293,22 +293,14 @@ impl VelocityStep<'_> {
     /// Advance the unconstrained velocity, in m/s. The caller resolves
     /// world contacts and quantizes the final motion after this step.
     pub fn advance(&self, previous: [f64; 3]) -> [f64; 3] {
-        self.advance_with(previous, native_vertical)
-    }
-
-    fn advance_with(
-        &self,
-        previous: [f64; 3],
-        vertical: impl FnOnce(&VelocityStep<'_>, [f64; 3]) -> f64,
-    ) -> [f64; 3] {
         let angle = f64::from(self.input.yaw) * TURN;
         let axes = [angle.sin(), angle.cos()];
         let speeds = Speeds::new(self.settings, self.crouched);
         let mut velocity = self.horizontal_friction(previous);
         if self.ground != Ground::Standing {
-            // Steering and the horizontal cap preserve Y. Only this scalar
-            // arithmetic varies when a test replays the historical model.
-            velocity[1] = vertical(self, velocity);
+            // Steering and the horizontal cap preserve Y; drag and gravity
+            // retain their native binary32 rounding points.
+            velocity[1] = native_vertical(self, velocity);
         }
         let wish = speeds.wish(self.input, axes);
         let [mut x, y, mut z] = self.steer(velocity, wish);
@@ -450,14 +442,69 @@ fn length(x: f64, z: f64) -> f64 {
     (x * x + z * z).sqrt()
 }
 
-/// Independent vertical arithmetic oracles. Horizontal friction, steering
-/// and capping use the production step; neither model calls its vertical helper.
+/// Independent regression oracles. Neither vertical path calls production
+/// friction/gravity; the historical path retains the original Python order.
 #[cfg(test)]
 pub(super) mod reference {
     use super::*;
 
+    fn advance(
+        step: &VelocityStep<'_>,
+        previous: [f64; 3],
+        vertical: fn(&VelocityStep<'_>, [f64; 3]) -> f64,
+    ) -> [f64; 3] {
+        let data = step.settings;
+        let grounded = step.ground == Ground::Standing;
+        let (base, base_speed, per_speed) = if grounded {
+            (
+                data.decel_ground_base,
+                data.decel_ground_base_speed,
+                data.decel_ground_per_speed,
+            )
+        } else {
+            (
+                data.decel_air_base,
+                data.decel_air_base_speed,
+                data.decel_air_per_speed,
+            )
+        };
+        let [mut x, y, mut z] = previous;
+        let speed = (x * x + z * z).sqrt();
+        let rate = base * data.run_forward
+            + (speed - base_speed).max(0.0) * per_speed * step.base.run_forward;
+        let slow = speed.min(step.dt * rate);
+        if speed * speed > EPSILON && slow > 0.0 {
+            x -= x / speed * slow;
+            z -= z / speed * slow;
+        }
+        let y = if grounded {
+            y
+        } else {
+            vertical(step, [x, y, z])
+        };
+        let angle = f64::from(step.input.yaw) * TURN;
+        let axes = [angle.sin(), angle.cos()];
+        let speeds = Speeds::new(data, step.crouched);
+        // Unchanged steering and cap are deliberately shared, not vertical
+        // integration. Check all three output axes against each oracle.
+        let [mut x, y, mut z] = step.steer([x, y, z], speeds.wish(step.input, axes));
+        let squared = x * x + z * z;
+        let speed = if squared > EPSILON {
+            squared.sqrt()
+        } else {
+            0.0
+        };
+        let cap = speeds.directional_cap([x, z], speed, axes);
+        let allowed = speed.min(cap.max(length(previous[0], previous[2])));
+        if (speed - allowed).abs() > LAND_SPEED && squared >= EPSILON {
+            x = x / speed * allowed;
+            z = z / speed * allowed;
+        }
+        [x, y, z]
+    }
+
     pub(in crate::mover) fn python(step: &VelocityStep<'_>, previous: [f64; 3]) -> [f64; 3] {
-        step.advance_with(previous, |step, [x, mut y, z]| {
+        advance(step, previous, |step, [x, mut y, z]| {
             let data = step.settings;
             let terminal = if y > 0.0 {
                 data.terminal_velocity_up
@@ -516,7 +563,7 @@ pub(super) mod reference {
     }
 
     pub(in crate::mover) fn native(step: &VelocityStep<'_>, previous: [f64; 3]) -> [f64; 3] {
-        step.advance_with(previous, |step, velocity| {
+        advance(step, previous, |step, velocity| {
             let drag_y = native_drag(step, velocity);
             let r = |v: f64| f64::from(v as f32);
             let gravity = r(-10.0 * r(step.settings.gravity_scale));
@@ -528,7 +575,7 @@ pub(super) mod reference {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeMap, fs};
+    use std::collections::BTreeMap;
 
     use sha2::{Digest, Sha256};
 
@@ -834,9 +881,7 @@ mod tests {
         let path = lucy_testkit::runtime_dir().join("data/game_movers_174.json");
         // mover.py `SOLDIER_BODY`, the fallback body.
         let movers = MoverCatalog::load(&path, 0x0400_0000_0000_03cf).unwrap();
-        let raw: BTreeMap<String, serde_json::Value> =
-            serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-        assert_eq!(raw.len(), 38);
+        let raw = crate::mover::ported_tests::python_mover_records();
         let indexes = [
             0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16, 20, 21, 22, 36, 38,
         ];

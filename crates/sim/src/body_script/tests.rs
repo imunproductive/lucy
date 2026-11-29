@@ -295,7 +295,7 @@ fn typed_health_queries_read_the_live_distribution_after_damage() {
     }
     let mut body = factory.start(spawn).unwrap();
     for (kind, amount) in [(0, 200.0), (1, 50.0), (2, 25.0)] {
-        // `STU_F1C45C59`/`STU_005D99E6` read the same pools.
+        // These canonical records' default flags include them in both scopes.
         for class in [current, maximum, "STU_F1C45C59", "STU_005D99E6"] {
             assert_eq!(
                 evaluate(&mut body, &query(class, kind)),
@@ -327,11 +327,18 @@ fn typed_health_queries_read_the_live_distribution_after_damage() {
             Ok(Value::Float(0.0))
         );
     }
-    let mut foreign = query(current, 0);
-    foreign["m_entity"] = json!({"$":"STU_F76C486C","m_D63CBEC2":{"$":"STU_B5A0CAF0"}});
-    for config in [query(current, 3), foreign] {
-        assert_eq!(evaluate(&mut single, &config), unsupported(current));
-    }
+    assert_eq!(
+        evaluate(&mut single, &query(current, 3)),
+        unsupported(current)
+    );
+    let mut null_controller = query(current, 0);
+    null_controller["m_entity"] = json!({"$":"STU_F76C486C","m_D63CBEC2":{"$":"STU_B5A0CAF0"}});
+    // Native C2AC30 writes0 for an invalid/null entity; an unsupported
+    // selector remains an error above, and valid unknown bodies are not0.
+    assert_eq!(
+        evaluate(&mut single, &null_controller),
+        Ok(Value::Float(0.0))
+    );
 }
 
 #[test]
@@ -473,6 +480,11 @@ fn verified_body_starts_fresh_instances_and_advances_only_its_own_retail_clock()
     );
     assert_eq!(first.world.position(spawn.entity), spawn.pose.position);
     assert_eq!(first.world.movement, spawn.pose);
+    let [x, y, z] = spawn.pose.position;
+    assert_eq!(
+        first.eye_position(),
+        Some([x, y + factory.combat.eyes.standing, z])
+    );
     assert_eq!(second.snapshot().unwrap().entity, spawn.entity + 1);
 
     let site = Site {
@@ -510,6 +522,11 @@ fn verified_body_starts_fresh_instances_and_advances_only_its_own_retail_clock()
     let sample = sample_movement_flags(&posed).expect("a regular posed movement record");
     assert_eq!(first.world.movement, posed);
     assert_eq!(first.world.movement_sample(site), Some(sample));
+    let [x, y, z] = posed.position;
+    assert_eq!(
+        first.eye_position(),
+        Some([x, y + factory.combat.eyes.height(mover.crouched()), z])
+    );
     assert_eq!(first.component.now_ms(), 102 * FRAME_MS - 1);
     assert_eq!(second.component.now_ms(), 101 * FRAME_MS - 1);
     let gap = Command {
@@ -565,11 +582,25 @@ fn verified_body_starts_fresh_instances_and_advances_only_its_own_retail_clock()
         .unwrap();
     assert_eq!(first.world.throttles, [0, 0]);
     assert_eq!(first.component.now_ms(), 202 * FRAME_MS - 1);
+    first.world.eye_height = None;
+    assert_eq!(first.eye_position(), None);
 }
 
 #[test]
 fn posed_volley_keeps_the_authored_shot_frame_and_drains_unposed_reports() {
-    let factory = fixture_hitscan_factory(20.0);
+    // Factory variables are entity-scoped; the dynamic ally width must be too.
+    let mut factory = fixture_volley_factory(
+        20,
+        false,
+        serde_json::json!({
+            "m_A17BE89B":2, "m_numShotsPerSecond":9, "m_FEC435C6":180,
+            "m_6396149F": {"m_modifyHealth":{"m_amount":20.0}, "m_A872C70E":2, "m_57DAE1B5":0,
+                "m_61CD1F5B":{"$":"STUConfigVarDynamic","m_identifier":10601,"m_60DB8F99":true}}
+        }),
+    );
+    factory
+        .variables
+        .insert(10601, Value::Float(f64::from(0.4_f32)));
     let (_, spawn) = fixture_body_factory();
     let mut runtime = factory.start(spawn).unwrap();
     let mover = Mover::new(
@@ -600,6 +631,13 @@ fn posed_volley_keeps_the_authored_shot_frame_and_drains_unposed_reports() {
     assert_eq!(shot.origin, [1.0, 3.55, 3.0]);
     assert_eq!(shot.shot_frame, 101);
     assert_eq!(shot.command, command);
+    assert_eq!(
+        shot.actor_radii,
+        lucy_script::weapons::ActorRadii {
+            enemy: 0.0,
+            ally: f64::from(0.4_f32)
+        }
+    );
     // No spread ramp: the shot leaves along the aim.
     assert_eq!(shot.direction, aim_direction(&command));
     assert_eq!(
@@ -627,8 +665,59 @@ fn posed_volley_keeps_the_authored_shot_frame_and_drains_unposed_reports() {
 }
 
 #[test]
+fn fire_record_aim_overrides_view_for_hitscan_and_projectiles() {
+    let (_, mut spawn) = fixture_body_factory();
+    spawn.slot = 2;
+    let mover = Mover::new(
+        MoverSettings::default(),
+        Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+        spawn.pose.position,
+        0,
+        0x18,
+    )
+    .unwrap();
+    for (button, factory) in [
+        (lucy_wire::commands::FIRE, fixture_hitscan_factory(20.0)),
+        (
+            lucy_wire::commands::SECONDARY,
+            fixture_projectile_factory(40.0),
+        ),
+    ] {
+        let mut runtime = factory.start(spawn).unwrap();
+        let command = Command {
+            frame: spawn.frame + 1,
+            buttons: button | lucy_wire::commands::SUBFRAME,
+            yaw: 16_384,
+            click: Some(lucy_wire::commands::Click {
+                subframe: 128,
+                yaw: 0,
+                pitch: 0,
+            }),
+            ..Command::default()
+        };
+        runtime.advance(command, &mover, BodyStep::Posed).unwrap();
+        let shots = runtime.take_shots(Some(command), &mover);
+        let direction = match shots.as_slice() {
+            [PosedShot::Hitscan(shot)] => shot.direction,
+            [PosedShot::Projectile(shot)] => shot.direction,
+            _ => panic!("expected one volley"),
+        };
+        // A505A0 uses the real-button fire record's angles, not the command's
+        // later view: zero yaw/pitch fires along +Z despite a quarter-turn +X.
+        assert_eq!(direction, [0.0, 0.0, 1.0]);
+    }
+}
+
+#[test]
 fn secondary_volley_uses_authored_projectile_and_owner_lease() {
-    let factory = fixture_projectile_factory(40.0);
+    let mut fields = fixture_projectile_fields(40.0);
+    // Factory variables are entity-scoped; the dynamic ally width must be too.
+    fields["m_6396149F"]["m_61CD1F5B"] =
+        serde_json::json!({"$":"STUConfigVarDynamic","m_identifier":10601,"m_60DB8F99":true});
+    let mut factory = fixture_volley_factory(29, true, fields);
+    factory
+        .variables
+        .insert(10601, Value::Float(f64::from(0.3_f32)));
     let (_, mut spawn) = fixture_body_factory();
     spawn.slot = 2;
     let mover = Mover::new(
@@ -674,6 +763,7 @@ fn secondary_volley_uses_authored_projectile_and_owner_lease() {
         (50.0, 2.0)
     );
     assert_eq!(rocket.ballistics.direct.unwrap().amount, 40.0);
+    assert_eq!(rocket.ballistics.actor_radii.ally, f64::from(0.3_f32));
     assert_eq!(rocket.ballistics.blast.as_ref().unwrap().hit.amount, 80.0);
     assert!(runtime.take_shots(Some(fire), &mover).is_empty());
 
@@ -691,13 +781,12 @@ fn secondary_volley_uses_authored_projectile_and_owner_lease() {
 /// under a lease (not predicted) flies as a server projectile, with its
 /// damage or without (beyond Python: Moira's healing orb, whose entity's
 /// graph does its work); an arc, an aim id and a sticky collision config fly
-/// leased with the volley's gravity and the fuse; a motion the flight
+/// leased with the volley's gravity and authored sticky policy; a motion the flight
 /// doesn't model flies as if it weren't there; a volley of several
 /// projectiles a shot flies one along the aim, leased with as many ids a
 /// frame when predicted (up to 7 a shot), else for its damage alone.
 #[test]
 fn projectile_volleys_fly_leased_for_damage_alone_or_not_at_all() {
-    use lucy_script::weapons::STICK_FUSE;
     use serde_json::json;
 
     let (_, spawn) = fixture_body_factory();
@@ -742,19 +831,34 @@ fn projectile_volleys_fly_leased_for_damage_alone_or_not_at_all() {
     fields["m_aimID"] = json!({"$":"STU_91EFD5B1","m_value":null,
         "m_default":{"$":"STUConfigVarInt","m_value":1}});
     fields["m_55E8761C"] = json!({"$":"STU_3A858EF7",
+        "m_FAEB0057":true,"m_BE271EB6":true,"m_1A15C84F":true,"m_283B8D7D":true,
+        "m_24EAC676":false,"m_F969FA7A":1,"m_BCC78F70":999,
         "m_47999E82":{"$":"STUConfigVarBool","m_value":1}});
     fields["m_5EC1EB38"] = json!({"$":"STU_239B571E",
         "m_22CE7F30":{"$":"STUConfigVarFloat","m_value":0.1}});
     let bomb = shoot(fields).expect("the arc flies");
     assert!(bomb.leased);
-    assert_eq!(
-        (bomb.ballistics.gravity, bomb.ballistics.fuse),
-        (30.0, Some(STICK_FUSE))
-    );
-    assert_eq!(bomb.ballistics.bound(), 2.0 + STICK_FUSE);
+    assert_eq!(bomb.ballistics.gravity, 30.0);
+    let stick = bomb.ballistics.stick.unwrap();
+    assert_eq!((stick.surfaces, stick.body), ([true; 3], true));
+    assert!(!stick.pause_lifetime && stick.release_on_dead);
+    assert_eq!((stick.lifetime_cap, stick.hold), (1.0, 999.0));
+    // C88B50 caps the remaining original age; it does not add a 1s fuse.
+    assert_eq!(bomb.ballistics.bound(), 2.0);
     // Its launch lifts the flight, not the direction the record names.
     assert_eq!(bomb.lift, f64::from(0.1f32));
     assert_eq!(bomb.direction, aim_direction(&fire));
+
+    // m_47999E82 alone is a target-death release flag. It enables no
+    // body or surface attachment and adds no fixed post-impact lifetime.
+    let mut release_only = fixture_projectile_fields(5.0);
+    release_only["m_55E8761C"] = json!({"m_47999E82":true});
+    let release_only = shoot(release_only).unwrap();
+    let stick = release_only.ballistics.stick.unwrap();
+    assert_eq!((stick.surfaces, stick.body), ([false; 3], false));
+    assert!(stick.release_on_dead);
+    assert_eq!(stick.lifetime_cap, 0.0);
+    assert_eq!(release_only.ballistics.bound(), 2.0);
 
     let mut shell = fixture_projectile_fields(50.0);
     let mut child = fixture_projectile_fields(6.6);
@@ -788,7 +892,7 @@ fn projectile_volleys_fly_leased_for_damage_alone_or_not_at_all() {
     let wobble = shoot(fields).expect("an unmodelled motion flies");
     assert!(wobble.leased);
     assert_eq!(
-        (wobble.ballistics.gravity, wobble.ballistics.fuse),
+        (wobble.ballistics.gravity, wobble.ballistics.stick),
         (0.0, None)
     );
     assert_eq!(wobble.ballistics.unmodelled, ["STU_7A5DFFF8"]);
@@ -2089,14 +2193,17 @@ fn a_dead_body_counts_its_respawn_down_in_the_mode_body_script() {
     let killer = 0xa000_0201;
     let killer_controller = 0xa000_0200;
     runtime.set_target_candidates(&[TargetCandidate {
+        published_hero: None,
         entity: killer,
         team: Some(1),
         dead: false,
+        filter: crate::scene::body_filter(0x100_0000, false),
         controller: Some(killer_controller),
         player: None,
         ai: true,
         ai_control: None,
         feet: [0.0, 0.0, 6.0],
+        eye_position: None,
         height: 1.8,
         radius: 0.4,
         yaw: 0.0,
@@ -2215,7 +2322,11 @@ fn a_dead_body_counts_its_respawn_down_in_the_mode_body_script() {
         )]
     );
     let done = projected(&runtime, View::Owner);
-    assert!(done.state(id, 1).is_none() && done.state(id, 32).is_none());
+    // Activated countdowns remain explicit off rows so the client ends them.
+    for raw in [1, 32] {
+        let state = done.state(id, raw).expect("the countdown's stopped row");
+        assert!(!state.is_active(), "owner st{raw} is stopped");
+    }
     assert_eq!(done.instance_variable(id, 384), Some(&Value::Float(0.0)));
     // Two frames after st21 began (st125), rid224 tells the killer's
     // controller's body (`STU_0AC15F78(#21709)`) of the kill: `17D9` with
@@ -2352,6 +2463,48 @@ fn run_frames(runtime: &mut PlayerBodyRuntime, spawn: OwnerBodySpawn, frames: u3
     }
 }
 
+/// Run the real `010A` landing native directly, below mover integration:
+/// st3's onBegin emits `030:0208` even with no nearby enemies, then the
+/// native attempt must retire so a later landing can emit it again.
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog"]
+fn winstons_jump_landing_effect_repeats_without_a_damage_target() {
+    const WINSTON: u64 = 0x02e0_0000_0000_0009;
+
+    let (mut runtime, _) = hero_body(WINSTON, None, None);
+    let instance = runtime
+        .snapshot()
+        .unwrap()
+        .instances
+        .iter()
+        .find_map(|(&id, instance)| (instance.graph == 0x010a).then_some(id))
+        .expect("Winston's Jump Pack root");
+    let mut serials = Vec::new();
+    for _ in 0..2 {
+        assert!(
+            runtime
+                .component
+                .begin_state(instance, 3, &mut runtime.world)
+                .unwrap()
+        );
+        runtime.component.run_now(&mut runtime.world).unwrap();
+        assert!(runtime.world.take_health_changes().is_empty());
+        let snapshot = runtime.snapshot().unwrap();
+        assert!(!snapshot.instances[&instance].states[&3].active);
+        for action in &snapshot.frame_actions {
+            if action.instance == instance && action.node == 17 && !serials.contains(&action.serial)
+            {
+                serials.push(action.serial);
+            }
+        }
+    }
+    assert_eq!(
+        serials.len(),
+        2,
+        "one authored landing effect per activation"
+    );
+}
+
 /// Storm Bow `00B9` st7 chases #677 toward 1 at 1.375/s; release captures
 /// it in #18954 before st4 fires at 25 + 85 * charge metres per second.
 #[test]
@@ -2463,14 +2616,17 @@ fn the_charge_graph_charges_soldier_s_ultimate() {
     assert_eq!(charge_of(&runtime), 10.0);
 
     let body = |entity, team| TargetCandidate {
+        published_hero: None,
         entity,
         team: Some(team),
         dead: false,
+        filter: crate::scene::body_filter(0x80_0000 << team, false),
         controller: None,
         player: None,
         ai: true,
         ai_control: None,
         feet: [0.0; 3],
+        eye_position: None,
         height: 1.8,
         radius: 0.4,
         yaw: 0.0,
@@ -2552,14 +2708,17 @@ fn doomfists_passive_grants_temporary_shields_that_drain() {
     const BEST_DEFENSE: u32 = 0x0ddd;
     let (mut runtime, spawn) = charge_body(DOOMFIST, None);
     runtime.set_target_candidates(&[TargetCandidate {
+        published_hero: None,
         entity: ENEMY,
         team: Some(1),
         dead: false,
+        filter: crate::scene::body_filter(0x100_0000, false),
         controller: None,
         player: None,
         ai: false,
         ai_control: None,
         feet: [0.0; 3],
+        eye_position: None,
         height: 1.8,
         radius: 0.4,
         yaw: 0.0,
@@ -2686,6 +2845,127 @@ fn the_charge_graph_charges_d_va_and_fills_on_its_ruleset_key() {
     assert_eq!(charge_of(&runtime), 2310.0);
 }
 
+/// Exercise the installed rifle's real firing instance, not a synthetic
+/// predicate node. Ana's direct predicate admits enemies and wounded allies.
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog"]
+fn anas_real_rifle_shot_retains_its_live_target_predicate() {
+    use lucy_content::heroes::ANA;
+    use lucy_script::weapons::HitFilterPath;
+
+    let (mut runtime, spawn) = charge_body(ANA, None);
+    let ally = spawn.entity + 0x100;
+    let enemy = spawn.entity + 0x200;
+    let mut patient = standing(ally, 0, ally & !0xff, spawn.pose.position);
+    let mut vitals = lucy_script::vitals::Vitals::empty();
+    vitals
+        .add_pool(lucy_script::vitals::PoolKind::Health, 200.0, 100.0)
+        .unwrap();
+    patient.health = Some(vitals.health_snapshot());
+    let enemy = standing(enemy, 1, enemy & !0xff, spawn.pose.position);
+    runtime.set_target_candidates(&[
+        standing(spawn.entity, 0, spawn.controller, spawn.pose.position),
+        patient,
+        enemy,
+    ]);
+    // Reuse the existing real-weapon fixture's 64-frame raise allowance.
+    run_frames(&mut runtime, spawn, 64);
+    let mover = Mover::new(
+        MoverSettings::default(),
+        Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+        spawn.pose.position,
+        0,
+        0x18,
+    )
+    .unwrap();
+    let command = Command {
+        frame: spawn.frame + 65,
+        buttons: lucy_wire::commands::FIRE,
+        ..Command::default()
+    };
+    runtime.advance(command, &mover, BodyStep::Posed).unwrap();
+    let shots = runtime.take_shots(Some(command), &mover);
+    let [PosedShot::Projectile(projectile)] = shots.as_slice() else {
+        panic!("Ana's actual unscoped volley: {} shots", shots.len())
+    };
+    let shot = projectile.shot;
+    for (candidate, expected) in [(ally, true), (spawn.entity + 0x200, true)] {
+        assert_eq!(
+            runtime.component.passes_weapon_filter(
+                &shot,
+                HitFilterPath::Direct,
+                candidate,
+                &mut runtime.world,
+            ),
+            Ok(expected),
+            "{shot:?}, candidate {candidate:08X}"
+        );
+    }
+    // The original server fixture's 8 m dart flight at authored 125 m/s
+    // takes ceil(8 / 125 / 0.016) = 4 frames. Test the delayed callback too.
+    assert_eq!(projectile.ballistics.speed, 125.0);
+    run_frames(
+        &mut runtime,
+        OwnerBodySpawn {
+            frame: command.frame,
+            ..spawn
+        },
+        4,
+    );
+    for candidate in [ally, spawn.entity + 0x200] {
+        assert!(
+            runtime.passes_weapon_filter(&shot, HitFilterPath::Direct, candidate),
+            "{shot:?}, delayed candidate {candidate:08X}"
+        );
+    }
+    // Keep the contact kernel and descriptor in the check; a predicate
+    // accepted in isolation must also survive actual dart admission.
+    for (candidate, relation) in [
+        (ally, crate::hitscan::TargetRelation::Ally),
+        (spawn.entity + 0x200, crate::hitscan::TargetRelation::Enemy),
+    ] {
+        let target = crate::hitscan::ActorTarget {
+            entity: candidate,
+            relation,
+            pose: crate::hitscan::TargetPose {
+                feet: std::array::from_fn(|axis| {
+                    projectile.origin[axis] + projectile.direction[axis] * 8.0
+                        - if axis == 1 { 1.2 } else { 0.0 }
+                }),
+                height: 1.8,
+                radius: 0.4,
+                eye: 1.6,
+                yaw: 0.0,
+                shapes: None,
+            },
+        };
+        let mut flight = crate::projectile_flight::ProjectileFlight::new(
+            projectile.ballistics.clone(),
+            projectile.origin,
+            crate::weapon_spread::lifted(projectile.direction, projectile.lift),
+            Some(shot.frame),
+        )
+        .unwrap();
+        flight.set_source(shot);
+        let step = flight
+            .advance(
+                shot.frame + 4,
+                &[target],
+                |hit, entity| {
+                    hit.and_then(|hit| hit.filter)
+                        .is_none_or(|path| runtime.passes_weapon_filter(&shot, path, entity))
+                },
+                |_, _, _, _, _| Ok(None),
+            )
+            .unwrap();
+        let [impact] = step.impacts.as_slice() else {
+            panic!("{relation:?}: {:?}", step.impacts)
+        };
+        assert_eq!(impact.entity, candidate);
+        assert_eq!(impact.damage, 70.0);
+    }
+}
+
 /// Ana's Nano Boost through her own graph `0B9E`, as the user presses it:
 /// with a full meter (the ruleset key `32E0`), ABILITY_3 (command bit 0x20,
 /// logical button 37) begins st0's ability; st6 searches a 10° cone
@@ -2771,14 +3051,17 @@ fn anas_ultimate_puts_nano_boost_on_the_ally_in_her_sights() {
 /// A standing body in a body's target search.
 fn standing(entity: u32, team: u8, controller: u32, feet: [f64; 3]) -> TargetCandidate {
     TargetCandidate {
+        published_hero: None,
         entity,
         team: Some(team),
         dead: false,
+        filter: crate::scene::body_filter(0x80_0000 << team, false),
         controller: Some(controller),
         player: Some(controller),
         ai: false,
         ai_control: None,
         feet,
+        eye_position: None,
         height: 1.8,
         radius: 0.4,
         yaw: 0.0,
@@ -2787,6 +3070,22 @@ fn standing(entity: u32, team: u8, controller: u32, feet: [f64; 3]) -> TargetCan
         hardpoints: None,
         spawned: Vec::new(),
         movement_parent: None,
+    }
+}
+
+#[test]
+fn published_hero_metadata_reaches_the_existing_body_world_snapshot() {
+    const CASTER: u32 = 0xa000_0201;
+    let (factory, spawn) = fixture_body_factory();
+    let mut runtime = factory.start(spawn).unwrap();
+    for published_hero in [None, Some(None), Some(Some(SOLDIER))] {
+        let mut candidate = standing(CASTER, 0, 0xa000_0200, [0.0; 3]);
+        candidate.published_hero = published_hero;
+        runtime.set_target_candidates(&[candidate]);
+        let published = runtime.world.targets.as_deref().unwrap();
+        assert_eq!(published.len(), 1);
+        assert_eq!(published[0].entity, CASTER);
+        assert_eq!(published[0].published_hero, published_hero);
     }
 }
 
@@ -2850,6 +3149,87 @@ fn zenyattas_harmony_orb_goes_to_the_ally_in_his_sights() {
         harmony.variables.get(&1606),
         Some(&Value::Entity(ALLY)),
         "assumptions: {:#?}",
+        snapshot.assumptions
+    );
+}
+
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog"]
+fn mercys_staff_acquires_and_beams_a_human_players_ally() {
+    const MERCY: u64 = 0x02e0_0000_0000_0004;
+    const ALLY: u32 = 0xa000_0201;
+    const ENEMY: u32 = 0xa000_0301;
+    const WIDE: u32 = 0xa000_0401;
+    let (mut runtime, spawn) = charge_body(MERCY, None);
+    let [x, y, z] = spawn.pose.position;
+    runtime.set_target_candidates(&[
+        standing(spawn.entity, 0, spawn.controller, spawn.pose.position),
+        standing(ENEMY, 1, 0xa000_0300, [x, y, z + 5.0]),
+        standing(WIDE, 0, 0xa000_0400, [x + 10.0, y, z + 5.0]),
+        standing(ALLY, 0, 0xa000_0200, [x, y, z + 10.0]),
+    ]);
+    let mover = Mover::new(
+        MoverSettings::default(),
+        Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+        spawn.pose.position,
+        0,
+        0x18,
+    )
+    .unwrap();
+    let mut applied = Vec::new();
+    for frame in spawn.frame + 1..=spawn.frame + 90 {
+        runtime
+            .advance(
+                Command {
+                    frame,
+                    buttons: if frame >= spawn.frame + 30 { 1 } else { 0 },
+                    ..Command::default()
+                },
+                &mover,
+                BodyStep::Posed,
+            )
+            .unwrap();
+        applied.extend(
+            runtime
+                .take_aura_changes()
+                .into_iter()
+                .filter_map(|change| match change {
+                    AuraChange::Apply { target, aura, .. } => Some((target, aura)),
+                    AuraChange::Remove { .. } => None,
+                }),
+        );
+    }
+    let snapshot = runtime.snapshot().unwrap();
+    let (&id, _) = snapshot
+        .instances
+        .iter()
+        .find(|(_, instance)| instance.graph == 0x006b)
+        .unwrap();
+    let targets = |variable| {
+        runtime.component.resolved_variable(
+            id,
+            lucy_script::expr::Variable {
+                scope: lucy_script::expr::Scope::Instance,
+                id: variable,
+            },
+        )
+    };
+    assert_eq!(
+        targets(375),
+        Some(Value::Array(vec![Value::Entity(ALLY)])),
+        "acquisition; assumptions: {:#?}",
+        snapshot.assumptions
+    );
+    assert_eq!(
+        targets(468),
+        Some(Value::Array(vec![Value::Entity(ALLY)])),
+        "retention; assumptions: {:#?}",
+        snapshot.assumptions
+    );
+    assert_eq!(
+        applied,
+        [(ALLY, 0x04a0_0000_0000_0019)],
+        "beam; assumptions: {:#?}",
         snapshot.assumptions
     );
 }
@@ -2933,14 +3313,17 @@ fn the_biotic_field_aura_heals_the_body_through_its_own_graph() {
     const FIELD: u32 = 0xa008_0000;
     let (mut runtime, spawn) = charge_body(SOLDIER, None);
     runtime.set_target_candidates(&[TargetCandidate {
+        published_hero: None,
         entity: spawn.entity,
         team: Some(0),
         dead: false,
+        filter: crate::scene::body_filter(0x80_0000, false),
         controller: Some(spawn.controller),
         player: Some(spawn.controller),
         ai: false,
         ai_control: None,
         feet: [0.0; 3],
+        eye_position: None,
         height: 1.8,
         radius: 0.4,
         yaw: 0.0,
@@ -3010,14 +3393,17 @@ fn the_healing_orbs_aura_heals_an_ally_for_its_thrower() {
     const ORB: u32 = 0xa00f_0000;
     let (mut runtime, spawn) = charge_body(SOLDIER, None);
     let body = |entity: u32, controller: u32, spawned| TargetCandidate {
+        published_hero: None,
         entity,
         team: Some(0),
         dead: false,
+        filter: crate::scene::body_filter(0x80_0000, false),
         controller: Some(controller),
         player: Some(controller),
         ai: false,
         ai_control: None,
         feet: [0.0; 3],
+        eye_position: None,
         height: 1.8,
         radius: 0.4,
         yaw: 0.0,
@@ -3072,6 +3458,120 @@ fn the_healing_orbs_aura_heals_an_ally_for_its_thrower() {
     }
     let healed: f64 = changes.iter().map(|change| change.amount).sum();
     assert!((healed - 130.0).abs() < 1e-9, "healed {healed}");
+}
+
+/// The actual Crossfade aura watches its creator's song/amp variables:
+/// speed does not heal, healing gives 16/s, Amp gives 52/s, then song
+/// switching removes healing without replacing the patient's aura.
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog"]
+fn crossfade_follows_foreign_song_and_amp_changes() {
+    use lucy_script::vm::{AuraChange, AuraSource};
+    const LUCIO: u32 = 0xa000_0201;
+    let (mut runtime, spawn) = charge_body(SOLDIER, None);
+    runtime.set_target_candidates(&[TargetCandidate {
+        eye_position: None,
+        published_hero: None,
+        entity: LUCIO,
+        team: Some(0),
+        dead: false,
+        filter: crate::scene::body_filter(0x80_0000, false),
+        controller: Some(LUCIO & !0xff),
+        player: Some(LUCIO & !0xff),
+        ai: false,
+        ai_control: None,
+        feet: [0.0; 3],
+        height: 1.8,
+        radius: 0.4,
+        yaw: 0.0,
+        tags: None,
+        health: Some(lucy_script::vitals::Vitals::new(200.0, 0.0, 0.0).health_snapshot()),
+        hardpoints: None,
+        spawned: vec![],
+        movement_parent: None,
+    }]);
+    let source = AuraSource {
+        entity: LUCIO,
+        instance: 1,
+        state: 4,
+        activation: 1,
+    };
+    let song = |song, amp| {
+        Arc::from(vec![(
+            LUCIO,
+            Variables::from([(1735, Value::Integer(song)), (2381, Value::Integer(amp))]),
+        )])
+    };
+    runtime.set_map_variables(&song(0, 0)).unwrap();
+    runtime
+        .change_aura(&AuraChange::Apply {
+            source: Some(source),
+            target: spawn.entity,
+            aura: 0x04a0_0000_0000_00a4,
+            instigator: LUCIO,
+            creator: LUCIO,
+            parameters: vec![],
+        })
+        .unwrap();
+    let rate = |runtime: &PlayerBodyRuntime| {
+        let snapshot = runtime.snapshot().unwrap();
+        let (&id, _) = snapshot
+            .instances
+            .iter()
+            .find(|(_, instance)| instance.graph == 0x0267)
+            .unwrap();
+        runtime
+            .component
+            .resolved_variable(
+                id,
+                lucy_script::expr::Variable {
+                    scope: lucy_script::expr::Scope::Instance,
+                    id: 420,
+                },
+            )
+            .unwrap()
+    };
+    assert_eq!(rate(&runtime), Value::Integer(0));
+    runtime.set_map_variables(&song(1, 0)).unwrap();
+    assert_eq!(rate(&runtime), Value::Float(16.0));
+    runtime.set_map_variables(&song(1, 1)).unwrap();
+    assert_eq!(rate(&runtime), Value::Float(52.0));
+    runtime.set_map_variables(&song(0, 1)).unwrap();
+    assert_eq!(rate(&runtime), Value::Integer(0));
+    let speed = |runtime: &mut PlayerBodyRuntime| {
+        let id = runtime
+            .snapshot()
+            .unwrap()
+            .instances
+            .iter()
+            .find_map(|(&id, instance)| (instance.graph == 0x07c7).then_some(id))
+            .unwrap();
+        runtime
+            .component
+            .movement_modifiers(&mut runtime.world)
+            .unwrap()
+            .unwrap()
+            .scalars
+            .into_iter()
+            .filter(|(key, _)| key.instance == id)
+            .map(|(_, modifier)| (modifier.index, modifier.operation, modifier.value))
+            .collect::<Vec<_>>()
+    };
+    // 07C7 deliberately waits 0.2 s before changing its speed scalar.
+    runtime
+        .component
+        .advance_frame(spawn.frame + 14, &mut runtime.world)
+        .unwrap();
+    assert_eq!(
+        speed(&mut runtime),
+        [(0, Operation::Add, f64::from(0.6_f32))]
+    );
+    runtime.set_map_variables(&song(0, 0)).unwrap();
+    runtime
+        .component
+        .advance_frame(spawn.frame + 28, &mut runtime.world)
+        .unwrap();
+    assert_eq!(speed(&mut runtime), [(0, Operation::Add, 0.25)]);
 }
 
 /// An AI hero's weapons deal his AI profile's damage, as their graphs are

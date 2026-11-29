@@ -1716,14 +1716,17 @@ fn doomfists_slam_shockwave_strikes_the_enemies_ahead_of_its_landing() {
         ]
     };
     let body = |entity, team, feet| TargetCandidate {
+        published_hero: None,
         entity,
         team: Some(team),
         dead: false,
+        filter: crate::scene::body_filter(0x80_0000 << team, false),
         controller: None,
         player: None,
         ai: false,
         ai_control: None,
         feet,
+        eye_position: None,
         height: 1.8,
         radius: 0.4,
         yaw: 0.0,
@@ -2387,14 +2390,17 @@ fn doomfists_meteor_strike_flies_over_the_range_and_lands_where_his_client_did()
     let mut doomfist = Player::spawn_on(DOOMFIST, scene, WorldDelivery::new(OWNER).unbuffered());
     let landing = [46.5439453125, 2.0, 12.05859375];
     let body = |entity, team, feet| TargetCandidate {
+        published_hero: None,
         entity,
         team: Some(team),
         dead: false,
+        filter: crate::scene::body_filter(0x80_0000 << team, false),
         controller: None,
         player: None,
         ai: false,
         ai_control: None,
         feet,
+        eye_position: None,
         height: 1.8,
         radius: 0.4,
         yaw: 0.0,

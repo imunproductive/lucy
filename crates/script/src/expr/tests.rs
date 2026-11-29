@@ -346,9 +346,11 @@ fn pool_health_reads_a_named_pool_as_its_kind() {
         fn body_health(
             &mut self,
             _entity: u32,
+            scope: HealthScope,
             kind: Option<PoolKind>,
             maximum: bool,
         ) -> Option<f64> {
+            assert_eq!(scope, HealthScope::All);
             assert_eq!((kind, maximum), (Some(PoolKind::Health), false));
             Some(50.0)
         }
@@ -372,6 +374,125 @@ fn pool_health_reads_a_named_pool_as_its_kind() {
         ),
         Err(EvalError::UnsupportedConfig("STU_68883EAC".into()))
     );
+}
+
+#[test]
+fn native_health_families_preserve_scope_kind_and_missing_entity_semantics() {
+    use crate::vitals::{PoolFlags, Vitals};
+
+    const BODY: u32 = 0xa000_0101;
+    struct Pools {
+        owner: u32,
+        vitals: Vitals,
+    }
+    impl Context for Pools {
+        fn owner(&mut self) -> Value {
+            Value::Entity(self.owner)
+        }
+        fn body_health(
+            &mut self,
+            entity: u32,
+            scope: HealthScope,
+            kind: Option<PoolKind>,
+            maximum: bool,
+        ) -> Option<f64> {
+            (entity == BODY).then(|| self.vitals.scoped_amount(scope, kind, maximum))
+        }
+    }
+    let mut world = Pools {
+        owner: BODY,
+        vitals: Vitals::empty(),
+    };
+    world
+        .vitals
+        .add_pool(PoolKind::Health, 200.0, 150.0)
+        .unwrap();
+    world.vitals.add_pool(PoolKind::Armour, 50.0, 40.0).unwrap();
+    world
+        .vitals
+        .add_pool(PoolKind::Shields, 25.0, 10.0)
+        .unwrap();
+    world
+        .vitals
+        .add_pool_with_flags(
+            PoolKind::Shields,
+            750.0,
+            600.0,
+            PoolFlags {
+                temporary: true,
+                normal: false,
+                exclude_from_normal: false,
+            },
+            None,
+        )
+        .unwrap();
+    let query = |class: &str, kind: Option<usize>| {
+        let mut config = json!({"$":class, "m_entity":{"$":"STU_B5A0CAF0"}});
+        if let Some(kind) = kind {
+            config["m_7E8B666C"] = json!({"$":"STU_297E1A30", "m_7E8B666C":kind});
+        }
+        config
+    };
+    for (class, expected) in [
+        ("STU_32E6E4D8", 200.0),
+        ("STU_7D7D2470", 275.0),
+        ("STU_9B7648C3", 800.0),
+        ("STU_60146072", 1025.0),
+    ] {
+        assert_eq!(
+            evaluate(&query(class, None), &mut world),
+            Ok(Value::Float(expected))
+        );
+    }
+    for (kind, normal, all) in [
+        (0, [150.0, 200.0], [150.0, 200.0]),
+        (1, [40.0, 50.0], [40.0, 50.0]),
+        (2, [10.0, 25.0], [610.0, 775.0]),
+    ] {
+        for (class, expected) in [
+            ("STU_783B4CF0", all[0]),
+            ("STU_68883EAC", all[1]),
+            ("STU_F1C45C59", normal[0]),
+            ("STU_005D99E6", normal[1]),
+        ] {
+            assert_eq!(
+                evaluate(&query(class, Some(kind)), &mut world),
+                Ok(Value::Float(expected))
+            );
+        }
+    }
+    for class in [
+        "STU_783B4CF0",
+        "STU_68883EAC",
+        "STU_F1C45C59",
+        "STU_005D99E6",
+    ] {
+        // C2AC30/C2AF70: invalid/null is native zero; a genuinely missing
+        // valid entity fails lookup, rather than masquerading as a corpse.
+        world.owner = 0;
+        assert_eq!(
+            evaluate(&query(class, Some(0)), &mut world),
+            Ok(Value::Float(0.0))
+        );
+        world.owner = 0xa000_0201;
+        assert_eq!(
+            evaluate(&query(class, Some(0)), &mut world),
+            Err(EvalError::UnsupportedConfig(class.into())),
+        );
+        world.owner = BODY;
+    }
+    world.vitals = Vitals::empty();
+    for class in [
+        "STU_783B4CF0",
+        "STU_68883EAC",
+        "STU_F1C45C59",
+        "STU_005D99E6",
+    ] {
+        assert_eq!(
+            evaluate(&query(class, Some(0)), &mut world),
+            Ok(Value::Float(0.0))
+        );
+    }
 }
 
 /// `STU_7042F028` (`180A`): the identifier map lists its rows in the
@@ -773,6 +894,38 @@ fn a_tag_query_with_only_a_filter_lists_the_entities_that_pass_it() {
     );
     let first = json!({"$": "STU_B3E67A36", "m_filter": filter});
     assert_eq!(evaluate(&first, &mut Match), Ok(Value::Entity(2)));
+    // C1DA20 skips ADAAE0's mask test only when all six mask words are
+    // zero. A tag-only direct-hit predicate must still test its tags.
+    let mut tag_only = json!({"$": "STUConfigVarFilter", "m_84065FD1": 0,
+        "m_1E14CCA8": 0, "m_4EA686DB": 0, "m_27CF71D5": 0,
+        "m_66747E7D": 0, "m_89831602": 0, "m_8B2A4DF3": tag_config(MERCY)});
+    // ADAAE0 itself still rejects the empty masks; only C1DA20 bypasses it.
+    assert!(FilterMasks::words(&tag_only).passes_none());
+    assert!(!FilterMasks::words(&tag_only).passes(1, true, false));
+    assert_eq!(
+        passes_filter_as_candidate(&tag_only, 4, &mut Match),
+        Ok(true)
+    );
+    assert_eq!(
+        passes_filter_as_candidate(&tag_only, 2, &mut Match),
+        Ok(false)
+    );
+    tag_only["m_8B2A4DF3"] = Json::Null;
+    tag_only["m_condition"] = json!({"$": "STUConfigVarBool", "m_value": 0});
+    assert_eq!(
+        passes_filter_as_candidate(&tag_only, 4, &mut Match),
+        Ok(false)
+    );
+    // Any nonzero restriction re-enables the ordinary mask admission;
+    // in particular any=0 is not a wildcard for a require-only filter.
+    for field in ["m_1E14CCA8", "m_4EA686DB", "m_66747E7D", "m_89831602"] {
+        let restricted = json!({"$": "STUConfigVarFilter", (field): 1});
+        assert!(FilterMasks::words(&restricted).passes_none(), "{field}");
+        assert_eq!(
+            passes_filter_as_candidate(&restricted, 4, &mut Match),
+            Ok(false)
+        );
+    }
     // A filter with a condition is not run.
     let conditioned = json!({"$": "STU_B3E67A36", "m_filter": {"$": "STUConfigVarFilter",
         "m_84065FD1": 1, "m_B486603E": tag_config(MERCY), "m_condition": {"$": "STUConfigVarBool", "m_value": 1}}});

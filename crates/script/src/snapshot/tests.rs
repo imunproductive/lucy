@@ -650,6 +650,28 @@ fn initial_owner_delta_matches_python_stack_bindings_and_payloads() {
     assert_eq!(*delta.instances[&1].variables.value(100), Value::Integer(9));
     assert!(!delta.variables.has_links());
     assert!(!delta.instances[&1].variables.has_links());
+    // A binding-only volatility change must resend the binding without
+    // replacing its variable's own value; constant Stacks stay non-volatile.
+    let mut live = snapshot;
+    live.instances
+        .get_mut(&1)
+        .unwrap()
+        .states
+        .get_mut(&0)
+        .unwrap()
+        .value_volatile = true;
+    let live = encoder.project(&live, View::Owner).unwrap();
+    assert!(live.instances[&1].variables.bindings[&100][0].volatile);
+    assert!(
+        live.variables.bindings[&7]
+            .iter()
+            .all(|binding| !binding.volatile)
+    );
+    let delta = encoder
+        .differences(&owner, &live, &BTreeSet::new(), &BTreeSet::new())
+        .unwrap();
+    assert!(delta.instances[&1].variables.has_links());
+    assert_eq!(*delta.instances[&1].variables.value(100), Value::Integer(9));
 }
 
 /// A Stack that adds to its own variable (Ana's `0B94` st77: `#23184e +
@@ -1407,7 +1429,9 @@ fn a_timed_chase_keeps_its_begin_payload_and_binding_until_it_arrives() {
     let arrived = encoder
         .project(component.snapshot().unwrap(), View::Owner)
         .unwrap();
-    assert!(arrived.state(1, 0).is_none());
+    // An activated chase now remains as an explicit plain0, not an omission.
+    assert!(!arrived.state(1, 0).unwrap().active);
+    assert_eq!(arrived.state(1, 0).unwrap().payload, StatePayload::new());
     assert_eq!(arrived.instance_variable(1, 100), Some(&Value::Float(3.0)));
     let listed = send(&arrived, DeltaKind::Correction(1007 + OWNER_SETTLE_FRAMES));
     assert!(listed.contains(&timed) && listed.contains(&variable));
@@ -1718,6 +1742,159 @@ fn an_owner_delta_lists_a_state_that_ended_and_began_again() {
     assert_eq!(send(&mut stream, &again, DeltaKind::Correction(1020)), None);
     assert!(stream.arrived(resent).advanced);
     assert_eq!(send(&mut stream, &again, DeltaKind::Correction(1021)), None);
+}
+
+/// The client can predict a state whose complete server lifetime falls between
+/// two snapshots. Plain0 ends it in 91C620; an omitted state changes nothing.
+#[test]
+fn an_owner_delta_ends_a_plain_state_that_began_and_ended_between_snapshots() {
+    let (graphs, mut snapshot) = fixture();
+    let codecs = CodecTable::from_json(CODECS).unwrap();
+    let encoder = SnapshotEncoder::new(&graphs, &codecs);
+    let plain = ChangeKey::State(1, 2);
+    let state = snapshot.instances[&1].states.get_mut(&2).unwrap();
+    state.active = false;
+    state.activation = 0;
+    let idle = encoder.project(&snapshot, View::Owner).unwrap();
+    assert!(!idle.instances[&1].states.contains_key(&2));
+    let mut stream = BodyStream::new(ENTITY);
+    let baseline = encoder.queue_full(&mut stream, &idle).unwrap();
+    stream.create_arrived();
+    stream.arrived(baseline.last);
+    let initial = encoder
+        .queue_delta(&mut stream, &idle, DeltaKind::InitialOwner(1000), 16)
+        .unwrap()
+        .unwrap();
+    assert!(!stream.sent(initial.last).unwrap().changes.contains(&plain));
+    stream.arrived(initial.last);
+
+    let send = |stream: &mut BodyStream<_>, owner: &ProjectedSnapshot, frame| {
+        let chunk = encoder
+            .queue_delta(stream, owner, DeltaKind::Correction(frame), 16)
+            .unwrap()?;
+        let listed = stream.sent(chunk.last).unwrap().changes.clone();
+        Some((chunk.last, listed))
+    };
+    let state = snapshot.instances[&1].states.get_mut(&2).unwrap();
+    state.activation = 1;
+    let ended = encoder.project(&snapshot, View::Owner).unwrap();
+    assert!(!ended.instances[&1].states[&2].active);
+    assert_eq!(ended.instances[&1].states[&2].payload, StatePayload::new());
+    let (lost, listed) = send(&mut stream, &ended, 1016).unwrap();
+    assert!(listed.contains(&plain));
+    assert_eq!(send(&mut stream, &ended, 1017), None);
+    stream.lost(lost);
+    let (resent, relisted) = send(&mut stream, &ended, 1018).unwrap();
+    assert_eq!(relisted, listed);
+    stream.arrived(resent);
+    assert_eq!(send(&mut stream, &ended, 1019), None);
+
+    snapshot.instances[&1]
+        .states
+        .get_mut(&2)
+        .unwrap()
+        .activation = 2;
+    let ended_again = encoder.project(&snapshot, View::Owner).unwrap();
+    let (last, listed) = send(&mut stream, &ended_again, 1020).unwrap();
+    assert!(listed.contains(&plain));
+    stream.arrived(last);
+    assert_eq!(send(&mut stream, &ended_again, 1021), None);
+}
+
+/// Native 91BE30 reads no payload after a non-StEC off. Even a default
+/// switch payload adds a bit and shifts the next instance's variables.
+#[test]
+fn a_full_observer_off_switch_preserves_the_following_instance_variables() {
+    let definition = graph(
+        42,
+        vec![
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({"m_outPlug":{"$":"Plug","links":[[1,"m_beginPlug"]]}}),
+            ),
+            node(
+                1,
+                "STUStatescriptStateBooleanSwitch",
+                Some(0),
+                json!({"m_condition":{"$":"STUConfigVarBool","m_value":true}}),
+            ),
+        ],
+        json!([1]),
+        json!([0]),
+        json!([1]),
+        json!([]),
+    );
+    let following = graph(
+        43,
+        vec![],
+        json!([]),
+        json!([]),
+        json!([]),
+        json!([[100, 0, 0]]),
+    );
+    let graphs = GraphStore::from_json(
+        &serde_json::to_vec(&json!({
+            "version":1, "graphs":[definition,following], "bodies":{}, "missing":[]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let codecs = CodecTable::from_json(CODECS).unwrap();
+    let encoder = SnapshotEncoder::new(&graphs, &codecs);
+    let mut next_root = Root::new(2, 43);
+    next_root.variables.insert(100, Value::Integer(90));
+    let mut snapshot = initialize(
+        &graphs,
+        ENTITY,
+        Variables::new(),
+        vec![Root::new(1, 42), next_root],
+        &mut EmptyWorld,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    assert!(snapshot.initialization_complete(), "{snapshot:?}");
+    let state = snapshot
+        .instances
+        .get_mut(&1)
+        .unwrap()
+        .states
+        .get_mut(&0)
+        .unwrap();
+    assert!(state.active);
+    state.active = false;
+    let observed = encoder.project(&snapshot, View::Observer).unwrap();
+    assert!(!observed.instances[&1].states[&0].active);
+    assert_eq!(
+        observed.instances[&2].variables.values[&100],
+        Value::Integer(90)
+    );
+
+    let mut expected = Vec::new();
+    for id in [1, 2] {
+        let instance = &observed.instances[&id];
+        let layout = Layout::try_from(graphs.graph(instance.graph).unwrap()).unwrap();
+        let mut wire = Instance::new(id, layout, instance.parent);
+        wire.creator = instance.creator;
+        wire.scope = instance.scope;
+        wire.variables = instance.variables.values.clone();
+        if id == 1 {
+            let mut off = BitWriter::new();
+            off.bit(true); // X: present
+            off.bit(false); // inactive non-StEC: no payload
+            wire.states.insert(0, off);
+        } else {
+            // Graph43 declares #100 as presence slot0, not a trailing id.
+            let value = wire.variables.swap_remove(&100).unwrap();
+            wire.presence.insert(0, value);
+        }
+        expected.push(wire);
+    }
+    let expected = wire::remote_full(&expected, &Variables::new()).unwrap();
+    let actual = encoder.full(&observed).unwrap();
+    assert_eq!(actual.bit_len(), expected.bit_len());
+    assert_eq!(actual.as_bytes(), expected.as_bytes());
 }
 
 /// A listed StEC state with a present bit of 0 changes nothing on the owner's
@@ -2772,4 +2949,245 @@ fn message_receivers_project_their_held_sender_and_clear_it_on_release() {
         released.state_payload(1, 3),
         Some(&StatePayload::from([("sender".into(), Value::Integer(0))]))
     );
+}
+
+/// Native record 741 has no payload in either view or frame mode. The
+/// renderer evaluates the authored rows, including dynamic ones, itself;
+/// the VM must preserve begin/subgraph/end without fabricating a finish.
+#[test]
+fn look_modifiers_keep_their_lifetime_and_empty_owner_and_remote_payloads() {
+    use crate::vm::{Component, Unknowns, World};
+    use std::sync::Arc;
+
+    struct StrictWorld;
+    impl World for StrictWorld {
+        fn unknowns(&self) -> Unknowns {
+            Unknowns::Refuse
+        }
+    }
+
+    let dynamic = |id| json!({"$":"STUConfigVarDynamic","m_identifier":id,"m_60DB8F99":true});
+    // First: the bot's actual 0C18 rows. Second: dynamic type/colour and
+    // the other authored modifier families (01CB, 224E and Workshop 29F0).
+    // Neither shape needs a server renderer, config evaluation or payload.
+    for rows in [
+        json!([
+            {"$":"STU_38E655C8","m_type":{"$":"STU_2DADE18A","m_type":0},"m_priority":null},
+            {"$":"STU_2D50CFB5","m_color":{"$":"STUConfigVarColor",
+                "m_value":{"$":"teColorRGBA","R":1.0,"G":1.0,"B":1.0,"A":0.0}},
+                "m_priority":null}
+        ]),
+        json!([
+            {"$":"STU_38E655C8","m_type":dynamic(81),
+                "m_priority":{"$":"STU_8A491388","m_priority":"0x0C40000000000003"}},
+            {"$":"STU_2D50CFB5","m_color":dynamic(82),"m_priority":null},
+            {"$":"STU_A3D62CBA","m_E0282BBC":dynamic(83),
+                "m_priority":{"$":"STU_8A491388","m_priority":"0x0C40000000000015"}},
+            {"$":"STU_D7C84E32","m_9E3C02ED":0.0,"m_E541020E":0.0,"m_priority":null},
+            {"$":"STU_634A73B4","m_4E8012E4":dynamic(84)}
+        ]),
+    ] {
+        let output =
+            |position, path: &str| json!({"$":"Plug","links":[[position,path]],"m_FF3DAF1E":[]});
+        let fields = json!({
+            "m_targets":{"$":"STU_B5A0CAF0"},
+            "m_4FCD59EB":rows,
+            "m_onBeginPlug":output(3,"m_beginPlug"),
+            "m_subgraphPlug":{"$":"Plug","links":[[2,"m_beginPlug"]],"m_FF3DAF1E":[1]},
+            "m_onEndPlug":output(4,"m_beginPlug"),
+            "m_transitionPlug":output(5,"m_beginPlug"),
+        });
+        let mut look = node(1, "STU_DC80F7E6", Some(0), fields.clone());
+        look["remote"] = json!(0);
+        let mut local = node(8, "STU_DC80F7E6", Some(5), fields);
+        local["client_only"] = json!(true);
+        let definition = graph(
+            42,
+            vec![
+                node(
+                    0,
+                    "STUStatescriptEntry",
+                    None,
+                    json!({
+                        "m_outPlug":{"$":"Plug","links":[[1,"m_beginPlug"],[8,"m_beginPlug"]]}
+                    }),
+                ),
+                look,
+                node(2, "STUStatescriptState", Some(1), json!({})),
+                node(3, "STUStatescriptState", Some(2), json!({})),
+                node(4, "STUStatescriptState", Some(3), json!({})),
+                node(5, "STUStatescriptState", Some(4), json!({})),
+                node(
+                    6,
+                    "STUStatescriptEntryGameMessage",
+                    None,
+                    json!({
+                        "m_gameMessage":{"m_gameMessage":"0x0240000000000042"},
+                        "m_outPlug":output(1,"m_F198FD3A")
+                    }),
+                ),
+                node(
+                    7,
+                    "STUStatescriptEntryGameMessage",
+                    None,
+                    json!({
+                        "m_gameMessage":{"m_gameMessage":"0x0240000000000043"},
+                        "m_outPlug":output(1,"m_beginPlug")
+                    }),
+                ),
+                local,
+            ],
+            json!([1, 2, 3, 4, 5, 8]),
+            json!([0, 6, 7]),
+            json!([1]),
+            json!([]),
+        );
+        let graphs = Arc::new(
+            GraphStore::from_json(
+                &serde_json::to_vec(&json!({
+                    "version":1,"graphs":[definition],"bodies":{},"missing":[]
+                }))
+                .unwrap(),
+            )
+            .unwrap(),
+        );
+        let codecs = CodecTable::client();
+        let codec = codecs.codec("STU_DC80F7E6").unwrap();
+        assert!(codec.verified() && codec.empty() && !codec.stec());
+        for full in [false, true] {
+            for mode in [
+                PayloadMode::Owner {
+                    full,
+                    frame_time: 0,
+                    frame_ms: 16,
+                },
+                PayloadMode::Remote { full },
+            ] {
+                assert_eq!(
+                    codec.payload(&StatePayload::new(), mode).unwrap().bit_len(),
+                    0
+                );
+            }
+        }
+        let encoder = SnapshotEncoder::new(&graphs, &codecs).with_unknowns(Unknowns::Refuse);
+        let mut world = StrictWorld;
+        let mut component = Component::start(
+            Arc::clone(&graphs),
+            ENTITY,
+            Variables::new(),
+            vec![Root::new(1, 42)],
+            100,
+            &mut world,
+            MAX_INIT_WORK,
+        )
+        .unwrap();
+        let views = [View::Owner, View::Observer];
+        let begun = views.map(|view| {
+            encoder
+                .project(component.snapshot().unwrap(), view)
+                .unwrap()
+        });
+        let snapshot = component.snapshot().unwrap();
+        assert!(snapshot.initialization_complete());
+        assert!(snapshot.assumptions.is_empty());
+        let states = &snapshot.instances[&1].states;
+        assert_eq!(states[&0].kind, StateKind::LookModifier);
+        assert_eq!((states[&0].active, states[&0].activation), (true, 1));
+        assert!(states[&1].active && states[&2].active);
+        assert!(!states.get(&3).is_some_and(|state| state.active));
+        assert!(!states.get(&4).is_some_and(|state| state.active));
+        assert!(!states.get(&5).is_some_and(|state| state.active));
+        // Changing a renderer operand neither finishes nor restarts the
+        // server state. The client's own dependency list rebuilds its rows.
+        component
+            .set_entity_variable(82, Value::Null, &mut world)
+            .unwrap();
+        component.advance_frame(101, &mut world).unwrap();
+        assert_eq!(
+            component.snapshot().unwrap().instances[&1].states[&0].activation,
+            1
+        );
+        component
+            .queue_message(1, 0x0240_0000_0000_0042, Variables::new())
+            .unwrap();
+        component.run_now(&mut world).unwrap();
+        let snapshot = component.snapshot().unwrap();
+        let states = &snapshot.instances[&1].states;
+        assert!(!states[&0].active && !states[&1].active);
+        assert!(states[&2].active && states[&3].active);
+        assert!(!states.get(&4).is_some_and(|state| state.active));
+        let ended = views.map(|view| encoder.project(snapshot, view).unwrap());
+        component
+            .queue_message(1, 0x0240_0000_0000_0043, Variables::new())
+            .unwrap();
+        component.run_now(&mut world).unwrap();
+        let snapshot = component.snapshot().unwrap();
+        assert!(snapshot.initialization_complete() && snapshot.assumptions.is_empty());
+        assert_eq!(snapshot.instances[&1].states[&0].activation, 2);
+        let restarted = views.map(|view| encoder.project(snapshot, view).unwrap());
+        for index in 0..views.len() {
+            assert_eq!(begun[index].state_payload(1, 0), Some(&StatePayload::new()));
+            // Canonical netstates retains an explicit off row: absence
+            // means unchanged to native 91C620, not state termination.
+            assert!(!ended[index].state(1, 0).unwrap().is_active());
+            assert_eq!(ended[index].state_payload(1, 0), Some(&StatePayload::new()));
+            assert_eq!(
+                restarted[index].state_payload(1, 0),
+                Some(&StatePayload::new())
+            );
+            assert!(begun[index].state(1, 5).is_none());
+            for projection in [&begun[index], &ended[index], &restarted[index]] {
+                assert!(encoder.full(projection).unwrap().bit_len() > 0);
+            }
+            let (kind, mode) = match views[index] {
+                View::Owner => (
+                    DeltaKind::Correction(102),
+                    PayloadMode::Owner {
+                        full: false,
+                        frame_time: 0,
+                        frame_ms: 16,
+                    },
+                ),
+                View::Observer => (
+                    DeltaKind::Observer { resend: false },
+                    PayloadMode::Remote { full: false },
+                ),
+            };
+            for (before, after, active) in [
+                (&begun[index], &ended[index], false),
+                (&ended[index], &restarted[index], true),
+            ] {
+                let delta = encoder
+                    .differences(before, after, &BTreeSet::new(), &BTreeSet::new())
+                    .unwrap();
+                assert!(
+                    encoder
+                        .delta_frame(after, &delta, kind, 16, &[])
+                        .unwrap()
+                        .bit_len()
+                        > 0
+                );
+                let changed = &delta.instances[&1].states[&0];
+                assert_eq!(changed.as_ref().is_some_and(|state| state.active), active);
+                // Exactly the state mask and A bit: no renderer payload,
+                // no StEC prefix, even at observer remote slot zero.
+                let only_look = BTreeMap::from([(0, changed.clone())]);
+                let graph = graphs.graph(42).unwrap();
+                let mut actual = BitWriter::new();
+                encoder
+                    .delta_states(&mut actual, 1, graph, &only_look, mode)
+                    .unwrap();
+                let mut expected = BitWriter::new();
+                let width = if views[index] == View::Owner {
+                    graph.states.len()
+                } else {
+                    graph.remote_nodes.len()
+                };
+                write_mask(&mut expected, width, &BTreeSet::from([0]));
+                expected.bit(active);
+                assert_eq!(actual.bit_len(), expected.bit_len());
+                assert_eq!(actual.as_bytes(), expected.as_bytes());
+            }
+        }
+    }
 }
