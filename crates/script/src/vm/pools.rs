@@ -180,7 +180,7 @@ mod tests {
                         "nodes":[{
                             "pos":0, "uid":0, "rid":0, "remote":-1, "state":null,
                             "class":"STUStatescriptEntry", "client_only":false, "server_only":false,
-                            "fields":{"m_outPlug":{"links":[[1,"m_beginPlug"]]}}
+                            "fields":{"m_outPlug":{"$":"Plug","links":[[1,"m_beginPlug"]]}}
                         },{
                             "pos":1, "uid":1, "rid":1, "remote":0, "state":0,
                             "class":"STUStatescriptStateHealthPool", "client_only":false, "server_only":false,
@@ -198,7 +198,7 @@ mod tests {
                             "class":"STUStatescriptEntryGameMessage", "client_only":false, "server_only":false,
                             "fields":{
                                 "m_gameMessage":{"m_gameMessage":"0x0240000000000002"},
-                                "m_outPlug":{"links":[[1,ABORT_PLUG]]}
+                                "m_outPlug":{"$":"Plug","links":[[1,ABORT_PLUG]]}
                             }
                         }]
                     }]
@@ -229,6 +229,8 @@ mod tests {
                 let current = initial.unwrap_or(200.0);
                 let snapshot = component.snapshot().unwrap();
                 assert!(snapshot.initialization_complete());
+                assert!(snapshot.diagnostics.is_empty(), "{snapshot:#?}");
+                assert!(snapshot.instances[&1].states[&0].active, "{snapshot:#?}");
                 assert_eq!(world.0.pool_current(1), Some(current));
                 assert_eq!(world.0.maximum(), 200.0);
                 assert_eq!(snapshot.variables[&OWNER_HEALTH], Value::Float(current));
