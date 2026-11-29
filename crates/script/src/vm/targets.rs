@@ -635,11 +635,16 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                         &format!("{CLASS} m_filter.{name}"),
                         "finds no targets",
                     ),
-                    Gap::NoBodies => self.assume(
-                        site,
-                        &format!("{CLASS} bodies"),
-                        "finds no targets (the world lists none)",
-                    ),
+                    Gap::NoBodies => {
+                        self.assume(
+                            site,
+                            &format!("{CLASS} bodies"),
+                            "finds no targets (the world lists none)",
+                        );
+                        // The room installs its body list after script startup.
+                        // This supported search must keep its authored clock.
+                        return Ok(true);
+                    }
                 }
                 return Ok(false);
             }
