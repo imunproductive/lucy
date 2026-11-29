@@ -95,9 +95,12 @@ def _terminate(pids, wait):
     handles = {}
     for pid in pids:
         handle = kernel32.OpenProcess(terminate_and_wait, False, pid)
-        if handle:
-            kernel32.TerminateProcess(handle, 1)
-            handles[pid] = handle
+        if not handle:
+            print(f"[owprobe] OpenProcess({pid}) failed: error {ctypes.get_last_error()}", flush=True)
+            continue
+        if not kernel32.TerminateProcess(handle, 1):
+            print(f"[owprobe] TerminateProcess({pid}) failed: error {ctypes.get_last_error()}", flush=True)
+        handles[pid] = handle
     end = time.monotonic() + wait
     left = []
     for pid, handle in handles.items():
@@ -315,6 +318,15 @@ class Session:
                 pids.add(self.pid)
             started = time.monotonic()
             left = _terminate(pids, wait=30.0)
+            if left and self.job:
+                # TerminateProcess on the game is refused (error 5) in some sessions, yet the game always died
+                # once the session's Python exited: it is in this session's kill-on-close job, and ending the
+                # job needs no right on the game's own handle.
+                import ctypes
+                kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                if not kernel32.TerminateJobObject(ctypes.c_void_p(int(self.job)), 1):
+                    self.log(f"[owprobe] TerminateJobObject failed: error {ctypes.get_last_error()}")
+                left = _terminate(left, wait=30.0)
             for _ in range(2):
                 if not left:
                     break
