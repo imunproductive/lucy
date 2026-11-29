@@ -290,6 +290,8 @@ impl BotScripts {
             hero: bot.spawn.hero,
             name: &bot.spawn.name,
             entity: bot.entity,
+            position: bot.position,
+            yaw: bot.movement(tick).yaw,
             frame: tick,
             mode: self.mode,
             ruleset: self.ruleset,
