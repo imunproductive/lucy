@@ -511,6 +511,11 @@ pub struct ProjectedState {
 }
 
 impl ProjectedState {
+    /// Whether the state runs; a projected row may instead explicitly stop it.
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
     /// Whether this is `was` moved on by the chase's own steps alone: the
     /// same activation of a chase that steps each frame, running in both,
     /// arrived in both or in neither. The owner's client steps it each
