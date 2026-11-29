@@ -326,7 +326,15 @@ mod model_frame_tests {
         let row = next.bone_index(7).unwrap();
         next.bone_frames_mut()[row].translation = [1.0, 2.0, 3.0];
         assert!(std::sync::Arc::ptr_eq(&retained.layout, &next.layout));
-        assert_eq!(retained.frame(EntityTransform::IDENTITY, Some(7), None), Some(EntityTransform::IDENTITY));
-        assert_eq!(next.frame(EntityTransform::IDENTITY, Some(7), None).unwrap().translation, [1.0, 2.0, 3.0]);
+        assert_eq!(
+            retained.frame(EntityTransform::IDENTITY, Some(7), None),
+            Some(EntityTransform::IDENTITY)
+        );
+        assert_eq!(
+            next.frame(EntityTransform::IDENTITY, Some(7), None)
+                .unwrap()
+                .translation,
+            [1.0, 2.0, 3.0]
+        );
     }
 }

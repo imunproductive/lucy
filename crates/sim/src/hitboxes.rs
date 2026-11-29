@@ -177,7 +177,9 @@ impl HitboxCatalog {
                     .collect();
                 model_frames.insert(
                     guid,
-                    Arc::new(lucy_script::expr::ModelFrames::from_bones(root, bones, hardpoints)),
+                    Arc::new(lucy_script::expr::ModelFrames::from_bones(
+                        root, bones, hardpoints,
+                    )),
                 );
             }
         }
