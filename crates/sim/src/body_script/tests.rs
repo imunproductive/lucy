@@ -2819,6 +2819,127 @@ fn the_charge_graph_charges_d_va_and_fills_on_its_ruleset_key() {
     assert_eq!(charge_of(&runtime), 2310.0);
 }
 
+/// Exercise the installed rifle's real firing instance, not a synthetic
+/// predicate node. Ana's direct predicate admits enemies and wounded allies.
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog"]
+fn anas_real_rifle_shot_retains_its_live_target_predicate() {
+    use lucy_content::heroes::ANA;
+    use lucy_script::weapons::HitFilterPath;
+
+    let (mut runtime, spawn) = charge_body(ANA, None);
+    let ally = spawn.entity + 0x100;
+    let enemy = spawn.entity + 0x200;
+    let mut patient = standing(ally, 0, ally & !0xff, spawn.pose.position);
+    let mut vitals = lucy_script::vitals::Vitals::empty();
+    vitals
+        .add_pool(lucy_script::vitals::PoolKind::Health, 200.0, 100.0)
+        .unwrap();
+    patient.health = Some(vitals.health_snapshot());
+    let enemy = standing(enemy, 1, enemy & !0xff, spawn.pose.position);
+    runtime.set_target_candidates(&[
+        standing(spawn.entity, 0, spawn.controller, spawn.pose.position),
+        patient,
+        enemy,
+    ]);
+    // Reuse the existing real-weapon fixture's 64-frame raise allowance.
+    run_frames(&mut runtime, spawn, 64);
+    let mover = Mover::new(
+        MoverSettings::default(),
+        Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+        spawn.pose.position,
+        0,
+        0x18,
+    )
+    .unwrap();
+    let command = Command {
+        frame: spawn.frame + 65,
+        buttons: lucy_wire::commands::FIRE,
+        ..Command::default()
+    };
+    runtime.advance(command, &mover, BodyStep::Posed).unwrap();
+    let shots = runtime.take_shots(Some(command), &mover);
+    let [PosedShot::Projectile(projectile)] = shots.as_slice() else {
+        panic!("Ana's actual unscoped volley: {} shots", shots.len())
+    };
+    let shot = projectile.shot;
+    for (candidate, expected) in [(ally, true), (spawn.entity + 0x200, true)] {
+        assert_eq!(
+            runtime.component.passes_weapon_filter(
+                &shot,
+                HitFilterPath::Direct,
+                candidate,
+                &mut runtime.world,
+            ),
+            Ok(expected),
+            "{shot:?}, candidate {candidate:08X}"
+        );
+    }
+    // The original server fixture's 8 m dart flight at authored 125 m/s
+    // takes ceil(8 / 125 / 0.016) = 4 frames. Test the delayed callback too.
+    assert_eq!(projectile.ballistics.speed, 125.0);
+    run_frames(
+        &mut runtime,
+        OwnerBodySpawn {
+            frame: command.frame,
+            ..spawn
+        },
+        4,
+    );
+    for candidate in [ally, spawn.entity + 0x200] {
+        assert!(
+            runtime.passes_weapon_filter(&shot, HitFilterPath::Direct, candidate),
+            "{shot:?}, delayed candidate {candidate:08X}"
+        );
+    }
+    // Keep the contact kernel and descriptor in the check; a predicate
+    // accepted in isolation must also survive actual dart admission.
+    for (candidate, relation) in [
+        (ally, crate::hitscan::TargetRelation::Ally),
+        (spawn.entity + 0x200, crate::hitscan::TargetRelation::Enemy),
+    ] {
+        let target = crate::hitscan::ActorTarget {
+            entity: candidate,
+            relation,
+            pose: crate::hitscan::TargetPose {
+                feet: std::array::from_fn(|axis| {
+                    projectile.origin[axis] + projectile.direction[axis] * 8.0
+                        - if axis == 1 { 1.2 } else { 0.0 }
+                }),
+                height: 1.8,
+                radius: 0.4,
+                eye: 1.6,
+                yaw: 0.0,
+                shapes: None,
+            },
+        };
+        let mut flight = crate::projectile_flight::ProjectileFlight::new(
+            projectile.ballistics.clone(),
+            projectile.origin,
+            crate::weapon_spread::lifted(projectile.direction, projectile.lift),
+            Some(shot.frame),
+        )
+        .unwrap();
+        flight.set_source(shot);
+        let step = flight
+            .advance(
+                shot.frame + 4,
+                &[target],
+                |hit, entity| {
+                    hit.and_then(|hit| hit.filter)
+                        .is_none_or(|path| runtime.passes_weapon_filter(&shot, path, entity))
+                },
+                |_, _, _, _, _| Ok(None),
+            )
+            .unwrap();
+        let [impact] = step.impacts.as_slice() else {
+            panic!("{relation:?}: {:?}", step.impacts)
+        };
+        assert_eq!(impact.entity, candidate);
+        assert_eq!(impact.damage, 70.0);
+    }
+}
+
 /// Ana's Nano Boost through her own graph `0B9E`, as the user presses it:
 /// with a full meter (the ruleset key `32E0`), ABILITY_3 (command bit 0x20,
 /// logical button 37) begins st0's ability; st6 searches a 10° cone
