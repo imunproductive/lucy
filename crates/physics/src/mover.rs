@@ -393,8 +393,7 @@ impl Mover {
     /// ([`CharacterBody::set_peers`]), each a capsule as [`Mover::capsule`]
     /// gives it.
     pub fn set_peers(&mut self, peers: &[CapsulePose]) {
-        self.body
-            .set_peers(peers.iter().map(|peer| peer.world_capsule()));
+        self.body.set_peers(peers.iter().copied());
     }
 
     pub fn track_modifiers(&mut self, frame: u32, active: &BTreeMap<ModifierKey, Modifier>) {
@@ -584,9 +583,9 @@ impl Mover {
             let start = self.ride_in_world(dt as f32);
             let [sx, sy, sz] = start.shift.map(f64::from);
             let [x, y, z] = self.pose.position;
-            let probe = self.probe.probe(
+            let probe = self.probe.probe_in(
                 rays,
-                self.body.world(),
+                self.body.query_world(),
                 &settings,
                 ProbePose {
                     feet: [x + sx, y + sy, z + sz],

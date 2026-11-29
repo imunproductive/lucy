@@ -550,6 +550,27 @@ Add one entry per check: date, commit, client build and locale, hero, map, exact
 
 
 - **Referenced actor mover and eye catalogs** (2026-11-28, HeroForms; derivation format64). Definitions reached through native creation now join playable heroes and Training Bots in the physical catalogs, but only when they declare the corresponding mover/first-person component. This includes D.Va's separate0407 mech; non-physical actors do not acquire Soldier fallback records. The graph bundle is streamed for referenced names, without materializing another graph tree, and mover derivation now follows graphs. The component-oracle regression checks0407 and03DC against the install; it passes. Existing playable-body values/defaults remain unchanged.
+## Peer ground support (2026-11-29)
+
+The ordinary ground probe now sees the same living, visible opposing mover
+proxies as character contacts. This applies to every hero, players and
+Training Bots; it does not use damage/shot capsules. Centre rays query the
+native round cap and missed-centre disc sweeps query the capsule through the
+existing shape caster. A peer hit enters the normal ground/spring transitions
+and has no fabricated platform parent. A zero shape-descriptor owner is not
+a zero query-hit owner: the native contact resolves the bot entity, and the
+native platform-owner component checks still apply.
+Research and native addresses: `D:/Work/Coding/refs/reports/PeerGroundSupport.md`.
+
+Release check (`peer-ground-pharah5`, code `8fcbc8bc48`): actual Pharah walked
+to Training Bot `80008805`, boosted onto its curved cap, stayed grounded for
+two 5-second windows, then walked off. Those settled windows have 604/604
+sampled grounded-state agreements and 0/745 accepted native correction gates.
+The server's held height is one 1/1024 m quantum lower; this is not an exact
+all-coordinate pose claim. The boost has 4/153 accepted gates, and walk-off
+has one sampled ground-state boundary disagreement (0/163 accepted gates).
+Those bounded residuals and the failed Workshop staging are in loose ends.
+
 ## Native world-frame query
 
 `World::entity_transform` and the expression context share one query for a component root, native model node, or hardpoint. The default derives only the root from the existing position and yaw callbacks: absent node and node0 resolve that root; a nonzero node or hardpoint remains unknown until its world supplies the posed model frame. The VM context marks the query as a native read and delegates it to the world. This API alone does not claim skeletal animation or actor attachment is implemented.
