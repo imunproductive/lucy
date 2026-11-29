@@ -57,6 +57,20 @@ pub fn normalize(vector: Vec3) -> Vec3 {
     scale(vector, rsqrt(dot(vector, vector)))
 }
 
+/// Native distance-GJK witness normalization (`0x7FF789CD9967`):
+/// hardware RSQRTPS followed by this float32 Newton step. A rounded
+/// reciprocal square root is not an interchangeable seed.
+/// Keep this separate from the legacy deterministic contact helper.
+pub(crate) fn native_rsqrt(value: f32) -> f32 {
+    let estimate = lucy_simd::reciprocal_sqrt_estimate(value);
+    let half = (value * 0.5) * (estimate * estimate);
+    (0.5 - half) * estimate + estimate
+}
+
+pub(crate) fn native_normalize(vector: Vec3) -> Vec3 {
+    scale(vector, native_rsqrt(dot(vector, vector)))
+}
+
 pub fn rotate([x, y, z, w]: [f32; 4], vector: Vec3) -> Vec3 {
     let xyz = [x, y, z];
     let t = add(scale(vector, w), cross(xyz, vector));
@@ -115,6 +129,28 @@ mod tests {
                 0x38bf_7162
             ],
         );
+
+        // The source-side GJK search vector of game8 F4587's normal
+        // discrepancy. Its actual hardware seed gives the client plane;
+        // the old rounded-sqrt seed changes the final plane's X by one ULP.
+        let vector = [1070505713, 1056949054, 3195007267].map(f32::from_bits);
+        let squared = dot(vector, vector);
+        let estimate = lucy_simd::reciprocal_sqrt_estimate(squared);
+        let half = (squared * 0.5) * (estimate * estimate);
+        let expected = (0.5 - half) * estimate + estimate;
+        assert_eq!(native_rsqrt(squared).to_bits(), expected.to_bits());
+        assert_eq!(
+            native_normalize(vector).map(f32::to_bits),
+            scale(vector, expected).map(f32::to_bits),
+        );
+        // Estimate tables differ between CPUs. Always test the native
+        // equation; pin the capture bits when this CPU reproduces its seed.
+        if estimate.to_bits() == 1058410496 {
+            assert_eq!(
+                native_normalize(vector).map(f32::to_bits),
+                [0x3f72_3d5c, 0x3e95_ed2c, 0xbe0c_a707],
+            );
+        }
     }
 
     #[test]

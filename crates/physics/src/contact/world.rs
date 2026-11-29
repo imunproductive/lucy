@@ -42,15 +42,20 @@ use crate::collision::cache::{CacheError, CollisionCache, Hull, Mesh, Placement,
 use crate::collision::grid::{ColumnGrid, ColumnRange, GridBuilder};
 use crate::collision::index::{GroundHit, SceneTriangle, TriangleIndex};
 use crate::collision::scene::placed_triangles;
+use crate::contact::cache::CapsulePose;
 use crate::contact::gjk::PointSetSize;
 use crate::contact::gjk::sweep::{
     CastFrame, CastOptions, CastShape, MeshProbe, ShapeHit, mesh_sweep, shape_cast,
 };
-use crate::contact::math::{ContactFrame, Vec3, add, maxps, minps, mul, scale, sub};
+use crate::contact::math::{
+    ContactFrame, TINY, Vec3, add, dot, maxps, minps, mul, native_normalize, scale, sub,
+};
 use crate::contact::mesh::{ContactBounds, ContactMesh, ContactMeshError};
 use crate::contact::round::{RoundObstacle, RoundShape};
 use crate::contact::triangle::SKIN;
 use crate::nav::FastSet;
+
+pub(crate) mod cast;
 
 const STATIC_COLUMN_WIDTH: f64 = 4.0;
 const HUGE_PROXY_COLUMNS: u64 = 1024;
@@ -120,6 +125,7 @@ impl StaticGeometry {
 pub struct StaticShape {
     geometry: StaticGeometry,
     placed: Placed,
+    surface_flags: u16,
     /// A moving shape's place now ([`ContactWorld::place`]); `placed` is
     /// where it started.
     moving: Option<RwLock<Placed>>,
@@ -211,11 +217,13 @@ impl StaticShape {
     pub fn new(
         geometry: StaticGeometry,
         frame: Option<ContactFrame>,
+        surface_flags: u16,
     ) -> Result<Self, ContactWorldError> {
         let placed = Placed::new(&geometry, frame)?;
         Ok(Self {
             geometry,
             placed,
+            surface_flags,
             moving: None,
             switch: None,
             platform: None,
@@ -271,6 +279,11 @@ impl StaticShape {
 
     pub fn geometry(&self) -> &StaticGeometry {
         &self.geometry
+    }
+
+    /// Native query highword; meshes supply the word of the hit triangle.
+    pub fn surface_flags(&self) -> u16 {
+        self.surface_flags
     }
 
     pub fn frame(&self) -> Option<ContactFrame> {
@@ -384,6 +397,195 @@ pub struct WorldHit {
     pub hit: ShapeHit,
     pub shape: u32,
     pub triangle: Option<u32>,
+}
+
+/// A single-point scene ray or sphere query, as submitted by the native
+/// mover's `B575C0` / `B57730`. This is distinct from a movement capsule
+/// sweep: zero-radius rays do not acquire the GJK proxy's skin.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneCast {
+    pub start: Vec3,
+    pub end: Vec3,
+    pub radius: f32,
+    pub category: u16,
+    /// B57730 enables this; B575C0 leaves it disabled.
+    pub hit_initial_overlap: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneCastHit {
+    pub point: Vec3,
+    pub normal: Vec3,
+    pub fraction: f32,
+    /// Exact upper word of the native query result's flags at +60.
+    /// The lower material word is not represented by this API.
+    pub surface_flags: u16,
+    pub shape: u32,
+    pub triangle: Option<u32>,
+}
+
+/// A command's contact-world view. The caller has admitted only living,
+/// visible opposing mover proxies (native categories 0x08/0x10), never the
+/// owned 0x2000 body/shot capsule. Borrowing keeps peer poses command-local:
+/// another player's command cannot replace this view's delayed geometry.
+#[derive(Clone, Copy)]
+pub(crate) struct ContactQuery<'a> {
+    pub world: &'a ContactWorld,
+    pub peers: &'a [CapsulePose],
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct QueryHit {
+    pub hit: ShapeHit,
+    /// Ownerless mover proxies have no static shape/platform identity.
+    pub shape: Option<u32>,
+}
+
+impl ContactQuery<'_> {
+    pub fn ground(
+        self,
+        x: f64,
+        z: f64,
+        top: f64,
+        bottom: f64,
+        category: u16,
+    ) -> Option<(GroundHit, Option<u32>)> {
+        let mut best = self
+            .world
+            .ground(x, z, top, bottom, category)
+            .map(|(hit, shape)| (hit, Some(shape)));
+        // B48990's 0x1091/0x1089 admits the opposing mover category;
+        // D077A0 also requires its 0x1498 mask to admit the query category.
+        if category & 0x1498 == 0 {
+            return best;
+        }
+        for &capsule in self.peers {
+            let Some(hit) = peer_ground(capsule, x as f32, z as f32, top as f32, bottom as f32)
+            else {
+                continue;
+            };
+            if best.is_none_or(|(best, _)| hit.y > best.y) {
+                best = Some((hit, None));
+            }
+        }
+        best
+    }
+
+    pub fn scene_sweep(self, probe: MeshProbe<'_>) -> Result<Option<QueryHit>, PointSetSize> {
+        let mut nearest = self.world.scene_sweep(probe)?.map(|hit| QueryHit {
+            hit: hit.hit,
+            shape: Some(hit.shape),
+        });
+        if self.peers.is_empty() || probe.category & 0x1498 == 0 {
+            return Ok(nearest);
+        }
+        let moving = CastShape {
+            points: probe.points,
+            radius: maxps(SKIN, probe.radius),
+            frame: Some(
+                ContactFrame {
+                    translation: probe.start,
+                    ..ContactFrame::IDENTITY
+                }
+                .into(),
+            ),
+        };
+        let translation = sub(probe.end, probe.start);
+        let extent = probe
+            .points
+            .iter()
+            .flatten()
+            .map(|lane| lane.abs())
+            .fold(0.0, f32::max);
+        let reach = (f64::from(extent) + f64::from(probe.radius)) + SWEEP_REACH;
+        let low = std::array::from_fn(|k| f64::from(probe.start[k].min(probe.end[k])) - reach);
+        let high = std::array::from_fn(|k| f64::from(probe.start[k].max(probe.end[k])) + reach);
+        for capsule in self.peers {
+            let bounds = capsule.bounds();
+            let fat = ContactBounds {
+                low: sub(bounds.low, [PROXY_MARGIN; 3]),
+                high: add(bounds.high, [PROXY_MARGIN; 3]),
+            };
+            if !overlaps(low, high, fat) {
+                continue;
+            }
+            let local = capsule.local_capsule();
+            if let Some(hit) = shape_cast(
+                CastShape {
+                    points: &[local.a, local.b],
+                    radius: local.radius,
+                    frame: Some(
+                        ContactFrame {
+                            translation: capsule.position,
+                            ..ContactFrame::IDENTITY
+                        }
+                        .into(),
+                    ),
+                },
+                moving,
+                CastOptions {
+                    translation,
+                    max_fraction: nearest.map_or(1.0, |hit| hit.hit.fraction),
+                    hit_touching: false,
+                    shrink: false,
+                },
+            )? {
+                nearest = Some(QueryHit { hit, shape: None });
+            }
+        }
+        Ok(nearest)
+    }
+}
+
+/// CEBEB0's upright-capsule/vertical-point-ray path reduces to the upper
+/// sphere (CEC7F0). Keep its float32 ray/normal normalization and return the
+/// sphere's surface witness, not a prism or a padded contact plane.
+fn peer_ground(capsule: CapsulePose, x: f32, z: f32, top: f32, bottom: f32) -> Option<GroundHit> {
+    // CEC7F0 first subtracts the frame, then the local cap. Flattening the
+    // capsule into world endpoints changes both this and the witness's
+    // final addition order.
+    let start = sub([x, top, z], capsule.position);
+    let cap = [0.0, capsule.top, 0.0];
+    let delta = [0.0, bottom - top, 0.0];
+    let length2 = dot(delta, delta);
+    if length2 <= TINY || start[1] < cap[1] {
+        return None;
+    }
+    let offset = sub(start, cap);
+    let radius2 = capsule.radius * capsule.radius;
+    if offset[0] * offset[0] + offset[2] * offset[2] > radius2 {
+        return None;
+    }
+    if dot(offset, offset) < radius2 {
+        return None;
+    }
+    let unit = native_normalize(delta);
+    let along = -dot(unit, offset);
+    let closest = add(offset, scale(unit, along));
+    let across2 = dot(closest, closest);
+    if radius2 < across2 {
+        return None;
+    }
+    let distance = along - (radius2 - across2).sqrt();
+    if distance < 0.0 || length2.sqrt() < distance {
+        return None;
+    }
+    let radial = add(offset, scale(unit, distance));
+    let normal = if dot(radial, radial) > TINY {
+        native_normalize(radial)
+    } else {
+        scale(unit, -1.0)
+    };
+    let point = add(add(cap, scale(normal, capsule.radius)), capsule.position);
+    let [nx, ny, nz] = normal.map(f64::from);
+    let [px, py, pz] = point.map(f64::from);
+    Some(GroundHit {
+        y: py,
+        normal: [nx, ny, nz],
+        plane_offset: (nx * px + ny * py) + nz * pz,
+        mask: 0x1498,
+        surface: 0,
+    })
 }
 
 pub struct ContactWorld {
@@ -571,14 +773,16 @@ impl ContactWorld {
         let groups = cache.header.placement_groups(identifiers);
         let mut shapes = Vec::new();
         for hull in cache.hulls {
+            let surface_flags = hull.surface_flags;
             shapes.push(StaticShape::new(
                 StaticGeometry::Hull(Arc::new(hull)),
                 None,
+                surface_flags,
             )?);
         }
         for mesh in cache.meshes {
             let mesh = Arc::new(ContactMesh::new(mesh, [1.0; 3], u16::MAX)?);
-            shapes.push(StaticShape::new(StaticGeometry::Mesh(mesh), None)?);
+            shapes.push(StaticShape::new(StaticGeometry::Mesh(mesh), None, 0)?);
         }
         let mut scaled = HashMap::new();
         let mut raw_meshes = HashMap::<(u32, usize), Arc<Mesh>>::new();
@@ -602,7 +806,11 @@ impl ContactWorld {
                         slot_entry.insert(placed_geometry(shape, placement, slot, &mut raw_meshes)?)
                     }
                 };
-                shapes.push(StaticShape::new(geometry.clone(), Some(frame))?);
+                shapes.push(StaticShape::new(
+                    geometry.clone(),
+                    Some(frame),
+                    shape.surface_flags().unwrap_or(0),
+                )?);
             }
         }
         Self::new(shapes)
@@ -734,6 +942,45 @@ impl ContactWorld {
         Ok(nearest)
     }
 
+    /// Native scene-query primitive dispatch (`D05490`), including its
+    /// analytic ray branches (`CECE40`, `CE9A00`) and round-shape casts
+    /// (`CEC7F0`, `CEBEB0`). Unlike `scene_sweep`, a zero-radius ray is
+    /// tested at its exact location, not expanded by a contact skin.
+    pub fn scene_cast(&self, query: SceneCast) -> Result<Option<SceneCastHit>, PointSetSize> {
+        let reach = f64::from(query.radius) + SWEEP_REACH;
+        let low = std::array::from_fn(|k| f64::from(minps(query.start[k], query.end[k])) - reach);
+        let high = std::array::from_fn(|k| f64::from(maxps(query.start[k], query.end[k])) + reach);
+        let mut nearest = None;
+        let mut max_fraction = 1.0;
+        for id in self.query_precise(low, high) {
+            let shape = &self.shapes[id as usize];
+            if shape.geometry.mask() & query.category == 0 {
+                continue;
+            }
+            let Some((hit, triangle)) =
+                cast::cast_shape(&shape.geometry, shape.placed().frame, query, max_fraction)?
+            else {
+                continue;
+            };
+            let surface_flags = match (&shape.geometry, triangle) {
+                (StaticGeometry::Mesh(mesh), Some(triangle)) => mesh
+                    .surface_flags(triangle)
+                    .expect("mesh cast returned a valid triangle"),
+                _ => shape.surface_flags(),
+            };
+            max_fraction = hit.fraction;
+            nearest = Some(SceneCastHit {
+                point: hit.point,
+                normal: hit.normal,
+                fraction: hit.fraction,
+                surface_flags,
+                shape: id,
+                triangle,
+            });
+        }
+        Ok(nearest)
+    }
+
     /// The frame of the platform a shape belongs to as it stands now: the
     /// shape's frame after its node's place ([`Platform::node_place`]).
     pub fn platform_frame(&self, shape: u32) -> Option<ContactFrame> {
@@ -845,6 +1092,7 @@ mod tests {
     fn cube() -> Hull {
         Hull {
             mask: 1,
+            surface_flags: 0,
             centroid: [-2.0, 0.6, 0.0],
             vertices: vec![
                 [-2.3, 0.4, -0.3],
@@ -887,7 +1135,7 @@ mod tests {
         let world = ContactWorld::new(
             geometry
                 .into_iter()
-                .map(|geometry| StaticShape::new(geometry, None).unwrap())
+                .map(|geometry| StaticShape::new(geometry, None, 0).unwrap())
                 .collect(),
         )
         .unwrap();
@@ -940,10 +1188,102 @@ mod tests {
     }
 
     #[test]
+    fn scene_point_cast_keeps_zero_radius_faces_and_native_upper_flags() {
+        let mesh = Mesh {
+            vertices: vec![[-1.0, -1.0, 2.0], [-1.0, 1.0, 2.0], [1.0, -1.0, 2.0]],
+            triangles: vec![Triangle {
+                corners: [0, 1, 2],
+                wings: [-1; 3],
+                mask: 0x1081,
+                surface: 0x0001,
+            }],
+        };
+        let mesh = ContactMesh::new(mesh, [1.0; 3], 0x1081).unwrap();
+        let world = ContactWorld::new(vec![
+            StaticShape::new(StaticGeometry::Mesh(Arc::new(mesh)), None, 0).unwrap(),
+        ])
+        .unwrap();
+        let ray = SceneCast {
+            start: [0.0; 3],
+            end: [0.0, 0.0, 4.0],
+            radius: 0.0,
+            category: 0x1081,
+            hit_initial_overlap: false,
+        };
+        for radius in [0.0, 0.004, 0.005] {
+            let hit = world
+                .scene_cast(SceneCast { radius, ..ray })
+                .unwrap()
+                .unwrap();
+            assert_eq!(hit.point, [0.0, 0.0, 2.0]);
+            let seed = lucy_simd::reciprocal_sqrt_estimate(16.0);
+            let gain = (0.5 - (seed * seed) * 8.0) * seed + seed;
+            assert_eq!(hit.normal, [0.0, 0.0, -4.0 * gain]);
+            assert_eq!(hit.fraction, 0.5);
+            assert_eq!(hit.surface_flags, 1);
+            assert_eq!((hit.shape, hit.triangle), (0, Some(0)));
+        }
+        let sphere_hit = world
+            .scene_cast(SceneCast {
+                radius: 0.25,
+                ..ray
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(sphere_hit.fraction, 0.4375);
+        // The ray meets the edge between (-1,1,2) and (1,-1,2).
+        // CD9A70's edge weights are 4 * refine_rcp(8), whose sum
+        // need not be exactly one. CDBA70 then returns that weighted
+        // witness plus normal * SKIN, rather than the ideal 2 - 0.01.
+        let seed = lucy_simd::reciprocal_estimate(8.0);
+        let inverse = (2.0 - seed * 8.0) * seed;
+        let weight = 4.0 * inverse;
+        let witness = (2.0 * weight) + (2.0 * weight);
+        // The edge search is (0,0,-4), normalized by RSQRTPS/Newton.
+        let seed = lucy_simd::reciprocal_sqrt_estimate(16.0);
+        let gain = (0.5 - (seed * seed) * 8.0) * seed + seed;
+        let normal = -4.0 * gain;
+        assert_eq!(sphere_hit.point, [0.0, 0.0, witness + normal * SKIN]);
+        assert_eq!(sphere_hit.surface_flags, 1);
+        assert!(
+            world
+                .scene_cast(SceneCast {
+                    category: 0x2,
+                    ..ray
+                })
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            world
+                .scene_cast(SceneCast {
+                    start: ray.end,
+                    end: ray.start,
+                    ..ray
+                })
+                .unwrap()
+                .is_none()
+        );
+        let solid = ContactWorld::new(vec![
+            StaticShape::new(sphere([0.0, 0.0, 2.0], 0.5, 0x2), None, 0x8123).unwrap(),
+        ])
+        .unwrap();
+        let hit = solid
+            .scene_cast(SceneCast {
+                category: 0x2,
+                ..ray
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(hit.point, [0.0, 0.0, 1.5]);
+        assert_eq!(hit.surface_flags, 0x8123);
+    }
+
+    #[test]
     fn broadphase_keeps_oversized_proxies_and_signed_zero_overlap_rule() {
         let world = ContactWorld::new(vec![
-            StaticShape::new(sphere([0.0; 3], 150.0, 1), None).unwrap(),
-            StaticShape::new(sphere([100.0, 0.0, 0.0], 0.2, 1), None).unwrap(),
+            StaticShape::new(sphere([0.0; 3], 150.0, 1), None, 0).unwrap(),
+            StaticShape::new(sphere([100.0, 0.0, 0.0], 0.2, 1), None, 0).unwrap(),
         ])
         .unwrap();
         let q = ContactBounds {
@@ -977,11 +1317,11 @@ mod tests {
     #[test]
     fn a_moving_shape_is_found_where_it_was_last_placed() {
         let world = ContactWorld::new(vec![
-            StaticShape::new(sphere([0.0; 3], 0.5, 1), None).unwrap(),
+            StaticShape::new(sphere([0.0; 3], 0.5, 1), None, 0).unwrap(),
         ])
         .unwrap()
         .with_switched(vec![vec![
-            StaticShape::new(sphere([0.0; 3], 0.5, 1), Some(ContactFrame::IDENTITY))
+            StaticShape::new(sphere([0.0; 3], 0.5, 1), Some(ContactFrame::IDENTITY), 0)
                 .unwrap()
                 .moving(),
         ]])
@@ -1034,7 +1374,7 @@ mod tests {
             let geometry = StaticGeometry::Mesh(Arc::new(
                 ContactMesh::new(Arc::new(mesh.clone()), scale, 0x18).unwrap(),
             ));
-            StaticShape::new(geometry, Some(frame))
+            StaticShape::new(geometry, Some(frame), 0)
                 .unwrap()
                 .with_ground(probe_triangles(&shape, scale).unwrap())
                 .unwrap()

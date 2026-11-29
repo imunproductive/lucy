@@ -16,7 +16,9 @@
 //!   difficulty identifier `01C` and its `0AE` profile) and its AI weapon
 //!   controls (`STU_993B1B10.m_CD486A71`, `STUAIWeaponFireControlInfo`), and
 //!   whether it declares component 92 (`STU_76AF64F0`, `component_92`),
-//!   which the graphs' `STU_D3EB8D87` tests on a body's possessor.
+//!   which the graphs' `STU_D3EB8D87` tests on a body's possessor, and
+//!   component 123 (`STU_BE62FADC`, `component_123`), for the own-entity
+//!   hero-resource query. Component 75 has no template data class.
 //! - `profiles`: each `0AE` difficulty profile they name (`STU_806CF87E`),
 //!   with its parent (`m_469E51E3`) and its values resolved through its
 //!   parents: identifier `01C` → float (`m_D680006F`, `STU_FF175FB5`
@@ -62,7 +64,8 @@ const MODE_LISTS: [&str; 7] = [
 
 const SOURCE: &str = "Build 1.74.0.0.104319: each hero (075 m_906C3711 = supports AI) and the AI \
 definition its body names (003 m_04A8896C); per definition its STUStatescriptComponent graphs, the \
-STUAIBehaviorComponent per-mode graph lists and difficulty profiles, its AI weapon controls; each \
+STUAIBehaviorComponent per-mode graph lists and difficulty profiles, its AI weapon controls and \
+component 123 presence; each \
 0AE difficulty profile (STU_806CF87E) named, values resolved through m_469E51E3 parents.";
 
 pub(crate) fn derive(install: &Install, out: &Path) -> Result<Vec<Output>> {
@@ -253,6 +256,13 @@ fn definition(asset: &Asset, named: &mut BTreeSet<u64>) -> Result<Json> {
     record.insert(
         "component_92".into(),
         component(asset, "STU_76AF64F0")?.is_some().into(),
+    );
+    // The native definition mapper maps STU_BE62FADC to component 123
+    // (owindex.component(123)); component 75 has no data class and is
+    // supplied only by runtime/network creation, not by this template.
+    record.insert(
+        "component_123".into(),
+        component(asset, "STU_BE62FADC")?.is_some().into(),
     );
     Ok(record.into())
 }

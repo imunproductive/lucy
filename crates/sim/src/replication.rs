@@ -361,6 +361,10 @@ pub(crate) struct BodyId {
 struct Body {
     id: BodyId,
     hero: u64,
+    /// Component123 resource frozen from this body's actual birth create.
+    hero_resource: Option<u64>,
+    /// The full creation word, retained when there is no native VM.
+    filter: u64,
     skin: SkinTheme,
     /// The filter bit of the player's team (`scene::player_team_bit`).
     team_bit: u64,
@@ -376,6 +380,17 @@ pub trait OwnerBodyRuntime: Send {
     fn frame_ms(&self) -> u32;
 
     fn vitals(&self) -> Option<&Vitals> {
+        None
+    }
+
+    /// The native component26 word when this runtime owns one.
+    fn filter_word(&self) -> Option<u64> {
+        None
+    }
+
+    /// The body's canonical native eye point, including its live stance
+    /// and graph-owned eye offsets. None when this runtime cannot provide it.
+    fn eye_position(&self) -> Option<[f64; 3]> {
         None
     }
 
@@ -406,6 +421,15 @@ pub trait OwnerBodyRuntime: Send {
 
     fn take_shots(&mut self, _command: Option<Command>, _mover: &Mover) -> Vec<PosedShot> {
         Vec::new()
+    }
+
+    fn passes_weapon_filter(
+        &mut self,
+        _shot: &lucy_script::vm::ShotEvent,
+        _path: lucy_script::weapons::HitFilterPath,
+        _candidate: u32,
+    ) -> bool {
+        false
     }
 
     /// What other clients must get at once of this body's statescript
@@ -641,9 +665,10 @@ pub trait OwnerBodyRuntime: Send {
     /// the body's search (`0033` st11, `lucy_script` `vm/pickups.rs`).
     fn set_pickups(&mut self, _pickups: &[Pickup]) {}
 
-    /// The map placeables' entity variables now, which the body's graphs
-    /// read of other entities.
-    fn set_map_variables(&mut self, _variables: &Arc<[(u32, Variables)]>) {}
+    /// The effective entity variables of other scripts in the match.
+    fn set_map_variables(&mut self, _variables: &Arc<[(u32, Variables)]>) -> io::Result<()> {
+        Ok(())
+    }
 
     /// What the player has equipped on the communication wheel for the
     /// body's hero, which the wheel's graphs read (`STU_250DEABD`,
@@ -986,6 +1011,7 @@ impl BodyScript {
                         crate::weapon_spread::lifted(pellet, projectile.lift),
                         None,
                     )?;
+                    flight.set_source(projectile.shot);
                     flight.set_owner_frame(projectile.shot.frame);
                     Some(flight)
                 })
@@ -1012,6 +1038,7 @@ impl BodyScript {
         ) else {
             return;
         };
+        flight.set_source(projectile.shot);
         flight.set_owner_frame(projectile.shot.frame);
         if let Some((entity, volley)) = projectile.expiry_volley {
             flight.set_expiry_volley(volley, entity, projectile.shot.frame);
@@ -2525,6 +2552,7 @@ impl WorldDelivery {
                 let hero = scene.heroes().get(body.hero)?;
                 Some(RemoteBody {
                     id: body.id,
+                    filter: self.filter_word()?,
                     hero,
                     gravity: scene.mover(hero.body).gravity_scale,
                     skin: body.skin,
@@ -3956,26 +3984,23 @@ impl WorldDelivery {
             return;
         }
         let health = match (&mut self.body_script, &mut self.plain_vitals) {
-            (Some(script), _) => script.runtime.take_health_update().map(|health| {
-                let dead = script.runtime.vitals().and_then(Vitals::death).is_some();
-                (script.id.entity, health, dead)
-            }),
+            (Some(script), _) => script
+                .runtime
+                .take_health_update()
+                .map(|health| (script.id.entity, health)),
             (None, Some(vitals)) if vitals.has_changed() => {
                 vitals.clear_changed();
-                self.body.map(|body| {
-                    let dead = vitals.death().is_some();
-                    (body.id.entity, vitals.cumulative_component(), dead)
-                })
+                self.body
+                    .map(|body| (body.id.entity, vitals.cumulative_component()))
             }
             _ => None,
         };
-        if let Some((entity, health, dead)) = health {
+        if let Some((entity, health)) = health {
             let mut components = vec![health];
-            // Both transitions matter: a revival removes DEAD on the same
-            // entity. Preserve the live body's invulnerability status.
-            if let Some(body) = self.body.filter(|body| body.id.entity == entity) {
-                let bits = body_filter(body.team_bit, dead)
-                    | if !dead && self.shield.0 { SHIELDED } else { 0 };
+            // The VM, owner and observers read the same current native word,
+            // including revival on the same entity.
+            if self.body.is_some_and(|body| body.id.entity == entity) {
+                let bits = self.filter_word().expect("current body has a filter word");
                 components.push(filter_component(bits));
             }
             self.body_health += 1;
@@ -4498,6 +4523,41 @@ impl WorldDelivery {
         std::mem::take(&mut self.shots)
     }
 
+    /// Split read-only client visibility from the mutable body VM while
+    /// resolving a shot. No predicate or target snapshot is copied.
+    pub fn with_weapon_query<R>(
+        &mut self,
+        frame: u32,
+        query: impl FnOnce(
+            &dyn Fn(u32) -> bool,
+            &mut dyn FnMut(
+                &lucy_script::vm::ShotEvent,
+                lucy_script::weapons::HitFilterPath,
+                u32,
+            ) -> bool,
+        ) -> R,
+    ) -> R {
+        let started = self.started.is_some();
+        let created = &self.created;
+        let sights = &self.bot_sights;
+        let script = &mut self.body_script;
+        let visible = |entity| {
+            started
+                && created.contains(&entity)
+                && matches!(
+                    sights.get(&entity),
+                    Some(&BotSight::Shown(from))
+                        if from.is_none_or(|from| (frame.wrapping_sub(from) as i32) > 0)
+                )
+        };
+        let mut filter = |shot: &lucy_script::vm::ShotEvent, path, candidate| {
+            script
+                .as_mut()
+                .is_some_and(|script| script.runtime.passes_weapon_filter(shot, path, candidate))
+        };
+        query(&visible, &mut filter)
+    }
+
     /// The player's current body.
     pub fn current_body(&self) -> Option<u32> {
         self.body.map(|body| body.id.entity)
@@ -4542,15 +4602,29 @@ impl WorldDelivery {
         }
     }
 
-    /// The map placeables' entity variables now
-    /// (`PlacedScripts::entity_variables`), which the body's graphs read
-    /// (the capture area aura's `0F00` st8 asks its point's owner
-    /// `#9901.id(99)`).
+    /// Other scripts' effective entity variables, shared for this tick.
     pub fn set_map_variables(&mut self, variables: &Arc<[(u32, Variables)]>) {
         self.map_variables = Arc::clone(variables);
-        if let Some(script) = &mut self.body_script {
-            script.runtime.set_map_variables(variables);
+        if let Some(script) = &mut self.body_script
+            && let Err(error) = script.runtime.set_map_variables(variables)
+        {
+            self.drop_failed_script(&error.to_string());
         }
+    }
+
+    /// The controller and body variables other entities' graphs can read.
+    pub fn entity_variables(&self) -> Vec<(u32, Variables)> {
+        self.controller_script
+            .as_ref()
+            .and_then(|script| script.snapshot())
+            .into_iter()
+            .chain(
+                self.body_script
+                    .as_ref()
+                    .and_then(|script| script.runtime.snapshot()),
+            )
+            .map(|snapshot| (snapshot.entity, snapshot.entity_variables()))
+            .collect()
     }
 
     /// Tests: the player's controller's instances of scope `scope`
@@ -4587,10 +4661,9 @@ impl WorldDelivery {
         ) else {
             return false;
         };
-        snapshot
-            .instances
-            .iter()
-            .any(|(&id, instance)| instance.graph == graph && sent.state(id, state).is_some())
+        snapshot.instances.iter().any(|(&id, instance)| {
+            instance.graph == graph && sent.state(id, state).is_some_and(|state| state.is_active())
+        })
     }
 
     /// Tests: whether state `state` of the current body's instance of graph
@@ -4647,10 +4720,10 @@ impl WorldDelivery {
             return (false, ScriptValue::Null);
         };
         let running = script.runtime.snapshot().is_some_and(|snapshot| {
-            snapshot
-                .instances
-                .iter()
-                .any(|(&id, instance)| instance.graph == graph && base.state(id, state).is_some())
+            snapshot.instances.iter().any(|(&id, instance)| {
+                instance.graph == graph
+                    && base.state(id, state).is_some_and(|state| state.is_active())
+            })
         });
         let value = base
             .entity_variable(variable)
@@ -4739,6 +4812,33 @@ impl WorldDelivery {
         self.blockers_from = from;
     }
 
+    /// The current body's native kind/routing/category word, with its
+    /// authoritative current life and invulnerability bits.
+    pub fn filter_word(&self) -> Option<u64> {
+        let body = self.body?;
+        let runtime = self
+            .body_script
+            .as_ref()
+            .filter(|script| script.id == body.id)
+            .map(|script| &*script.runtime);
+        let base = runtime
+            .and_then(|runtime| runtime.filter_word())
+            .unwrap_or(body.filter);
+        let vitals = runtime
+            .and_then(|runtime| runtime.vitals())
+            .or(self.plain_vitals.as_ref());
+        let dead = vitals.map_or_else(
+            || self.death.is_some_and(|death| death.body == body.id),
+            |vitals| vitals.death().is_some(),
+        );
+        let shielded = !dead && self.body_effects().is_some_and(BodyEffects::invulnerable);
+        Some(
+            (base & !(crate::scene::DEAD | SHIELDED))
+                | if dead { crate::scene::DEAD } else { 0 }
+                | if shielded { SHIELDED } else { 0 },
+        )
+    }
+
     /// The player's body as a target this tick (combat.py `_targets`: a
     /// player in the world with a body), hurt when its pools are below
     /// their maximum.
@@ -4756,15 +4856,23 @@ impl WorldDelivery {
             None => self.plain_vitals.as_ref(),
         };
         Some(PlayerTarget {
+            published_hero: Some(body.hero_resource),
             body: body.id.entity,
+            filter: self.filter_word()?,
             movement_parent: mover.record().parent.map(|parent| parent.entity),
+            eye_position: scene.body_eyes(hero.body).and_then(|_| {
+                self.body_script
+                    .as_ref()
+                    .filter(|script| script.id == body.id)
+                    .and_then(|script| script.runtime.eye_position())
+            }),
             team,
             pose: {
                 let pose = mover.pose();
                 scene.player_target(hero, pose.position, pose.yaw, mover.crouched())
             },
             dead: self.death.is_some(),
-            health: vitals.map(|vitals| [vitals.total(), vitals.maximum()]),
+            health: vitals.map(Vitals::health_snapshot),
             tags: scene.body_tags(hero.body),
             hardpoints: scene.body_hardpoints(hero.body),
             ai: self.ai_control(scene.graphs(), body.hero),
@@ -5085,7 +5193,7 @@ impl WorldDelivery {
         }
         let revision = self.shield.1 + 1;
         self.shield = (shielded, revision);
-        let bits = body_filter(body.team_bit, false) | if shielded { SHIELDED } else { 0 };
+        let bits = self.filter_word().expect("current body has a filter word");
         self.push(Record::new(
             EntityUpdate {
                 entity: body.id.entity,
@@ -6118,7 +6226,11 @@ impl WorldDelivery {
     pub fn advance_projectiles(
         &mut self,
         tick: u32,
-        mut step: impl FnMut(u32, &mut ProjectileFlight) -> io::Result<Option<FlightEnd>>,
+        mut step: impl FnMut(
+            u32,
+            &mut ProjectileFlight,
+            &mut dyn OwnerBodyRuntime,
+        ) -> io::Result<Option<FlightEnd>>,
     ) -> io::Result<()> {
         // His own explosion pushes him only where it could hurt him
         // ([`Self::can_be_damaged`]), and cancels the credit of another's
@@ -6130,8 +6242,9 @@ impl WorldDelivery {
         let mover = &mut self.mover;
         let knocks = &mut self.knocks;
         let id = script.id;
+        let runtime = &mut script.runtime;
         let mut advance = |flight: &mut ProjectileFlight| {
-            let result = step(id.entity, flight);
+            let result = step(id.entity, flight, &mut **runtime);
             if let (
                 Ok(Some(FlightEnd {
                     knockback: Some(knockback),
@@ -6666,29 +6779,42 @@ impl WorldDelivery {
                     knocks.posed(mover.landed(), mover.jumped());
                     return Ok(());
                 };
-                // match.py `_step_body_pose`: one world-target state moves the
-                // body; arbitration between several is unresolved, so none does.
+                // B4B1D0 visits every active row per hook, in native priority
+                // order. A prior handled result is input to later handlers,
+                // not permission to drop their graph states.
                 let requests = script.runtime.move_requests();
-                let request = match requests[..] {
-                    [request] => Some(request),
-                    _ => None,
-                };
-                let key = request.map(|request| MoveKey {
-                    instance: request.instance,
-                    raw_state: request.raw_state,
-                    activation: request.activation,
-                });
-                let outcome = mover.step_pose_to(
+                mover.step_pose_requests(
                     rays,
                     command,
                     dt,
-                    key.zip(request.as_ref())
-                        .map(|(key, request)| (key, &request.params)),
+                    requests
+                        .iter()
+                        .map(|request| lucy_physics::mover::BehaviourRequest {
+                            key: MoveKey {
+                                instance: request.instance,
+                                raw_state: request.raw_state,
+                                node_rid: request.node_rid,
+                                activation: request.activation,
+                            },
+                            priority: request.priority,
+                            start_frame: Some(request.start_frame),
+                            params: &request.params,
+                        }),
                 )?;
                 knocks.posed(mover.landed(), mover.jumped());
-                let ended = request.zip(outcome).map_or(Ok(()), |(request, end)| {
-                    let arrived = end == MoveEnd::Arrived;
-                    script.runtime.finish_move(request, arrived, command.frame)
+                let ended = mover.move_ends().iter().try_for_each(|(key, end)| {
+                    let request = requests
+                        .iter()
+                        .find(|request| {
+                            request.instance == key.instance
+                                && request.raw_state == key.raw_state
+                                && request.node_rid == key.node_rid
+                                && request.activation == key.activation
+                        })
+                        .expect("a native completion belongs to a held state");
+                    script
+                        .runtime
+                        .finish_move(*request, *end == MoveEnd::Arrived, command.frame)
                 });
                 let advanced = ended
                     .and_then(|()| script.advance(mover, command, BodyStep::Posed, rewind, false));
@@ -6783,14 +6909,16 @@ impl WorldDelivery {
             .ok_or_else(|| invalid("player body lifetime exhausted"))?;
         let id = BodyId { entity, generation };
         let team_bit = player_team_bit(scene.map(), viewer.team)?;
+        // A new body is alive; preserve exactly the word its create carries.
+        let body_filter = body_filter(team_bit, false);
         let body = Body {
             id,
             hero: hero.guid,
+            hero_resource: Some(hero.guid),
+            filter: body_filter,
             skin,
             team_bit,
         };
-        // A new body is alive (`scene` module notes).
-        let body_filter = body_filter(team_bit, false);
         let start_frame = self.input.processed.unwrap_or(tick);
         let wheel = viewer.card.wheel.get(&hero.guid).copied();
         let mut script = scene
@@ -6817,7 +6945,7 @@ impl WorldDelivery {
                     runtime.set_cosmetics(scene.graphs().wheel_cosmetics(wheel));
                 }
                 runtime.set_pickups(&self.pickups);
-                runtime.set_map_variables(&self.map_variables);
+                runtime.set_map_variables(&self.map_variables).ok()?;
                 // The body starts with the defaults; what the client sent
                 // replaces them.
                 let settings = hero_setting_variables(&self.hero_settings, hero.guid);

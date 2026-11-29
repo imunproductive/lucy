@@ -14,7 +14,7 @@ use std::cmp::Ordering;
 use std::error::Error;
 use std::fmt;
 
-use crate::contact::math::{TINY, Vec3, add, cross, dot, maxps, normalize, scale, sub};
+use crate::contact::math::{TINY, Vec3, add, cross, dot, maxps, native_normalize, scale, sub};
 
 pub mod sweep;
 
@@ -217,17 +217,17 @@ impl Simplex {
         neg(self.vertices[0].gap)
     }
 
-    fn search(&mut self) -> Option<Vec3> {
+    fn search<const NATIVE: bool>(&mut self) -> Option<Vec3> {
         match self.len {
             1 => Some(neg(self.vertices[0].gap)),
-            2 => self.solve_segment(),
-            3 => self.solve_triangle(),
+            2 => self.solve_segment::<NATIVE>(),
+            3 => self.solve_triangle::<NATIVE>(),
             4 => self.solve_tetrahedron(),
             _ => unreachable!("a GJK simplex has one to four points"),
         }
     }
 
-    fn solve_segment(&mut self) -> Option<Vec3> {
+    fn solve_segment<const NATIVE: bool>(&mut self) -> Option<Vec3> {
         let [a, b, _, _] = self.vertices.map(|vertex| vertex.gap);
         let ab = sub(b, a);
         let weight_b = -dot(ab, a);
@@ -242,7 +242,11 @@ impl Simplex {
         if total <= 0.0 {
             return None;
         }
-        let r = 1.0 / total;
+        let r = if NATIVE {
+            lucy_simd::reciprocal_estimate(total)
+        } else {
+            1.0 / total
+        };
         let inverse = if maxps(-total, total) > TINY {
             (2.0 - r * total) * r
         } else {
@@ -252,7 +256,7 @@ impl Simplex {
         Some(edge_direction(a, b, ab))
     }
 
-    fn solve_triangle(&mut self) -> Option<Vec3> {
+    fn solve_triangle<const NATIVE: bool>(&mut self) -> Option<Vec3> {
         let [a, b, c, _] = self.vertices.map(|vertex| vertex.gap);
         let ab = Edge::new(a, b);
         let ac = Edge::new(a, c);
@@ -274,7 +278,7 @@ impl Simplex {
             (bc, face.a, [2, 1], [b, c]),
         ] {
             if edge.interior() && opposite <= 0.0 {
-                let r = reciprocal3(edge.end + edge.start);
+                let r = reciprocal3::<NATIVE>(edge.end + edge.start);
                 let weights = [r * edge.start, r * edge.end];
                 let ordered = if indices == [2, 1] {
                     [weights[1], weights[0]]
@@ -289,7 +293,7 @@ impl Simplex {
         if total <= 0.0 {
             return None;
         }
-        let r = reciprocal3(total);
+        let r = reciprocal3::<NATIVE>(total);
         self.set([0, 1, 2], [r * face.a, r * face.b, r * face.c]);
         Some(toward_origin(normal, add(add(b, a), c)))
     }
@@ -396,8 +400,12 @@ fn neg(value: Vec3) -> Vec3 {
     value.map(|lane| -lane)
 }
 
-fn reciprocal3(total: f32) -> f32 {
-    let r = 1.0 / total;
+fn reciprocal3<const NATIVE: bool>(total: f32) -> f32 {
+    let r = if NATIVE {
+        lucy_simd::reciprocal_estimate(total)
+    } else {
+        1.0 / total
+    };
     (r + r) - (r * r) * total
 }
 
@@ -550,7 +558,7 @@ pub fn gjk(
     let mut normal = [0.0; 3];
     let exit = loop {
         let saved = simplex;
-        let Some(direction) = simplex.search() else {
+        let Some(direction) = simplex.search::<false>() else {
             simplex = backup;
             break Exit::UnsolvedSimplex;
         };
@@ -615,7 +623,7 @@ pub fn gjk(
             point_a: add(point_a, origin),
             point_b: add(point_b, origin),
             normal: if dot(normal, normal) > TINY {
-                normalize(normal)
+                native_normalize(normal)
             } else {
                 [0.0; 3]
             },
@@ -698,9 +706,14 @@ mod tests {
         );
         let witness = cold.witness.unwrap();
         assert_eq!((witness.point_a, witness.point_b), (a[0], b[0]));
+        // CD9967: use the running CPU's RSQRTPS table, then the native
+        // float32 Newton sequence; the old rounded-sqrt seed is different.
+        let estimate = lucy_simd::reciprocal_sqrt_estimate(25.0);
+        let half = (25.0 * 0.5) * (estimate * estimate);
+        let inverse = (0.5 - half) * estimate + estimate;
         assert_eq!(
             witness.normal.map(f32::to_bits),
-            [0x3f19_9999, 0x3f4c_cccc, 0]
+            [3.0 * inverse, 4.0 * inverse, 0.0].map(f32::to_bits)
         );
         let stale = SimplexCache {
             index_a: [3, ABSENT, ABSENT, ABSENT],

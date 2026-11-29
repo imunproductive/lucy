@@ -133,6 +133,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                     Some(StateKind::ChaseVar) => self.tick_chase(key)?,
                     Some(StateKind::Anim) => self.tick_animation(key, 0)?,
                     Some(StateKind::Watch) => self.check_watch(key)?,
+                    Some(StateKind::Stack { .. }) => self.update_stack(key)?,
                     Some(StateKind::WaitFrames { target }) if target <= self.machine.frame => {
                         self.post(id, Event::Finish(raw))?;
                     }
@@ -164,6 +165,10 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                         let node = self.graph(id).state(usize::from(raw)).expect("selector");
                         self.update_landing(key, node)?;
                     }
+                    Some(StateKind::Placement { .. }) => {
+                        let node = self.graph(id).state(usize::from(raw)).expect("selector");
+                        self.update_placement(key, node)?;
+                    }
                     Some(StateKind::Shockwave) => self.update_shockwave(key)?,
                     Some(StateKind::FilterArray) => self.refresh_filter_array(key)?,
                     Some(StateKind::Hover) => {
@@ -173,6 +178,10 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                     Some(StateKind::Rise) => {
                         let node = self.graph(id).state(usize::from(raw)).expect("rise");
                         self.rise_block(key, node);
+                    }
+                    Some(StateKind::WallClimb | StateKind::Ledge) => {
+                        let node = self.graph(id).state(usize::from(raw)).expect("climb");
+                        self.update_climb(key, node, node.class == "STU_92ED01D0")?;
                     }
                     Some(StateKind::GrappleCast) => self.tick_grapple(key, 0)?,
                     Some(StateKind::ModifyHealth { last_ms }) => {

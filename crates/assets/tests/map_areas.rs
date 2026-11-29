@@ -21,6 +21,7 @@ fn team_walls_stop_the_team_their_definition_and_script_name() {
     let models = table["models"].as_object().unwrap();
     let mut walls: BTreeMap<&str, usize> = BTreeMap::new();
     let mut maps = 0;
+    let mut collisionless_visuals: BTreeMap<&str, usize> = BTreeMap::new();
     for (key, map) in table["maps"].as_object().unwrap() {
         let mut on_map = BTreeMap::new();
         for placeable in map["server_placeables"].as_array().into_iter().flatten() {
@@ -32,14 +33,29 @@ fn team_walls_stop_the_team_their_definition_and_script_name() {
                     .flatten()
                     .any(|binding| binding["graph"] == 0x0FA8)
             });
-            let collision = models.get(definition).and_then(|shapes| shapes.as_array());
-            // State-placed definitions need their transform even without
-            // mover shapes (component 39's shape-less robot, for example).
+            let variant = placeable["model_look"]
+                .as_str()
+                .map(|look| format!("{definition}/{look}"));
+            let collision = models
+                .get(variant.as_deref().unwrap_or(definition))
+                .and_then(|shapes| shapes.as_array());
+            // A state-placed model needs each transform field even with
+            // no collision, including Volskaya's two component-39 visuals.
+            let needs_transform = collision.is_some() || placeable["state_placed"] == true;
             assert_eq!(
-                collision.is_some() || placeable["state_placed"] == true,
-                placeable["rotation"].is_array() && placeable["scale"].is_array(),
+                needs_transform,
+                placeable["rotation"].is_array(),
                 "{key}: {definition}"
             );
+            assert_eq!(
+                needs_transform,
+                placeable["scale"].is_array(),
+                "{key}: {definition}"
+            );
+            if placeable["posed"] == true && collision.is_none() {
+                assert_eq!(placeable["state_placed"], true, "{key}: {definition}");
+                *collisionless_visuals.entry(definition).or_insert(0) += 1;
+            }
             if !runs_wall_graph {
                 continue;
             }
@@ -73,6 +89,27 @@ fn team_walls_stop_the_team_their_definition_and_script_name() {
             *walls.entry(definition).or_insert(0) += count;
         }
     }
+    // The build has 97 collision-less component-39 placements across 13
+    // definitions; none may lose its create-time placement metadata.
+    assert_eq!(collisionless_visuals.values().sum::<usize>(), 97);
+    assert_eq!(
+        collisionless_visuals,
+        BTreeMap::from([
+            ("0x0400000000003A1D", 48),
+            ("0x04000000000015EE", 18),
+            ("0x0400000000000434", 8),
+            ("0x04000000000020EE", 4),
+            ("0x04000000000022E3", 4),
+            ("0x040000000000229D", 4),
+            ("0x04000000000002ED", 2),
+            ("0x040000000000211B", 2),
+            ("0x0400000000001BD4", 2),
+            ("0x0400000000002519", 2),
+            ("0x0400000000000433", 1),
+            ("0x0400000000000A9A", 1),
+            ("0x04000000000009BF", 1),
+        ])
+    );
     assert_eq!(maps, 24);
     assert_eq!(
         walls,

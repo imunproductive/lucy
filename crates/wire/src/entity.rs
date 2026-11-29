@@ -127,6 +127,9 @@ pub const NAV_PATH: u32 = 0x20;
 /// 0x7FF789B53D80, cleared by its end 0x7FF789B53A10); its block is the
 /// turn rate at `+0xD0` ([`Movement::turn_rate`]).
 pub const TURNING: u32 = 0x40;
+/// Continuous wall traversal (kind 3, `STU_798B41F4`), whose native begin
+/// `0x7FF789B53E40` installs the record at movement state `+240`.
+pub const WALL_CLIMB: u32 = 0x80;
 /// The most points a [`NavPathRecord`] carries (a path in the query's
 /// window of 5 × 7 × 5 units keeps fewer turns than this).
 pub const NAV_PATH_POINTS: usize = 64;
@@ -506,6 +509,9 @@ pub struct Movement {
     /// The path walk's record, present exactly while `flags` has
     /// [`NAV_PATH`].
     pub nav_path: Option<NavPathRecord>,
+    /// Continuous wall traversal's record (`+240`), not the ledge path at
+    /// `+272`. Present while [`WALL_CLIMB`] is set.
+    pub wall_climb: Option<WallClimbRecord>,
     /// The platform the body stands on (`+0x360` entity, `+0x364` node),
     /// when it rides one: then `position` and `velocity` are in its frame
     /// (`lucy_physics` mover platform notes). The owner's client compares
@@ -543,6 +549,35 @@ pub struct MoveToRecord {
     pub phase: u8,
 }
 
+/// Kind 3's prediction state (`0x7FF789B71250` reader). The three frames
+/// are encoded relative to the enclosing movement record's frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WallClimbRecord {
+    pub normal: [f32; 3],
+    pub phase: u8,
+    pub side: u8,
+    pub phase_frame: u32,
+    pub start_frame: u32,
+    pub facing_frame: u32,
+    pub identifier: u32,
+}
+
+impl Default for WallClimbRecord {
+    fn default() -> Self {
+        // B76360: the inactive native record, before B53E40 supplies
+        // phase=1 and the current phase/start frames.
+        Self {
+            normal: [0.0, 1.0, 0.0],
+            phase: 0,
+            side: 0,
+            phase_frame: u32::MAX,
+            start_frame: u32::MAX,
+            facing_frame: u32::MAX,
+            identifier: 0,
+        }
+    }
+}
+
 /// What a running path walk (mover behaviour of kind 10) keeps in the
 /// movement state, at `+0x110` (mover `+0xE50`). The owner's client compares
 /// it (0x7FF789B6D4B0: `state` not 0 on both sides and equal, `elapsed`,
@@ -564,6 +599,12 @@ pub struct MoveToRecord {
 pub struct NavPathRecord {
     /// `+14`: 1 walking, 2 done (or no path).
     pub state: u8,
+    /// Ledge traversal's last wall point (`+0`), in 1/256 metre steps.
+    pub ledge: [f32; 3],
+    /// Ledge traversal's facing (`+12`, signed turn units).
+    pub yaw: i16,
+    /// Ledge traversal's wall heading (`+32`, radians).
+    pub heading: f32,
     /// `+36`: the seconds the walk takes (`m_710CF237`).
     pub seconds: f32,
     /// `+40`: the seconds walked.
@@ -579,6 +620,9 @@ impl Default for NavPathRecord {
     fn default() -> Self {
         Self {
             state: 0,
+            ledge: [0.0; 3],
+            yaw: 0,
+            heading: 0.0,
             seconds: 0.0,
             elapsed: 0.0,
             cap: 0.0,
@@ -599,9 +643,18 @@ fn write_nav_path(out: &mut BitWriter, record: &NavPathRecord) -> Result<(), Bit
     for value in [record.seconds, record.elapsed, record.cap] {
         delta(out, steps(value), &[8, 10, 24])?;
     }
-    out.bit(false); // +12
-    out.bit(false); // The point at +0.
-    out.bit(false); // +32
+    delta(out, i64::from(record.yaw), &[8])?;
+    out.bit(record.ledge != [0.0; 3]);
+    if record.ledge != [0.0; 3] {
+        for axis in record.ledge {
+            delta(out, steps(axis), &[8, 10, 24])?;
+        }
+    }
+    out.bit(record.heading != 0.0);
+    if record.heading != 0.0 {
+        out.bit(true);
+        out.f32(record.heading);
+    }
     let count = i64::from(record.count);
     out.bit(count != 0);
     if count != 0 {
@@ -618,6 +671,36 @@ fn write_nav_path(out: &mut BitWriter, record: &NavPathRecord) -> Result<(), Bit
                     out.f32(axis);
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+fn write_wall_climb(
+    out: &mut BitWriter,
+    record: &WallClimbRecord,
+    frame: u32,
+) -> Result<(), BitError> {
+    out.bit(true);
+    out.bit(true); // No reference record (B6CE90).
+    for value in [record.phase, record.side] {
+        out.bit(value != 0);
+        if value != 0 {
+            out.bits(u64::from(value), 8)?;
+        }
+    }
+    for value in [record.phase_frame, record.start_frame, record.facing_frame] {
+        delta(out, i64::from(value.wrapping_sub(frame) as i32), &[4, 10])?;
+    }
+    delta(out, i64::from(record.identifier), &[3, 10])?;
+    out.bit(record.normal != [0.0; 3]);
+    if record.normal != [0.0; 3] {
+        for axis in record.normal {
+            delta(
+                out,
+                (f64::from(axis) * 1024.0).round_ties_even() as i64,
+                &[8, 10, 24],
+            )?;
         }
     }
     Ok(())
@@ -818,7 +901,11 @@ pub fn write_movement(
         Some(record) => write_move_to(out, record)?,
         None => out.bit(false),
     }
-    out.bits(0, 3)?; // Flags 0x1000, 0x400000, 0x80.
+    out.bits(0, 2)?; // Flags 0x1000, 0x400000.
+    match &state.wall_climb {
+        Some(record) => write_wall_climb(out, record, frame.unwrap_or(0))?,
+        None => out.bit(false),
+    }
     out.bit(state.turn_rate.is_some());
     if let Some(rate) = state.turn_rate {
         out.bit(true); // Not against the reference state's.

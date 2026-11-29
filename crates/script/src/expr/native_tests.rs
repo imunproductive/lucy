@@ -18,12 +18,16 @@ struct World {
     variables: BTreeMap<u32, Value>,
     exists: Vec<u32>,
     positions: BTreeMap<u32, [f64; 3]>,
+    eyes: BTreeMap<u32, [f64; 3]>,
     facing: BTreeMap<u32, [i32; 2]>,
     teams: BTreeMap<u32, i64>,
     health: BTreeMap<u32, (f64, f64)>,
     team_sizes: BTreeMap<i64, i64>,
     flags: BTreeMap<u32, u64>,
     speed_scales: BTreeMap<u32, f64>,
+    /// Explicit runtime component resources: 75 first, else 123. An entry
+    /// with neither models a known no-hero entity, not a template lookup.
+    hero_components: BTreeMap<u32, [Option<u64>; 2]>,
     map_modes: Option<Vec<u64>>,
     /// The map's floor, the plane `y = a + b·x + c·z` (`[a, b, c]`); None:
     /// no map.
@@ -49,7 +53,13 @@ impl Context for World {
         Value::Entity(BODY)
     }
 
-    fn body_health(&mut self, entity: u32, kind: Option<PoolKind>, maximum: bool) -> Option<f64> {
+    fn body_health(
+        &mut self,
+        entity: u32,
+        _scope: HealthScope,
+        kind: Option<PoolKind>,
+        maximum: bool,
+    ) -> Option<f64> {
         assert_eq!(kind, None);
         let (current, most) = *self.health.get(&entity)?;
         Some(if maximum { most } else { current })
@@ -59,8 +69,17 @@ impl Context for World {
         self.exists.contains(&entity).then_some(true)
     }
 
+    fn entity_hero(&mut self, entity: u32) -> Option<Option<u64>> {
+        let [controller, body] = *self.hero_components.get(&entity)?;
+        Some(controller.or(body))
+    }
+
     fn entity_position(&mut self, entity: u32) -> Option<[f64; 3]> {
         self.positions.get(&entity).copied()
+    }
+
+    fn entity_eye_position(&mut self, entity: u32) -> Option<[f64; 3]> {
+        self.eyes.get(&entity).copied()
     }
 
     fn entity_facing(&mut self, entity: u32) -> Option<[i32; 2]> {
@@ -359,6 +378,46 @@ fn health_natives_read_the_body_totals() {
     assert_eq!(
         evaluate(&query("STU_9B7648C3", "m_entity", var(1)), &mut world),
         Err(EvalError::UnsupportedConfig("STU_9B7648C3".into()))
+    );
+}
+
+#[test]
+fn hero_resource_queries_use_the_named_entitys_own_components() {
+    const HERO: u64 = 0x02e0_0000_0000_006e;
+    const OTHER_HERO: u64 = 0x02e0_0000_0000_013b;
+    let mut world = World::default();
+    world.hero_components.insert(BODY, [None, Some(HERO)]);
+    world.hero_components.insert(OTHER, [None, None]);
+    let mut config = json!({
+        "$":"STU_93DCDDFD","m_entity":var(1),"m_resourceKey":null,"m_EE729DCB":0
+    });
+    for (entity, expected) in [
+        (BODY, Ok(Value::Asset(HERO))),
+        // A Training Bot without 75/123 has no native hero, even when its
+        // asset template names one. Actors without them are the same.
+        (OTHER, Ok(Value::Null)),
+        (0, Ok(Value::Null)),
+        (
+            UNKNOWN,
+            Err(EvalError::UnsupportedConfig("STU_93DCDDFD".into())),
+        ),
+    ] {
+        world.variables.insert(1, Value::Entity(entity));
+        assert_eq!(evaluate(&config, &mut world), expected);
+    }
+    world
+        .hero_components
+        .insert(BODY, [Some(OTHER_HERO), Some(HERO)]);
+    world.variables.insert(1, Value::Entity(BODY));
+    assert_eq!(evaluate(&config, &mut world), Ok(Value::Asset(OTHER_HERO)));
+    // Component 75 exists but has a null resource: do not fall through to 123.
+    world.hero_components.insert(BODY, [Some(0), Some(HERO)]);
+    assert_eq!(evaluate(&config, &mut world), Ok(Value::Null));
+    // A non-null resource key is not an arbitrary resource fallback.
+    config["m_resourceKey"] = json!("0x02E000000000006E");
+    assert_eq!(
+        evaluate(&config, &mut world),
+        Err(EvalError::UnsupportedConfig("STU_93DCDDFD".into()))
     );
 }
 
@@ -896,5 +955,27 @@ fn the_clients_arcsine_is_its_polynomial() {
         (0.0, 0.0),
     ] {
         assert!((client_asin(sine) - expected).abs() < 1e-4, "{sine}");
+    }
+}
+
+#[test]
+fn eye_points_resolve_dynamic_entities_without_reconstructing_the_eye() {
+    let mut world = World::default();
+    world.eyes.insert(OTHER, [2.0, 3.125, 5.0]);
+    world.positions.insert(OTHER, [20.0, 30.0, 50.0]);
+    let config = query("STU_21A13145", "m_entity", var(92));
+    world.variables.insert(92, Value::Entity(OTHER));
+    assert_eq!(
+        evaluate(&config, &mut world),
+        Ok(Value::Vector([2.0, 3.125, 5.0]))
+    );
+    world.variables.insert(92, Value::Entity(UNKNOWN));
+    assert_eq!(
+        evaluate(&config, &mut world),
+        Err(EvalError::UnsupportedConfig("STU_21A13145".into()))
+    );
+    for operand in [Value::Entity(0), Value::Null] {
+        world.variables.insert(92, operand);
+        assert_eq!(evaluate(&config, &mut world), Ok(Value::Null));
     }
 }

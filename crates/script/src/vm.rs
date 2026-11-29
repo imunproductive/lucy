@@ -10,7 +10,9 @@ mod abilities;
 mod actions;
 mod arrays;
 mod auras;
+mod blink;
 mod buttons;
+mod climb;
 mod context;
 mod entities;
 mod filter_array;
@@ -24,7 +26,9 @@ mod links;
 mod machine;
 mod nodes;
 mod pickups;
+pub mod placement;
 mod play;
+mod pools;
 mod presenter;
 mod rays;
 mod residency;
@@ -77,7 +81,7 @@ use crate::{
     graph::{Body, Graph, GraphStore, Node, asset_guid, member},
     timeline::{ButtonEdge, FRAME_MS, QueueFull, Timeline, button_edges, frame_start},
     track::Track,
-    vitals::PoolKind,
+    vitals::{HealthScope, HealthSnapshot, PoolKind},
     wheel,
     wire::{Value, Variables},
 };
@@ -161,7 +165,7 @@ pub fn body_roots(body: &Body) -> Result<Vec<Root>, InitFault> {
         };
         let id = u16::try_from(offset + 1).map_err(|_| InitFault::InstanceIdExhausted)?;
         let mut root = Root::new(id, graph);
-        bind_values(&mut root, binding.sync.iter().flatten())?;
+        bind_values(&mut root, binding.sync.iter().flatten(), &mut EmptyContext)?;
         roots.push(root);
     }
     Ok(roots)
@@ -173,21 +177,20 @@ pub fn body_roots(body: &Body) -> Result<Vec<Root>, InitFault> {
 pub fn bind_values<'a>(
     root: &mut Root,
     entries: impl IntoIterator<Item = &'a Json>,
+    context: &mut impl Context,
 ) -> Result<(), InitFault> {
     for field in entries {
         let key = field
             .get("m_0D09D2D9")
             .and_then(asset_guid)
             .map_or(0, |guid| guid as u16);
-        let value = expr::evaluate(
-            field.get("m_value").unwrap_or(&Json::Null),
-            &mut EmptyContext,
-        )
-        .map_err(|error| InitFault::RootBinding {
-            id: root.id,
-            graph: root.graph,
-            error,
-        })?;
+        let value = expr::evaluate(field.get("m_value").unwrap_or(&Json::Null), context).map_err(
+            |error| InitFault::RootBinding {
+                id: root.id,
+                graph: root.graph,
+                error,
+            },
+        )?;
         root.variables.insert(u32::from(key), value);
     }
     Ok(())
@@ -205,7 +208,11 @@ pub fn bind_defaults(root: &mut Root, graph: &Graph) -> Result<(), InitFault> {
         .and_then(|schema| schema.get("m_entries"))
         .and_then(Json::as_array);
     let mut defaults = Root::new(root.id, root.graph);
-    bind_values(&mut defaults, entries.into_iter().flatten())?;
+    bind_values(
+        &mut defaults,
+        entries.into_iter().flatten(),
+        &mut EmptyContext,
+    )?;
     for (key, value) in defaults.variables {
         root.variables.entry(key).or_insert(value);
     }
@@ -291,11 +298,17 @@ pub struct TargetTagEffect {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TargetCandidate {
     pub entity: u32,
+    /// Actual published hero resource: unknown, known absent, or known GUID.
+    /// Never inferred from a template, owner or possession relation.
+    pub published_hero: Option<Option<u64>>,
     /// The actual native movement parent, not the entity's owner.
     pub movement_parent: Option<u32>,
     /// Its team; none in a free-for-all, where a body is only its own ally.
     pub team: Option<u8>,
     pub dead: bool,
+    /// The authoritative component26 word, including kind/routing and
+    /// current team, death and status bits. Never inferred from ownership.
+    pub filter: u64,
     /// The entity that controls it (its primary possessor, `STU_DB742151`):
     /// a player's controller, an AI hero's AI entity, a training bot's
     /// stand-in controller; none when the match has none.
@@ -316,6 +329,9 @@ pub struct TargetCandidate {
     /// Its capsule: from the feet up `height`, `radius` round (the match's
     /// `TargetPose`).
     pub feet: [f64; 3],
+    /// Its canonical world-space eye point, including native stance/eye
+    /// offsets. None when that body runtime or first-person profile is unknown.
+    pub eye_position: Option<[f64; 3]>,
     pub height: f64,
     pub radius: f64,
     /// Where it faces, in radians: forward is `[sin, 0, cos]` (the match's
@@ -326,11 +342,9 @@ pub struct TargetCandidate {
     /// tag its own graphs add or suppress (only the player's own body
     /// knows those).
     pub tags: Option<Arc<BTreeSet<u64>>>,
-    /// Its pools' health and their maximum, every kind together: what
-    /// `STU_32E6E4D8` and `STU_7D7D2470` read of it from another entity's
-    /// graph (the healing Biotic Orb `10FF` st0 finds only hurt allies).
-    /// None: unknown.
-    pub health: Option<[f64; 2]>,
+    /// Immutable normal/all current/max values for each authoritative pool
+    /// kind. None means the match has no health metadata for this body.
+    pub health: Option<HealthSnapshot>,
     /// The spawned entities the match runs whose owner is its controller
     /// (its Biotic Fields: [`crate::placed::MapEntityWorld::spawn`]), for
     /// the owner relation, and the projectiles among them that this body
@@ -344,6 +358,30 @@ pub struct TargetCandidate {
 /// A body's model hardpoints: each `0DC` GUID's point in the body's frame
 /// (`lucy_assets` `hitboxes`: the bots' idle pose, the heroes' rest).
 pub type Hardpoints = BTreeMap<u64, [f64; 3]>;
+
+/// The body's role in Lucy's model, independent of its owner or possessor.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BodyRole {
+    /// A player's or AI hero's body, including its hero forms.
+    Hero,
+    TrainingBot,
+    /// A controlled actor, deployable or pet, including RIP-Tire.
+    Actor,
+}
+
+/// Role-derived component26 categories, excluding kind, routing and status bits.
+///
+/// [INFERENCE: retail-server assignment, no capture]: hero-role bodies
+/// carry0x40000; heroes and Training Bots additionally carry0x4000, required
+/// by Hook/Whip's character searches. Actors retain their existing geometry
+/// bits instead. See MeleeLockOn.md's944-graph/1269-filter survey.
+pub const fn body_category_bits(role: BodyRole) -> u64 {
+    match role {
+        BodyRole::Hero => 0x4_4000,
+        BodyRole::TrainingBot => 0x4000,
+        BodyRole::Actor => 0,
+    }
+}
 
 /// A spawned entity a listed body's controller owns
 /// ([`TargetCandidate::spawned`]).
@@ -397,10 +435,9 @@ impl TargetCandidate {
         Some([fx + x * cos + z * sin, fy + y, fz - x * sin + z * cos])
     }
 
-    /// Its filter word as the target searches test it (`vm/targets.rs`
-    /// module notes: team bit, body kinds, dead).
+    /// Its authoritative filter word, forwarded unchanged to searches.
     pub fn filter_word(&self) -> u64 {
-        targets::filter_word(self)
+        self.filter
     }
 
     /// `STU_4049CF77` of this body or its controller: its AI's profile
@@ -581,6 +618,26 @@ pub trait MapRays: fmt::Debug + Send + Sync {
     /// The map's collision categories a cast of ray profile `profile` (none:
     /// the default profile) meets.
     fn map_mask(&self, profile: Option<u64>) -> u16;
+
+    /// Native selector casts retain the hit entity and scene flags and
+    /// accept an exact radius and exclusion list. None means unavailable.
+    fn placement_cast(
+        &self,
+        _query: &placement::PlacementCast<'_>,
+    ) -> Option<Option<placement::PlacementHit>> {
+        None
+    }
+
+    /// Native selector clearance: first overlapping entity (0 for the
+    /// static map); Some(None) means clear, None means unavailable.
+    fn placement_overlap(&self, _query: &placement::PlacementOverlap<'_>) -> Option<Option<u32>> {
+        None
+    }
+
+    /// Whether the native BA6670 receiver exclusion applies to this entity.
+    fn placement_overlap_ignored(&self, _entity: u32) -> Option<bool> {
+        None
+    }
 }
 
 /// External authored queries for this initialization. The caller owns mode,
@@ -665,6 +722,18 @@ pub trait World {
         None
     }
 
+    /// The implicit owner's current movement-record frame (component 28
+    /// state +8), captured by BlinkEffect's input before its dash moves.
+    fn movement_frame(&self, site: Site) -> Option<u32> {
+        self.owner_movement(site)?.frame
+    }
+
+    /// The owner's native movement record, borrowed for movement-state
+    /// output callbacks (C388E0/C39A50), including nested wall/ledge modes.
+    fn owner_movement(&self, _site: Site) -> Option<&lucy_wire::entity::Movement> {
+        None
+    }
+
     /// The owner landed and left the ground again within its last move: it
     /// is airborne with its air ticks (mover state `+0x10`) at 0 on a fresh
     /// move record.
@@ -680,29 +749,34 @@ pub trait World {
         None
     }
 
-    /// A missing kind reads the total across all pools.
-    fn body_health(&self, _site: Site, _kind: Option<PoolKind>, _maximum: bool) -> Option<f64> {
+    /// Read the owner's authoritative pools, preserving the native family.
+    fn body_health(
+        &self,
+        _site: Site,
+        _scope: HealthScope,
+        _kind: Option<PoolKind>,
+        _maximum: bool,
+    ) -> Option<f64> {
         None
     }
 
-    /// Another body's health or its maximum, every kind together: a listed
-    /// body's ([`TargetCandidate::health`]). None: unknown, or a pool kind.
+    /// A known foreign body's pools from the same immutable target snapshot.
+    /// Missing metadata/entities remain unsupported; an empty pool set is0.
     fn listed_health(
         &self,
         site: Site,
         entity: u32,
+        scope: HealthScope,
         kind: Option<PoolKind>,
         maximum: bool,
     ) -> Option<f64> {
-        if kind.is_some() {
-            return None;
-        }
-        let [current, most] = self
+        let health = self
             .target_candidates(site)?
             .iter()
             .find(|body| body.entity == entity)?
-            .health?;
-        Some(if maximum { most } else { current })
+            .health
+            .as_ref()?;
+        Some(health.amount(scope, kind, maximum))
     }
 
     fn add_health_pool(
@@ -739,6 +813,11 @@ pub trait World {
     /// Takes up to `amount` from the pools named `name` of the body of
     /// `site`; what it took. None: this world has no such pools.
     fn drain_named_pool(&mut self, _site: Site, _name: u64, _amount: f64) -> Option<f64> {
+        None
+    }
+
+    /// A ModifyHealth names a concrete pool handle (Sound Barrier decay).
+    fn drain_health_pool(&mut self, _site: Site, _pool: u32, _amount: f64) -> Option<f64> {
         None
     }
 
@@ -860,6 +939,18 @@ pub trait World {
         None
     }
 
+    /// The canonical eye point, without requiring (or inventing) a facing.
+    /// Own-body queries use the same provider as grappling and weapon rays.
+    fn entity_eye_position(&self, site: Site, entity: u32) -> Option<[f64; 3]> {
+        if entity == site.entity {
+            return self.eye(site, entity).map(|(point, _)| point);
+        }
+        self.target_candidates(site)?
+            .iter()
+            .find(|body| body.entity == entity)?
+            .eye_position
+    }
+
     /// A body's yaw alone (its facing along the ground): the facing's, else
     /// a listed body's.
     fn entity_yaw(&self, site: Site, entity: u32) -> Option<i32> {
@@ -870,6 +961,24 @@ pub trait World {
             .iter()
             .find(|body| body.entity == entity)
             .map(TargetCandidate::yaw_units)
+    }
+
+    /// A component root or a known posed model node/hardpoint.
+    /// Position/yaw alone supply only the root; model-aware worlds override it.
+    fn entity_transform(
+        &self,
+        site: Site,
+        entity: u32,
+        bone: Option<u32>,
+        hardpoint: Option<u64>,
+    ) -> Option<expr::EntityTransform> {
+        if bone.is_some_and(|bone| bone != 0) || hardpoint.is_some() {
+            return None;
+        }
+        Some(expr::EntityTransform::from_position_yaw(
+            self.entity_position(site, entity)?,
+            self.entity_yaw(site, entity)?,
+        ))
     }
 
     /// The move-speed scale `entity`'s mover keeps (component 31 `+0x4D8`,
@@ -936,6 +1045,24 @@ pub trait World {
         _profile: Option<u64>,
     ) -> Option<Option<[f64; 3]>> {
         None
+    }
+
+    /// Native BC45C0 target endpoint: authored hardpoint when present,
+    /// otherwise the model's eye (a mover) or model position plus normal.
+    fn placement_sight_target(
+        &self,
+        _site: Site,
+        _target: u32,
+        _hardpoint: Option<u64>,
+        _normal: [f32; 3],
+    ) -> Option<[f32; 3]> {
+        None
+    }
+
+    /// Receiver exclusion in native BA6670. Authored tag exclusions are
+    /// evaluated separately by the VM.
+    fn placement_overlap_ignored(&self, _site: Site, entity: u32) -> Option<bool> {
+        self.map_rays()?.placement_overlap_ignored(entity)
     }
 
     /// Whether the ground walk of a shockwave on `site` reaches a body, its
@@ -1023,6 +1150,13 @@ pub trait World {
         None
     }
 
+    /// The queried entity's own component 75/123 resource
+    /// ([`expr::Context::entity_hero`]). Some(None): known absent; None:
+    /// unknown. TargetCandidate does not carry these component facts.
+    fn entity_hero(&self, _site: Site, _entity: u32) -> Option<Option<u64>> {
+        None
+    }
+
     /// None means this relationship is unsupported for the supplied entity.
     /// By default what the listed bodies tell ([`listed_relation`]).
     fn related_entity(&mut self, site: Site, relation: EntityRelation, entity: u32) -> Option<u32> {
@@ -1048,6 +1182,14 @@ pub trait World {
     /// None leaves an encountered AI candidate explicitly unsupported.
     fn selects_ai_behavior(&mut self, _site: Site) -> Option<bool> {
         None
+    }
+
+    /// [INFERENCE] Whether this site runs on Lucy's collapsed AI host.
+    /// This metadata admits only the explicitly listed AI states without a
+    /// remote index to base lifetime; it establishes no native possession
+    /// or gameplay behavior.
+    fn collapsed_ai_host(&self, _site: Site) -> bool {
+        false
     }
 
     /// The logical button an AI weapon slot holds down while an
@@ -1463,8 +1605,19 @@ pub struct MessageEnd {
 pub struct MoveRequest {
     pub instance: u16,
     pub raw_state: u16,
+    pub node_rid: u16,
     pub activation: u16,
+    pub priority: f32,
+    /// C407D0 stamps the first participating native frame as script frame+1.
+    pub start_frame: u32,
     pub params: Behaviour,
+}
+
+#[derive(Clone, Copy)]
+struct NativeMovement {
+    params: Behaviour,
+    priority: f32,
+    start_frame: u32,
 }
 
 /// An AI movement state's (`STU_ECAEE401`) point to walk to, from its move
@@ -1529,6 +1682,9 @@ impl World for EmptyWorld {}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StateKind {
     Plain,
+    /// [INFERENCE] An explicitly admitted no-remote-index state on Lucy's
+    /// collapsed AI host, with base plugs and activation lifetime only.
+    CollapsedAi,
     HealthPool {
         pool: Option<u32>,
     },
@@ -1578,6 +1734,11 @@ pub enum StateKind {
         level: u8,
     },
     Effect,
+    /// `STU_DC80F7E6`: client component 83's look-modifier stack. Its
+    /// targets, rows and reactive bindings belong to the client's renderer;
+    /// the server keeps only the authored plugs and activation lifetime.
+    /// All three native codec slots are empty (record 741).
+    LookModifier,
     SendMessage,
     CosmeticEntity,
     ChaseVar,
@@ -1605,6 +1766,11 @@ pub enum StateKind {
     /// A placement selector's landing search (`STU_4C96470A`,
     /// `vm/landing.rs`): it searches each tick while its gate holds.
     Landing,
+    /// Native `STU_43DB06B1` selector: frozen byte and retained outputs.
+    Placement {
+        frozen: u8,
+        result: placement::PlacementResult,
+    },
     /// The view limits around a facing (`STU_9935FBC8`,
     /// `vm/view_limits.rs`): the f32 bits of its yaw, pitch, least yaw,
     /// least pitch, greatest yaw and greatest pitch, in radians.
@@ -1615,6 +1781,11 @@ pub enum StateKind {
     /// each update its wave grows and sends its hits; it finishes once the
     /// wave reaches its radius.
     Shockwave,
+    /// BlinkEffect's last input movement stamp (`STU_99B885B8`); observers
+    /// use its predecessor's movement history for the pre-blink effect.
+    Blink {
+        frame: u32,
+    },
     /// A health change (`vm/health.rs`): a rate keeps when it last applied
     /// its share.
     ModifyHealth {
@@ -1669,6 +1840,10 @@ pub enum StateKind {
     /// kind 10, `vm/grapple.rs`): its walk is in
     /// [`Component::move_requests`] while it runs.
     NavPath,
+    /// Native kind2 ledge traversal (`92ED01D0`), not continuous climbing.
+    Ledge,
+    /// Native kind3 continuous wall traversal (`798B41F4`).
+    WallClimb,
     /// Reinhardt's Charge's turn (`STU_C168636D`, kind 7, `vm/turn.rs`): its
     /// block is in [`Component::move_requests`] while it runs, and each
     /// tick it writes the mover's rate to its output.
@@ -1763,6 +1938,9 @@ pub struct State {
     pub activation: u16,
     pub start_ms: u64,
     pub kind: StateKind,
+    /// A Stack value that reads a native or another volatile binding.
+    /// Its output must stay live for dependent states and the owner's client.
+    pub value_volatile: bool,
     pub chase: Option<ChasePayload>,
     pub ability_cooldown: Option<AbilityCooldown>,
     /// A target search's bodies, in the order they came in, while it runs
@@ -1797,6 +1975,7 @@ impl State {
             activation: 0,
             start_ms: 0,
             kind,
+            value_volatile: false,
             chase: None,
             ability_cooldown: None,
             tracked: Vec::new(),
@@ -2231,6 +2410,18 @@ impl Snapshot {
     pub fn revision(&self) -> Revision {
         self.revision
     }
+
+    /// Entity variables as another script reads them: active linked values
+    /// override their stored bases, including links with no stored base.
+    pub fn entity_variables(&self) -> Variables {
+        let mut values = self.variables.clone();
+        for (&(instance, id), value) in &self.resolved_bindings {
+            if instance == 0 {
+                values.insert(id, value.clone());
+            }
+        }
+        values
+    }
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -2379,6 +2570,17 @@ pub struct Component {
     halted: bool,
 }
 
+const HEALTH_NATIVE_READS: &[&str] = &[
+    "STU_9B7648C3",
+    "STU_32E6E4D8",
+    "STU_7D7D2470",
+    "STU_60146072",
+    "STU_783B4CF0",
+    "STU_68883EAC",
+    "STU_F1C45C59",
+    "STU_005D99E6",
+];
+
 impl Component {
     pub fn start(
         graphs: Arc<GraphStore>,
@@ -2435,6 +2637,33 @@ impl Component {
         self.shot_node(shot)
             .ok_or(EvalError::MalformedConfig("shot source"))?;
         self.evaluate_state_config(shot.instance, shot.raw_state, config, world)
+    }
+
+    /// Test the original weapon predicate against a live target, with
+    /// parameter 8 bound to the candidate and 10 to the firing body.
+    pub fn passes_weapon_filter(
+        &self,
+        shot: &ShotEvent,
+        path: crate::weapons::HitFilterPath,
+        candidate: u32,
+        world: &mut impl World,
+    ) -> Result<bool, EvalError> {
+        self.shot_node(shot)
+            .ok_or(EvalError::MalformedConfig("shot source"))?;
+        let world = erase(world);
+        self.evaluate_in_state(
+            shot.instance,
+            shot.raw_state,
+            Some(&Value::Entity(candidate)),
+            world,
+            |node, context| {
+                context.weapon_source = Some(shot.entity);
+                let filter = path
+                    .config(node)
+                    .ok_or(EvalError::MalformedConfig("weapon hit filter"))?;
+                expr::passes_filter_as_candidate(filter, candidate, context)
+            },
+        )
     }
 
     pub fn evaluate_state_config(
@@ -2533,6 +2762,7 @@ impl Component {
             foreign_reads: Vec::new(),
             parameters: None,
             candidate: candidate.cloned(),
+            weapon_source: None,
             sender: None,
             watcher: None,
             read_native: false,
@@ -2650,6 +2880,40 @@ impl Component {
             .map(|(&(_, id), _)| id)
     }
 
+    /// A replacement snapshot has already been installed in `world`.
+    /// Re-evaluate only foreign variables an active state read, including
+    /// removal of an entity or of one of its variables (now null).
+    pub fn foreign_snapshot_changed(
+        &mut self,
+        previous: &[(u32, Variables)],
+        current: &[(u32, Variables)],
+        world: &mut impl World,
+    ) -> Result<(), InitFault> {
+        fn value(snapshot: &[(u32, Variables)], entity: u32, id: u32) -> &Value {
+            snapshot
+                .iter()
+                .find(|(other, _)| *other == entity)
+                .and_then(|(_, variables)| variables.get(&id))
+                .unwrap_or(&Value::Null)
+        }
+        let changed: Vec<_> = self
+            .machine
+            .foreign_watchers
+            .keys()
+            .filter(|&&(entity, id)| {
+                !value(previous, entity, id).identical(value(current, entity, id))
+            })
+            .copied()
+            .collect();
+        if changed.is_empty() {
+            return Ok(());
+        }
+        for (entity, id) in changed {
+            self.foreign_variable_changed(entity, id, world)?;
+        }
+        self.run_now(world)
+    }
+
     /// Another entity's variable `id` changed in the world (as
     /// [`World::entity_variable`] answers it): the active states whose
     /// expressions read it re-evaluate, as for the entity's own variables.
@@ -2681,6 +2945,11 @@ impl Component {
         })
     }
 
+    /// Native current/maximum and per-kind pool reads changed in this world.
+    pub fn health_changed(&mut self, world: &mut impl World) -> Result<(), InitFault> {
+        self.natives_changed(HEALTH_NATIVE_READS, world)
+    }
+
     /// What the world answers for the native configs `classes` changed:
     /// each active state whose expressions read one of them takes it as
     /// the client takes a change of a value it depends on
@@ -2694,34 +2963,7 @@ impl Component {
         world: &mut impl World,
     ) -> Result<(), InitFault> {
         let world = erase(world);
-        self.run(world, |vm| {
-            let mut watchers: Vec<StateKey> = Vec::new();
-            for class in classes {
-                for &watcher in vm.machine.native_watchers.get(*class).into_iter().flatten() {
-                    if !watchers.contains(&watcher) {
-                        watchers.push(watcher);
-                    }
-                }
-            }
-            for watcher in watchers {
-                let Some(state) = vm
-                    .state_mut(watcher)
-                    .filter(|state| state.active && !state.ending)
-                else {
-                    continue;
-                };
-                if state.kind.updates_on_change() {
-                    if !state.pending_change {
-                        state.pending_change = true;
-                        vm.post(watcher.instance, Event::Changed(watcher.raw))?;
-                    }
-                } else if !state.pending_check {
-                    state.pending_check = true;
-                    vm.post(watcher.instance, Event::Check(watcher.raw))?;
-                }
-            }
-            Ok(())
-        })
+        self.run(world, |vm| vm.natives_changed(classes))
     }
 
     /// Authoritative modifiers require a fully supported runtime path.
@@ -2961,20 +3203,22 @@ impl Component {
         self.machine
             .movements
             .iter()
-            .filter_map(|(key, &params)| {
-                let state = self
-                    .machine
-                    .snapshot
-                    .instances
-                    .get(&key.instance)?
-                    .states
-                    .get(&key.raw)
-                    .filter(|state| state.active)?;
+            .filter_map(|(key, registered)| {
+                let instance = self.machine.snapshot.instances.get(&key.instance)?;
+                let state = instance.states.get(&key.raw).filter(|state| state.active)?;
+                let node_rid = self
+                    .graphs
+                    .graph(instance.graph)?
+                    .state(usize::from(key.raw))?
+                    .rid;
                 Some(MoveRequest {
                     instance: key.instance,
                     raw_state: key.raw,
+                    node_rid,
                     activation: state.activation,
-                    params,
+                    priority: registered.priority,
+                    start_frame: registered.start_frame,
+                    params: registered.params,
                 })
             })
             .collect()
@@ -3411,7 +3655,7 @@ struct Machine {
     disabled: BTreeMap<i64, Vec<StateKey>>,
     /// The blocks the running `MoveTo` and path walk states handed the mover
     /// at their begin.
-    movements: BTreeMap<StateKey, Behaviour>,
+    movements: BTreeMap<StateKey, NativeMovement>,
     /// The running Grappling Hook casts (`STU_4BBC5D09`, `vm/grapple.rs`).
     grapples: BTreeMap<StateKey, grapple::Cast>,
     /// The running AI movement states' points to walk to ([`AiMoveRequest`]).
@@ -3453,6 +3697,41 @@ struct Vm<'graph, 'world, 'machine, W: ?Sized> {
 }
 
 impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W> {
+    fn natives_changed(&mut self, classes: &[&str]) -> Result<(), InitFault> {
+        let mut watchers: Vec<StateKey> = Vec::new();
+        for class in classes {
+            for &watcher in self
+                .machine
+                .native_watchers
+                .get(*class)
+                .into_iter()
+                .flatten()
+            {
+                if !watchers.contains(&watcher) {
+                    watchers.push(watcher);
+                }
+            }
+        }
+        for watcher in watchers {
+            let Some(state) = self
+                .state_mut(watcher)
+                .filter(|state| state.active && !state.ending)
+            else {
+                continue;
+            };
+            if state.kind.updates_on_change() {
+                if !state.pending_change {
+                    state.pending_change = true;
+                    self.post(watcher.instance, Event::Changed(watcher.raw))?;
+                }
+            } else if !state.pending_check {
+                state.pending_check = true;
+                self.post(watcher.instance, Event::Check(watcher.raw))?;
+            }
+        }
+        Ok(())
+    }
+
     fn new(
         graphs: &'graph GraphStore,
         world: &'world mut W,
@@ -4531,6 +4810,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             foreign_reads: Vec::new(),
             parameters: self.parameters.as_deref(),
             candidate: self.candidate.clone(),
+            weapon_source: None,
             sender: self.sender,
             watcher,
             read_native: false,
@@ -4558,6 +4838,16 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             self.state(key)
                 .is_some_and(|state| state.active && !state.ending)
         }) {
+            if polled
+                && matches!(
+                    self.state(watcher).expect("active watcher").kind,
+                    StateKind::Stack { .. }
+                )
+            {
+                self.state_mut(watcher)
+                    .expect("active watcher")
+                    .value_volatile = true;
+            }
             for key in reads {
                 self.watch(key, watcher);
             }
@@ -4582,6 +4872,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                             StateKind::BooleanSwitch(_)
                                 | StateKind::Switch { .. }
                                 | StateKind::Watch
+                                | StateKind::Stack { .. }
                         )
                 })
                 .map(|state| state.start_ms)
@@ -4753,23 +5044,17 @@ fn is_server_ended(node: &Node) -> bool {
 
 /// The owner's own movement sampler. Its edge plugs (Doomfist, Baptiste)
 /// and membership of a subgraph (`m_0B1AA8CA`, Bastion) don't change what it
-/// samples; another entity's (`m_entity`, Mei) and the extra output
-/// `m_A10CC74B` aren't supported.
+/// samples; another entity's (`m_entity`, Mei) isn't supported.
 fn is_owner_movement_sampler(node: &Node) -> bool {
     node.is_networked()
         && node.remote == -1
-        && [
-            "m_entity",
-            "m_A10CC74B",
-            "m_4F8F2F3F",
-            "m_8BF03679",
-            "m_BF5B22B7",
-        ]
-        .iter()
-        .all(|name| field(&node.fields, name).is_null())
+        && ["m_entity", "m_4F8F2F3F", "m_8BF03679", "m_BF5B22B7"]
+            .iter()
+            .all(|name| field(&node.fields, name).is_null())
         && MOVEMENT_BOOLEAN_OUTPUTS
             .iter()
             .all(|name| expr::lvalue(field(&node.fields, name)).is_ok())
+        && expr::lvalue(field(&node.fields, "m_A10CC74B")).is_ok()
 }
 
 fn is_networked_for_code_synced(node: &Node) -> bool {
@@ -4801,13 +5086,10 @@ fn for_code_transport(node: &Node) -> bool {
     node.class == FOR_CODE_SYNCED && field(&node.fields, "m_598E32D5").as_u64() == Some(1)
 }
 
-/// The HealthPool forms the VM runs, or None: the body's own pools (`0033`:
-/// `m_4895B8B6`, an output `m_CEAB19E8`, no name), Some(false); and the
-/// temporary ones (`m_0E8A5C8E`: Doomfist's `0DF3` st0, Wrecking Ball's
-/// `1566` st6, `073B`, `12C1`, `1721`, `1D03`), named (`m_7BE02F89`, an
-/// identifier) or not, with or without the outputs `m_CEAB19E8` (its
-/// current amount) and `m_C99FAFDD` (its pool, which `073B`'s ModifyHealth
-/// names in `m_C744A524`), Some(true).
+/// Supported HealthPool forms: permanent pools, including the outputless
+/// barrier pools (`0096`, `0EE4`, `1A2A`, `0256`), Some(false); temporary
+/// overhealth (`0DF3`, `1566` and others), Some(true). Both forms can publish
+/// their current amount and handle; only temporary pools finish at zero.
 fn health_pool_form(node: &Node) -> Option<bool> {
     let config = |name| field(&node.fields, name);
     let is_owner = |value| expr::native_shape(value, "STU_B5A0CAF0", None);
@@ -4839,9 +5121,9 @@ fn health_pool_form(node: &Node) -> Option<bool> {
     }
     if flag("m_0E8A5C8E", false)
         && config("m_7BE02F89").is_null()
-        && config("m_C99FAFDD").is_null()
-        && flag("m_4895B8B6", true)
-        && matches!(expr::lvalue(config("m_CEAB19E8")), Ok(Some(_)))
+        && (config("m_4895B8B6").is_null() || flag("m_4895B8B6", true))
+        && output("m_CEAB19E8")
+        && output("m_C99FAFDD")
     {
         return Some(false);
     }
@@ -5052,6 +5334,9 @@ struct InstanceContext<'a, W: ?Sized> {
     /// Answers every parameter read when set: a `CycleIndex` candidate, a
     /// filter's ([`expr::Context::bind_candidate`]).
     candidate: Option<Value>,
+    /// A weapon predicate keeps its shooter parameter distinct from its
+    /// candidate, including inside nested entity-filter expressions.
+    weapon_source: Option<u32>,
     /// The delivered message's sender: parameter `0009`.
     sender: Option<u32>,
     watcher: Option<StateKey>,

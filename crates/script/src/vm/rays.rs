@@ -684,7 +684,7 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
     }
 
     /// A RayCast's begin binds output `name` with `slot` to the state.
-    fn bind_ray_output(
+    pub(super) fn bind_ray_output(
         &mut self,
         key: StateKey,
         node: &Node,
@@ -710,7 +710,7 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
 
     /// A cast's new value of RayCast output `name`: into its binding, when
     /// it changes it.
-    fn set_ray_output(
+    pub(super) fn set_ray_output(
         &mut self,
         key: StateKey,
         node: &Node,

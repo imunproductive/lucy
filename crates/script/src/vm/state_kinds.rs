@@ -23,6 +23,44 @@ use super::*;
 const UNSET_EXIT_LIMIT: f64 = 10_000.0;
 
 impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W> {
+    /// C407D0: native priority defaults to zero, and its participating
+    /// start frame is the owner frame counter+1, not the timer's now_ms.
+    pub(super) fn register_movement(
+        &mut self,
+        key: StateKey,
+        node: &Node,
+        params: Behaviour,
+    ) -> bool {
+        let metadata = self
+            .machine
+            .movements
+            .get(&key)
+            .map(|movement| (movement.priority, movement.start_frame));
+        let (priority, start_frame) = match metadata {
+            Some(metadata) => metadata,
+            None => {
+                let Some(priority) = self.movement_number(
+                    key.instance,
+                    node,
+                    field(&node.fields, "m_priority"),
+                    0.0,
+                ) else {
+                    return false;
+                };
+                (priority as f32, self.machine.frame.wrapping_add(1))
+            }
+        };
+        self.machine.movements.insert(
+            key,
+            NativeMovement {
+                params,
+                priority,
+                start_frame,
+            },
+        );
+        true
+    }
+
     pub(super) fn has_no_ai_control_target(&mut self, id: u16, node: &Node) -> bool {
         let site = self.site(id, node);
         node.is_networked()
@@ -60,6 +98,25 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             return Ok(());
         };
         let changed = previous ^ sample;
+        // C4D420 refreshes the identifier whenever either sample has bit12,
+        // including a row change that leaves all boolean sample bits equal.
+        if (previous | sample) & (1 << 12) != 0 {
+            let identifier = self
+                .world
+                .owner_movement(site)
+                .and_then(|pose| pose.wall_climb)
+                .map_or(0, |record| record.identifier);
+            self.put(
+                key.instance,
+                node,
+                "m_A10CC74B",
+                Value::Asset(if identifier == 0 {
+                    0
+                } else {
+                    0x0d80_0000_0000_0000 | u64::from(identifier)
+                }),
+            )?;
+        }
         let restarted = edges && previous & sample & 1 != 0 && self.world.movement_restarted(site);
         if changed == 0 && !restarted {
             return Ok(());
@@ -136,106 +193,6 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         self.state_mut(key).expect("active target tag").kind = StateKind::TargetTag {
             effect: Some(effect),
         };
-        Ok(())
-    }
-
-    pub(super) fn begin_health_pool(
-        &mut self,
-        key: StateKey,
-        node: &Node,
-    ) -> Result<(), InitFault> {
-        let id = key.instance;
-        let site = self.site(id, node);
-        if !matches!(
-            self.evaluate(id, node, field(&node.fields, "m_FA3ECC43"), None),
-            Some(Value::Entity(target)) if target == site.entity
-        ) {
-            self.report(site, Issue::UnsupportedField("health pool target"));
-            return Ok(());
-        }
-        let Some(maximum) = self
-            .evaluate(id, node, field(&node.fields, "m_amount"), Some(key))
-            .and_then(pool_number)
-        else {
-            self.report(site, Issue::UnsupportedField("health pool capacity"));
-            return Ok(());
-        };
-        let initial = field(&node.fields, "m_BCFDD2E9");
-        let current = if initial.is_null() {
-            maximum
-        } else {
-            let Some(current) = self.evaluate(id, node, initial, None).and_then(pool_number) else {
-                self.report(site, Issue::UnsupportedField("health pool initial amount"));
-                return Ok(());
-            };
-            current
-        };
-        let kind = pool_kind(field(&node.fields, "m_7E8B666C")).expect("validated pool kind");
-        let pool = if health_pool_form(node) == Some(true) {
-            let name = match field(&node.fields, "m_7BE02F89") {
-                Json::Null => None,
-                config => match self.evaluate(id, node, config, None) {
-                    Some(Value::Asset(name)) => Some(name),
-                    _ => {
-                        self.report(site, Issue::UnsupportedField("health pool name"));
-                        return Ok(());
-                    }
-                },
-            };
-            self.world
-                .add_temporary_pool(site, kind, maximum, current, name)
-        } else {
-            self.world.add_health_pool(site, kind, maximum, current)
-        };
-        let Some(pool) = pool else {
-            self.report(site, Issue::UnsupportedField("health pool registration"));
-            return Ok(());
-        };
-        self.state_mut(key).expect("active health pool").kind =
-            StateKind::HealthPool { pool: Some(pool) };
-        if let Ok(Some(handle)) = expr::lvalue(field(&node.fields, "m_C99FAFDD")) {
-            self.write(source_key(id, handle), Value::Integer(i64::from(pool)))?;
-        }
-        self.register_tick(key, self.machine.now_ms);
-        self.publish_health_pool(key, node, current)
-    }
-
-    /// The pool's current amount to its output, the body's totals to theirs;
-    /// a temporary pool that has run out finishes its state, which takes it
-    /// off the body (its `onEnd`: `0DF3` exits its instance).
-    pub(super) fn publish_health_pool(
-        &mut self,
-        key: StateKey,
-        node: &Node,
-        current: f64,
-    ) -> Result<(), InitFault> {
-        if let Ok(Some(output)) = expr::lvalue(field(&node.fields, "m_CEAB19E8")) {
-            let output = source_key(key.instance, output);
-            let current = Value::Float(current);
-            if !same(&self.machine.value(output, None), &current) {
-                self.write(output, current)?;
-            }
-        }
-        if current <= 0.0 && health_pool_form(node) == Some(true) {
-            self.post(key.instance, Event::Finish(key.raw))?;
-        }
-        self.publish_health_totals(self.site(key.instance, node))
-    }
-
-    pub(super) fn publish_health_totals(&mut self, site: Site) -> Result<(), InitFault> {
-        for (variable, maximum) in [
-            (OWNER_HEALTH, false),
-            (HUD_HEALTH, false),
-            (HUD_MAX_HEALTH, true),
-        ] {
-            if let Some(amount) = self.world.body_health(site, None, maximum) {
-                let key = VarKey::Entity(variable);
-                let value = Value::Float(amount);
-                if !same(&self.machine.value(key, None), &value) {
-                    self.write(key, value)?;
-                }
-            }
-        }
         Ok(())
     }
 
@@ -727,8 +684,9 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         {
             return;
         }
-        self.machine.movements.insert(
+        self.register_movement(
             key,
+            node,
             Behaviour::MoveTo(MoveTo {
                 destination,
                 surface,
@@ -784,8 +742,9 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             self.evaluate(key.instance, node, config, None)
                 .map_or(unset, |value| expr::to_float(&value) as f32)
         };
-        self.machine.movements.insert(
+        self.register_movement(
             key,
+            node,
             Behaviour::Hover(Hover {
                 acceleration,
                 damping_speed,
@@ -812,8 +771,9 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         let floor = self
             .move_number(id, node, "m_2A7E6E17", unset)
             .unwrap_or(unset);
-        self.machine.movements.insert(
+        self.register_movement(
             key,
+            node,
             Behaviour::Rise(Rise {
                 low,
                 height: height as f32,

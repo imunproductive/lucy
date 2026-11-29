@@ -21,7 +21,7 @@ use crate::{
     map_tags::{MapTags, TaggedEntity},
     placed::{DummyChange, EntityVolumes, NextDummy},
     target_tags::{TargetTagLists, TargetTags},
-    vitals::{PoolKind, Vitals},
+    vitals::{HealthScope, PoolKind, Vitals},
     vm::{
         AssistLink, AuraChange, BodyEffects, CombatMod, DEAD_FILTER_BIT, DummyBot,
         EnvironmentCredit, GameMessage, HealthChange, Knockback, MapRays, MessageEnd, ParentWrite,
@@ -129,9 +129,8 @@ pub struct PlayerWorld {
     /// points), for `STU_73E1C5F0` and the area residency of `0F00`; none:
     /// no map.
     pub volumes: Option<Arc<dyn EntityVolumes>>,
-    /// The map placeables' entity variables as the match gave them this
-    /// tick (the capture point's owner #99e that its area aura's `0F00`
-    /// reads); none: unknown.
+    /// Other entities' effective variables as the match published them this
+    /// tick: bodies, controllers, placeables and spawned entities.
     pub map_variables: Option<Arc<[(u32, Variables)]>>,
     /// How the body treats graph content the VM doesn't implement; by
     /// default as every script does ([`Unknowns::for_build`]).
@@ -488,16 +487,19 @@ impl World for PlayerWorld {
         self.is_player_site(site) && self.effects.assist(site, link, now_ms)
     }
 
-    /// The mode entity's variables (its mode's, and overtime); a map
-    /// placeable's as the match gave them ([`Self::map_variables`]).
+    /// Other entities' effective variables, with the mode defaults when no
+    /// live mode variable overrides them.
     fn entity_variable(&mut self, entity: u32, id: u32) -> Value {
+        if let Some(value) = self
+            .map_variables
+            .as_deref()
+            .and_then(|map| map.iter().find(|(other, _)| *other == entity))
+            .and_then(|(_, variables)| variables.get(&id))
+        {
+            return value.clone();
+        }
         if entity != GAME_MODE_ENTITY {
-            return self
-                .map_variables
-                .as_deref()
-                .and_then(|map| map.iter().find(|(placed, _)| *placed == entity))
-                .and_then(|(_, variables)| variables.get(&id).cloned())
-                .unwrap_or(Value::Null);
+            return Value::Null;
         }
         if id == MODE_OVERTIME && self.mode_overtime {
             return Value::Bool(true);
@@ -533,6 +535,10 @@ impl World for PlayerWorld {
         self.movement_fresh && self.is_player_site(site) && movement_restarted(&self.movement)
     }
 
+    fn owner_movement(&self, site: Site) -> Option<&Movement> {
+        self.is_player_site(site).then_some(&self.movement)
+    }
+
     fn body_scale(&mut self, site: Site, target: u32, override_value: &Value) -> Option<f64> {
         if target != self.entity || !self.is_player_site(site) {
             return None;
@@ -544,11 +550,17 @@ impl World for PlayerWorld {
         }
     }
 
-    fn body_health(&self, site: Site, kind: Option<PoolKind>, maximum: bool) -> Option<f64> {
+    fn body_health(
+        &self,
+        site: Site,
+        scope: HealthScope,
+        kind: Option<PoolKind>,
+        maximum: bool,
+    ) -> Option<f64> {
         if !self.is_player_site(site) || (kind.is_some() && !self.pool_types_known) {
             return None;
         }
-        let amount = self.vitals.amount(kind, maximum);
+        let amount = self.vitals.scoped_amount(scope, kind, maximum);
         (amount.is_finite() && amount >= 0.0).then_some(amount)
     }
 
@@ -598,6 +610,13 @@ impl World for PlayerWorld {
             return None;
         }
         Some(self.vitals.drain_named(name, amount))
+    }
+
+    fn drain_health_pool(&mut self, site: Site, pool: u32, amount: f64) -> Option<f64> {
+        if !self.is_player_site(site) || !self.pool_types_known {
+            return None;
+        }
+        self.vitals.drain_pool(pool, amount)
     }
 
     fn has_target_tag(&self, site: Site, entity: u32, tag: u64) -> Option<bool> {
@@ -670,7 +689,16 @@ impl World for PlayerWorld {
             };
             return Some(self.body_filter | dead);
         }
-        self.listed(entity).map(TargetCandidate::filter_word)
+        self.listed(entity)
+            .map(TargetCandidate::filter_word)
+            // Same placed-entity convention as MapEntityWorld: these
+            // creates carry no component-26 filter word.
+            .or_else(|| self.map_entity(entity).map(|_| 0))
+            .or_else(|| {
+                self.map_rays()?
+                    .placement_overlap_ignored(entity)
+                    .map(|_| 0)
+            })
     }
 
     /// The body, its controller, the mode entity (when the mode has one),
@@ -841,9 +869,69 @@ impl World for PlayerWorld {
         self.map_rays.as_deref()
     }
 
+    fn placement_sight_target(
+        &self,
+        site: Site,
+        target: u32,
+        hardpoint: Option<u64>,
+        normal: [f32; 3],
+    ) -> Option<[f32; 3]> {
+        if !self.is_player_site(site) {
+            return None;
+        }
+        if let Some(point) = hardpoint.and_then(|point| self.hardpoint(site, target, point)) {
+            return Some(point.map(|lane| lane as f32));
+        }
+        if target == self.entity {
+            return self
+                .eye(site, target)
+                .map(|(point, _)| point.map(|lane| lane as f32));
+        }
+        // Other bodies need their native eye data, not capsule height.
+        // Decline rather than substituting the feet or a guessed eye.
+        if self.listed(target).is_some() {
+            return None;
+        }
+        let point = self.map_entity(target)?.position.map(|lane| lane as f32);
+        Some(std::array::from_fn(|axis| point[axis] + normal[axis]))
+    }
+
     fn body_on_fire(&mut self, site: Site, entity: u32) -> Option<bool> {
         self.related_entity(site, EntityRelation::CurrentPossessor, entity)
             .map(|_| self.controller_on_fire)
+    }
+
+    /// This hero body's component 123 and its controller's selected hero
+    /// (component 75). A bundle's template hero is not evidence that an
+    /// arbitrary entity has either component: foreign bodies/NPCs stay unknown.
+    /// PlayerWorld currently runs actual hero bodies, not generic actors.
+    fn entity_hero(&self, site: Site, entity: u32) -> Option<Option<u64>> {
+        if !self.is_player_site(site) {
+            return None;
+        }
+        // Component 75 has no template data class (ElimName.md, pass 2;
+        // owindex.component(75)). These server-only AI entities get no
+        // runtime hero component: only the participant is given one.
+        // Their exact definition supplies component 123's presence. A
+        // present 123 still needs its runtime resource; never borrow ours.
+        if let Some(ai) = self.ai.filter(|ai| ai.entity == entity) {
+            return match ai.has_component_123(self.graphs.ai_definitions()) {
+                Some(false) => Some(None),
+                _ => None,
+            };
+        }
+        let controller = valid_entity(self.controller)
+            && self.controller != self.entity
+            && entity == self.controller;
+        if controller {
+            return Some((self.hero != 0).then_some(self.hero));
+        }
+        if entity != self.entity {
+            return None;
+        }
+        let body = self.graphs.bodies().get(&self.body?)?;
+        let hero = body.hero.as_deref().and_then(lucy_core::guid::parse_guid)?;
+        (hero == self.hero).then_some((hero != 0).then_some(hero))
     }
 
     fn related_entity(&mut self, site: Site, relation: EntityRelation, entity: u32) -> Option<u32> {
@@ -942,14 +1030,6 @@ impl World for PlayerWorld {
                 Some(Value::Bool(self.ai.is_some_and(|ai| {
                     ai.has_component_92(self.graphs.ai_definitions())
                 })))
-            }
-            // Where the body's eye is (quick melee `0043` st5 measures the
-            // eye's height above the feet with it, and looks from it,
-            // `m_D59188D5`): its feet and the eye's height as the match
-            // gives it. Fairly sure, from that use.
-            "STU_21A13145" if self.is_player_site(site) && is_owner(config.get("m_entity")) => {
-                let [x, y, z] = self.position;
-                self.eye_height.map(|eye| Value::Vector([x, y + eye, z]))
             }
             // The body's knockback scale (the mover's mod 26, as the match
             // gives it): Rocket Punch's victim graph `0D07` scales its
@@ -1210,14 +1290,17 @@ mod tests {
 
     fn body(entity: u32, team: Option<u8>, feet: [f64; 3]) -> TargetCandidate {
         TargetCandidate {
+            published_hero: None,
             entity,
             team,
             dead: false,
+            filter: (0x80_0000 << team.unwrap_or(4)) | 0x1_0041,
             controller: Some(entity & !0xff),
             player: Some(entity & !0xff),
             ai: false,
             ai_control: None,
             feet,
+            eye_position: None,
             height: 1.8,
             radius: 0.4,
             yaw: 0.0,
@@ -1233,12 +1316,40 @@ mod tests {
     /// match's list; anything else stays unknown.
     #[test]
     fn entity_answers_come_from_the_body_and_the_listed_bodies() {
-        let graphs =
-            GraphStore::from_json(br#"{"version":1,"graphs":[],"bodies":{},"missing":[]}"#)
-                .unwrap();
+        use crate::vm::{Component, MAX_INIT_WORK, Root};
+        use serde_json::json;
+
+        const HERO: u64 = 0x02e0_0000_0000_006e;
+        const DEFINITION: u64 = 0x0400_0000_0000_03cf;
+        let graphs = GraphStore::from_json(
+            br#"{"version":1,"graphs":[{"index":42,"items":2,"nodes":[
+                {"pos":0,"class":"STUStatescriptEntry","uid":0,"rid":0,"remote":-1,
+                 "state":null,"client_only":false,"server_only":false,"fields":{
+                    "m_outPlug":{"$":"Plug","links":[[1,"m_beginPlug"]],"m_FF3DAF1E":[]}}},
+                {"pos":1,"class":"STUStatescriptState","uid":1,"rid":1,"remote":-1,
+                 "state":0,"client_only":false,"server_only":false,
+                 "fields":{"m_2BBEEAB8":true}}
+            ],"states":[1],"entries":[0],"remote":[],"sync_vars":[],"containers":{},
+              "unknown_nodes":[],"fields":{},"header":{"m_nodesBitCount":2,
+                "m_statesBitCount":1,"m_remoteSyncNodesBitCount":1,"m_syncVarsBitCount":1}}],
+            "bodies":{"0x04000000000003CF":{"hero":"0x02E000000000006E",
+                "name":"Hero","manager":null,"weapons":[],"graphs":[]}},"missing":[]}"#,
+        )
+        .unwrap()
+        .with_ai_definitions(Arc::new(
+            crate::ai_definitions::AiDefinitions::from_json(
+                br#"{"heroes":{},"definitions":{
+                    "0x04000000000011F4":{"component_92":true,"component_123":false,
+                        "difficulty_profiles":{}},
+                    "0x04000000000011F5":{"component_92":true,"component_123":true,
+                        "difficulty_profiles":{}}
+                },"profiles":{}}"#,
+            )
+            .unwrap(),
+        ));
         // Team 1's filter bit, with the player bit.
         let filter = 0x0004_0001 | (0x80_0000 << 1);
-        let mut world = PlayerWorld::new(Arc::new(graphs), CONTROLLER, BODY, filter, 0, 0);
+        let mut world = PlayerWorld::new(Arc::new(graphs), CONTROLLER, BODY, filter, 0, HERO);
         world.position = [1.0, 2.0, 3.0];
         world.movement.yaw = 16384;
         world.movement.pitch = -100;
@@ -1306,6 +1417,115 @@ mod tests {
             ..site
         };
         assert_eq!(world.entity_exists(other_site, BODY), None);
+        assert_eq!(world.entity_hero(site, CONTROLLER), Some(Some(HERO)));
+        assert_eq!(world.entity_hero(site, BODY), Some(Some(HERO)));
+        assert_eq!(world.entity_hero(site, 0xa000_0102), None);
+        assert_eq!(world.entity_hero(site, 0xa000_0104), None);
+        assert_eq!(world.entity_hero(other_site, BODY), None);
+
+        let component = Component::start(
+            Arc::clone(&world.graphs),
+            BODY,
+            Variables::from([
+                (900, Value::Entity(BODY)),
+                (901, Value::Entity(CONTROLLER)),
+                (902, Value::Entity(0xa000_0104)),
+            ]),
+            vec![Root::new(1, 42)],
+            0,
+            &mut world,
+            MAX_INIT_WORK,
+        )
+        .unwrap();
+        let owner = json!({"$":"STU_B5A0CAF0","m_EE729DCB":0});
+        let dynamic = |id| json!({"$":"STUConfigVarDynamic","m_identifier":id,"m_60DB8F99":1});
+        let hero = |entity| {
+            json!({
+                "$":"STU_93DCDDFD","m_entity":entity,"m_resourceKey":null,"m_EE729DCB":0
+            })
+        };
+        // Actual 01CA node 207: selected hero of the body's own primary
+        // possessor, sent as 01A3.025's 005D parameter. No graph/site exception.
+        for entity in [owner.clone(), dynamic(900)] {
+            let nested = hero(json!({
+                "$":"STU_DB742151","m_entity":entity,"m_EE729DCB":0
+            }));
+            assert_eq!(
+                component.evaluate_state_config(1, 0, &nested, &mut world),
+                Ok(Value::Asset(HERO))
+            );
+        }
+        for entity in [owner, dynamic(901)] {
+            assert_eq!(
+                component.evaluate_state_config(1, 0, &hero(entity), &mut world),
+                Ok(Value::Asset(HERO))
+            );
+        }
+        assert_eq!(
+            component.evaluate_state_config(1, 0, &hero(dynamic(902)), &mut world),
+            Err(crate::expr::EvalError::UnsupportedConfig(
+                "STU_93DCDDFD".into()
+            ))
+        );
+        // The exact headless AI template lacks 123, and no runtime 75 is
+        // injected into its server-only entity: native hero is known null,
+        // independently of the ordinary controller's selected hero.
+        const AI: u32 = 0x8000_7001;
+        world.ai = Some(crate::ai_definitions::AiControl {
+            entity: AI,
+            definition: 0x0400_0000_0000_11f4,
+            difficulty: crate::ai_definitions::EASY,
+        });
+        assert_eq!(
+            world.related_entity(site, EntityRelation::Controller, BODY),
+            Some(AI)
+        );
+        assert_eq!(world.entity_hero(site, AI), Some(None));
+        assert_eq!(world.entity_hero(site, CONTROLLER), Some(Some(HERO)));
+        let ai_primary = hero(json!({
+            "$":"STU_DB742151","m_entity":dynamic(900),"m_EE729DCB":0
+        }));
+        assert_eq!(
+            component.evaluate_state_config(1, 0, &ai_primary, &mut world),
+            Ok(Value::Null)
+        );
+        // A template with 123 but no published resource, or an unknown
+        // template, cannot be mistaken for known absence.
+        for definition in [0x0400_0000_0000_11f5, 0x0400_0000_0000_ffff] {
+            world.ai.as_mut().unwrap().definition = definition;
+            assert_eq!(world.entity_hero(site, AI), None);
+            assert_eq!(
+                component.evaluate_state_config(1, 0, &ai_primary, &mut world),
+                Err(crate::expr::EvalError::UnsupportedConfig(
+                    "STU_93DCDDFD".into()
+                ))
+            );
+        }
+        world.ai = None;
+        // Unknown body metadata (including a different actor definition)
+        // cannot borrow the selected hero merely because this world knows it.
+        for definition in [None, Some(DEFINITION + 1)] {
+            world.body = definition;
+            assert_eq!(world.entity_hero(site, BODY), None);
+            assert_eq!(
+                component.evaluate_state_config(
+                    1,
+                    0,
+                    &hero(json!({"$":"STU_B5A0CAF0"})),
+                    &mut world,
+                ),
+                Err(crate::expr::EvalError::UnsupportedConfig(
+                    "STU_93DCDDFD".into()
+                ))
+            );
+            assert_eq!(world.entity_hero(site, CONTROLLER), Some(Some(HERO)));
+        }
+        world.hero = 0;
+        assert_eq!(world.entity_hero(site, CONTROLLER), Some(None));
+        assert_eq!(
+            component.evaluate_state_config(1, 0, &hero(dynamic(901)), &mut world),
+            Ok(Value::Null)
+        );
     }
 
     /// An AI hero's body is possessed by its AI entity, which has component
@@ -1325,6 +1545,7 @@ mod tests {
         let definitions = AiDefinitions::from_json(
             br#"{"heroes": {}, "definitions": {"0x04000000000011F4": {
                     "component_92": true,
+                    "component_123": false,
                     "difficulty_profiles": {
                         "0x0D8000000000195E": "0x0B50000000000013",
                         "0x0D80000000001960": "0x0B50000000000014"}}},

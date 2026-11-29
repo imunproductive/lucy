@@ -19,7 +19,7 @@ from tools import paths
 from tools.owdbg import win32 as w
 from tools.owdbg.game import STATE_ITEMS, USER_STATE, _GameLock, capture, find_window, post_click, post_key
 
-from .client import Probe
+from .client import Probe, ProbeError
 from .screenshot import screenshot
 
 
@@ -187,6 +187,9 @@ class Session:
                                        f"(holder: {held and held[0]}); take it with tools/gamelock.py acquire")
             self._lock.acquire()
             self.start()
+            # Local-player discovery uses the input hook even without frame recording. Hero-screen
+            # observers must work before a caller explicitly enables the recording sampler.
+            self.probe.sampler(every=0)
             if self.enter_range:
                 self.enter_practice_range()
         except BaseException:
@@ -212,7 +215,7 @@ class Session:
         import argparse
         from tools import gamelock
         try:
-            gamelock.release(argparse.Namespace(name=self.owner))
+            gamelock.release(argparse.Namespace(name=self.owner, hold_pid=os.getpid()))
         except SystemExit as error:
             self.log(f"[owprobe] could not release the game lock: {error}")
         self._team_locked = False
@@ -326,11 +329,9 @@ class Session:
                 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
                 if not kernel32.TerminateJobObject(ctypes.c_void_p(int(self.job)), 1):
                     self.log(f"[owprobe] TerminateJobObject failed: error {ctypes.get_last_error()}")
-                left = _terminate(left, wait=30.0)
-            for _ in range(2):
-                if not left:
-                    break
-                left = _terminate(left, wait=30.0)
+                left = _terminate(left, wait=15.0)
+            # A game still here is stuck finishing its exit (TerminateProcess says error 5 then); every such game
+            # went once this process exited, so further waiting only delays the caller: keep the locks instead.
             if pids:
                 self.log(f"[owprobe] game {sorted(pids)} stopped in {time.monotonic() - started:.1f} s"
                          + (f"; still running: {left}" if left else ""))
@@ -354,7 +355,7 @@ class Session:
             # Releasing now would let the next session launch beside this game (2026-11-29: Effects' game
             # outlived its session and blocked StatusEffects'). The held lock frees itself once this process
             # has exited and the game is gone (tools/gamelock.py's dead-holder recovery).
-            self.log(f"[owprobe] game {left} still running after 90 s: keeping the game locks")
+            self.log(f"[owprobe] game {left} still exiting: keeping the game locks until it is gone")
             return
         self._lock.release()
         self._release_team_lock()
@@ -454,7 +455,15 @@ class Session:
         inst = self._hero_select_instance()
         if not inst:
             return None
-        values = ss.host_entity_variables(self.probe, inst["host"], {PICKED, PICKED_HERO, CURRENT_HERO})
+        try:
+            values = ss.host_entity_variables(self.probe, inst["host"], {PICKED, PICKED_HERO, CURRENT_HERO})
+        except ProbeError as error:
+            # The screen's host can be freed between finding the instance and reading it while the client
+            # loads or tears hero select down (2026-11-29, SpawnDoors4 on Hanamura); a lost probe still raises.
+            if "closed the connection" in str(error):
+                raise
+            self._hero_select = None  # refind the instance and its host next time
+            return None
         hero = values.get(PICKED_HERO)
         if not isinstance(hero, dict) or hero.get("type") != 4:
             return None

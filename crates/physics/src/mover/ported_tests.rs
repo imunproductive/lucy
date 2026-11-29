@@ -35,6 +35,34 @@ use crate::{
     },
 };
 
+/// The Python extractor's input domain: playable hero bodies and the
+/// spawner catalog's bot bodies, not every actor with a mover component.
+/// Keep its exact sorted subjects as well as its historical digests when
+/// the production catalog grows to include graph-created/map actors.
+pub(super) fn python_mover_records() -> BTreeMap<String, serde_json::Value> {
+    let heroes = lucy_testkit::runtime_json("data/game_heroes_174.json");
+    let spawners = lucy_testkit::runtime_json("data/ai_spawners_174.json");
+    let reference_bodies: BTreeSet<&str> = heroes
+        .as_object()
+        .unwrap()
+        .values()
+        .chain(spawners["heroes"].as_object().unwrap().values())
+        .map(|hero| hero["body"].as_str().unwrap())
+        .collect();
+    assert_eq!(reference_bodies.len(), 38);
+    let mut records = lucy_testkit::runtime_json("data/game_movers_174.json");
+    let records = records.as_object_mut().unwrap();
+    reference_bodies
+        .into_iter()
+        .map(|body| {
+            (
+                body.to_owned(),
+                records.remove(body).expect("reference body has a mover"),
+            )
+        })
+        .collect()
+}
+
 const TICK: f64 = 0.016;
 /// The team proxy categories (`MOVER` in `ow174/game/collision.py`).
 const MOVER: u16 = 0x18;
@@ -179,7 +207,7 @@ fn world(triangles: &[Corners], surfaces: &[u16]) -> (TriangleIndex, Arc<Contact
         u16::MAX,
     )
     .unwrap();
-    let shapes = vec![StaticShape::new(StaticGeometry::Mesh(Arc::new(mesh)), None).unwrap()];
+    let shapes = vec![StaticShape::new(StaticGeometry::Mesh(Arc::new(mesh)), None, 0).unwrap()];
     (rays, Arc::new(ContactWorld::new(shapes).unwrap()))
 }
 
@@ -1078,6 +1106,7 @@ fn hull_box(x: [f32; 2], y: [f32; 2], z: [f32; 2], mask: u16) -> Hull {
     }
     Hull {
         mask,
+        surface_flags: 0,
         centroid: [0, 1, 2].map(|axis| {
             let [low, high] = [x, y, z][axis];
             (low + high) / 2.0
@@ -1096,7 +1125,7 @@ fn a_shape_with_one_teams_proxy_stops_only_that_team() {
     const TEAM1: u16 = 0x10;
     // Mask 0x1FD5 has team 1's proxy bit only, as 58 props of Blizzard World do.
     let hull = hull_box([-1.0, 1.0], [-1.0, 2.0], [4.0, 6.0], 0x1FD5);
-    let shape = StaticShape::new(StaticGeometry::Hull(Arc::new(hull)), None).unwrap();
+    let shape = StaticShape::new(StaticGeometry::Hull(Arc::new(hull)), None, 0).unwrap();
     let world = Arc::new(ContactWorld::new(vec![shape]).unwrap());
     for (category, stopped) in [(TEAM1, true), (TEAM0, false), (MOVER, true)] {
         let pose = CapsulePose {
@@ -1435,6 +1464,27 @@ fn another_character_stops_the_body_until_it_no_longer_blocks() {
     assert!(on[59][2] > bot[2] + 1.0, "{:?}", on[59]);
 }
 
+/// B48990 queries the ownerless mover proxy, whose cap is feet + height,
+/// and B4A250 cannot parent to it. The ordinary posture/spring must land
+/// on that cap, then fall when the peer dies or leaves the admitted set.
+#[test]
+fn a_body_lands_on_another_mover_proxy_and_falls_when_it_is_removed() {
+    let settings = MoverSettings::default();
+    let peer = standing_capsule(&settings, [0.0, 1.0, 0.0]);
+    let mut body = Body::soldier([0.0, 4.0, 0.0], Some(flat(1.0)));
+    body.mover.set_peers(&[peer]);
+    body.walk(100, stand(0));
+    assert!(!body.airborne());
+    assert_eq!(body.position(), [0.0, 3.0, 0.0]);
+    assert_eq!(body.velocity(), [0.0; 3]);
+    assert_eq!(body.mover.record().parent, None);
+    body.mover.set_peers(&[]);
+    body.walk(100, stand(100));
+    assert!(!body.airborne());
+    assert_eq!(body.position(), [0.0, 1.0, 0.0]);
+    assert_eq!(body.velocity(), [0.0; 3]);
+}
+
 /// No Python test: Soldier: 76 runs at a Training Bot 0.4 m to the side of
 /// his way; he slides along its capsule, never nearer its axis than the
 /// sum of the radii less the solver's 5 mm slop and 5 mm tolerance, and
@@ -1504,6 +1554,43 @@ fn a_velocity_action_acts_on_the_next_pose_and_takes_the_body_off() {
     assert_eq!(held.position(), x);
     held.walk(1, run(21));
     assert!(held.position()[2] > x[2] || held.position()[0] > x[0]);
+
+    // Genji's 0157 rid2 is not another native jump: it sets scalar35
+    // (Y/jump_speed) to 1.5 after gravity on the following pose alone.
+    let mut doubled = Body::soldier([0.0, 1.0, 0.0], None);
+    doubled.walk(
+        8,
+        Command {
+            buttons: JUMP,
+            ..stand(0)
+        },
+    );
+    let before = doubled.mover.pose();
+    assert_eq!(before.air_ticks, 7);
+    doubled
+        .mover
+        .act_on_velocity(VelocityElement::Modifier(Modifier {
+            index: 35,
+            operation: Operation::Set,
+            value: 1.5,
+            priority: 0.0,
+        }));
+    assert_eq!(doubled.mover.pose(), before);
+    doubled.walk(1, stand(8));
+    assert_eq!(doubled.velocity(), [0.0, 9.0, 0.0]);
+    assert_eq!(doubled.flags() & (FELL | JUMPED), FELL);
+    // AD0370 clears 0xC and sets 0x8, but only resets air ticks when
+    // the old flags lacked 0xC. It must not fake a landing/restart here.
+    assert_eq!(doubled.mover.pose().air_ticks, 8);
+    assert!(!super::movement_restarted(&doubled.mover.pose()));
+    assert_eq!(
+        super::sample_movement_flags(&doubled.mover.pose()).unwrap() & 3,
+        1
+    );
+    doubled.walk(1, stand(9));
+    // No second application: 9 - 10 * 1.75 * 0.016, quantized to 1/1024.
+    assert_eq!(doubled.velocity(), [0.0, 8.7197265625, 0.0]);
+    assert_eq!(doubled.mover.pose().air_ticks, 9);
 }
 
 /// A shockwave's ground walk (`super::ground_walk`, `0x7FF789BAC810`) from a
@@ -1550,6 +1637,7 @@ fn meteor_strikes_flight_keeps_to_the_ground_and_climbs_a_crate() {
     const FLIGHT: MoveKey = MoveKey {
         instance: 1,
         raw_state: 36,
+        node_rid: 0, // Single-node synthetic flight; 36 is only the callback slot.
         activation: 1,
     };
     let rise = Behaviour::Rise(Rise {

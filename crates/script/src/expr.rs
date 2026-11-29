@@ -21,12 +21,15 @@ use serde_json::Value as Json;
 pub use crate::wire::Value;
 use crate::{
     graph::{asset_guid, member, target_tag_guid},
-    vitals::PoolKind,
+    vitals::{HealthScope, PoolKind},
     wheel::{self, Cosmetic},
 };
 use lucy_core::guid::parse_guid;
 
 mod compiled;
+mod transform;
+
+pub use transform::{EntityTransform, ModelAttachmentPoint, ModelFrames};
 
 pub(crate) use compiled::ConfigTable;
 use compiled::{Config, Program};
@@ -188,6 +191,13 @@ pub trait Context {
         Value::Null
     }
 
+    /// The scene entity with this authored placeable UUID
+    /// (`STUConfigVarEntityReference`). Some(None): no matching entity;
+    /// None: this context cannot look up scene entities.
+    fn referenced_entity(&mut self, _uuid: [u8; 16]) -> Option<Option<u32>> {
+        None
+    }
+
     fn entity_member(&mut self, _entity: u32, _id: u32) -> Value {
         Value::Null
     }
@@ -247,6 +257,7 @@ pub trait Context {
     fn body_health(
         &mut self,
         _entity: u32,
+        _scope: HealthScope,
         _kind: Option<PoolKind>,
         _maximum: bool,
     ) -> Option<f64> {
@@ -289,6 +300,13 @@ pub trait Context {
         None
     }
 
+    /// `STU_93DCDDFD`: the resource in the queried entity's own component
+    /// 75, else 123; never its possessor's or creator's hero. Some(None):
+    /// known no resource/components; None: component metadata is unknown.
+    fn entity_hero(&mut self, _entity: u32) -> Option<Option<u64>> {
+        None
+    }
+
     /// Whether `controller` may play `hero` (`STU_9AE5FC4C`); None: the
     /// world can't tell.
     fn hero_available(&mut self, _controller: u32, _hero: u64) -> Option<bool> {
@@ -312,6 +330,11 @@ pub trait Context {
         None
     }
 
+    /// The body's canonical eye point; None when unavailable in this world.
+    fn entity_eye_position(&mut self, _entity: u32) -> Option<[f64; 3]> {
+        None
+    }
+
     /// Where a body's model hardpoint (a `0DC` GUID) is in the world; None:
     /// the world doesn't know it.
     fn hardpoint(&mut self, _entity: u32, _hardpoint: u64) -> Option<[f64; 3]> {
@@ -328,6 +351,23 @@ pub trait Context {
     /// by default the facing's.
     fn entity_yaw(&mut self, entity: u32) -> Option<i32> {
         self.entity_facing(entity).map(|[yaw, _]| yaw)
+    }
+
+    /// The component root, a native model node, or an authored hardpoint.
+    /// The default knows only position/yaw: it cannot invent a skeleton frame.
+    fn entity_transform(
+        &mut self,
+        entity: u32,
+        bone: Option<u32>,
+        hardpoint: Option<u64>,
+    ) -> Option<EntityTransform> {
+        if bone.is_some_and(|bone| bone != 0) || hardpoint.is_some() {
+            return None;
+        }
+        Some(EntityTransform::from_position_yaw(
+            self.entity_position(entity)?,
+            self.entity_yaw(entity)?,
+        ))
     }
 
     /// The move-speed scale of `entity`'s mover (`STU_ED807E07`); None:
@@ -440,7 +480,12 @@ pub trait Context {
 #[derive(Default)]
 pub struct EmptyContext;
 
-impl Context for EmptyContext {}
+impl Context for EmptyContext {
+    fn referenced_entity(&mut self, _uuid: [u8; 16]) -> Option<Option<u32>> {
+        // Eval_STU_E3206AE9 with no scene returns no value.
+        Some(None)
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum EvalError {
@@ -1261,6 +1306,12 @@ impl FilterMasks {
         }
     }
 
+    /// ScriptHost_EntityPassesFilter (0x7FF789C1DA20) skips the entire mask
+    /// stage when all six words are zero; tags and conditions still run.
+    fn is_empty(&self) -> bool {
+        self.any | self.all | self.none | self.include | self.require | self.exclude == 0
+    }
+
     /// Whether the masks read the entity's filter word.
     fn read_word(&self) -> bool {
         self.any != ALL_KINDS || self.all != 0 || self.none != 0
@@ -1270,7 +1321,8 @@ impl FilterMasks {
         self.include | self.require | self.exclude != 0
     }
 
-    /// Whether nothing can pass: no any-of mask and no include word.
+    /// Whether nothing can pass the primitive mask test: no any-of mask
+    /// and no include word. The full filter may skip an empty mask stage.
     pub(crate) fn passes_none(&self) -> bool {
         self.any == 0 && self.include == 0
     }
@@ -1724,6 +1776,21 @@ impl Evaluator<'_> {
             "STUConfigVarBool" => Value::Bool(json_truthy(value)),
             "STUConfigVarInt" => Value::Integer(i64::from(integer(value)? as i32)),
             "STUConfigVarFloat" => Value::Float(rounded(number(value)?)),
+            // Eval_STU_E3206AE9 (0x7FF789BDDFF0): scene lookup by the
+            // UUID; a failed lookup gives no value, not entity zero.
+            "STUConfigVarEntityReference" => {
+                let text = child(config, "m_4A2AD74A")
+                    .as_str()
+                    .filter(|text| text.len() == 32)
+                    .ok_or(EvalError::MalformedConfig("entity reference UUID"))?;
+                let uuid = u128::from_str_radix(text, 16)
+                    .map_err(|_| EvalError::MalformedConfig("entity reference UUID"))?
+                    .to_be_bytes();
+                context
+                    .referenced_entity(uuid)
+                    .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?
+                    .map_or(Value::Null, Value::Entity)
+            }
             "STUConfigVarLogicalButton" => {
                 Value::Integer(integer(child(config, "m_logicalButton"))?)
             }
@@ -2114,6 +2181,28 @@ impl Evaluator<'_> {
                 )
             }
             "STU_B5A0CAF0" => context.owner(),
+            // Eval_STU_93DCDDFD 0x7FF789BEF220: own component 75 +0xD0,
+            // else 123 +0xD0, else zero (ControllerWorld.md / KillFeed.md).
+            // Evaluate the entity in this instance's real context, including
+            // dynamic variables and nested primary-possessor queries.
+            "STU_93DCDDFD" => {
+                let unsupported = || EvalError::UnsupportedConfig(class.into());
+                if !native_fields(config, &["m_entity", "m_resourceKey"])
+                    || !child(config, "m_resourceKey").is_null()
+                {
+                    return Err(unsupported());
+                }
+                let entity = to_entity(&self.config(child(config, "m_entity"), context, nested)?)
+                    .ok_or_else(unsupported)?;
+                if !valid_entity(entity) {
+                    return Ok(Value::Null);
+                }
+                context
+                    .entity_hero(entity)
+                    .ok_or_else(unsupported)?
+                    .filter(|&hero| hero != 0)
+                    .map_or(Value::Null, Value::Asset)
+            }
             "STU_25ECB55F" => {
                 let unsupported = || EvalError::UnsupportedConfig(class.into());
                 if !native_fields(config, &["m_entity", "m_88B0050A"]) {
@@ -2332,7 +2421,7 @@ impl Evaluator<'_> {
                 match to_entity(&self.config(child(config, "m_entity"), context, nested)?) {
                     Some(entity) if valid_entity(entity) => Value::Float(rounded(
                         context
-                            .body_health(entity, None, false)
+                            .body_health(entity, HealthScope::All, None, false)
                             .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?,
                     )),
                     _ => Value::Null,
@@ -2460,6 +2549,21 @@ impl Evaluator<'_> {
                     Some(entity) if valid_entity(entity) => Value::Vector(
                         context
                             .entity_position(entity)
+                            .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?,
+                    ),
+                    _ => Value::Null,
+                }
+            }
+            // BF47D0 -> C2A410: resolve the operand before asking for the
+            // canonical eye point. Literal owner syntax is not required.
+            "STU_21A13145" if native_shape(config, class, Some("m_entity")) => {
+                if let Some(value) = context.native(config) {
+                    return Ok(value);
+                }
+                match to_entity(&self.config(child(config, "m_entity"), context, nested)?) {
+                    Some(entity) if valid_entity(entity) => Value::Vector(
+                        context
+                            .entity_eye_position(entity)
                             .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?,
                     ),
                     _ => Value::Null,
@@ -3149,37 +3253,33 @@ impl Evaluator<'_> {
                     None => self.config(child(config, "m_A53100D5"), context, nested)?,
                 }
             }
-            // The normal pools' current (32E6E4D8) and maximum (7D7D2470)
-            // health, and the sum of the maximums of all active pools
-            // (60146072, D17AE0). No entity or an invalid one reads 0
-            // (`SceneWorld.native` in leafall903/ORPHEUS, commit c239a84).
+            // Normal current/max (32E6E4D8/7D7D2470) include only native
+            // pool records with byte17 && !byte18. 60146072 sums all
+            // maxima. No entity or an invalid one reads0; existing unknown
+            // entities remain unsupported.
             "STU_32E6E4D8" | "STU_7D7D2470" | "STU_60146072" => {
                 let target = child(config, "m_entity");
+                let scope = if class == "STU_60146072" {
+                    HealthScope::All
+                } else {
+                    HealthScope::Normal
+                };
                 match to_entity(&self.config(target, context, nested)?) {
                     Some(entity) if valid_entity(entity) => {
                         let health = context
-                            .body_health(entity, None, class != "STU_32E6E4D8")
+                            .body_health(entity, scope, None, class != "STU_32E6E4D8")
                             .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?;
                         Value::Float(rounded(health))
                     }
                     _ => Value::Float(0.0),
                 }
             }
-            // A pool kind's current (783B4CF0, F1C45C59) or maximum
-            // (68883EAC, 005D99E6) health: kind 0 the health pools, 1 armour,
-            // 2 shields. F1C45C59 and 005D99E6 are the client's sums over
-            // component 51's pools of the kind (`Eval_STU_F1C45C59`
-            // 0x7FF789C055D0 → 0x7FF7894CFBA0, `Eval_STU_005D99E6`
-            // 0x7FF789BDBD10 → 0x7FF7894D01F0; no entity reads 0; BotVoice.md,
-            // "Client tools pass (2026-11-16)"). `05AD` rid147 rates the
-            // sender of Need Healing's `0307` by them. 783B4CF0 with a named
-            // pool `m_7BE02F89` (read as an identifier: 0x7FF789E75540) reads
-            // the same sum: `Eval_STU_783B4CF0` 0x7FF789BEFCC0 passes kind and
-            // name to `0x7FF789C2AC30`, whose component 51 slot 14
-            // (`0x7FF7894D0530`) sums the current of every pool of the kind
-            // with an id and never reads the name (The Best Defense `0DDD`
-            // rid8 and `0DF3` rid3 compare the shields with the cap so). The
-            // other three refuse a named pool (not read).
+            // Typed all-pool current/max (783B4CF0/68883EAC) use native
+            // 4D0530/4CFEE0. Typed normal current/max (F1C45C59/005D99E6)
+            // use4CFBA0/4D01F0 and the same byte17/18 predicate as normal
+            // totals. Kind0 is health,1 armour,2 shields. A name on
+            // 783B4CF0 does not select one pool:4D0530 still sums the kind.
+            // The other three retain their refusal of named-pool operands.
             "STU_783B4CF0" | "STU_68883EAC" | "STU_F1C45C59" | "STU_005D99E6" => {
                 let unsupported = || EvalError::UnsupportedConfig(class.into());
                 let pool = child(config, "m_7BE02F89");
@@ -3207,17 +3307,17 @@ impl Evaluator<'_> {
                     }
                 };
                 let entity = to_entity(&self.config(child(config, "m_entity"), context, nested)?);
-                let summed = matches!(class, "STU_F1C45C59" | "STU_005D99E6");
-                let entity = match entity {
-                    Some(entity) if summed && !valid_entity(entity) => {
-                        return Ok(Value::Float(0.0));
-                    }
-                    Some(entity) => entity,
-                    None => return Err(unsupported()),
+                let scope = if matches!(class, "STU_F1C45C59" | "STU_005D99E6") {
+                    HealthScope::Normal
+                } else {
+                    HealthScope::All
+                };
+                let Some(entity) = entity.filter(|&entity| valid_entity(entity)) else {
+                    return Ok(Value::Float(0.0));
                 };
                 let maximum = matches!(class, "STU_68883EAC" | "STU_005D99E6");
                 let health = context
-                    .body_health(entity, Some(kind), maximum)
+                    .body_health(entity, scope, Some(kind), maximum)
                     .ok_or_else(unsupported)?;
                 Value::Float(rounded(health))
             }
@@ -3672,6 +3772,9 @@ fn masks_facts(
     context: &mut impl Context,
 ) -> Result<(Option<bool>, bool), EvalError> {
     let flags = context.entity_filter_flags(entity);
+    if masks.is_empty() {
+        return Ok((Some(true), flags.is_some()));
+    }
     let mut has_fact = flags.is_some();
     let mut unknown = masks.read_word() && flags.is_none();
     let (friendly, searcher) = if masks.relations() {
