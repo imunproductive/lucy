@@ -145,6 +145,11 @@ pub fn practice_nameplate(snapshot: &Snapshot) -> Option<u16> {
 /// mode entity's variables, nothing else.
 pub struct BotWorld {
     pub graphs: Arc<GraphStore>,
+    /// The body entity and its native pose, available before Entry.
+    pub entity: u32,
+    pub position: [f64; 3],
+    /// Movement-record units, 65536 per turn.
+    pub yaw: i32,
     pub hero: u64,
     /// The bot's body definition (`003`), which names its animation data.
     pub body: u64,
@@ -197,6 +202,31 @@ impl World for BotWorld {
 
     fn map_rays(&self) -> Option<&dyn MapRays> {
         self.map_rays.as_deref()
+    }
+
+    fn position(&mut self, entity: u32) -> [f64; 3] {
+        if entity == self.entity {
+            return self.position;
+        }
+        self.targets
+            .as_deref()
+            .and_then(|targets| targets.iter().find(|body| body.entity == entity))
+            .map_or([0.0; 3], |body| body.feet)
+    }
+
+    fn entity_position(&self, _site: Site, entity: u32) -> Option<[f64; 3]> {
+        if entity == self.entity {
+            return Some(self.position);
+        }
+        self.targets
+            .as_deref()?
+            .iter()
+            .find(|body| body.entity == entity)
+            .map(|body| body.feet)
+    }
+
+    fn entity_facing(&self, _site: Site, entity: u32) -> Option<[i32; 2]> {
+        (entity == self.entity).then_some([self.yaw, 0])
     }
 
     /// As a player's body ([`crate::player::PlayerWorld`]).
@@ -643,6 +673,10 @@ pub struct BotSpawn<'a> {
     /// for none. See [`NAMEPLATE_TEXT`].
     pub name: &'a str,
     pub entity: u32,
+    /// Native pose, bound before any body graph's Entry runs.
+    pub position: [f64; 3],
+    /// Movement-record units, 65536 per turn.
+    pub yaw: i32,
     pub frame: u32,
     pub mode: u64,
     pub ruleset: u64,
@@ -724,6 +758,9 @@ impl BotBody {
         let health = previous_vitals.total();
         let mut world = BotWorld {
             graphs: Arc::clone(&graphs),
+            entity: spawn.entity,
+            position: spawn.position,
+            yaw: spawn.yaw,
             hero: spawn.hero,
             body: spawn.body,
             mode: spawn.mode,
@@ -1102,6 +1139,17 @@ impl BotBody {
     /// The bodies the body's target searches can find from now on, as the
     /// match placed them this tick.
     pub fn set_target_candidates(&mut self, candidates: &[TargetCandidate]) {
+        if let Some(body) = candidates
+            .iter()
+            .find(|body| body.entity == self.world.entity)
+        {
+            self.world.position = body.feet;
+            let yaw = (body.yaw * 65_536.0 / std::f64::consts::TAU).round_ties_even();
+            self.world.yaw = ((yaw + 32_768.0).rem_euclid(65_536.0) - 32_768.0) as i32;
+            if self.world.owner_position.is_some() {
+                self.world.owner_position = Some(body.feet);
+            }
+        }
         let targets = self.world.targets.get_or_insert_with(Vec::new);
         targets.clear();
         targets.extend_from_slice(candidates);
@@ -1119,8 +1167,11 @@ impl BotBody {
             return Ok(false);
         }
         self.frame = frame;
-        if let Some(position) = position.filter(|_| self.world.owner_position.is_some()) {
-            self.world.owner_position = Some(position);
+        if let Some(position) = position {
+            self.world.position = position;
+            if self.world.owner_position.is_some() {
+                self.world.owner_position = Some(position);
+            }
         }
         self.component.advance_frame(frame, &mut self.world)?;
         Ok(true)
@@ -1388,6 +1439,8 @@ mod tests {
             hero: TRAINING_BOT,
             name: "Training Bot",
             entity: ENTITY,
+            position: firing_position.unwrap_or([0.0; 3]),
+            yaw: 0,
             frame: 100,
             mode: PRACTICE_RANGE_MODE,
             ruleset: 0,
@@ -1562,6 +1615,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(bot.behaviors(), [2]);
+        assert_eq!(bot.world().position, [0.0, 0.0, 3.0]);
         let snapshot = bot.snapshot().unwrap();
         assert!(
             snapshot.initialization_complete(),
@@ -1585,6 +1639,7 @@ mod tests {
         assert!(!bot.advance_live(100, None).unwrap());
         assert!(bot.advance_live(101, Some([1.0, 0.0, 3.0])).unwrap());
         assert_eq!(bot.world().owner_position, Some([1.0, 0.0, 3.0]));
+        assert_eq!(bot.world().position, [1.0, 0.0, 3.0]);
         assert!(!bot.take_shots().is_empty());
 
         assert_eq!(
@@ -1630,29 +1685,28 @@ mod tests {
             graph,
             node: Some(1),
         };
-        let mut world = BotWorld {
-            graphs: graphs(),
-            hero: TRAINING_BOT,
-            body: 0,
-            mode: PRACTICE_RANGE_MODE,
-            ruleset: 0,
-            weapon_buttons: vec![(0, 20)],
-            owner_position: Some([1.0, 2.0, 3.0]),
-            targets: None,
-            foreign_variables: Arc::from([]),
-            unknowns: Unknowns::Refuse,
-            vitals: Arc::new(std::sync::Mutex::new(crate::vitals::Vitals::new(
-                200.0, 0.0, 0.0,
-            ))),
-            criteria: Vec::new(),
-            movement_sample: BOT_MOVEMENT_SAMPLE,
-            health_changes: Vec::new(),
-            aura_changes: Vec::new(),
-            knockbacks: Vec::new(),
-            effects: BodyEffects::default(),
-            target_tags: TargetTags::default(),
-            map_rays: None,
-        };
+        let mut bot = BotBody::start(
+            graphs(),
+            BotSpawn {
+                position: [1.0, 2.0, 3.0],
+                yaw: -16384,
+                ..spawn(Some([1.0, 2.0, 3.0]))
+            },
+            Unknowns::Refuse,
+        )
+        .unwrap();
+        let world = &mut bot.world;
+        assert_eq!(
+            world.entity_position(site(REBUILD_GRAPH), ENTITY),
+            Some([1.0, 2.0, 3.0])
+        );
+        assert_eq!(
+            world.entity_facing(site(REBUILD_GRAPH), ENTITY),
+            Some([-16384, 0])
+        );
+        assert_eq!(world.position(ENTITY), [1.0, 2.0, 3.0]);
+        assert_eq!(world.entity_position(site(REBUILD_GRAPH), ENTITY + 1), None);
+        assert_eq!(world.entity_facing(site(REBUILD_GRAPH), ENTITY + 1), None);
         // Entry runs before the match supplies target candidates. A known
         // body has no component 72; an unknown entity is not a known null.
         assert_eq!(
@@ -1754,8 +1808,58 @@ mod tests {
         assert_eq!(world.ai_weapon_button(0), Some(20));
         assert_eq!(world.ai_weapon_button(1), None);
         world.owner_position = None;
+        assert_eq!(
+            world.entity_position(site(REBUILD_GRAPH), ENTITY),
+            Some([1.0, 2.0, 3.0])
+        );
         assert_eq!(world.selects_ai_behavior(site(FIRING_GRAPH)), Some(false));
         assert_eq!(world.native(site(FIRING_GRAPH), &position), None);
+
+        world.owner_position = Some([1.0, 2.0, 3.0]);
+        let mut candidate = TargetCandidate {
+            entity: ENTITY + 1,
+            movement_parent: None,
+            team: None,
+            dead: false,
+            controller: None,
+            player: None,
+            ai: false,
+            ai_control: None,
+            feet: [4.0, 5.0, 6.0],
+            height: 1.8,
+            radius: 0.4,
+            yaw: std::f64::consts::PI,
+            tags: None,
+            health: None,
+            spawned: Vec::new(),
+            hardpoints: None,
+        };
+        bot.set_target_candidates(std::slice::from_ref(&candidate));
+        assert_eq!(
+            bot.world.entity_position(site(REBUILD_GRAPH), ENTITY),
+            Some([1.0, 2.0, 3.0])
+        );
+        assert_eq!(
+            bot.world.entity_facing(site(REBUILD_GRAPH), ENTITY),
+            Some([-16384, 0])
+        );
+        assert_eq!(
+            bot.world.entity_position(site(REBUILD_GRAPH), ENTITY + 1),
+            Some([4.0, 5.0, 6.0])
+        );
+        assert_eq!(bot.world.owner_position, Some([1.0, 2.0, 3.0]));
+        candidate.entity = ENTITY;
+        bot.set_target_candidates(std::slice::from_ref(&candidate));
+        assert_eq!(
+            bot.world.entity_position(site(REBUILD_GRAPH), ENTITY),
+            Some([4.0, 5.0, 6.0])
+        );
+        assert_eq!(
+            bot.world.entity_facing(site(REBUILD_GRAPH), ENTITY),
+            Some([-32768, 0])
+        );
+        assert_eq!(bot.world.position(ENTITY), [4.0, 5.0, 6.0]);
+        assert_eq!(bot.world.owner_position, Some([4.0, 5.0, 6.0]));
     }
 
     /// Every authored Range spawner must start without diagnostics and
@@ -1796,12 +1900,19 @@ mod tests {
                 .map(|hint| point(&range["hints"][hint.as_str().unwrap()]))
                 .collect();
             let position = point(&row["position"]);
+            // Match sim::bots::yaw_of for the authored Y-axis quaternion.
+            let y = row["rotation"][1].as_f64().unwrap();
+            let w = row["rotation"][3].as_f64().unwrap();
+            let yaw = (y.atan2(w) * 65536.0 / std::f64::consts::PI).round_ties_even()
+                as i64 as i16 as i32;
             let bot = BotBody::start(
                 Arc::clone(&graphs),
                 BotSpawn {
                     body: guid(&hero["body"]),
                     hero: guid(&row["hero"]),
                     name: hero["name"].as_str().unwrap(),
+                    position,
+                    yaw,
                     ruleset: lucy_content::maps::PRACTICE_RANGE_RULESET,
                     vitals: Arc::new(std::sync::Mutex::new(crate::vitals::Vitals::new(
                         hero["health"].as_f64().unwrap(),
