@@ -52,10 +52,12 @@ pub struct SpawnedEntities {
     mode: u64,
     ruleset: u64,
     mode_random: f32,
+    frame: u32,
     map_rays: Option<Arc<dyn MapRays>>,
     candidates: Vec<TargetCandidate>,
     spawned: Vec<Spawned>,
-    failed: Vec<ShotKey>,
+    /// Failed or retired scripts stay ineligible until their flight goes.
+    inactive: Vec<ShotKey>,
     ended: Vec<ShotKey>,
     ended_flights: Vec<ShotKey>,
     auras: Vec<AuraChange>,
@@ -81,10 +83,11 @@ impl SpawnedEntities {
             mode,
             ruleset,
             mode_random,
+            frame: 0,
             map_rays,
             candidates: Vec::new(),
             spawned: Vec::new(),
-            failed: Vec::new(),
+            inactive: Vec::new(),
             ended: Vec::new(),
             ended_flights: Vec::new(),
             auras: Vec::new(),
@@ -285,6 +288,7 @@ impl SpawnedEntities {
         shot: Option<ShotKey>,
         projectile: bool,
     ) -> bool {
+        self.frame = tick;
         match Actor::start(
             Arc::clone(&self.graphs),
             entity,
@@ -315,7 +319,7 @@ impl SpawnedEntities {
                     source.entity
                 );
                 if let Some(shot) = shot {
-                    self.failed.push(shot);
+                    self.inactive.push(shot);
                 }
                 false
             }
@@ -330,6 +334,7 @@ impl SpawnedEntities {
         flights: &[ServerFlight],
         mut next_id: impl FnMut() -> u32,
     ) {
+        self.frame = tick;
         self.candidates = candidates;
         let mut index = 0;
         while index < self.spawned.len() {
@@ -352,7 +357,7 @@ impl SpawnedEntities {
                 index += 1;
             }
         }
-        self.failed
+        self.inactive
             .retain(|shot| flights.iter().any(|flight| flight.shot == *shot));
         for (shot, entity, position) in opened {
             self.start_shot(shot, entity, FIELD_ENTITY, position, 0, tick, false);
@@ -362,7 +367,7 @@ impl SpawnedEntities {
                 .spawned
                 .iter()
                 .any(|item| item.shot == Some(flight.shot))
-                || self.failed.contains(&flight.shot)
+                || self.inactive.contains(&flight.shot)
                 || !self.spawn_graphs.contains_key(&flight.definition)
             {
                 continue;
@@ -452,6 +457,7 @@ impl SpawnedEntities {
         self.drain(&mut item.actor);
         if let Some(shot) = item.shot {
             if item.projectile {
+                self.inactive.push(shot);
                 self.ended_flights.push(shot);
             } else {
                 self.ended.push(shot);
@@ -530,6 +536,10 @@ impl SpawnedEntities {
                 }
             }
         }
+        // Message entries run now, as in MapEntityWorld. Publish their
+        // outputs and removals before the room drains auras/messages;
+        // waiting for advance would leave a spent source live one tick.
+        self.settle(self.frame);
     }
 
     pub fn end_message(&mut self, end: &MessageEnd) {
@@ -545,6 +555,7 @@ impl SpawnedEntities {
                 }
             }
         }
+        self.settle(self.frame);
     }
 
     pub(crate) fn frame(&self, shot: ShotKey) -> Option<&PlacedFrame> {
@@ -847,6 +858,7 @@ mod tests {
                 message,
                 parameters,
             });
+            assert_eq!(spawned.runs(ORB), tick < last);
             spawned.advance(tick, candidates(&spawned), [], &flight, || ORB);
             let (messages, _) = spawned.take_messages();
             let ended = spawned.take_ended_flights();
