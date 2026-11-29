@@ -95,9 +95,12 @@ def _terminate(pids, wait):
     handles = {}
     for pid in pids:
         handle = kernel32.OpenProcess(terminate_and_wait, False, pid)
-        if handle:
-            kernel32.TerminateProcess(handle, 1)
-            handles[pid] = handle
+        if not handle:
+            print(f"[owprobe] OpenProcess({pid}) failed: error {ctypes.get_last_error()}", flush=True)
+            continue
+        if not kernel32.TerminateProcess(handle, 1):
+            print(f"[owprobe] TerminateProcess({pid}) failed: error {ctypes.get_last_error()}", flush=True)
+        handles[pid] = handle
     end = time.monotonic() + wait
     left = []
     for pid, handle in handles.items():
