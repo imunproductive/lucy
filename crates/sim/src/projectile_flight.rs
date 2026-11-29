@@ -21,13 +21,12 @@
 //! past the map (the client's sight test of its own push; the reference's
 //! splash went through walls). A flight ends at its volley's lifetime or
 //! its range along its path, whichever comes first. A projectile with a
-//! bounce block (`lucy_script::weapons::Bounce`: Moira's Biotic Orbs, Junkrat's
-//! grenades) bounces off the map's surfaces as the client's does: its
-//! velocity's part into the surface turns back, scaled by the
-//! restitution, and it flies the rest of the tick from 1 mm off the
-//! surface (the client's least push, `0x7FF789C87B80`; assumption: the
-//! push it gives a projectile with a collision radius isn't modelled). A
-//! bounce off a body isn't modelled: a body ends it, as before.
+//! bounce block (`lucy_script::weapons::Bounce`) reflects at map contacts.
+//! The native step applies gravity before position (`C8042A..C804AD`),
+//! rolls velocity back to contact time, then flies the remaining fraction.
+//! Map contacts combine the initial point query and the authored sphere
+//! radius (`C85500`); bounce depenetration uses the returned obstacle
+//! witness (`C87B80`), not a fixed offset. Body contacts still end flight.
 
 use std::sync::Arc;
 
@@ -39,36 +38,45 @@ use lucy_script::{
     weapons::{DamageTags, ExpiryVolley, HitDefinition, ProjectileBallistics},
 };
 
-/// Where a sweep meets the map: how far along it, and the surface's
-/// normal.
+/// Where a map query meets its obstacle. `point` is the obstacle's witness,
+/// not the moving sphere's centre; `distance` measures centre travel.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WallHit {
     pub distance: f64,
+    pub point: Vec3,
     pub normal: Vec3,
 }
 
-/// A ray against the map's collision: from an origin along a unit
-/// direction for a reach, with a ray profile whose map mask it meets the
-/// map with (the volley's for the flight, the explosion's for its sight
-/// test); where it first meets the map.
+/// Geometry and lower-bound policy of a map query. Native projectile point
+/// queries admit origin contacts; legacy sight/hitscan rays keep their own
+/// policy. A positive authored radius selects a separate sphere query.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MapShape {
+    Ray,
+    ProjectilePoint,
+    Sphere(f64),
+}
+
 pub trait MapRay:
-    FnMut(Vec3, Vec3, f64, Option<u64>) -> Result<Option<WallHit>, IndexError>
+    FnMut(Vec3, Vec3, f64, Option<u64>, MapShape) -> Result<Option<WallHit>, IndexError>
 {
 }
 
-impl<T: FnMut(Vec3, Vec3, f64, Option<u64>) -> Result<Option<WallHit>, IndexError>> MapRay for T {}
+impl<T: FnMut(Vec3, Vec3, f64, Option<u64>, MapShape) -> Result<Option<WallHit>, IndexError>> MapRay
+    for T
+{
+}
 
 /// How far back along its flight an explosion's sight rays start: 0.2 m
 /// (`0x7FF789A433F0`: the projectile's position less 0.2 × its direction,
 /// `0x7FF78B565B80`), so they leave a surface it met from the side it came.
 const SIGHT_BACK: f64 = 0.2;
 
-/// How far a bounce puts the projectile off the surface (the client's
-/// least push, 0.001 m).
-const BOUNCE_PUSH: f64 = 0.001;
-/// The most bounces in one piece of a tick's flight (a projectile wedged
-/// in a corner stops bouncing there for the tick).
-const MAX_BOUNCES_A_PIECE: usize = 8;
+// C87C27..C87C7E: the least push and the witness-distance allowance.
+const BOUNCE_PUSH: f32 = 0.001;
+const BOUNCE_ALLOWANCE: f32 = 0.0025;
+// C80808 requests expiry at contact 32, before the outer 1000-iteration cap.
+const MAX_CONTACTS_A_FRAME: usize = 32;
 
 // The client uses different f32 conversions for motion (`C7FC80`) and
 // integer landing timers (`C83CB0` / `C7B1E0`).
@@ -78,15 +86,10 @@ const TIMER_TICK: f32 = 1.0 / (1_000_000.0 / TICK_PERIOD.as_micros() as f32);
 pub struct ProjectileFlight {
     ballistics: ProjectileBallistics,
     position: Vec3,
-    /// Where it flies (a unit vector): the launch direction, then the
-    /// direction its last bounce left along.
-    direction: Vec3,
-    /// Its speed along `direction`, m/s: the volley's, then its last
-    /// bounce's.
-    speed: f64,
-    /// The downward speed gravity added so far, m/s.
-    fall: f64,
-    remaining: f64,
+    /// Native component-50 velocity. Keep the vector itself: decomposing
+    /// gravity into a launch direction and accumulated fall changes f32
+    /// rounding and repeats normalization after every contact.
+    velocity: [f32; 3],
     /// Seconds flown so far (its fuse included once it stuck).
     travelled: f64,
     /// Metres flown so far, along its path ([`ProjectileBallistics::range`]).
@@ -175,7 +178,8 @@ pub struct FlightEnd {
     /// It ended with its explosion: an impact, sticking fuse, or a
     /// range/lifetime expiry whose authored explosion enables it.
     pub exploded: bool,
-    /// Seconds from the launch to the end, a fuse included.
+    /// Physical seconds flown and held, a sticking fuse included. The
+    /// creation frame advances deadline age but adds no physical time.
     pub travelled: f64,
     /// The velocity its explosion adds to its shooter's own body
     /// ([`ProjectileFlight::own_blast`]); the match fills it in.
@@ -220,12 +224,9 @@ impl ProjectileFlight {
             return None;
         }
         Some(Self {
-            remaining: ballistics.lifetime,
-            speed: ballistics.speed,
+            velocity: direction.map(|part| (part as f32) * ballistics.speed as f32),
             ballistics,
             position,
-            direction,
-            fall: 0.0,
             travelled: 0.0,
             flown: 0.0,
             last_tick: fired_at,
@@ -284,10 +285,7 @@ impl ProjectileFlight {
             .flatten();
         let release = release.map(|burst| {
             let position = self.position;
-            let mut velocity = self
-                .direction
-                .map(|part| part * self.speed * self.speed_scale);
-            velocity[1] -= self.fall;
+            let velocity = self.velocity.map(f64::from);
             let frame = burst.frame.wrapping_add(self.frame_age);
             let (directions, inherited) = crate::weapon_spread::expiry_directions(
                 velocity,
@@ -326,15 +324,8 @@ impl ProjectileFlight {
                     )?;
                     child.owner_frame = owner_frame;
                     if inherited != [0.0; 3] {
-                        let velocity: Vec3 = std::array::from_fn(|axis| {
-                            f64::from(
-                                (direction[axis] * child.speed) as f32 + inherited[axis] as f32,
-                            )
-                        });
-                        let speed = dot(velocity, velocity).sqrt();
-                        if speed > 0.0 {
-                            child.speed = speed;
-                            child.direction = velocity.map(|part| part / speed);
+                        for (velocity, inherited) in child.velocity.iter_mut().zip(inherited) {
+                            *velocity += inherited as f32;
                         }
                     }
                     child.launched = Some(match &modifiers {
@@ -445,7 +436,6 @@ impl ProjectileFlight {
             self.frame_age = self.frame_age.wrapping_add(1);
             let mut time = TICK_PERIOD.as_secs_f64();
             if self.stuck.is_none() {
-                self.remaining = self.deadline_remaining();
                 time = self.fly(time, targets, &mut wall, &mut step)?;
             }
             if self.stuck.is_some() && step.end.is_none() {
@@ -461,7 +451,7 @@ impl ProjectileFlight {
     /// C7B1E0 supplies the frame-based age before C82C80 clips motion.
     /// A landing timer replaces the birth clock only AFTER its anchor;
     /// the collision frame keeps the age computed before the bounce.
-    fn deadline_remaining(&self) -> f64 {
+    fn deadline_age(&self) -> f32 {
         let mut frames = self.frame_age as i32;
         if let (Some(anchor), Some(landing)) = (self.landing_anchor, self.ballistics.landing)
             && self.frame_age > anchor
@@ -470,13 +460,12 @@ impl ProjectileFlight {
                 ((self.ballistics.lifetime as f32 - landing.lifetime as f32) / TIMER_TICK) as i32;
             frames = ((self.frame_age - anchor) as i32).wrapping_add(offset);
         }
-        f64::from((self.ballistics.lifetime as f32 - frames as f32 * MOTION_TICK).max(0.0))
+        frames as f32 * MOTION_TICK
     }
 
-    /// Fly up to `time` seconds; what is left of them once it stuck. It
-    /// ends where its lifetime or its range along its path runs out, a
-    /// sweep cut there in proportion, as the client cuts its step
-    /// (`0x7FF789C82C80`).
+    /// C7FC80: motion, position, deadline/range clip, contact-time velocity,
+    /// bounce, then the remaining frame fraction. Every state update uses
+    /// native f32 arithmetic; command-frame catch-up stays in `advance`.
     fn fly(
         &mut self,
         time: f64,
@@ -484,149 +473,178 @@ impl ProjectileFlight {
         wall: &mut impl MapRay,
         step: &mut FlightStep,
     ) -> Result<f64, IndexError> {
-        let duration = time.min(self.remaining);
-        let gravity = self.ballistics.gravity;
-        let profile = self.ballistics.ray_profile;
-        // A straight flight sweeps the whole duration at once (combat.py
-        // `_fly`); an arc a chord of at most one tick at a time.
-        let pieces = if gravity == 0.0 {
-            1
-        } else {
-            (duration / TICK_PERIOD.as_secs_f64()).ceil().max(1.0) as u32
-        };
-        let piece = duration / f64::from(pieces);
+        let mut left = 1.0f32;
+        let mut age = self.deadline_age();
         let mut spent = 0.0;
-        for _ in 0..pieces {
-            // A bounce flies the rest of the piece from where it bounced.
-            let mut left = piece;
-            for _ in 0..=MAX_BOUNCES_A_PIECE {
-                left = left.min(self.remaining.max(0.0));
-                let (direction, mut reach) = self.chord(left);
-                let mut span = left;
-                let rest = self
-                    .ballistics
-                    .range
-                    .map_or(f64::INFINITY, |range| (range - self.flown).max(0.0));
-                let out_of_range = reach >= rest;
-                if out_of_range {
-                    span = if reach > 0.0 {
-                        left * rest / reach
-                    } else {
-                        0.0
-                    };
-                    reach = rest;
-                }
-                let hit = if reach > 0.0 {
-                    closest(
-                        self.position,
-                        direction,
-                        reach,
-                        self.ballistics.radius,
-                        if self.passes_bodies { &[] } else { targets },
-                        |origin, direction, reach| wall(origin, direction, reach, profile),
-                    )?
-                } else {
-                    None
-                };
-                let (distance, seconds) = match hit {
-                    Some((distance, _)) if gravity == 0.0 => {
-                        (distance, distance / (self.speed * self.speed_scale))
-                    }
-                    Some((distance, _)) => (distance, span * distance / reach),
-                    None => (reach, span),
-                };
-                for (position, direction) in self.position.iter_mut().zip(direction) {
-                    *position += direction * distance;
-                }
-                self.fall += gravity * seconds;
-                self.travelled += seconds;
-                self.flown += distance;
-                self.remaining -= seconds;
-                spent += seconds;
-                left -= seconds;
-                match hit {
-                    None if out_of_range => {
-                        self.expire(targets, wall, step)?;
-                        return Ok(0.0);
-                    }
-                    None => break,
-                    Some((_, Met::Surface(normal))) if self.bounce(normal, direction) => {}
-                    Some((distance, met)) => {
-                        let struck = match met {
-                            Met::Body(entity, entered) => Some((entity, entered)),
-                            Met::Surface(_) => None,
-                        };
-                        self.hit(distance, struck, targets, wall, step)?;
-                        return Ok((time - spent).max(0.0));
-                    }
-                }
-                if left <= 0.0 {
-                    break;
+        for contact in 0..MAX_CONTACTS_A_FRAME {
+            let start = self.position.map(|part| part as f32);
+            let before = self.velocity;
+            let seconds = left * MOTION_TICK;
+            let mut velocity = before;
+            velocity[1] -= seconds * self.ballistics.gravity as f32;
+            let mut end: [f32; 3] = std::array::from_fn(|axis| {
+                start[axis] + (velocity[axis] * seconds) * self.speed_scale as f32
+            });
+            let line: [f32; 3] = std::array::from_fn(|axis| end[axis] - start[axis]);
+            let length = dot32(line, line).sqrt();
+            let life = self.ballistics.lifetime as f32;
+            let mut limit = if age > life {
+                0.0
+            } else if age + seconds > life {
+                (life - age) / seconds
+            } else {
+                1.0
+            };
+            if let Some(range) = self.ballistics.range {
+                let range = range as f32;
+                let flown = self.flown as f32;
+                if flown > range {
+                    limit = 0.0;
+                } else if flown + length > range {
+                    limit = limit.min((range - flown) / length);
                 }
             }
-            if self.remaining <= 0.0 {
+            let clipped = limit < 1.0;
+            if clipped {
+                for axis in 0..3 {
+                    end[axis] = start[axis] + (end[axis] - start[axis]) * limit;
+                    velocity[axis] = before[axis] + (velocity[axis] - before[axis]) * limit;
+                }
+            }
+            let available = left * limit;
+            let seconds = if left > f32::EPSILON {
+                seconds * (available / left)
+            } else {
+                0.0
+            };
+            let start64 = start.map(f64::from);
+            let line: Vec3 = std::array::from_fn(|axis| f64::from(end[axis]) - start64[axis]);
+            let reach = dot(line, line).sqrt();
+            let along = if reach > 0.0 {
+                line.map(|part| part / reach)
+            } else {
+                self.heading()
+            };
+            let hit = if available > 0.0 && reach > 0.0 {
+                closest(
+                    start64,
+                    along,
+                    reach,
+                    self.ballistics.radius,
+                    self.ballistics.map_radius,
+                    if self.passes_bodies { &[] } else { targets },
+                    |origin, direction, reach, radius| {
+                        wall(
+                            origin,
+                            direction,
+                            reach,
+                            self.ballistics.ray_profile,
+                            if radius > 0.0 {
+                                MapShape::Sphere(radius)
+                            } else {
+                                MapShape::ProjectilePoint
+                            },
+                        )
+                    },
+                )?
+            } else {
+                None
+            };
+            let fraction = hit
+                .as_ref()
+                .map_or(1.0, |(distance, _)| (*distance / reach) as f32)
+                .clamp(0.0, 1.0);
+            let mut centre: [f32; 3] =
+                std::array::from_fn(|axis| start[axis] + (end[axis] - start[axis]) * fraction);
+            if matches!(hit, Some((_, Met::Surface(_, 0.0)))) {
+                // C85FD1..C86033 backs ONLY the centre off by 5 mm.
+                // Contact time retains the original plane-hit fraction.
+                let moved: [f32; 3] = std::array::from_fn(|axis| centre[axis] - start[axis]);
+                let squared = dot32(moved, moved);
+                if squared >= 0.000025 {
+                    let length = squared.sqrt();
+                    for axis in 0..3 {
+                        centre[axis] -= (moved[axis] / length) * 0.005;
+                    }
+                } else {
+                    centre = start;
+                }
+            }
+            self.position = centre.map(f64::from);
+            self.velocity = std::array::from_fn(|axis| {
+                before[axis] + (velocity[axis] - before[axis]) * fraction
+            });
+            let seconds = seconds * fraction;
+            self.travelled += f64::from(seconds);
+            self.flown = f64::from(self.flown as f32 + (length * limit) * fraction);
+            spent += f64::from(seconds);
+            age += seconds;
+            left -= available * fraction;
+            match hit {
+                Some((_, Met::Surface(hit, radius))) if self.bounce(hit, radius, fraction) => {}
+                Some((distance, met)) => {
+                    let struck = match met {
+                        Met::Body(entity, entered) => Some((entity, entered)),
+                        Met::Surface(..) => None,
+                    };
+                    self.hit(distance, struck, targets, wall, step)?;
+                    return Ok((time - spent).max(0.0));
+                }
+                None if clipped => {
+                    self.expire(targets, wall, step)?;
+                    return Ok(0.0);
+                }
+                None => return Ok(0.0),
+            }
+            if contact + 1 == MAX_CONTACTS_A_FRAME {
                 self.expire(targets, wall, step)?;
                 return Ok(0.0);
             }
+            if left <= 0.0 {
+                return Ok(0.0);
+            }
         }
-        if self.remaining <= 0.0 {
-            self.expire(targets, wall, step)?;
-        }
-        Ok(0.0)
+        unreachable!("the final contact requests expiry")
     }
 
-    /// The straight sweep of its next `seconds`: along its flight, or the
-    /// chord of its arc; its direction and length.
-    fn chord(&self, seconds: f64) -> (Vec3, f64) {
-        let gravity = self.ballistics.gravity;
-        let speed = self.speed * self.speed_scale;
-        if gravity == 0.0 {
-            return (self.direction, speed * seconds);
-        }
-        let mut chord = self.direction.map(|part| part * speed * seconds);
-        chord[1] -= (self.fall + 0.5 * gravity * seconds) * seconds;
-        let length = chord.iter().map(|part| part * part).sum::<f64>().sqrt();
-        (
-            chord.map(|part| part / length.max(f64::MIN_POSITIVE)),
-            length,
-        )
-    }
-
-    /// It met a surface of `normal` flying along `along` (where it is now):
-    /// whether it bounces off (`Bounce::flies_on`). A bounce turns its
-    /// velocity's part into the surface back, scaled by the restitution
-    /// (`0x7FF789C87B80`: `v − (1 + e)(v·n)n`), and puts it 1 mm off the
-    /// surface; the hit that doesn't bounce ends it there.
-    fn bounce(&mut self, normal: Vec3, along: Vec3) -> bool {
+    /// Native C87B80 pushes from the actual centre/witness separation,
+    /// then reflects and damps the velocity before C83CB0 tests landing.
+    fn bounce(&mut self, hit: WallHit, radius: f64, fraction: f32) -> bool {
         let Some(bounce) = self.ballistics.bounce else {
             return false;
         };
-        // The surface's side toward the projectile.
-        let normal = if dot(normal, along) > 0.0 {
-            normal.map(|part| -part)
-        } else {
-            normal
-        };
+        // Overlap normals remain authoritative even while moving outward.
+        // C87C03..C87C10 pushes an inward OR zero-fraction contact, but
+        // reflects only inward velocity.
+        let normal = hit.normal.map(|part| part as f32);
         self.bounces += 1;
-        if !bounce.flies_on(bounce.surface(normal), self.bounces) {
+        if !bounce.flies_on(bounce.surface(normal.map(f64::from)), self.bounces) {
             return false;
         }
-        let mut velocity = self.direction.map(|part| part * self.speed);
-        velocity[1] -= self.fall;
-        let into = dot(velocity, normal);
+        let into = dot32(self.velocity, normal);
+        if into < 0.0 || fraction == 0.0 {
+            let separation: [f32; 3] =
+                std::array::from_fn(|axis| self.position[axis] as f32 - hit.point[axis] as f32);
+            let push = (radius as f32 - dot32(separation, separation).sqrt() - BOUNCE_ALLOWANCE)
+                .max(0.0)
+                .max(BOUNCE_PUSH);
+            for (position, normal) in self.position.iter_mut().zip(normal) {
+                *position = f64::from(*position as f32 + push * normal);
+            }
+        }
         if into < 0.0 {
-            let scale = (1.0 + bounce.restitution) * into;
-            if bounce.tangent_deceleration > 0.0 || (bounce.tangent_scale - 1.0).abs() > 0.004 {
-                let tangent =
-                    std::array::from_fn::<_, 3, _>(|axis| velocity[axis] - into * normal[axis]);
-                let tangent_speed = dot(tangent, tangent).sqrt();
-                let retained = if tangent_speed > 0.0 {
-                    let slowed = (tangent_speed
-                        - bounce.tangent_deceleration.max(0.0) * TICK_PERIOD.as_secs_f64())
-                    .max(0.0)
-                        / tangent_speed;
-                    if (bounce.tangent_scale - 1.0).abs() > 0.004 {
-                        slowed * bounce.tangent_scale
+            let restitution = bounce.restitution as f32;
+            let tangent_scale = bounce.tangent_scale as f32;
+            if bounce.tangent_deceleration > 0.0 || (tangent_scale - 1.0).abs() > 0.004 {
+                let tangent = std::array::from_fn(|axis| self.velocity[axis] - into * normal[axis]);
+                let speed = dot32(tangent, tangent).sqrt();
+                let retained = if speed > 0.0 {
+                    let slowed = (speed
+                        - bounce.tangent_deceleration.max(0.0) as f32 * MOTION_TICK)
+                        .max(0.0)
+                        / speed;
+                    if (tangent_scale - 1.0).abs() > 0.004 {
+                        slowed * tangent_scale
                     } else {
                         slowed
                     }
@@ -634,30 +652,17 @@ impl ProjectileFlight {
                     0.0
                 };
                 for axis in 0..3 {
-                    velocity[axis] =
-                        tangent[axis] * retained - bounce.restitution * into * normal[axis];
+                    self.velocity[axis] =
+                        tangent[axis] * retained - (restitution * into) * normal[axis];
                 }
             } else {
-                for axis in 0..3 {
-                    velocity[axis] -= scale * normal[axis];
+                let scale = (1.0 + restitution) * into;
+                for (velocity, normal) in self.velocity.iter_mut().zip(normal) {
+                    *velocity -= scale * normal;
                 }
             }
         }
-        let speed = dot(velocity, velocity).sqrt();
-        if !speed.is_finite() {
-            return false;
-        }
-        self.speed = speed;
-        self.direction = if speed > 0.0 {
-            velocity.map(|part| part / speed)
-        } else {
-            normal
-        };
-        self.fall = 0.0;
-        for (position, normal) in self.position.iter_mut().zip(normal) {
-            *position += BOUNCE_PUSH * normal;
-        }
-        self.arm_landing(normal);
+        self.arm_landing(normal.map(f64::from));
         true
     }
 
@@ -672,7 +677,7 @@ impl ProjectileFlight {
         };
         if self.landing_anchor.is_some()
             || !landing.surfaces[bounce.surface(normal) as usize]
-            || self.speed > landing.speed
+            || f64::from(dot32(self.velocity, self.velocity).sqrt()) > landing.speed
         {
             return;
         }
@@ -785,7 +790,10 @@ impl ProjectileFlight {
         wall: &mut impl MapRay,
         step: &mut FlightStep,
     ) -> Result<(), IndexError> {
-        self.exploded = true;
+        // A collision is not necessarily an explosion: 0164 st14/st18
+        // (Zen's orbs) have no blast config. The client gates its explosion
+        // dispatch on that config's presence (0x7FF789C85110), not damage.
+        self.exploded = self.ballistics.blast.is_some();
         if let Some(blast) = self
             .ballistics
             .blast
@@ -947,7 +955,7 @@ impl ProjectileFlight {
                 return Ok(true);
             }
             let direction = line.map(|part| part / reach);
-            if wall(origin, direction, reach, Some(profile))?
+            if wall(origin, direction, reach, Some(profile), MapShape::Ray)?
                 .is_none_or(|hit| hit.distance >= reach)
             {
                 return Ok(true);
@@ -956,19 +964,14 @@ impl ProjectileFlight {
         Ok(false)
     }
 
-    /// The unit direction it flies in now: its launch's or its last
-    /// bounce's, bent by the speed gravity added (the client's sight origin
-    /// steps back along its velocity, `0x7FF789A433F0`).
+    /// The unit direction of component-50 velocity, including gravity.
     fn heading(&self) -> Vec3 {
-        let mut velocity = self
-            .direction
-            .map(|part| part * self.speed * self.speed_scale);
-        velocity[1] -= self.fall;
+        let velocity = self.velocity.map(f64::from);
         let length = dot(velocity, velocity).sqrt();
         if length > 0.0 {
             velocity.map(|part| part / length)
         } else {
-            self.direction
+            [0.0, 0.0, 1.0]
         }
     }
 
@@ -982,7 +985,7 @@ impl ProjectileFlight {
     fn blast_line(&self, pose: &TargetPose) -> Vec3 {
         let centre = [pose.feet[0], pose.feet[1] + pose.height / 2.0, pose.feet[2]];
         let line: [f64; 3] = std::array::from_fn(|axis| centre[axis] - self.position[axis]);
-        [line, self.direction]
+        [line, self.heading()]
             .into_iter()
             .find_map(|[x, y, z]| {
                 let length = x.hypot(y).hypot(z);
@@ -995,23 +998,25 @@ impl ProjectileFlight {
 /// A body a sweep struck, and how it entered it ([`TargetPose::entry`]).
 type Struck = (u32, Option<bool>);
 
-/// What a sweep met first: a body and how it entered it, or a surface of
-/// the map and its normal.
+/// The initial body/point hit or a separately selected map sphere hit.
 #[derive(Clone, Copy, Debug)]
 enum Met {
     Body(u32, Option<bool>),
-    Surface(Vec3),
+    Surface(WallHit, f64),
 }
 
-/// The closest body or surface along a sweep: its distance, and what it
-/// met. Bodies meet a sphere of radius `size`, surfaces its centre.
+/// C85500 retains the initial result on equality. The map sphere wins
+/// only when its centre travel PLUS its radius precedes that result;
+/// simply choosing the earliest sphere contact changes vertical bounces.
+#[allow(clippy::too_many_arguments)]
 fn closest(
     origin: Vec3,
     direction: Vec3,
     reach: f64,
     size: f64,
+    map_radius: f64,
     targets: &[(u32, TargetPose)],
-    mut wall: impl FnMut(Vec3, Vec3, f64) -> Result<Option<WallHit>, IndexError>,
+    mut wall: impl FnMut(Vec3, Vec3, f64, f64) -> Result<Option<WallHit>, IndexError>,
 ) -> Result<Option<(f64, Met)>, IndexError> {
     let mut closest = None;
     for (entity, target) in targets {
@@ -1022,10 +1027,23 @@ fn closest(
         }
     }
     if let Some(hit) =
-        wall(origin, direction, reach)?.filter(|hit| (0.0..=reach).contains(&hit.distance))
+        wall(origin, direction, reach, 0.0)?.filter(|hit| (0.0..=reach).contains(&hit.distance))
     {
         if closest.is_none_or(|(best, _)| hit.distance < best) {
-            closest = Some((hit.distance, Met::Surface(hit.normal)));
+            closest = Some((hit.distance, Met::Surface(hit, 0.0)));
+        }
+    }
+    if map_radius > 0.0 {
+        if let Some(hit) = wall(origin, direction, reach, map_radius)?
+            .filter(|hit| (0.0..=reach).contains(&hit.distance))
+        {
+            let length = reach as f32;
+            let distance = length * (hit.distance / reach) as f32;
+            if closest.is_none_or(|(best, _)| {
+                distance + (map_radius as f32) < length * (best / reach) as f32
+            }) {
+                closest = Some((hit.distance, Met::Surface(hit, map_radius)));
+            }
         }
     }
     Ok(closest)
@@ -1033,6 +1051,10 @@ fn closest(
 
 fn dot(a: Vec3, b: Vec3) -> f64 {
     a.iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
+fn dot32(a: [f32; 3], b: [f32; 3]) -> f32 {
+    (a[0] * b[0] + a[1] * b[1]) + a[2] * b[2]
 }
 
 fn pose_of(targets: &[(u32, TargetPose)], entity: u32) -> Option<&TargetPose> {
@@ -1052,7 +1074,299 @@ mod tests {
     };
 
     const LOADOUT: u64 = 0x0b90_0000_0000_008e;
-    const TICK: f64 = 0.016;
+    const TICK: f64 = MOTION_TICK as f64;
+
+    /// Independent C7FC80 f32 accumulation for collision-free straight
+    /// segments only; no flight deadlines, contact selection or bounce.
+    fn linear_motion(
+        origin: Vec3,
+        velocity: [f32; 3],
+        frames: u32,
+        fraction: f32,
+    ) -> (Vec3, f64, f64) {
+        linear_scaled_motion(origin, velocity, 1.0, frames, fraction)
+    }
+
+    fn linear_scaled_motion(
+        origin: Vec3,
+        velocity: [f32; 3],
+        scale: f32,
+        frames: u32,
+        fraction: f32,
+    ) -> (Vec3, f64, f64) {
+        let mut point = origin.map(|part| part as f32);
+        let mut seconds = 0.0;
+        let mut distance = 0.0_f32;
+        for fraction in (0..frames)
+            .map(|_| 1.0)
+            .chain((fraction > 0.0).then_some(fraction))
+        {
+            let next: [f32; 3] =
+                std::array::from_fn(|axis| point[axis] + (velocity[axis] * MOTION_TICK) * scale);
+            let delta: [f32; 3] = std::array::from_fn(|axis| next[axis] - point[axis]);
+            let length = ((delta[0] * delta[0] + delta[1] * delta[1]) + delta[2] * delta[2]).sqrt();
+            point = std::array::from_fn(|axis| point[axis] + delta[axis] * fraction);
+            seconds += f64::from(MOTION_TICK * fraction);
+            distance += length * fraction;
+        }
+        (point.map(f64::from), seconds, f64::from(distance))
+    }
+
+    fn lifetime_motion(speed: f32, lifetime: f32, frames: u32) -> (Vec3, f64, f64) {
+        let fraction = (lifetime - frames as f32 * MOTION_TICK) / MOTION_TICK;
+        linear_motion([0.0; 3], [0.0, 0.0, speed], frames - 1, fraction)
+    }
+
+    fn straight_contact(
+        origin: Vec3,
+        speed: f32,
+        frames: u32,
+        coordinate: f64,
+    ) -> (Vec3, f64, f64) {
+        let (start, _, _) = linear_motion(origin, [0.0, 0.0, speed], frames, 0.0);
+        let next = start[2] as f32 + speed * MOTION_TICK;
+        let fraction = ((coordinate - start[2]) / f64::from(next - start[2] as f32)) as f32;
+        linear_motion(origin, [0.0, 0.0, speed], frames, fraction)
+    }
+
+    #[test]
+    fn gravity_precedes_position_and_clips_velocity_with_the_endpoint() {
+        let vy = -12.25_f32 * MOTION_TICK;
+        let trial_y = 1.0_f32 + vy * MOTION_TICK;
+        let dy = trial_y - 1.0;
+        let dz = 10.0_f32 * MOTION_TICK;
+        let half_range = (dy * dy + dz * dz).sqrt() * 0.5;
+        for (clip_lifetime, clip_range) in [(false, false), (true, false), (false, true)] {
+            let mut flight = ProjectileFlight::new(
+                ProjectileBallistics {
+                    speed: 10.0,
+                    gravity: 12.25,
+                    lifetime: if clip_lifetime {
+                        f64::from(1.5 * MOTION_TICK)
+                    } else {
+                        10.0
+                    },
+                    range: clip_range.then_some(f64::from(half_range)),
+                    blast: None,
+                    ..helix()
+                },
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+                Some(1000),
+            )
+            .unwrap();
+            let step = flight.advance(1001, &[], no_wall).unwrap();
+            // C8042A..C804AD: trial velocity first, then endpoint;
+            // C82C80 interpolates BOTH from their pre-step values.
+            let fraction = if clip_lifetime {
+                (1.5 * MOTION_TICK - MOTION_TICK) / MOTION_TICK
+            } else if clip_range {
+                half_range / (dy * dy + dz * dz).sqrt()
+            } else {
+                1.0
+            };
+            assert_eq!(flight.velocity, [0.0, vy * fraction, 10.0]);
+            assert_eq!(
+                flight.position(),
+                [
+                    0.0,
+                    f64::from(1.0 + (trial_y - 1.0) * fraction),
+                    f64::from((10.0 * MOTION_TICK) * fraction),
+                ]
+            );
+            assert_eq!(step.end.is_some(), fraction < 1.0);
+        }
+    }
+
+    #[test]
+    fn point_sphere_equality_keeps_point_time_and_backs_off_only_the_centre() {
+        let witness = [0.0, 1.0, 1.0];
+        let query = |_: Vec3, _: Vec3, _: f64, radius: f64| {
+            Ok(Some(WallHit {
+                distance: if radius == 0.0 { 1.0 } else { 0.9 },
+                point: witness,
+                normal: [0.0, 0.0, -1.0],
+            }))
+        };
+        let (distance, met) = closest([0.0, 1.0, 0.0], [0.0, 0.0, 1.0], 2.0, 0.0, 0.1, &[], query)
+            .unwrap()
+            .unwrap();
+        // C85500: f32(.9 + .1) == f32(1), so the initial point wins.
+        assert_eq!(distance, 1.0);
+        let Met::Surface(hit, radius) = met else {
+            panic!("point hit must win the equal sphere query");
+        };
+        assert_eq!((hit.point, radius), (witness, 0.0));
+
+        for coordinate in [1.0_f32, 0.004] {
+            let mut flight = ProjectileFlight::new(
+                ProjectileBallistics {
+                    speed: 125.0,
+                    map_radius: if coordinate == 1.0 { 0.1 } else { 0.0 },
+                    blast: None,
+                    ..helix()
+                },
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+                Some(1000),
+            )
+            .unwrap();
+            let end = flight
+                .advance(1001, &[], |_, _, _, _, shape| {
+                    Ok(Some(WallHit {
+                        distance: f64::from(match shape {
+                            MapShape::ProjectilePoint => coordinate,
+                            MapShape::Sphere(_) => coordinate - 0.1,
+                            MapShape::Ray => panic!("a blast-free projectile casts no sight ray"),
+                        }),
+                        point: [0.0, 1.0, f64::from(coordinate)],
+                        normal: [0.0, 0.0, -1.0],
+                    }))
+                })
+                .unwrap()
+                .end
+                .unwrap();
+            let expected = if coordinate >= 0.005 {
+                coordinate - 0.005
+            } else {
+                0.0
+            };
+            assert_eq!(end.point, [0.0, 1.0, f64::from(expected)]);
+            assert_eq!(
+                end.travelled,
+                straight_contact([0.0, 1.0, 0.0], 125.0, 0, f64::from(coordinate)).1
+            );
+        }
+    }
+
+    #[test]
+    fn bounce_push_uses_radius_and_actual_obstacle_witness() {
+        use lucy_script::weapons::Bounce;
+        for (radius, separation) in [(0.0_f32, 0.0_f32), (0.1, 0.09), (0.1, 0.1), (0.2, 0.09)] {
+            let mut flight = ProjectileFlight::new(
+                ProjectileBallistics {
+                    speed: 10.0,
+                    bounce: Some(Bounce {
+                        count: 99,
+                        bounces: [true; 3],
+                        ends: [false; 3],
+                        restitution: 0.5,
+                        tangent_deceleration: 0.0,
+                        tangent_scale: 1.0,
+                        ceiling: -0.7,
+                        floor: 0.7,
+                    }),
+                    ..helix()
+                },
+                [0.0, f64::from(separation), 0.0],
+                [0.0, -1.0, 0.0],
+                Some(1000),
+            )
+            .unwrap();
+            assert!(flight.bounce(
+                WallHit {
+                    distance: 0.0,
+                    point: [0.0; 3],
+                    normal: [0.0, 1.0, 0.0],
+                },
+                f64::from(radius),
+                0.0,
+            ));
+            // C87C27..C87C7E: max(1 mm, radius - |centre-witness| - 2.5 mm).
+            let push = (radius - separation - 0.0025).max(0.0).max(0.001);
+            assert_eq!(flight.position(), [0.0, f64::from(separation + push), 0.0]);
+            assert_eq!(flight.velocity, [0.0, 5.0, 0.0]);
+        }
+    }
+
+    #[test]
+    fn outward_zero_fraction_overlaps_push_without_flipping_velocity() {
+        let mut flight = ProjectileFlight::new(
+            junkrat_grenade(),
+            [54.5654296875, 1.0059988498687744, 42.19281768798828],
+            [0.0, 1.0, 0.0],
+            Some(4619),
+        )
+        .unwrap();
+        let velocity = [0.0, 6.337_564_f32, 0.0];
+        flight.velocity = velocity;
+        let hit = WallHit {
+            distance: 0.0,
+            point: [54.5654296875, 1.0099987983703613, 42.19281768798828],
+            normal: [0.0, f64::from(1.000_000_1_f32), 0.0],
+        };
+        // Two actual C87B80 entries at frame4752, after its point hit:
+        // ~93.5 mm then ~8 mm, with positive velocity unchanged.
+        for expected_y in [1.099_498_9_f32, 1.107_498_8_f32] {
+            assert!(flight.bounce(hit, 0.1, 0.0));
+            assert_eq!(flight.position()[1], f64::from(expected_y));
+            assert_eq!(flight.velocity, velocity);
+        }
+        let position = flight.position();
+        assert!(flight.bounce(hit, 0.1, 0.5));
+        assert_eq!(flight.position(), position);
+        assert_eq!(flight.velocity, velocity);
+    }
+
+    #[test]
+    fn contact_interpolates_velocity_before_bouncing_and_flies_the_remainder() {
+        use lucy_script::weapons::Bounce;
+        let wall_z = (10.0_f32 * MOTION_TICK) * 0.5;
+        let world = wall_at(f64::from(wall_z));
+        let mut flight = ProjectileFlight::new(
+            ProjectileBallistics {
+                speed: 10.0,
+                gravity: 12.25,
+                blast: None,
+                bounce: Some(Bounce {
+                    count: 99,
+                    bounces: [true; 3],
+                    ends: [false; 3],
+                    restitution: 0.5,
+                    tangent_deceleration: 0.0,
+                    tangent_scale: 1.0,
+                    ceiling: -0.7,
+                    floor: 0.7,
+                }),
+                ..helix()
+            },
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            Some(1000),
+        )
+        .unwrap();
+        assert!(
+            flight
+                .advance(1001, &[], cast(&world))
+                .unwrap()
+                .end
+                .is_none()
+        );
+        // C7FC80 rolls trial velocity back by the hit fraction .5.
+        // C87B80 reflects z; the remaining .5 frame applies gravity again.
+        let trial_vy = -12.25_f32 * MOTION_TICK;
+        let dy = (1.0_f32 + trial_vy * MOTION_TICK) - 1.0;
+        let dz = 10.0_f32 * MOTION_TICK;
+        let impact_y = 1.0_f32 + dy * 0.5;
+        let moved_y = impact_y - 1.0;
+        let moved_z = dz * 0.5;
+        let moved = (moved_y * moved_y + moved_z * moved_z).sqrt();
+        let centre_y = impact_y - moved_y / moved * 0.005;
+        let centre_z = (moved_z - moved_z / moved * 0.005) - 0.001;
+        let half = 0.5 * MOTION_TICK;
+        let vy = trial_vy * 0.5 - half * 12.25;
+        assert_eq!(flight.velocity, [0.0, vy, -5.0]);
+        assert_eq!(
+            flight.position(),
+            [
+                0.0,
+                f64::from(centre_y + vy * half),
+                f64::from(centre_z - 5.0 * half)
+            ]
+        );
+        assert_eq!(flight.travelled, 2.0 * f64::from(half));
+        assert_eq!(flight.bounces, 1);
+    }
 
     #[test]
     fn an_expiry_burst_keeps_command_frame_separate_from_clipped_age() {
@@ -1060,7 +1374,7 @@ mod tests {
         shell.set_owner_frame(1000);
         shell.advance(1000, &[], no_wall).unwrap();
         let end = shell.advance(1020, &[], no_wall).unwrap().end.unwrap();
-        let physical = 8.0 * TICK + f64::from(0.15_f32 - 9.0 * MOTION_TICK);
+        let physical = lifetime_motion(60.0, 0.15, 9).1;
         assert!((end.travelled - physical).abs() < 1e-12);
         assert_eq!(shell.owner_impact_frame(), Some(1009));
         let mut children: Vec<_> = shell.take_expiry_children().collect();
@@ -1077,17 +1391,21 @@ mod tests {
         assert_eq!(
             children
                 .iter()
-                .map(|child| child.direction)
+                .map(|child| child.velocity)
                 .collect::<Vec<_>>(),
             expected
+                .into_iter()
+                .map(|direction| direction.map(|part| part as f32 * 80.0))
+                .collect::<Vec<_>>()
         );
         for child in &mut children {
             assert_eq!(child.last_tick, Some(1009));
             assert_eq!(child.owner_impact_frame(), Some(1009));
+            let expected = linear_motion(child.position(), child.velocity, 11, 0.0).2;
             assert!(child.advance(1020, &[], no_wall).unwrap().end.is_none());
             assert_eq!(child.frame_age, 11);
             assert_eq!(child.owner_impact_frame(), Some(1020));
-            assert!((child.flown - 80.0 * 11.0 * TICK).abs() < 1e-9);
+            assert_eq!(child.flown, expected);
         }
     }
 
@@ -1170,9 +1488,9 @@ mod tests {
         let end = shell.advance(tick, &[], no_wall).unwrap().end.unwrap();
         // Creation counts toward the deadline without moving. Eight
         // complete physical steps, then the ninth frame's f32 remainder.
-        let physical = 8.0 * TICK + f64::from(0.15_f32 - 9.0 * MOTION_TICK);
+        let (point, physical, _) = lifetime_motion(60.0, 0.15, 9);
         assert!((end.travelled - physical).abs() < 1e-12);
-        assert!((end.point[2] - 60.0 * physical).abs() < 1e-12);
+        assert_eq!(end.point[2], point[2]);
         assert!(!end.exploded);
         let mut children: Vec<_> = shell.take_expiry_children().collect();
         assert_eq!(children.len(), 25);
@@ -1220,9 +1538,12 @@ mod tests {
         assert_eq!(
             children
                 .iter()
-                .map(|child| child.direction)
+                .map(|child| child.velocity)
                 .collect::<Vec<_>>(),
             expected
+                .into_iter()
+                .map(|direction| direction.map(|part| part as f32 * 80.0))
+                .collect::<Vec<_>>()
         );
         let target = [(7, target(0.0, 10.5))];
         let mut damage = 0.0;
@@ -1305,6 +1626,7 @@ mod tests {
                 }),
             }),
             radius: 0.0,
+            map_radius: 0.0,
             gravity: 0.0,
             fuse: None,
             bounce: None,
@@ -1335,6 +1657,7 @@ mod tests {
                 knockback: None,
             }),
             radius: 0.0,
+            map_radius: 0.0,
             gravity,
             fuse: Some(STICK_FUSE),
             bounce: None,
@@ -1355,7 +1678,20 @@ mod tests {
         }
     }
 
-    fn no_wall(_: Vec3, _: Vec3, _: f64, _: Option<u64>) -> Result<Option<WallHit>, IndexError> {
+    fn no_wall(
+        _: Vec3,
+        _: Vec3,
+        _: f64,
+        profile: Option<u64>,
+        shape: MapShape,
+    ) -> Result<Option<WallHit>, IndexError> {
+        if profile == Some(BLAST_SIGHT_PROFILE) {
+            assert_eq!(
+                shape,
+                MapShape::Ray,
+                "explosion sight is always an exact point ray"
+            );
+        }
         Ok(None)
     }
 
@@ -1402,13 +1738,47 @@ mod tests {
     }
 
     fn cast(world: &TriangleIndex) -> impl MapRay + '_ {
-        |origin, direction, reach, _| {
-            world.cast_ray(origin, direction, reach, 0x18).map(|hit| {
-                hit.map(|hit| WallHit {
-                    distance: hit.distance,
-                    normal: hit.normal,
-                })
-            })
+        cast_category(world, 0x18)
+    }
+
+    fn cast_category(world: &TriangleIndex, category: u16) -> impl MapRay + '_ {
+        move |origin, direction, reach, profile, shape| {
+            if profile == Some(BLAST_SIGHT_PROFILE) {
+                assert_eq!(
+                    shape,
+                    MapShape::Ray,
+                    "explosion sight is always an exact point ray"
+                );
+            }
+            match shape {
+                MapShape::Ray | MapShape::ProjectilePoint => {
+                    let hit = if shape == MapShape::Ray {
+                        world.cast_ray(origin, direction, reach, category)
+                    } else {
+                        world.cast_ray_including_origin(origin, direction, reach, category)
+                    };
+                    hit.map(|hit| {
+                        hit.map(|hit| WallHit {
+                            distance: hit.distance,
+                            point: hit.point,
+                            normal: hit.normal,
+                        })
+                    })
+                }
+                MapShape::Sphere(radius) => {
+                    let end =
+                        std::array::from_fn(|axis| (origin[axis] + direction[axis] * reach) as f32);
+                    world
+                        .sweep_sphere(origin.map(|part| part as f32), end, radius as f32, category)
+                        .map(|hit| {
+                            hit.map(|hit| WallHit {
+                                distance: reach * f64::from(hit.fraction),
+                                point: hit.point.map(f64::from),
+                                normal: hit.normal.map(f64::from),
+                            })
+                        })
+                }
+            }
         }
     }
 
@@ -1427,14 +1797,16 @@ mod tests {
         );
         assert_eq!(
             flight
-                .advance(1000, &targets, |_, _, _, _| panic!("duplicate tick"))
+                .advance(1000, &targets, |_, _, _, _, _| panic!("duplicate tick"))
                 .unwrap(),
             FlightStep::default()
         );
         let step = flight.advance(1004, &targets, no_wall).unwrap();
         let end = step.end.as_ref().unwrap();
         assert_eq!(end.point, [0.0, 1.0, 2.5]);
-        assert!((end.travelled - 0.05).abs() < 1e-12);
+        let physical = straight_contact([0.0, 1.0, 0.0], 50.0, 3, 2.5).1;
+        assert!((end.travelled - physical).abs() < 1e-12);
+        assert!(end.exploded);
         assert_eq!(damage(&step), [(1, 40.0), (1, 80.0), (2, 60.0)]);
         assert!(
             step.impacts
@@ -1443,10 +1815,29 @@ mod tests {
         );
         assert_eq!(
             flight
-                .advance(1005, &targets, |_, _, _, _| panic!("already ended"))
+                .advance(1005, &targets, |_, _, _, _, _| panic!("already ended"))
                 .unwrap(),
             FlightStep::default()
         );
+        // Absent blast versus a present, harmless blast: both still deal
+        // their direct 40, but only the latter requests an explosion.
+        for explodes in [false, true] {
+            let mut ballistics = helix();
+            if explodes {
+                ballistics.blast.as_mut().unwrap().hit.amount = 0.0;
+            } else {
+                ballistics.blast = None;
+            }
+            let mut flight =
+                ProjectileFlight::new(ballistics, [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], Some(1000))
+                    .unwrap();
+            let step = flight.advance(1004, &targets, no_wall).unwrap();
+            let end = step.end.as_ref().unwrap();
+            assert_eq!(end.point, [0.0, 1.0, 2.5]);
+            assert!((end.travelled - physical).abs() < 1e-12);
+            assert_eq!(end.exploded, explodes);
+            assert_eq!(damage(&step), [(1, 40.0)]);
+        }
     }
 
     /// A Helix Rocket (radius 0.2 m) flying 0.6 m beside a body's axis
@@ -1477,7 +1868,8 @@ mod tests {
         // The centres are 0.7 m apart where they meet: 0.6 across, so
         // sqrt(0.49 - 0.36) along the flight before the body's axis.
         let met = 3.0 - (0.7f64 * 0.7 - 0.6 * 0.6).sqrt();
-        assert!((end.point[2] - met).abs() < 1e-9, "{:?}", end.point);
+        let expected = straight_contact([0.0, 1.0, 0.0], 50.0, 3, met).0;
+        assert!((end.point[2] - expected[2]).abs() < 1e-9, "{:?}", end.point);
         assert_eq!(step.impacts[0].entity, 1);
         assert_eq!(step.impacts[0].damage, 40.0);
 
@@ -1487,9 +1879,12 @@ mod tests {
         let step = walled
             .advance(1004, &[(1, target(0.0, 2.8))], cast(&world))
             .unwrap();
-        // The sphere would meet the capsule at 2.1, the wall stops its
-        // centre at 2.0, and the wall hides the body from the explosion.
-        assert_eq!(step.end.as_ref().unwrap().point, [0.0, 1.0, 2.0]);
+        // C85FD1 backs the centre 5 mm off the point hit without
+        // changing its witness or collision time.
+        assert_eq!(
+            step.end.as_ref().unwrap().point,
+            [0.0, 1.0, f64::from(2.0_f32 - 0.005)]
+        );
         assert!(step.impacts.is_empty(), "{step:?}");
 
         // Through the body on its axis to the wall 1 m behind it; the
@@ -1501,7 +1896,11 @@ mod tests {
         let step = passing
             .advance(1006, &[(1, target(0.0, 3.0))], cast(&world))
             .unwrap();
-        assert_eq!(step.end.as_ref().unwrap().point, [0.0, 1.0, 4.0]);
+        // CECE40 admits the next frame's tiny positive point hit:
+        // after five native f32 steps, z=3.999999761581421. Its
+        // remaining travel to the plane is <5 mm, so C85FD1 keeps START.
+        let expected = linear_motion([0.0, 1.0, 0.0], [0.0, 0.0, 50.0], 5, 0.0).0;
+        assert_eq!(step.end.as_ref().unwrap().point, expected);
         assert_eq!(damage(&step), [(1, 80.0)]);
     }
 
@@ -1520,8 +1919,35 @@ mod tests {
                 cast(&world),
             )
             .unwrap();
-        assert_eq!(step.end.as_ref().unwrap().point, [0.0, 1.0, 1.0]);
+        assert_eq!(
+            step.end.as_ref().unwrap().point,
+            [0.0, 1.0, f64::from(1.0_f32 - 0.005)]
+        );
         assert_eq!(damage(&step), [(2, 80.0)]);
+        for explodes in [false, true] {
+            let mut ballistics = helix();
+            if explodes {
+                ballistics.blast.as_mut().unwrap().hit.amount = 0.0;
+            } else {
+                ballistics.blast = None;
+            }
+            let mut flight =
+                ProjectileFlight::new(ballistics, [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], Some(1000))
+                    .unwrap();
+            let step = flight
+                .advance(
+                    1002,
+                    &[(1, target(0.0, 3.0)), (2, target(1.2, 0.2))],
+                    cast(&world),
+                )
+                .unwrap();
+            let end = step.end.as_ref().unwrap();
+            assert_eq!(end.point, [0.0, 1.0, f64::from(1.0_f32 - 0.005)]);
+            let physical = straight_contact([0.0, 1.0, 0.0], 50.0, 1, 1.0).1;
+            assert!((end.travelled - physical).abs() < 1e-12);
+            assert_eq!(end.exploded, explodes);
+            assert!(step.impacts.is_empty());
+        }
         let short = ProjectileBallistics {
             // Creation consumes 16 ms without motion; 26 ms leaves a
             // final physical 10 ms sweep (C82C80's f32 lifetime cut).
@@ -1534,7 +1960,11 @@ mod tests {
             .advance(1000, &[(1, target(0.0, 1.0))], no_wall)
             .unwrap();
         let end = step.end.as_ref().unwrap();
-        assert_eq!((end.point[2], end.travelled), (0.5, 0.01));
+        // C82C80 clips first; C85500 then fractions the shortened chord.
+        let limit = (0.026_f32 - MOTION_TICK) / MOTION_TICK;
+        let reach = (50.0 * MOTION_TICK) * limit;
+        let physical = f64::from((MOTION_TICK * limit) * (0.5 / reach));
+        assert_eq!((end.point[2], end.travelled), (0.5, physical));
         assert_eq!(step.impacts[0].damage, 40.0);
         let mut flight =
             ProjectileFlight::new(short, [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], None).unwrap();
@@ -1542,8 +1972,8 @@ mod tests {
             .advance(1000, &[(1, target(1.0, 1.0))], no_wall)
             .unwrap();
         let end = step.end.as_ref().unwrap();
-        let partial = f64::from(0.026_f32 - MOTION_TICK);
-        assert_eq!((end.point[2], end.travelled), (50.0 * partial, partial));
+        let (point, partial, _) = lifetime_motion(50.0, 0.026, 1);
+        assert_eq!((end.point[2], end.travelled), (point[2], partial));
         assert!(step.impacts.is_empty());
 
         // A finite lifetime shorter than the committed creation frame
@@ -1583,6 +2013,7 @@ mod tests {
             direct: None,
             blast: None,
             radius: 0.0,
+            map_radius: 0.0,
             gravity: 0.0,
             fuse: None,
             bounce: Some(bounce),
@@ -1609,12 +2040,11 @@ mod tests {
             FlightStep::default()
         );
         assert!(
-            (flight.position[2] - (2.0 - 0.001 - 1.2)).abs() < 1e-6,
+            (flight.position[2] - (2.0 - 0.005 - 0.001 - 1.2)).abs() < 1e-6,
             "{:?}",
             flight.position
         );
-        assert!((flight.direction[2] + 1.0).abs() < 1e-12);
-        assert!((flight.speed - 20.0).abs() < 1e-9);
+        assert_eq!(flight.velocity, [0.0, 0.0, -20.0]);
 
         let translocator = Bounce {
             bounces: [true, true, false],
@@ -1628,14 +2058,14 @@ mod tests {
         )
         .unwrap();
         let end = flight.advance(1010, &[], cast(&floor())).unwrap().end;
-        assert!(end.unwrap().point[1].abs() < 1e-6);
+        assert!((end.unwrap().point[1] - 0.005).abs() < 1e-6);
 
         let spent = Bounce { count: 0, ..moira };
         let mut flight =
             ProjectileFlight::new(orb(spent), [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], Some(1000))
                 .unwrap();
         let end = flight.advance(1010, &[], cast(&wall)).unwrap().end;
-        assert!((end.unwrap().point[2] - 2.0).abs() < 1e-6);
+        assert!((end.unwrap().point[2] - f64::from(2.0_f32 - 0.005)).abs() < 1e-6);
     }
 
     /// A Helix Rocket fired straight down from the eye bursts on the floor
@@ -1657,7 +2087,7 @@ mod tests {
                 ProjectileFlight::new(rocket, [0.0, 1.55, 0.0], [0.0, -1.0, 0.0], Some(1000))
                     .unwrap();
             let step = flight.advance(1002, &[], cast(&floor())).unwrap();
-            assert!(step.end.unwrap().point[1].abs() < 1e-9);
+            assert!((step.end.unwrap().point[1] - f64::from(0.005_f32)).abs() < 1e-9);
             flight.own_blast(&own, cast(&floor())).unwrap().unwrap()
         };
         let blast = at_feet(1.0);
@@ -1676,16 +2106,17 @@ mod tests {
         let mut flight =
             ProjectileFlight::new(helix(), [0.0, 1.55, 0.0], [0.0, 0.0, 1.0], Some(1000)).unwrap();
         let step = flight.advance(1002, &[], cast(&wall)).unwrap();
-        assert_eq!(step.end.unwrap().point, [0.0, 1.55, 1.0]);
+        let point = [0.0, f64::from(1.55_f32), f64::from(1.0_f32 - 0.005)];
+        assert_eq!(step.end.unwrap().point, point);
         let blast = flight.own_blast(&own, cast(&wall)).unwrap().unwrap();
         // From the capsule's top end, 1.5 m up, less its radius.
-        assert!((blast.distance - (1.0f64.hypot(0.05) - 0.5)).abs() < 1e-12);
+        assert!((blast.distance - (point[2].hypot(point[1] - 1.5) - 0.5)).abs() < 1e-12);
         assert_eq!(blast.damage, 40.0);
-        // The line from the burst (1.55 m up, 1 m ahead) to his centre (1 m
-        // up): pushed back along the ground; its downward part is floored at
-        // `m_583C208B` (0) while the upward ring holds.
-        let length = 0.55f64.hypot(1.0);
-        let line = [0.0, -0.55 / length, -1.0 / length];
+        // C85FD1's 5 mm backoff changes both distance and push direction.
+        // C7FC80 also stores the original eye height as f32.
+        let down = point[1] - 1.0;
+        let length = down.hypot(point[2]);
+        let line = [0.0, -down / length, -point[2] / length];
         let expected = helix()
             .blast
             .unwrap()
@@ -1710,11 +2141,10 @@ mod tests {
         assert_eq!(flight.own_blast(&own, no_wall).unwrap(), None);
     }
 
-    /// Fired level from 1.5 m at 20 m/s under 9.8 m/s² (Junkrat's and
-    /// Hanzo's arc), the projectile lands where and when the parabola meets
-    /// the floor, sweeping the ticks it missed.
+    /// C7FC80's semi-implicit f32 arc, swept in chords even across missed
+    /// command frames; C85FD1 backs the centre off the point witness.
     #[test]
-    fn an_arc_lands_where_its_parabola_meets_the_ground() {
+    fn an_arc_lands_where_its_native_discrete_chord_meets_the_ground() {
         let grenade = ProjectileBallistics {
             speed: 20.0,
             gravity: 9.8,
@@ -1730,11 +2160,35 @@ mod tests {
             end = flight.advance(tick, &[], cast(&ground)).unwrap().end;
         }
         let end = end.unwrap();
-        let fall = (2.0 * 1.5 / 9.8f64).sqrt();
-        assert!((end.travelled - fall).abs() < 1e-3, "{}", end.travelled);
-        assert!((end.point[0] - 20.0 * fall).abs() < 0.02, "{:?}", end.point);
-        assert!(end.point[1].abs() < 1e-9 && end.point[2] == 0.0);
-        assert_eq!(tick, 1000 + 3 * (fall / (3.0 * TICK)).ceil() as u32);
+        // Thirty-four complete gravity-first frames precede the floor
+        // crossing in frame35. Accumulate f32 state, not an analytic arc.
+        let mut x = 0.0_f32;
+        let mut y = 1.5_f32;
+        let mut vy = 0.0_f32;
+        for _ in 0..34 {
+            vy -= MOTION_TICK * 9.8;
+            x += 20.0 * MOTION_TICK;
+            y += vy * MOTION_TICK;
+        }
+        vy -= MOTION_TICK * 9.8;
+        let dx = (x + 20.0 * MOTION_TICK) - x;
+        let dy = (y + vy * MOTION_TICK) - y;
+        let fraction = (-f64::from(y) / f64::from(dy)) as f32;
+        let impact_x = x + dx * fraction;
+        let impact_y = y + dy * fraction;
+        let moved_x = impact_x - x;
+        let moved_y = impact_y - y;
+        let length = (moved_x * moved_x + moved_y * moved_y).sqrt();
+        let point = [
+            f64::from(impact_x - moved_x / length * 0.005),
+            f64::from(impact_y - moved_y / length * 0.005),
+            0.0,
+        ];
+        let physical = 34.0 * TICK + f64::from(MOTION_TICK * fraction);
+        assert!((end.travelled - physical).abs() < 1e-3, "{}", end.travelled);
+        assert!((end.point[0] - point[0]).abs() < 0.02, "{:?}", end.point);
+        assert!((end.point[1] - point[1]).abs() < 1e-9 && end.point[2] == 0.0);
+        assert_eq!(tick, 1036);
     }
 
     /// The arc dips onto a short target that a straight shot passes over.
@@ -1772,8 +2226,8 @@ mod tests {
         assert!(straight.impacts.is_empty());
         // Creation consumes a deadline frame: 42 full physical steps,
         // then the native frame43 remainder, not .7 s of travel.
-        let physical = 42.0 * TICK + f64::from(0.7_f32 - 43.0 * MOTION_TICK);
-        assert!((straight.end.unwrap().point[0] - 20.0 * physical).abs() < 1e-9);
+        let expected = lifetime_motion(20.0, 0.7, 43).0[2];
+        assert!((straight.end.unwrap().point[0] - expected).abs() < 1e-9);
         let arc = fly(9.8);
         assert_eq!(damage(&arc), [(7, 40.0)]);
         let point = arc.end.unwrap().point;
@@ -1814,11 +2268,11 @@ mod tests {
         assert!(by.impacts.is_empty());
         // C7B1E0's frame125 cut: 124 physical steps plus its f32
         // remainder, not speed times the full two-second lifetime.
-        let physical = 124.0 * TICK + f64::from(2.0_f32 - 125.0 * MOTION_TICK);
-        assert!((by.end.unwrap().point[0] - 50.0 * physical).abs() < 1e-9);
+        let expected = lifetime_motion(50.0, 2.0, 125).0[2];
+        assert!((by.end.unwrap().point[0] - expected).abs() < 1e-9);
         let struck = fly(0.0, &shaped);
         assert_eq!(damage(&struck), [(4, 40.0), (4, 80.0)]);
-        assert!((struck.end.unwrap().point[0] - 4.7).abs() < 1e-9);
+        assert!((struck.end.unwrap().point[0] - f64::from(4.7_f32)).abs() < 1e-9);
         assert!(struck.impacts.iter().all(|impact| !impact.critical));
         let shuriken = |y, body: &TargetPose| {
             let ballistics = ProjectileBallistics {
@@ -1881,9 +2335,10 @@ mod tests {
                 .advance(
                     tick,
                     &[(1, bot.clone()), (2, behind.clone()), (3, near)],
-                    |_, _, _, profile| {
-                        // Only its explosion's sight rays.
+                    |_, _, _, profile, shape| {
+                        // Only its explosion's exact point sight rays.
                         assert_eq!(profile, Some(BLAST_SIGHT_PROFILE));
+                        assert_eq!(shape, MapShape::Ray);
                         Ok(None)
                     },
                 )
@@ -1894,9 +2349,9 @@ mod tests {
             assert!(step.impacts.is_empty());
         };
         let end = step.end.as_ref().unwrap();
-        let fuse_end = 2.5 / 15.0 + STICK_FUSE;
+        let fuse_end = straight_contact([0.0, 1.0, 0.0], 15.0, 10, 2.5).1 + STICK_FUSE;
         assert!((end.travelled - fuse_end).abs() < 1e-9);
-        assert_eq!(tick, 999 + (fuse_end / TICK).ceil() as u32);
+        assert_eq!(tick, 999 + (fuse_end / 0.016).ceil() as u32);
         assert_eq!(end.point, [bot.feet[0], 1.0, 2.5]);
         let hits = damage(&step);
         assert_eq!(hits.len(), 2, "{hits:?}");
@@ -1925,12 +2380,32 @@ mod tests {
             .find(|step| step.end.is_some() || !step.impacts.is_empty())
             .unwrap();
         assert_eq!(damage(&step), [(2, 350.0)]);
-        // It met the wall after 1/15 s, 1/15 m lower (the chord within 1 mm).
+        // C7FC80: four complete gravity-first chords, then z=1 on
+        // chord5. C85FD1 shifts only the centre 5 mm back along that chord.
+        let mut y = 1.0_f32;
+        let mut z = 0.0_f32;
+        let mut vy = 0.0_f32;
+        for _ in 0..4 {
+            vy -= MOTION_TICK * 30.0;
+            y += vy * MOTION_TICK;
+            z += 15.0 * MOTION_TICK;
+        }
+        vy -= MOTION_TICK * 30.0;
+        let dy = (y + vy * MOTION_TICK) - y;
+        let dz = (z + 15.0 * MOTION_TICK) - z;
+        let fraction = ((1.0 - f64::from(z)) / f64::from(dz)) as f32;
+        let impact_y = y + dy * fraction;
+        let impact_z = z + dz * fraction;
+        let moved_y = impact_y - y;
+        let moved_z = impact_z - z;
+        let length = (moved_y * moved_y + moved_z * moved_z).sqrt();
+        let expected_y = impact_y - moved_y / length * 0.005;
+        let expected_z = impact_z - moved_z / length * 0.005;
         let end = step.end.unwrap();
-        let flight = 1.0 / 15.0;
-        assert!((end.travelled - (flight + STICK_FUSE)).abs() < 1e-9);
-        assert!((end.point[2] - 1.0).abs() < 1e-9);
-        assert!((end.point[1] - (1.0 - 15.0 * flight * flight)).abs() < 1e-3);
+        let physical = 4.0 * TICK + f64::from(MOTION_TICK * fraction);
+        assert!((end.travelled - (physical + STICK_FUSE)).abs() < 1e-9);
+        assert!((end.point[2] - f64::from(expected_z)).abs() < 1e-9);
+        assert!((end.point[1] - f64::from(expected_y)).abs() < 1e-3);
         let quick = ProjectileBallistics {
             lifetime: 0.1,
             ..pulse_bomb(0.0)
@@ -1948,7 +2423,7 @@ mod tests {
         assert!(step.impacts.is_empty());
         // Five complete physical steps, then the native sixth-frame
         // f32 lifetime cut. The creation frame consumes deadline age.
-        let physical = 5.0 * TICK + f64::from(0.1_f32 - 6.0 * MOTION_TICK);
+        let physical = lifetime_motion(15.0, 0.1, 6).1;
         assert!((step.end.unwrap().travelled - physical).abs() < 1e-12);
     }
 
@@ -1974,6 +2449,7 @@ mod tests {
             }),
             blast: None,
             radius: 0.0,
+            map_radius: 0.0,
             gravity: 0.0,
             fuse: None,
             bounce: None,
@@ -2027,10 +2503,19 @@ mod tests {
         let (straight, flown) = ranged(0.0, 1.0, 0.0);
         assert!(!straight.exploded);
         assert!((flown - 10.0).abs() < 1e-9 && (straight.point[2] - 10.0).abs() < 1e-9);
-        assert!((straight.travelled - 0.5).abs() < 1e-9);
+        let before = linear_motion([0.0; 3], [0.0, 0.0, 20.0], 31, 0.0);
+        let next = before.0[2] as f32 + 20.0 * MOTION_TICK;
+        let fraction = (10.0_f32 - before.2 as f32) / (next - before.0[2] as f32);
+        let expected = linear_motion([0.0; 3], [0.0, 0.0, 20.0], 31, fraction);
+        assert!((straight.travelled - expected.1).abs() < 1e-9);
         let (slowed, _) = ranged(0.0, 0.275, 0.0);
         assert!((slowed.point[2] - 10.0).abs() < 1e-9);
-        assert!((slowed.travelled - 0.5 / 0.275).abs() < 1e-9);
+        // C7FC80 scales displacement after multiplying velocity by h.
+        let before = linear_scaled_motion([0.0; 3], [0.0, 0.0, 20.0], 0.275, 113, 0.0);
+        let next = before.0[2] as f32 + (20.0_f32 * MOTION_TICK) * 0.275;
+        let fraction = (10.0_f32 - before.2 as f32) / (next - before.0[2] as f32);
+        let expected = linear_scaled_motion([0.0; 3], [0.0, 0.0, 20.0], 0.275, 113, fraction);
+        assert!((slowed.travelled - expected.1).abs() < 1e-9);
         let (arc, flown) = ranged(9.8, 1.0, std::f64::consts::FRAC_PI_4);
         assert!((flown - 10.0).abs() < 1e-9);
         let line = arc.point.iter().map(|part| part * part).sum::<f64>().sqrt();
@@ -2064,18 +2549,18 @@ mod tests {
             // Lifetime expiry is 33 full physical steps plus frame34's
             // f32 remainder (C7B1E0 -> C82C80).
             let physical = if range_end {
-                0.55
+                let before = linear_motion([0.0; 3], [0.0, 0.0, 50.0], 34, 0.0);
+                let next = before.0[2] as f32 + 50.0 * MOTION_TICK;
+                let fraction = (27.5_f32 - before.2 as f32) / (next - before.0[2] as f32);
+                linear_motion([0.0; 3], [0.0, 0.0, 50.0], 34, fraction).1
             } else {
-                33.0 * TICK + f64::from(0.55_f32 - 34.0 * MOTION_TICK)
+                lifetime_motion(50.0, 0.55, 34).1
             };
             assert!((end.travelled - physical).abs() < 1e-12);
         }
     }
 
-    /// Junkrat `022B`: a slow floor bounce arms a 0.2 s lifetime no
-    /// earlier than launch + 0.5 s, not the volley's 10 s failsafe.
-    #[test]
-    fn a_slow_floor_bounce_arms_the_grenades_short_lifetime() {
+    fn junkrat_grenade() -> ProjectileBallistics {
         use lucy_script::weapons::{Bounce, Landing};
         let mut grenade = helix();
         grenade.speed = 10.0;
@@ -2099,8 +2584,15 @@ mod tests {
             lifetime: f64::from(0.2f32),
             minimum_age: 0.5,
         });
+        grenade
+    }
+
+    /// Junkrat `022B`: a slow floor bounce arms a 0.2 s lifetime no
+    /// earlier than launch + 0.5 s, not the volley's 10 s failsafe.
+    #[test]
+    fn a_slow_floor_bounce_arms_the_grenades_short_lifetime() {
         let mut flight = ProjectileFlight::new(
-            grenade.clone(),
+            junkrat_grenade(),
             [0.0, 0.1, 0.0],
             [0.0, -1.0, 0.0],
             Some(1000),
@@ -2117,62 +2609,147 @@ mod tests {
         // C7B1E0 uses anchor31, integer offset612. Frame44 therefore
         // starts at q=625, leaving 9.536743e-7 s, not another full tick.
         // No permanent creation-frame subtraction survives the rebase.
-        let physical = 43.0 * TICK + f64::from(10.0_f32 - 625.0 * MOTION_TICK);
+        // Only frame1 splits at a contact in this fixture. Native
+        // consumed/remainder seconds are rounded separately as f32.
+        let trial_y = 0.1_f32 + (-10.0_f32 - MOTION_TICK * 12.25) * MOTION_TICK;
+        let fraction = ((0.0_f64 - f64::from(0.1_f32)) / f64::from(trial_y - 0.1_f32)) as f32;
+        assert_eq!(fraction.to_bits(), 0x3f1c_ec9f);
+        assert_eq!((MOTION_TICK * fraction).to_bits(), 0x3c20_b0c3);
+        let split_correction =
+            f64::from(MOTION_TICK * fraction) + f64::from(MOTION_TICK * (1.0 - fraction)) - TICK;
+        let final_seconds = MOTION_TICK * ((10.0_f32 - 625.0 * MOTION_TICK) / MOTION_TICK);
+        let physical = 43.0 * TICK + split_correction + f64::from(final_seconds);
         assert!((end.travelled - physical).abs() < 1e-12, "{end:?}");
+    }
 
+    #[test]
+    fn a_fast_bounce_does_not_arm_landing_and_a_late_slow_bounce_anchors_to_its_frame() {
+        let mut grenade = junkrat_grenade();
         // The first oblique bounce still exceeds the speed gate:
         // tangent (20 - 300*.016)*.75 = 11.4; normal 15*.5 = 7.5.
         grenade.speed = 25.0;
         let mut fast =
             ProjectileFlight::new(grenade, [0.0; 3], [0.0, -0.6, 0.8], Some(1000)).unwrap();
-        assert!(fast.bounce([0.0, 1.0, 0.0], [0.0, -0.6, 0.8]));
+        assert!(fast.bounce(
+            WallHit {
+                distance: 0.0,
+                point: [0.0; 3],
+                normal: [0.0, 1.0, 0.0],
+            },
+            0.0,
+            0.0,
+        ));
         fast.arm_landing([0.0, 1.0, 0.0]);
         assert!(fast.landing_anchor.is_none());
-        assert!((fast.speed - (11.4f64.powi(2) + 7.5f64.powi(2)).sqrt()).abs() < 1e-9);
+        let tangent = 20.0_f32 * (((20.0 - 300.0 * MOTION_TICK) / 20.0) * 0.75);
+        let normal = -0.5 * (-0.6_f32 * 25.0);
+        assert_eq!(fast.velocity, [0.0, normal, tangent]);
 
         // A settled floor bounce later than the minimum anchors to its
         // command frame, never to clipped physical seconds.
         fast.frame_age = 134;
-        fast.speed = 1.0;
+        fast.velocity = [0.0, 1.0, 0.0];
         fast.arm_landing([0.0, 1.0, 0.0]);
         assert_eq!(fast.landing_anchor, Some(134));
         fast.frame_age = 147;
         assert_eq!(
-            fast.deadline_remaining(),
-            f64::from(10.0_f32 - 625.0 * MOTION_TICK)
+            (fast.ballistics.lifetime as f32 - fast.deadline_age()).max(0.0),
+            10.0_f32 - 625.0 * MOTION_TICK
         );
+    }
 
-        // Replay the settled spawn-room shot from herogapsa-junkrat3.
-        // C7FC80 seq2805 gives this velocity and centre; its floor is
-        // y=1, translated here to the unit fixture's y=0. Native's
-        // radius-.1 / velocity-first contact arms at birth+133.
-        // This analytic point sweep still arms at134: clocks must not
-        // conceal that separate geometry/integration discrepancy.
+    #[test]
+    fn a_recorded_junkrat_world_shot_matches_native_contact_and_landing_expiry() {
+        // C7FC80 seq2805, herogapsa-junkrat3. Keep world coordinates:
+        // translating the floor to zero changes persisted f32 rounding.
         let velocity: Vec3 = [0.0, -24.97998809814453, 1.0001306533813477];
-        let speed = dot(velocity, velocity).sqrt();
         let mut replay = ProjectileFlight::new(
             ProjectileBallistics {
-                speed,
-                ..fast.ballistics.clone()
+                speed: 25.0,
+                map_radius: 0.1,
+                ..junkrat_grenade()
             },
-            [0.0, 1.250030517578125, 0.0],
-            velocity.map(|part| part / speed),
+            [54.5654296875, 2.250030517578125, 42.1474609375],
+            [0.0, 0.0, 1.0],
             Some(4619),
         )
         .unwrap();
-        let ground = floor();
+        replay.velocity = velocity.map(|part| part as f32);
+        // Actual Range cache 0688.rays.col, mesh0 triangle173063,
+        // ckey9bfaddea0db3f1253453de176e4670b7. Its y is NOT exactly1.
+        let ground = TriangleIndex::new([SceneTriangle {
+            vertices: [
+                [58.34064865112305, 0.9999988079071045, 40.49106979370117],
+                [47.00359344482422, 0.9999988079071045, 42.42011642456055],
+                [59.17936325073242, 0.9999988079071045, 45.420223236083984],
+            ],
+            mask: 0x1fdf,
+            surface: 0,
+        }])
+        .unwrap();
+        // Check the recorded first contact independently of flight
+        // control flow: two full f32 steps, then the third swept chord.
+        let mut start = replay.position().map(|part| part as f32);
+        let mut incoming = velocity.map(|part| part as f32);
+        for _ in 0..2 {
+            incoming[1] -= MOTION_TICK * 12.25;
+            for axis in 0..3 {
+                start[axis] += incoming[axis] * MOTION_TICK;
+            }
+        }
+        incoming[1] -= MOTION_TICK * 12.25;
+        let trial = std::array::from_fn(|axis| start[axis] + incoming[axis] * MOTION_TICK);
+        let contact = ground
+            .sweep_sphere(start, trial, 0.1, 0x40)
+            .unwrap()
+            .unwrap();
+        let centre_y = start[1] + (trial[1] - start[1]) * contact.fraction;
+        assert_eq!(centre_y, 1.099_998_7_f32);
+        assert_eq!(contact.point[1], 1.009_998_8_f32);
+        assert_eq!(contact.normal[1], 1.000_000_1_f32);
+        let mut native_cast = cast_category(&ground, 0x40);
         let (tick, end) = (4620..4800)
             .find_map(|tick| {
+                if tick == 4752 {
+                    // Native C7FC80 entry before the second floor contact.
+                    assert_eq!(
+                        replay.position(),
+                        [54.5654296875, 1.131474494934082, 42.19281768798828]
+                    );
+                    assert_eq!(replay.velocity, [0.0, -12.548_757_f32, 0.0]);
+                }
                 replay
-                    .advance(tick, &[], cast(&ground))
+                    .advance(tick, &[], &mut native_cast)
                     .unwrap()
                     .end
                     .map(|end| (tick, end))
             })
             .unwrap();
-        assert_eq!(replay.landing_anchor, Some(134));
-        assert_eq!((tick, replay.frame_age), (4766, 147));
-        let physical = 146.0 * TICK + f64::from(10.0_f32 - 625.0 * MOTION_TICK);
+        assert_eq!(replay.landing_anchor, Some(133));
+        assert_eq!(
+            replay.bounces, 4,
+            "sphere, point, then two outward overlaps"
+        );
+        assert_eq!((tick, replay.frame_age), (4765, 146));
+        assert_eq!((end.point[1] * 10_000.0).round() / 10_000.0, 2.1020);
+        // C83CB0 anchors4752; C7B1E0/C82C80 expire13 frames later.
+        // Each nonzero contact splits one tick into separately rounded
+        // seconds. Derive the second fraction from its recorded native
+        // pre-step state and actual floor, not the failed duration output.
+        let second_start = 1.131_474_5_f32;
+        let second_velocity = -12.548_757_f32 - MOTION_TICK * 12.25;
+        let second_end = second_start + second_velocity * MOTION_TICK;
+        let second_fraction = ((f64::from(0.999_998_8_f32) - f64::from(second_start))
+            / f64::from(second_end - second_start)) as f32;
+        assert_eq!(second_fraction.to_bits(), 0x3f25_0e98);
+        let split_correction = |fraction: f32| {
+            f64::from(MOTION_TICK * fraction) + f64::from(MOTION_TICK * (1.0 - fraction)) - TICK
+        };
+        let final_seconds = MOTION_TICK * ((10.0_f32 - 625.0 * MOTION_TICK) / MOTION_TICK);
+        let physical = 145.0 * TICK
+            + split_correction(contact.fraction)
+            + split_correction(second_fraction)
+            + f64::from(final_seconds);
         assert!(
             (end.travelled - physical).abs() < 1e-12,
             "recorded-shot replay: frame={tick} physical={physical:.9} point={:?}",
@@ -2206,14 +2783,14 @@ mod tests {
                 flight.advance(1001, &[], no_wall).unwrap(),
                 FlightStep::default()
             );
-            assert_eq!(flight.position(), [0.0, 0.0, 0.96]);
+            assert_eq!(flight.position(), [0.0, 0.0, f64::from(60.0 * MOTION_TICK)]);
             let end = (1002..1020)
                 .find_map(|tick| flight.advance(tick, &[], no_wall).unwrap().end)
                 .unwrap();
-            let physical = 8.0 * TICK + f64::from(0.15_f32 - 9.0 * MOTION_TICK);
+            let (point, physical, _) = lifetime_motion(60.0, 0.15, 9);
             assert_eq!(flight.frame_age, 9);
             assert!((end.travelled - physical).abs() < 1e-12);
-            assert!((end.point[2] - 60.0 * physical).abs() < 1e-12);
+            assert_eq!(end.point[2], point[2]);
             assert!((end.point[2] - 8.04).abs() < 1e-5);
 
             // A target jump traverses exactly the same intermediate
