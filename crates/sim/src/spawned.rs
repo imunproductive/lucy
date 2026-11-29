@@ -800,14 +800,8 @@ mod tests {
         const SOURCE: u32 = 0xa000_0101;
         let data = lucy_testkit::runtime_dir().join("data");
         let graphs = Arc::new(GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap());
-        let mut spawned = SpawnedEntities::new(
-            graphs,
-            Arc::new(SpawnGraphs::new()),
-            0,
-            0,
-            0.0,
-            None,
-        );
+        let mut spawned =
+            SpawnedEntities::new(graphs, Arc::new(SpawnGraphs::new()), 0, 0, 0.0, None);
         let foreign: Arc<[(u32, Variables)]> =
             Arc::from([(SOURCE, Variables::from([(253, Value::Float(200.0))]))]);
         spawned.set_foreign_variables(&foreign);
@@ -1316,14 +1310,8 @@ mod tests {
         );
         // Real derivation omits this empty-root definition from the legacy
         // graph index. Metadata alone must admit both physical identities.
-        let mut spawned = SpawnedEntities::new(
-            graphs,
-            Arc::new(SpawnGraphs::new()),
-            0,
-            0,
-            0.0,
-            None,
-        );
+        let mut spawned =
+            SpawnedEntities::new(graphs, Arc::new(SpawnGraphs::new()), 0, 0, 0.0, None);
         let shot = (
             BodyId {
                 entity: 0xa000_0101,
