@@ -212,7 +212,7 @@ class Session:
         import argparse
         from tools import gamelock
         try:
-            gamelock.release(argparse.Namespace(name=self.owner))
+            gamelock.release(argparse.Namespace(name=self.owner, hold_pid=os.getpid()))
         except SystemExit as error:
             self.log(f"[owprobe] could not release the game lock: {error}")
         self._team_locked = False
