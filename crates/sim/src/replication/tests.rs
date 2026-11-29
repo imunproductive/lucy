@@ -1914,10 +1914,11 @@ fn own_projectile_impulse_waits_for_native_posed_command_boundary() {
             definition: None,
             direct: None,
             blast: None,
-            radius: 0.0,
+            actor_radii: lucy_script::weapons::ActorRadii::default(),
+            body_continuations: 0,
             map_radius: 0.0,
             gravity: 0.0,
-            fuse: None,
+            stick: None,
             bounce: None,
             landing: None,
             unmodelled: Vec::new(),
@@ -1937,14 +1938,14 @@ fn own_projectile_impulse_waits_for_native_posed_command_boundary() {
         .push((None, flight));
     let mut hit_callbacks = 0;
     world
-        .advance_projectiles(4681, |source, flight| {
+        .advance_projectiles(4681, |source, flight, _| {
             assert_eq!(source, id.entity);
             hit_callbacks += 1;
             // Room dispatch begins at4680, independently of shot4677.
             // Two physical steps imply owner impact4679, not room4681.
             for tick in [4680, 4681] {
                 flight
-                    .advance(tick, &[], |_, _, _, _, _| Ok(None))
+                    .advance(tick, &[], |_, _| true, |_, _, _, _, _| Ok(None))
                     .map_err(io::Error::other)?;
             }
             assert_eq!(flight.owner_impact_frame(), Some(4679));

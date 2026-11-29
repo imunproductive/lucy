@@ -3466,6 +3466,8 @@ fn crossfade_follows_foreign_song_and_amp_changes() {
     const LUCIO: u32 = 0xa000_0201;
     let (mut runtime, spawn) = charge_body(SOLDIER, None);
     runtime.set_target_candidates(&[TargetCandidate {
+        eye_position: None,
+        published_hero: None,
         entity: LUCIO,
         team: Some(0),
         dead: false,
@@ -3545,6 +3547,7 @@ fn crossfade_follows_foreign_song_and_amp_changes() {
             .movement_modifiers(&mut runtime.world)
             .unwrap()
             .unwrap()
+            .scalars
             .into_iter()
             .filter(|(key, _)| key.instance == id)
             .map(|(_, modifier)| (modifier.index, modifier.operation, modifier.value))
