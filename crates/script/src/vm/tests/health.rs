@@ -88,6 +88,77 @@ fn a_finite_health_change_spreads_one_total_then_finishes() {
     }
 }
 
+/// A failed duration query is not an explicitly authored zero duration.
+/// Neither operation may apply its whole amount or run its finish plug.
+#[test]
+fn an_unsupported_health_duration_cannot_become_an_instant_change() {
+    for heal in [false, true] {
+        for mode in [0, 1] {
+            let graphs = Arc::new(store(vec![graph(
+                42,
+                vec![
+                    node(
+                        0,
+                        "STUStatescriptEntry",
+                        None,
+                        json!({"m_outPlug":plug(&[(1, "m_beginPlug")], &[])}),
+                    ),
+                    node(
+                        1,
+                        "STUStatescriptStateModifyHealth",
+                        Some(0),
+                        json!({
+                            "m_FA3ECC43":{"$":"STU_B5A0CAF0"},
+                            "m_7B2B3F5C":mode,
+                            "m_95F1FB0B":{"$":"UnsupportedDuration"},
+                            "m_8B707686":1,
+                            "m_modifyHealth":{
+                                "m_amount":{"$":"STUConfigVarInt","m_value":300},
+                                "m_93CDFD2F":i32::from(!heal)
+                            },
+                            "m_onFinishedPlug":plug(&[(2, "m_inPlug")], &[])
+                        }),
+                    ),
+                    node(
+                        2,
+                        "STUStatescriptActionSetVar",
+                        None,
+                        json!({
+                            "m_out_Var":var(711, false),
+                            "m_value":{"$":"STUConfigVarInt","m_value":1}
+                        }),
+                    ),
+                ],
+                json!([1]),
+                json!([0]),
+            )]));
+            let mut world = Healer::default();
+            let mut component = Component::start(
+                graphs,
+                SEARCHER,
+                Variables::new(),
+                vec![Root::new(1, 42)],
+                0,
+                &mut world,
+                MAX_INIT_WORK,
+            )
+            .unwrap();
+            component.advance_frame(1, &mut world).unwrap();
+            assert!(world.changes.is_empty());
+            let snapshot = component.snapshot().unwrap();
+            assert!(snapshot.instances[&1].states[&0].active);
+            assert!(!snapshot.instances[&1].variables.contains_key(&711));
+            assert!(matches!(
+                snapshot.diagnostics.as_slice(),
+                [Diagnostic {
+                    issue: Issue::Expression(EvalError::UnsupportedConfig(class)),
+                    ..
+                }] if class == "UnsupportedDuration"
+            ));
+        }
+    }
+}
+
 /// A native health change must wake its switch even when it was already
 /// polled at this clock; the next timer need not be related to health.
 #[test]

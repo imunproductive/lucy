@@ -118,14 +118,17 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 "no push without knockback rings (the client's push takes ring scales of 1)",
             );
         }
-        let period = self.health_period(key.instance, node);
-        if over_time(node) && !(period.is_finite() && period > 0.0) {
-            if field(&node.fields, "m_7B2B3F5C").as_i64().unwrap_or(0) == 0 && period <= 0.0 {
+        let Some(period) = self.health_period(key.instance, node) else {
+            return Ok(());
+        };
+        let ticking = over_time(node);
+        if ticking && period <= 0.0 {
+            if field(&node.fields, "m_7B2B3F5C").as_i64().unwrap_or(0) == 0 {
                 self.strike_new_targets(key, node)?;
             }
             return Ok(());
         }
-        if over_time(node) {
+        if ticking {
             // The first share comes at the next tick.
             self.state_mut(key).expect("active ModifyHealth").kind = StateKind::ModifyHealth {
                 last_ms: self.machine.now_ms,
@@ -146,11 +149,13 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         last_ms: u64,
     ) -> Result<(), InitFault> {
         let id = key.instance;
-        let period = self.health_period(id, node);
+        let Some(period) = self.health_period(id, node) else {
+            return Ok(());
+        };
         if !over_time(node) {
             return self.strike_new_targets(key, node);
         }
-        if !(period.is_finite() && period > 0.0) {
+        if period <= 0.0 {
             return Ok(());
         }
         let now = self.machine.now_ms;
@@ -174,13 +179,12 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         Ok(())
     }
 
-    fn health_period(&mut self, id: u16, node: &Node) -> f64 {
-        match field(&node.fields, "m_95F1FB0B") {
+    fn health_period(&mut self, id: u16, node: &Node) -> Option<f64> {
+        let period = match field(&node.fields, "m_95F1FB0B") {
             Json::Null => 1.0,
-            config => self
-                .evaluate(id, node, config, None)
-                .map_or(0.0, |value| expr::to_float(&value)),
-        }
+            config => expr::to_float(&self.evaluate(id, node, config, None)?),
+        };
+        period.is_finite().then_some(period)
     }
 
     /// A blow on each target not struck yet in this activation. A blow
