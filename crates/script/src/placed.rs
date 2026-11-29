@@ -229,16 +229,9 @@ impl PlacedEntity {
     /// Its entity variables as other entities read them (`#E.id(N)`): the
     /// stored ones with the stacked ones over them.
     pub fn entity_variables(&self) -> Variables {
-        let Some(snapshot) = self.snapshot() else {
-            return Variables::new();
-        };
-        let mut variables = snapshot.variables.clone();
-        for (&(instance, id), value) in &snapshot.resolved_bindings {
-            if instance == 0 {
-                variables.insert(id, value.clone());
-            }
-        }
-        variables
+        self.snapshot()
+            .map(Snapshot::entity_variables)
+            .unwrap_or_default()
     }
 
     /// Whether its graphs ran only on what the VM implements: no gap was
@@ -342,6 +335,7 @@ struct Shared<'a> {
     /// The mode entity's variables as its graph keeps them, over the
     /// mode's ([`MapEntityWorld::set_mode_variables`]).
     mode_variables: &'a Variables,
+    foreign_variables: &'a [(u32, Variables)],
     mode_random: f32,
     unknowns: Unknowns,
     players: &'a [TargetCandidate],
@@ -419,6 +413,15 @@ impl World for EntityWorld<'_, '_> {
                 .find(|body| body.entity == entity)
         {
             return Value::Bool(body.dead);
+        }
+        if let Some(value) = self
+            .shared
+            .foreign_variables
+            .iter()
+            .find(|(other, _)| *other == entity)
+            .and_then(|(_, variables)| variables.get(&id))
+        {
+            return value.clone();
         }
         if entity != GAME_MODE_ENTITY {
             return Value::Null;
@@ -872,6 +875,7 @@ pub struct MapEntityWorld {
     /// The mode entity's variables as its graph keeps them
     /// ([`Self::set_mode_variables`]); empty where no graph drives it.
     mode_variables: Variables,
+    foreign_variables: Arc<[(u32, Variables)]>,
     /// The match's mode entity value (`World::mode_random`).
     mode_random: f32,
     unknowns: Unknowns,
@@ -915,6 +919,7 @@ impl MapEntityWorld {
             mode,
             ruleset,
             mode_variables: Variables::new(),
+            foreign_variables: Arc::from([]),
             mode_random,
             unknowns,
             players: Vec::new(),
@@ -969,6 +974,18 @@ impl MapEntityWorld {
                 }
                 Ok(())
             },
+        );
+    }
+
+    /// Other entities' effective variables, shared by every placed script.
+    pub fn set_foreign_variables(&mut self, variables: &Arc<[(u32, Variables)]>) {
+        if Arc::ptr_eq(&self.foreign_variables, variables) {
+            return;
+        }
+        let previous = std::mem::replace(&mut self.foreign_variables, Arc::clone(variables));
+        self.run_scripts(
+            |_| true,
+            |component, world| component.foreign_snapshot_changed(&previous, variables, world),
         );
     }
 
@@ -1096,6 +1113,7 @@ impl MapEntityWorld {
             mode,
             ruleset,
             mode_variables,
+            foreign_variables,
             mode_random,
             unknowns,
             players,
@@ -1113,6 +1131,7 @@ impl MapEntityWorld {
             mode: *mode,
             ruleset: *ruleset,
             mode_variables,
+            foreign_variables,
             mode_random: *mode_random,
             unknowns: *unknowns,
             players,

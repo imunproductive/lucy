@@ -423,6 +423,15 @@ pub trait OwnerBodyRuntime: Send {
         Vec::new()
     }
 
+    fn passes_weapon_filter(
+        &mut self,
+        _shot: &lucy_script::vm::ShotEvent,
+        _path: lucy_script::weapons::HitFilterPath,
+        _candidate: u32,
+    ) -> bool {
+        false
+    }
+
     /// What other clients must get at once of this body's statescript
     /// (observers.py `_activity`). None: every send frame may carry a delta.
     fn observer_activity(&self) -> Option<ObserverActivity> {
@@ -656,9 +665,10 @@ pub trait OwnerBodyRuntime: Send {
     /// the body's search (`0033` st11, `lucy_script` `vm/pickups.rs`).
     fn set_pickups(&mut self, _pickups: &[Pickup]) {}
 
-    /// The map placeables' entity variables now, which the body's graphs
-    /// read of other entities.
-    fn set_map_variables(&mut self, _variables: &Arc<[(u32, Variables)]>) {}
+    /// The effective entity variables of other scripts in the match.
+    fn set_map_variables(&mut self, _variables: &Arc<[(u32, Variables)]>) -> io::Result<()> {
+        Ok(())
+    }
 
     /// What the player has equipped on the communication wheel for the
     /// body's hero, which the wheel's graphs read (`STU_250DEABD`,
@@ -1001,6 +1011,7 @@ impl BodyScript {
                         crate::weapon_spread::lifted(pellet, projectile.lift),
                         None,
                     )?;
+                    flight.set_source(projectile.shot);
                     flight.set_owner_frame(projectile.shot.frame);
                     Some(flight)
                 })
@@ -1027,6 +1038,7 @@ impl BodyScript {
         ) else {
             return;
         };
+        flight.set_source(projectile.shot);
         flight.set_owner_frame(projectile.shot.frame);
         if let Some((entity, volley)) = projectile.expiry_volley {
             flight.set_expiry_volley(volley, entity, projectile.shot.frame);
@@ -4511,6 +4523,41 @@ impl WorldDelivery {
         std::mem::take(&mut self.shots)
     }
 
+    /// Split read-only client visibility from the mutable body VM while
+    /// resolving a shot. No predicate or target snapshot is copied.
+    pub fn with_weapon_query<R>(
+        &mut self,
+        frame: u32,
+        query: impl FnOnce(
+            &dyn Fn(u32) -> bool,
+            &mut dyn FnMut(
+                &lucy_script::vm::ShotEvent,
+                lucy_script::weapons::HitFilterPath,
+                u32,
+            ) -> bool,
+        ) -> R,
+    ) -> R {
+        let started = self.started.is_some();
+        let created = &self.created;
+        let sights = &self.bot_sights;
+        let script = &mut self.body_script;
+        let visible = |entity| {
+            started
+                && created.contains(&entity)
+                && matches!(
+                    sights.get(&entity),
+                    Some(&BotSight::Shown(from))
+                        if from.is_none_or(|from| (frame.wrapping_sub(from) as i32) > 0)
+                )
+        };
+        let mut filter = |shot: &lucy_script::vm::ShotEvent, path, candidate| {
+            script
+                .as_mut()
+                .is_some_and(|script| script.runtime.passes_weapon_filter(shot, path, candidate))
+        };
+        query(&visible, &mut filter)
+    }
+
     /// The player's current body.
     pub fn current_body(&self) -> Option<u32> {
         self.body.map(|body| body.id.entity)
@@ -4555,15 +4602,29 @@ impl WorldDelivery {
         }
     }
 
-    /// The map placeables' entity variables now
-    /// (`PlacedScripts::entity_variables`), which the body's graphs read
-    /// (the capture area aura's `0F00` st8 asks its point's owner
-    /// `#9901.id(99)`).
+    /// Other scripts' effective entity variables, shared for this tick.
     pub fn set_map_variables(&mut self, variables: &Arc<[(u32, Variables)]>) {
         self.map_variables = Arc::clone(variables);
-        if let Some(script) = &mut self.body_script {
-            script.runtime.set_map_variables(variables);
+        if let Some(script) = &mut self.body_script
+            && let Err(error) = script.runtime.set_map_variables(variables)
+        {
+            self.drop_failed_script(&error.to_string());
         }
+    }
+
+    /// The controller and body variables other entities' graphs can read.
+    pub fn entity_variables(&self) -> Vec<(u32, Variables)> {
+        self.controller_script
+            .as_ref()
+            .and_then(|script| script.snapshot())
+            .into_iter()
+            .chain(
+                self.body_script
+                    .as_ref()
+                    .and_then(|script| script.runtime.snapshot()),
+            )
+            .map(|snapshot| (snapshot.entity, snapshot.entity_variables()))
+            .collect()
     }
 
     /// Tests: the player's controller's instances of scope `scope`
@@ -4811,7 +4872,7 @@ impl WorldDelivery {
                 scene.player_target(hero, pose.position, pose.yaw, mover.crouched())
             },
             dead: self.death.is_some(),
-            health: vitals.map(|vitals| [vitals.total(), vitals.maximum()]),
+            health: vitals.map(Vitals::health_snapshot),
             tags: scene.body_tags(hero.body),
             hardpoints: scene.body_hardpoints(hero.body),
             ai: self.ai_control(scene.graphs(), body.hero),
@@ -6165,7 +6226,11 @@ impl WorldDelivery {
     pub fn advance_projectiles(
         &mut self,
         tick: u32,
-        mut step: impl FnMut(u32, &mut ProjectileFlight) -> io::Result<Option<FlightEnd>>,
+        mut step: impl FnMut(
+            u32,
+            &mut ProjectileFlight,
+            &mut dyn OwnerBodyRuntime,
+        ) -> io::Result<Option<FlightEnd>>,
     ) -> io::Result<()> {
         // His own explosion pushes him only where it could hurt him
         // ([`Self::can_be_damaged`]), and cancels the credit of another's
@@ -6177,8 +6242,9 @@ impl WorldDelivery {
         let mover = &mut self.mover;
         let knocks = &mut self.knocks;
         let id = script.id;
+        let runtime = &mut script.runtime;
         let mut advance = |flight: &mut ProjectileFlight| {
-            let result = step(id.entity, flight);
+            let result = step(id.entity, flight, &mut **runtime);
             if let (
                 Ok(Some(FlightEnd {
                     knockback: Some(knockback),
@@ -6879,7 +6945,7 @@ impl WorldDelivery {
                     runtime.set_cosmetics(scene.graphs().wheel_cosmetics(wheel));
                 }
                 runtime.set_pickups(&self.pickups);
-                runtime.set_map_variables(&self.map_variables);
+                runtime.set_map_variables(&self.map_variables).ok()?;
                 // The body starts with the defaults; what the client sent
                 // replaces them.
                 let settings = hero_setting_variables(&self.hero_settings, hero.guid);

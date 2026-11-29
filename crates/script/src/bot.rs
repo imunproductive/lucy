@@ -17,7 +17,7 @@ use crate::{
     snapshot::SnapshotEncoder,
     target_tags::{TargetTagLists, TargetTags},
     timeline::FRAME_MS,
-    vitals::PoolKind,
+    vitals::{HealthScope, PoolKind, SharedVitals},
     vm::{
         AiMoveRequest, AuraChange, BodyEffects, CombatMod, Component, HealthChange, InitFault,
         Knockback, MAX_INIT_WORK, MapRays, Motion, PlayRequest, RaisedCriteria, Scaled, SeenBodies,
@@ -145,6 +145,11 @@ pub fn practice_nameplate(snapshot: &Snapshot) -> Option<u16> {
 /// mode entity's variables, nothing else.
 pub struct BotWorld {
     pub graphs: Arc<GraphStore>,
+    /// The body entity and its native pose, available before Entry.
+    pub entity: u32,
+    pub position: [f64; 3],
+    /// Movement-record units, 65536 per turn.
+    pub yaw: i32,
     pub hero: u64,
     /// The bot's body definition (`003`), which names its animation data.
     pub body: u64,
@@ -159,10 +164,11 @@ pub struct BotWorld {
     /// The bodies a target search can find, as the match placed them this
     /// tick; none: the world lists no bodies.
     pub targets: Option<Vec<TargetCandidate>>,
+    /// Other bodies', controllers' and spawned entities' effective variables.
+    pub foreign_variables: Arc<[(u32, Variables)]>,
     pub unknowns: Unknowns,
-    /// The body's health now and at most, as the match keeps it (#253).
-    pub health: f64,
-    pub max_health: f64,
+    /// The same authoritative pools the match's native combat uses.
+    pub vitals: SharedVitals,
     /// The criteria the body raised on itself ([`World::criteria`]) since
     /// the match last took them, in order.
     pub criteria: Vec<RaisedCriteria>,
@@ -198,6 +204,31 @@ impl World for BotWorld {
         self.map_rays.as_deref()
     }
 
+    fn position(&mut self, entity: u32) -> [f64; 3] {
+        if entity == self.entity {
+            return self.position;
+        }
+        self.targets
+            .as_deref()
+            .and_then(|targets| targets.iter().find(|body| body.entity == entity))
+            .map_or([0.0; 3], |body| body.feet)
+    }
+
+    fn entity_position(&self, _site: Site, entity: u32) -> Option<[f64; 3]> {
+        if entity == self.entity {
+            return Some(self.position);
+        }
+        self.targets
+            .as_deref()?
+            .iter()
+            .find(|body| body.entity == entity)
+            .map(|body| body.feet)
+    }
+
+    fn entity_facing(&self, _site: Site, entity: u32) -> Option<[i32; 2]> {
+        (entity == self.entity).then_some([self.yaw, 0])
+    }
+
     /// As a player's body ([`crate::player::PlayerWorld`]).
     fn knockback(&mut self, _site: Site, knockback: Knockback) -> bool {
         self.knockbacks.push(knockback);
@@ -224,6 +255,14 @@ impl World for BotWorld {
     }
 
     fn entity_variable(&mut self, entity: u32, id: u32) -> Value {
+        if let Some(value) = self
+            .foreign_variables
+            .iter()
+            .find(|(other, _)| *other == entity)
+            .and_then(|(_, variables)| variables.get(&id))
+        {
+            return value.clone();
+        }
         if entity != GAME_MODE_ENTITY {
             return Value::Null;
         }
@@ -239,15 +278,76 @@ impl World for BotWorld {
             .find_map(|&(item, button)| (item == slot).then_some(button))
     }
 
-    /// The body's own total (`STU_9B7648C3` on the owner: `0C17` #520 reads
-    /// it after a hit). A bot has one pool as far as the match knows, so a
-    /// pool kind is unknown.
-    fn body_health(&self, _site: Site, kind: Option<PoolKind>, maximum: bool) -> Option<f64> {
-        kind.is_none().then_some(if maximum {
-            self.max_health
-        } else {
-            self.health
-        })
+    fn body_health(
+        &self,
+        _site: Site,
+        scope: HealthScope,
+        kind: Option<PoolKind>,
+        maximum: bool,
+    ) -> Option<f64> {
+        Some(
+            self.vitals
+                .lock()
+                .expect("bot vitals poisoned")
+                .scoped_amount(scope, kind, maximum),
+        )
+    }
+
+    fn add_health_pool(
+        &mut self,
+        _site: Site,
+        kind: PoolKind,
+        maximum: f64,
+        current: f64,
+    ) -> Option<u32> {
+        self.vitals
+            .lock()
+            .expect("bot vitals poisoned")
+            .add_pool(kind, maximum, current)
+    }
+
+    fn add_temporary_pool(
+        &mut self,
+        _site: Site,
+        kind: PoolKind,
+        maximum: f64,
+        current: f64,
+        name: Option<u64>,
+    ) -> Option<u32> {
+        self.vitals
+            .lock()
+            .expect("bot vitals poisoned")
+            .add_temporary_pool(kind, maximum, current, name)
+    }
+
+    fn health_pool_current(&self, _site: Site, pool: u32) -> Option<f64> {
+        self.vitals
+            .lock()
+            .expect("bot vitals poisoned")
+            .pool_current(pool)
+    }
+
+    fn remove_health_pool(&mut self, _site: Site, pool: u32) -> Option<f64> {
+        self.vitals
+            .lock()
+            .expect("bot vitals poisoned")
+            .remove_pool(pool)
+    }
+
+    fn drain_named_pool(&mut self, _site: Site, name: u64, amount: f64) -> Option<f64> {
+        Some(
+            self.vitals
+                .lock()
+                .expect("bot vitals poisoned")
+                .drain_named(name, amount),
+        )
+    }
+
+    fn drain_health_pool(&mut self, _site: Site, pool: u32, amount: f64) -> Option<f64> {
+        self.vitals
+            .lock()
+            .expect("bot vitals poisoned")
+            .drain_pool(pool, amount)
     }
 
     /// The criteria a bot raises on itself (its pain lines); one aimed at
@@ -327,10 +427,10 @@ impl World for BotWorld {
             .scalar(self.body, trees, alias, category)
     }
 
-    /// The reconstruction policy for the behaviors the server starts: the
-    /// single authored firing placement selects with an owner position, the
-    /// patrol always (one candidate each; the client has no scoring code,
-    /// AiDefinitions.md).
+    /// [INFERENCE] The reconstruction policy for the behaviors the server
+    /// starts on its collapsed AI host: the single authored firing placement
+    /// selects with an owner position, the patrol always (one candidate each;
+    /// the client has no scoring code, AiDefinitions.md).
     fn selects_ai_behavior(&mut self, site: Site) -> Option<bool> {
         Some(match site.graph {
             FIRING_GRAPH => self.owner_position.is_some(),
@@ -339,16 +439,37 @@ impl World for BotWorld {
         })
     }
 
-    /// The patrol is written for the AI entity that possesses the body: it
-    /// reads the body as `STU_0AC15F78(owner())` (the health test of its
-    /// BooleanSwitch). Here it runs on the body itself, which is that body.
+    /// [INFERENCE] Only this body's active firing root is a collapsed AI host.
+    /// This is metadata for the VM's explicit AI-state lifetime admission,
+    /// not native body self-possession or a retail-server implementation.
+    fn collapsed_ai_host(&self, site: Site) -> bool {
+        site.entity == self.entity && site.graph == FIRING_GRAPH && self.owner_position.is_some()
+    }
+
+    /// [INFERENCE] The patrol is written for the AI entity that possesses
+    /// the body: it reads the body as `STU_0AC15F78(owner())` (its health
+    /// test). Lucy instead aliases that query to its collapsed host's body.
     /// Otherwise as the base world ([`crate::vm::listed_relation`]): a
     /// listed body's controller, which also possesses it now; a spawned
     /// entity's owner, and a projectile's shooter (the damaging Biotic
     /// Orb's aura `1101` on a bot names its instigator
     /// `STU_2B2E2F6D(#40, 0)`, the body that threw the orb).
+    /// Bodies have no component 72, so their pet/deployable owner is known
+    /// to be entity 0, including this body before targets exist at Entry.
     fn related_entity(&mut self, site: Site, relation: EntityRelation, entity: u32) -> Option<u32> {
         match relation {
+            EntityRelation::Owner
+                if entity == self.entity
+                    || self
+                        .targets
+                        .as_deref()
+                        .is_some_and(|bodies| bodies.iter().any(|body| body.entity == entity)) =>
+            {
+                Some(0)
+            }
+            // [INFERENCE] Lucy's collapsed host has no separate AI-control
+            // entity. Native requests to that absent entity finish at once.
+            EntityRelation::AiControlEntity if entity == self.entity => Some(0),
             EntityRelation::PossessedBody
                 if site.graph == PATROL_GRAPH && entity == site.entity =>
             {
@@ -360,6 +481,14 @@ impl World for BotWorld {
 
     fn target_candidates(&self, _site: Site) -> Option<&[TargetCandidate]> {
         self.targets.as_deref()
+    }
+
+    fn entity_filter_flags(&self, _site: Site, entity: u32) -> Option<u64> {
+        self.targets
+            .as_deref()?
+            .iter()
+            .find(|body| body.entity == entity)
+            .map(TargetCandidate::filter_word)
     }
 
     /// A bot has no player: it sees the bodies where they are.
@@ -402,6 +531,8 @@ impl World for BotWorld {
             // filter flag 0x100 means natively is unverified.
             return Some(Value::Bool(true));
         }
+        // [INFERENCE] Collapsed-host adapters for the firing root's possessed
+        // body position, body-yaw aim and absent player, not native possession.
         if site.graph == FIRING_GRAPH && self.owner_position.is_some() {
             let owner = config.get("m_entity");
             let possessed = owner
@@ -413,6 +544,9 @@ impl World for BotWorld {
             if possessed {
                 match class {
                     "STU_71A87E92" => return self.owner_position.map(Value::Vector),
+                    "STU_2200A66D" => {
+                        return Some(Value::Vector(crate::expr::aim([self.yaw, 0])));
+                    }
                     // This NPC has no player possessor.
                     "STU_295D117D" => return Some(Value::Null),
                     _ => (),
@@ -553,7 +687,7 @@ impl From<InitFault> for BotError {
 }
 
 /// Where and as what an NPC body starts.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct BotSpawn<'a> {
     /// The entity body definition (`0x0400…`).
     pub body: u64,
@@ -562,10 +696,14 @@ pub struct BotSpawn<'a> {
     /// for none. See [`NAMEPLATE_TEXT`].
     pub name: &'a str,
     pub entity: u32,
+    /// Native pose, bound before any body graph's Entry runs.
+    pub position: [f64; 3],
+    /// Movement-record units, 65536 per turn.
+    pub yaw: i32,
     pub frame: u32,
     pub mode: u64,
     pub ruleset: u64,
-    pub health: f64,
+    pub vitals: SharedVitals,
     /// The firing placement's position; none for a bot without one.
     pub firing_position: Option<[f64; 3]>,
     /// The patrol's route, for a spawner that lists [`PATROL_GRAPH`]: the
@@ -634,8 +772,18 @@ impl BotBody {
         if body.hero.is_some() {
             crate::vm::body_defaults(&mut roots, &graphs)?;
         }
+        // Native construction bootstraps base HP before scripts are available.
+        // The body's HealthPool states now own the actual pool records.
+        let previous_vitals = std::mem::replace(
+            &mut *spawn.vitals.lock().expect("bot vitals poisoned"),
+            crate::vitals::Vitals::empty(),
+        );
+        let health = previous_vitals.total();
         let mut world = BotWorld {
             graphs: Arc::clone(&graphs),
+            entity: spawn.entity,
+            position: spawn.position,
+            yaw: spawn.yaw,
             hero: spawn.hero,
             body: spawn.body,
             mode: spawn.mode,
@@ -643,9 +791,9 @@ impl BotBody {
             weapon_buttons,
             owner_position: spawn.firing_position.filter(|_| firing),
             targets: None,
+            foreign_variables: Arc::from([]),
             unknowns,
-            health: spawn.health,
-            max_health: spawn.health,
+            vitals: Arc::clone(&spawn.vitals),
             criteria: Vec::new(),
             movement_sample: BOT_MOVEMENT_SAMPLE,
             health_changes: Vec::new(),
@@ -655,71 +803,93 @@ impl BotBody {
             target_tags: TargetTags::default(),
             map_rays: spawn.map_rays.cloned(),
         };
-        let mut component = Component::start(
-            graphs,
-            spawn.entity,
-            Variables::from([(OWNER_HEALTH, Value::Float(spawn.health))]),
-            roots,
-            spawn.frame,
-            &mut world,
-            MAX_INIT_WORK,
-        )?;
-        component.advance_frame(spawn.frame, &mut world)?;
-        let mut behaviors = Vec::new();
-        if world.owner_position.is_some()
-            && let Some(id) = component.add_instance(FIRING_GRAPH, Variables::new(), &mut world)?
-        {
-            behaviors.push(id);
-            // The reconstructed spawn reset goes to this instance only;
-            // other 0013 receivers have their own rules.
-            component.queue_message(id, RESET, Variables::new())?;
-            component.run_now(&mut world)?;
-        }
-        if let Some(patrol) = spawn.patrol {
-            let route = patrol.route.iter().copied().map(Value::Vector).collect();
-            let variables = Variables::from([
-                (PATROL_ROUTE, Value::Array(route)),
-                (PATROL_INDEX, Value::Integer(patrol.index)),
-            ]);
-            if let Some(id) = component.add_instance(PATROL_GRAPH, variables, &mut world)? {
+        // Pool registration commits only after every startup operation succeeds.
+        let initialize = || -> Result<Self, BotError> {
+            let mut component = Component::start(
+                graphs,
+                spawn.entity,
+                Variables::from([(OWNER_HEALTH, Value::Float(health))]),
+                roots,
+                spawn.frame,
+                &mut world,
+                MAX_INIT_WORK,
+            )?;
+            component.advance_frame(spawn.frame, &mut world)?;
+            let mut behaviors = Vec::new();
+            if world.owner_position.is_some()
+                && let Some(id) =
+                    component.add_instance(FIRING_GRAPH, Variables::new(), &mut world)?
+            {
                 behaviors.push(id);
+                // The reconstructed spawn reset goes to this instance only;
+                // other 0013 receivers have their own rules.
+                component.queue_message(id, RESET, Variables::new())?;
                 component.run_now(&mut world)?;
             }
-        }
-        if spawn.respawned {
-            let rebuilds: Vec<u16> = component
-                .snapshot()
-                .into_iter()
-                .flat_map(|snapshot| &snapshot.instances)
-                .filter(|(_, instance)| instance.graph == REBUILD_GRAPH)
-                .map(|(&id, _)| id)
-                .collect();
-            for id in rebuilds {
-                component.queue_message(id, RESET, Variables::new())?;
+            if let Some(patrol) = spawn.patrol {
+                let route = patrol.route.iter().copied().map(Value::Vector).collect();
+                let variables = Variables::from([
+                    (PATROL_ROUTE, Value::Array(route)),
+                    (PATROL_INDEX, Value::Integer(patrol.index)),
+                ]);
+                if let Some(id) = component.add_instance(PATROL_GRAPH, variables, &mut world)? {
+                    behaviors.push(id);
+                    component.run_now(&mut world)?;
+                }
             }
-            component.run_now(&mut world)?;
-        }
-        if !spawn.name.is_empty() {
-            for id in nameplates(&component) {
-                component.set_instance_variable(
-                    id,
-                    NAMEPLATE_TEXT,
-                    Value::String(spawn.name.to_owned()),
-                    &mut world,
-                )?;
+            if spawn.respawned {
+                let rebuilds: Vec<u16> = component
+                    .snapshot()
+                    .into_iter()
+                    .flat_map(|snapshot| &snapshot.instances)
+                    .filter(|(_, instance)| instance.graph == REBUILD_GRAPH)
+                    .map(|(&id, _)| id)
+                    .collect();
+                for id in rebuilds {
+                    component.queue_message(id, RESET, Variables::new())?;
+                }
+                component.run_now(&mut world)?;
             }
+            if !spawn.name.is_empty() {
+                for id in nameplates(&component) {
+                    component.set_instance_variable(
+                        id,
+                        NAMEPLATE_TEXT,
+                        Value::String(spawn.name.to_owned()),
+                        &mut world,
+                    )?;
+                }
+            }
+            Ok(Self {
+                component,
+                world,
+                behaviors,
+                frame: spawn.frame,
+                death_frame: None,
+            })
+        };
+        let result = initialize();
+        if result.is_err() {
+            *spawn.vitals.lock().expect("bot vitals poisoned") = previous_vitals;
         }
-        Ok(Self {
-            component,
-            world,
-            behaviors,
-            frame: spawn.frame,
-            death_frame: None,
-        })
+        result
     }
 
     pub fn snapshot(&self) -> Option<&Snapshot> {
         self.component.snapshot()
+    }
+
+    pub fn set_foreign_variables(
+        &mut self,
+        variables: &Arc<[(u32, Variables)]>,
+    ) -> Result<(), BotError> {
+        if Arc::ptr_eq(&self.world.foreign_variables, variables) {
+            return Ok(());
+        }
+        let previous = std::mem::replace(&mut self.world.foreign_variables, Arc::clone(variables));
+        self.component
+            .foreign_snapshot_changed(&previous, variables, &mut self.world)?;
+        Ok(())
     }
 
     /// The observer frames' encoder: it leaves the AI behaviors out.
@@ -826,6 +996,16 @@ impl BotBody {
         Some(read(node, &mut evaluate))
     }
 
+    pub fn passes_weapon_filter(
+        &mut self,
+        shot: &ShotEvent,
+        path: crate::weapons::HitFilterPath,
+        candidate: u32,
+    ) -> Result<bool, EvalError> {
+        self.component
+            .passes_weapon_filter(shot, path, candidate, &mut self.world)
+    }
+
     /// The volley count of the state a shot came from, which the other
     /// clients' shot record names (projectiles.py `_show_others`:
     /// `state.volleys`); 0 when that state is gone.
@@ -840,13 +1020,17 @@ impl BotBody {
             })
     }
 
-    /// The owner's health input #253 (`set_health` in driver.py), kept in
-    /// step with the bot's pools after each hit (combat.py
-    /// `_sync_body_health`).
-    pub fn set_health(&mut self, health: f64) -> Result<(), BotError> {
-        self.world.health = health;
+    /// Mirror the shared native pools into the body's health input.
+    pub fn health_changed(&mut self) -> Result<(), BotError> {
+        let health = self
+            .world
+            .vitals
+            .lock()
+            .expect("bot vitals poisoned")
+            .total();
         self.component
             .set_entity_variable(OWNER_HEALTH, Value::Float(health), &mut self.world)?;
+        self.component.health_changed(&mut self.world)?;
         Ok(())
     }
 
@@ -978,6 +1162,17 @@ impl BotBody {
     /// The bodies the body's target searches can find from now on, as the
     /// match placed them this tick.
     pub fn set_target_candidates(&mut self, candidates: &[TargetCandidate]) {
+        if let Some(body) = candidates
+            .iter()
+            .find(|body| body.entity == self.world.entity)
+        {
+            self.world.position = body.feet;
+            let yaw = (body.yaw * 65_536.0 / std::f64::consts::TAU).round_ties_even();
+            self.world.yaw = ((yaw + 32_768.0).rem_euclid(65_536.0) - 32_768.0) as i32;
+            if self.world.owner_position.is_some() {
+                self.world.owner_position = Some(body.feet);
+            }
+        }
         let targets = self.world.targets.get_or_insert_with(Vec::new);
         targets.clear();
         targets.extend_from_slice(candidates);
@@ -995,8 +1190,11 @@ impl BotBody {
             return Ok(false);
         }
         self.frame = frame;
-        if let Some(position) = position.filter(|_| self.world.owner_position.is_some()) {
-            self.world.owner_position = Some(position);
+        if let Some(position) = position {
+            self.world.position = position;
+            if self.world.owner_position.is_some() {
+                self.world.owner_position = Some(position);
+            }
         }
         self.component.advance_frame(frame, &mut self.world)?;
         Ok(true)
@@ -1034,7 +1232,7 @@ impl BotBody {
         self.component.release_buttons();
         self.component
             .set_entity_variable(DEAD_FLAG, Value::Bool(true), &mut self.world)?;
-        self.world.health = 0.0;
+        // Native combat already owns the death and has emptied these pools.
         self.component
             .set_entity_variable(OWNER_HEALTH, Value::Float(0.0), &mut self.world)?;
         if self
@@ -1264,15 +1462,125 @@ mod tests {
             hero: TRAINING_BOT,
             name: "Training Bot",
             entity: ENTITY,
+            position: firing_position.unwrap_or([0.0; 3]),
+            yaw: 0,
             frame: 100,
             mode: PRACTICE_RANGE_MODE,
             ruleset: 0,
-            health: 200.0,
+            vitals: Arc::new(std::sync::Mutex::new(crate::vitals::Vitals::new(
+                200.0, 0.0, 0.0,
+            ))),
             firing_position,
             patrol: None,
             respawned: false,
             map_rays: None,
         }
+    }
+
+    #[test]
+    fn failed_start_restores_the_native_pools_after_partial_graph_registration() {
+        let owner = json!({"$":"STU_B5A0CAF0","m_EE729DCB":0});
+        let current = json!({"$":"STUConfigVarDynamic","m_identifier":9000});
+        // Only a registered pool publishes `current`; gate the bounded
+        // action cycle on that output so the InitFault proves a mutation.
+        let failing = graph(
+            WEAPON,
+            vec![
+                node(
+                    0,
+                    "STUStatescriptEntry",
+                    None,
+                    json!({"m_outPlug":{"$":"Plug",
+                        "links":[[1,"m_beginPlug"],[2,"m_beginPlug"]],"m_FF3DAF1E":[]}}),
+                ),
+                node(
+                    1,
+                    "STUStatescriptStateBooleanSwitch",
+                    Some(0),
+                    json!({
+                        "m_condition":current,
+                        "m_onTruePlug":plug(3, "m_inPlug"),
+                    }),
+                ),
+                node(
+                    2,
+                    "STUStatescriptStateHealthPool",
+                    Some(1),
+                    json!({
+                        "m_FA3ECC43":owner,
+                        "m_amount":{"$":"STUConfigVarFloat","m_value":25.0},
+                        "m_BCFDD2E9":null,
+                        "m_7BE02F89":null,
+                        "m_7E8B666C":0,
+                        "m_69A20070":{"$":"STU_FEDD683C","m_entity":owner},
+                        "m_0E8A5C8E":{"$":"STUConfigVarBool","m_value":0},
+                        "m_4895B8B6":{"$":"STUConfigVarBool","m_value":1},
+                        "m_64839023":{"$":"STUConfigVarBool","m_value":0},
+                        "m_CEAB19E8":current,
+                    }),
+                ),
+                node(
+                    3,
+                    "STUStatescriptActionSetVar",
+                    None,
+                    json!({
+                        "m_out_Var":{"$":"STUConfigVarDynamic","m_identifier":LIVE},
+                        "m_value":true,
+                        "m_outPlug":plug(3, "m_inPlug"),
+                    }),
+                ),
+            ],
+            json!([1, 2]),
+            json!([0]),
+        );
+        let graphs = Arc::new(
+            GraphStore::from_json(
+                &serde_json::to_vec(&json!({
+                    "version":1,
+                    "graphs":[failing],
+                    "bodies":{},
+                    "entities":{
+                        format!("0x{BODY:016X}"):{
+                            "hero":null, "name":"Fixture", "manager":null,
+                            "weapons":[], "ai_weapon_buttons":{},
+                            "graphs":[{"graph":WEAPON,"m_1EB5A024":null,"m_75408640":0}],
+                        },
+                    },
+                    "missing":[],
+                }))
+                .unwrap(),
+            )
+            .unwrap(),
+        );
+        let spawn = spawn(None);
+        let native = Arc::clone(&spawn.vitals);
+        let shield = {
+            let mut vitals = native.lock().unwrap();
+            vitals.damage(
+                20.0,
+                crate::vitals::Death {
+                    time: 0.0,
+                    frame: 1,
+                    killer: ENTITY,
+                },
+            );
+            vitals
+                .add_temporary_pool(PoolKind::Shields, 35.0, 35.0, None)
+                .unwrap()
+        };
+        let Err(error) = BotBody::start(graphs, spawn, Unknowns::Refuse) else {
+            panic!("the bounded cyclic action must fail after pool registration");
+        };
+        assert!(
+            matches!(&error, BotError::Script(InitFault::PlugDepth)),
+            "{error}"
+        );
+        let vitals = native.lock().unwrap();
+        assert_eq!(vitals.amount(Some(PoolKind::Health), false), 180.0);
+        assert_eq!(vitals.amount(Some(PoolKind::Health), true), 200.0);
+        assert_eq!(vitals.pool_current(shield), Some(35.0));
+        assert_eq!(vitals.total(), 215.0);
+        assert!(vitals.death().is_none());
     }
 
     #[test]
@@ -1282,7 +1590,7 @@ mod tests {
             body: NAMED_BODY,
             ..spawn(None)
         };
-        let bot = BotBody::start(Arc::clone(&graphs), named, Unknowns::Refuse).unwrap();
+        let bot = BotBody::start(Arc::clone(&graphs), named.clone(), Unknowns::Refuse).unwrap();
         let snapshot = bot.snapshot().unwrap();
         let (_, nameplate) = snapshot
             .instances
@@ -1330,6 +1638,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(bot.behaviors(), [2]);
+        assert_eq!(bot.world().position, [0.0, 0.0, 3.0]);
         let snapshot = bot.snapshot().unwrap();
         assert!(
             snapshot.initialization_complete(),
@@ -1353,6 +1662,7 @@ mod tests {
         assert!(!bot.advance_live(100, None).unwrap());
         assert!(bot.advance_live(101, Some([1.0, 0.0, 3.0])).unwrap());
         assert_eq!(bot.world().owner_position, Some([1.0, 0.0, 3.0]));
+        assert_eq!(bot.world().position, [1.0, 0.0, 3.0]);
         assert!(!bot.take_shots().is_empty());
 
         assert_eq!(
@@ -1386,6 +1696,89 @@ mod tests {
     }
 
     #[test]
+    fn collapsed_ai_states_refuse_unauthorized_bot_contexts() {
+        use crate::vm::Root;
+
+        let mut bot =
+            BotBody::start(graphs(), spawn(Some([1.0, 2.0, 3.0])), Unknowns::Refuse).unwrap();
+        for class in ["STU_E88BA88B", "STU_066B4605"] {
+            for (active, entity, graph_id, remote, admitted) in [
+                (true, ENTITY, FIRING_GRAPH, -1, true),
+                (false, ENTITY, FIRING_GRAPH, -1, false),
+                (true, ENTITY, WEAPON, -1, false),
+                (true, ENTITY + 1, FIRING_GRAPH, -1, false),
+                (true, ENTITY, FIRING_GRAPH, 0, false),
+            ] {
+                bot.world.owner_position = active.then_some([1.0, 2.0, 3.0]);
+                let mut state = node(
+                    1,
+                    class,
+                    Some(0),
+                    // No known-absent-target form: 066B4605 retains its
+                    // separate existing admission outside the collapsed host.
+                    json!({"m_00D49978":{"$":"STU_UnimplementedAiConfig"}}),
+                );
+                // Preserve the authored client/server flags, including the
+                // positive case's is_networked() == true with no remote index.
+                state["remote"] = json!(remote);
+                let mut fixture = graph(
+                    graph_id,
+                    vec![
+                        node(
+                            0,
+                            "STUStatescriptEntry",
+                            None,
+                            json!({"m_outPlug":plug(1, "m_beginPlug")}),
+                        ),
+                        state,
+                    ],
+                    json!([1]),
+                    json!([0]),
+                );
+                if remote >= 0 {
+                    fixture["remote"] = json!([1]);
+                }
+                let graphs = Arc::new(
+                    GraphStore::from_json(
+                        &serde_json::to_vec(&json!({
+                            "version":1, "graphs":[fixture], "bodies":{}, "missing":[],
+                        }))
+                        .unwrap(),
+                    )
+                    .unwrap(),
+                );
+                let component = Component::start(
+                    graphs,
+                    entity,
+                    Variables::new(),
+                    vec![Root::new(1, graph_id)],
+                    0,
+                    &mut bot.world,
+                    MAX_INIT_WORK,
+                )
+                .unwrap();
+                let snapshot = component.snapshot().unwrap();
+                let states = &snapshot.instances[&1].states;
+                if admitted {
+                    assert!(snapshot.initialization_complete());
+                    assert!(snapshot.diagnostics.is_empty());
+                    assert!(states[&0].active);
+                    assert_eq!(states[&0].kind, crate::vm::StateKind::CollapsedAi);
+                } else {
+                    assert!(states.is_empty());
+                    assert!(matches!(
+                        snapshot.diagnostics.as_slice(),
+                        [crate::vm::Diagnostic {
+                            issue: crate::vm::Issue::UnsupportedState(unsupported),
+                            ..
+                        }] if unsupported == class
+                    ));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_world_answers_only_the_stock_nameplate_gate_and_firing_owner() {
         let filter = json!({
             "$":"STUConfigVarFilter", "m_84065FD1":0x3fff_ffff_u32, "m_4EA686DB":0x100,
@@ -1398,27 +1791,108 @@ mod tests {
             graph,
             node: Some(1),
         };
-        let mut world = BotWorld {
-            graphs: graphs(),
-            hero: TRAINING_BOT,
-            body: 0,
-            mode: PRACTICE_RANGE_MODE,
-            ruleset: 0,
-            weapon_buttons: vec![(0, 20)],
-            owner_position: Some([1.0, 2.0, 3.0]),
-            targets: None,
-            unknowns: Unknowns::Refuse,
-            health: 200.0,
-            max_health: 200.0,
-            criteria: Vec::new(),
-            movement_sample: BOT_MOVEMENT_SAMPLE,
-            health_changes: Vec::new(),
-            aura_changes: Vec::new(),
-            knockbacks: Vec::new(),
-            effects: BodyEffects::default(),
-            target_tags: TargetTags::default(),
-            map_rays: None,
-        };
+        let mut bot = BotBody::start(
+            graphs(),
+            BotSpawn {
+                position: [1.0, 2.0, 3.0],
+                yaw: -16384,
+                ..spawn(Some([1.0, 2.0, 3.0]))
+            },
+            Unknowns::Refuse,
+        )
+        .unwrap();
+        let world = &mut bot.world;
+        assert_eq!(
+            world.entity_position(site(REBUILD_GRAPH), ENTITY),
+            Some([1.0, 2.0, 3.0])
+        );
+        assert_eq!(
+            world.entity_facing(site(REBUILD_GRAPH), ENTITY),
+            Some([-16384, 0])
+        );
+        assert_eq!(world.position(ENTITY), [1.0, 2.0, 3.0]);
+        assert_eq!(world.entity_position(site(REBUILD_GRAPH), ENTITY + 1), None);
+        assert_eq!(world.entity_facing(site(REBUILD_GRAPH), ENTITY + 1), None);
+        assert_eq!(
+            world.related_entity(site(REBUILD_GRAPH), EntityRelation::AiControlEntity, ENTITY),
+            Some(0)
+        );
+        assert_eq!(
+            world.related_entity(
+                site(REBUILD_GRAPH),
+                EntityRelation::AiControlEntity,
+                ENTITY + 1
+            ),
+            None
+        );
+        // Entry runs before the match supplies target candidates. A known
+        // body has no component 72; an unknown entity is not a known null.
+        assert_eq!(
+            world.related_entity(site(REBUILD_GRAPH), EntityRelation::Owner, ENTITY),
+            Some(0)
+        );
+        assert_eq!(
+            world.related_entity(site(REBUILD_GRAPH), EntityRelation::Owner, ENTITY + 1),
+            None
+        );
+        let other = ENTITY + 1;
+        let controller = ENTITY + 2;
+        let projectile = ENTITY + 3;
+        let deployable = ENTITY + 4;
+        world.targets = Some(vec![TargetCandidate {
+            eye_position: None,
+            published_hero: None,
+            entity: other,
+            movement_parent: None,
+            team: Some(1),
+            dead: false,
+            filter: 0,
+            controller: Some(controller),
+            player: Some(controller),
+            ai: false,
+            ai_control: None,
+            feet: [0.0; 3],
+            height: 1.8,
+            radius: 0.4,
+            yaw: 0.0,
+            tags: None,
+            health: None,
+            spawned: vec![
+                crate::vm::OwnedEntity {
+                    entity: projectile,
+                    projectile: true,
+                },
+                crate::vm::OwnedEntity {
+                    entity: deployable,
+                    projectile: false,
+                },
+            ],
+            hardpoints: None,
+        }]);
+        for (relation, entity, expected) in [
+            (EntityRelation::Owner, ENTITY, Some(0)),
+            (EntityRelation::Owner, other, Some(0)),
+            (EntityRelation::Owner, projectile, Some(controller)),
+            (EntityRelation::Owner, deployable, Some(controller)),
+            (EntityRelation::Owner, ENTITY + 5, None),
+            (EntityRelation::Shooter, projectile, Some(other)),
+            (EntityRelation::Shooter, deployable, Some(0)),
+            (EntityRelation::Shooter, other, Some(0)),
+            (EntityRelation::Shooter, ENTITY + 5, None),
+            (EntityRelation::Controller, other, Some(controller)),
+            (EntityRelation::PossessedBody, controller, Some(other)),
+            (EntityRelation::PossessedBody, ENTITY, None),
+        ] {
+            assert_eq!(
+                world.related_entity(site(REBUILD_GRAPH), relation, entity),
+                expected,
+                "{relation:?} of {entity:08X}"
+            );
+        }
+        assert_eq!(
+            world.related_entity(site(PATROL_GRAPH), EntityRelation::PossessedBody, ENTITY),
+            Some(ENTITY)
+        );
         assert_eq!(
             world.native(site(PRACTICE_NAMEPLATE_PARENT), &gate),
             Some(Value::Bool(true))
@@ -1442,7 +1916,40 @@ mod tests {
         let possessed = json!({"$":"STU_0AC15F78","m_entity":{"$":"STU_B5A0CAF0"}});
         let position = json!({"$":"STU_71A87E92","m_entity":possessed});
         let possessor = json!({"$":"STU_295D117D","m_entity":possessed});
+        let facing = json!({"$":"STU_2200A66D","m_entity":possessed});
+        let firing_test_yaw = world.yaw;
+        world.yaw = 0;
+        assert_eq!(
+            world.native(site(FIRING_GRAPH), &facing),
+            Some(Value::Vector([0.0, 0.0, 1.0]))
+        );
+        world.yaw = 16_384;
+        assert_eq!(
+            world.native(site(FIRING_GRAPH), &facing),
+            Some(Value::Vector([
+                1.0,
+                0.0,
+                f64::from(std::f64::consts::FRAC_PI_2.cos() as f32)
+            ]))
+        );
+        assert_eq!(
+            world.related_entity(site(FIRING_GRAPH), EntityRelation::PossessedBody, ENTITY),
+            None,
+            "the collapsed-host native adapter is not native body self-possession"
+        );
+        world.yaw = firing_test_yaw;
+        assert_eq!(world.native(site(WEAPON), &facing), None);
+        let mut foreign_facing = facing.clone();
+        foreign_facing["m_entity"]["m_entity"] = json!({"$":"STU_1FF67CA6"});
+        assert_eq!(world.native(site(FIRING_GRAPH), &foreign_facing), None);
         assert_eq!(world.selects_ai_behavior(site(FIRING_GRAPH)), Some(true));
+        assert!(world.collapsed_ai_host(site(FIRING_GRAPH)));
+        assert!(!world.collapsed_ai_host(site(WEAPON)));
+        assert!(!world.collapsed_ai_host(site(PATROL_GRAPH)));
+        assert!(!world.collapsed_ai_host(Site {
+            entity: ENTITY + 1,
+            ..site(FIRING_GRAPH)
+        }));
         assert_eq!(
             world.native(site(FIRING_GRAPH), &position),
             Some(Value::Vector([1.0, 2.0, 3.0]))
@@ -1455,15 +1962,92 @@ mod tests {
         assert_eq!(world.ai_weapon_button(0), Some(20));
         assert_eq!(world.ai_weapon_button(1), None);
         world.owner_position = None;
+        assert_eq!(
+            world.entity_position(site(REBUILD_GRAPH), ENTITY),
+            Some([1.0, 2.0, 3.0])
+        );
         assert_eq!(world.selects_ai_behavior(site(FIRING_GRAPH)), Some(false));
+        assert!(!world.collapsed_ai_host(site(FIRING_GRAPH)));
         assert_eq!(world.native(site(FIRING_GRAPH), &position), None);
+        assert_eq!(world.native(site(FIRING_GRAPH), &facing), None);
+
+        world.owner_position = Some([1.0, 2.0, 3.0]);
+        let mut candidate = TargetCandidate {
+            eye_position: None,
+            published_hero: None,
+            entity: ENTITY + 1,
+            movement_parent: None,
+            team: None,
+            dead: false,
+            filter: 0,
+            controller: None,
+            player: None,
+            ai: false,
+            ai_control: None,
+            feet: [4.0, 5.0, 6.0],
+            height: 1.8,
+            radius: 0.4,
+            yaw: std::f64::consts::PI,
+            tags: None,
+            health: None,
+            spawned: Vec::new(),
+            hardpoints: None,
+        };
+        bot.set_target_candidates(std::slice::from_ref(&candidate));
+        assert_eq!(
+            bot.world
+                .entity_filter_flags(site(REBUILD_GRAPH), ENTITY + 1),
+            Some(candidate.filter_word())
+        );
+        assert_eq!(
+            bot.world.entity_filter_flags(site(REBUILD_GRAPH), ENTITY),
+            None
+        );
+        assert_eq!(
+            bot.world.entity_position(site(REBUILD_GRAPH), ENTITY),
+            Some([1.0, 2.0, 3.0])
+        );
+        assert_eq!(
+            bot.world.entity_facing(site(REBUILD_GRAPH), ENTITY),
+            Some([-16384, 0])
+        );
+        assert_eq!(
+            bot.world.entity_position(site(REBUILD_GRAPH), ENTITY + 1),
+            Some([4.0, 5.0, 6.0])
+        );
+        assert_eq!(
+            bot.world
+                .related_entity(site(REBUILD_GRAPH), EntityRelation::Owner, ENTITY + 1),
+            Some(0)
+        );
+        assert_eq!(
+            bot.world
+                .related_entity(site(REBUILD_GRAPH), EntityRelation::Owner, ENTITY + 2),
+            None
+        );
+        assert_eq!(bot.world.owner_position, Some([1.0, 2.0, 3.0]));
+        candidate.entity = ENTITY;
+        bot.set_target_candidates(std::slice::from_ref(&candidate));
+        assert_eq!(
+            bot.world.entity_filter_flags(site(REBUILD_GRAPH), ENTITY),
+            Some(candidate.filter_word())
+        );
+        assert_eq!(
+            bot.world.entity_position(site(REBUILD_GRAPH), ENTITY),
+            Some([4.0, 5.0, 6.0])
+        );
+        assert_eq!(
+            bot.world.entity_facing(site(REBUILD_GRAPH), ENTITY),
+            Some([-32768, 0])
+        );
+        assert_eq!(bot.world.position(ENTITY), [4.0, 5.0, 6.0]);
+        assert_eq!(bot.world.owner_position, Some([4.0, 5.0, 6.0]));
     }
 
-    /// The pack's Training Bot in the Practice Range, unknown content read as
-    /// the Python reference did: the firing behavior runs out of sight, the
-    /// stock nameplate mounts under 0C18 with the bot's name as its text and
-    /// the observers' full frame carries that name; the death raises the
-    /// dead flag and runs to its end.
+    /// Every authored Range spawner must start without diagnostics and
+    /// produce an observer frame, as the match's readiness gate requires.
+    /// The firing Training Bot also mounts its nameplate, sends its name
+    /// to observers, and runs its death to the end.
     #[test]
     #[ignore = "requires the derived game data's bot graph bundle"]
     fn the_practice_training_bot_starts_its_behavior_and_dies() {
@@ -1471,6 +2055,81 @@ mod tests {
         let graphs =
             Arc::new(GraphStore::load_runtime(&data, "game_graphs_bots_174.json.gz").unwrap());
         let codecs = CodecTable::client();
+        let catalog = lucy_testkit::runtime_json("data/ai_spawners_174.json");
+        let map = format!("0x{:016X}", lucy_content::maps::PRACTICE_RANGE_MAP);
+        let range = &catalog["maps"][map.as_str()];
+        let guid = |value: &Json| {
+            u64::from_str_radix(value.as_str().unwrap().strip_prefix("0x").unwrap(), 16).unwrap()
+        };
+        let point = |value: &Json| [0, 1, 2].map(|index| value[index].as_f64().unwrap());
+        let mut started = 0;
+        for row in range["spawners"].as_array().unwrap() {
+            if !row["identifier"].is_null() {
+                continue;
+            }
+            let hero = &catalog["heroes"][row["hero"].as_str().unwrap()];
+            let has_graph = |graph| {
+                row["graphs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|value| guid(value) as u32 == graph)
+            };
+            let route: Vec<_> = row["vars"]["0x0D80000000001B23"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|hint| point(&range["hints"][hint.as_str().unwrap()]))
+                .collect();
+            let position = point(&row["position"]);
+            // Match sim::bots::yaw_of for the authored Y-axis quaternion.
+            let y = row["rotation"][1].as_f64().unwrap();
+            let w = row["rotation"][3].as_f64().unwrap();
+            let yaw = (y.atan2(w) * 65536.0 / std::f64::consts::PI).round_ties_even() as i64 as i16
+                as i32;
+            let bot = BotBody::start(
+                Arc::clone(&graphs),
+                BotSpawn {
+                    body: guid(&hero["body"]),
+                    hero: guid(&row["hero"]),
+                    name: hero["name"].as_str().unwrap(),
+                    position,
+                    yaw,
+                    ruleset: lucy_content::maps::PRACTICE_RANGE_RULESET,
+                    vitals: Arc::new(std::sync::Mutex::new(crate::vitals::Vitals::new(
+                        hero["health"].as_f64().unwrap(),
+                        hero["armor"].as_f64().unwrap(),
+                        hero["shields"].as_f64().unwrap(),
+                    ))),
+                    firing_position: has_graph(FIRING_GRAPH).then_some(position),
+                    patrol: has_graph(PATROL_GRAPH).then(|| Patrol {
+                        route: &route,
+                        index: row["vars"]["0x0D80000000000027"].as_i64().unwrap(),
+                    }),
+                    ..spawn(None)
+                },
+                Unknowns::Tolerate,
+            )
+            .unwrap();
+            let snapshot = bot.snapshot().expect("a running Range body");
+            assert!(
+                snapshot.initialization_complete(),
+                "Range spawner {} (body {:016X}): {:?}",
+                row["placeable"],
+                bot.world().body,
+                snapshot.diagnostics
+            );
+            assert!(!snapshot.instances.is_empty(), "Range spawner {row:?}");
+            let encoder = bot.encoder(&graphs, &codecs);
+            let observed = encoder
+                .project(snapshot, crate::snapshot::View::Observer)
+                .unwrap();
+            assert!(observed.instance_count() > 0, "Range spawner {row:?}");
+            let full = encoder.full(&observed).unwrap();
+            assert!(full.bit_len() > 0);
+            started += 1;
+        }
+        assert_eq!(started, 15, "every standard Range spawner must be ready");
         let mut bot = BotBody::start(
             Arc::clone(&graphs),
             spawn(Some([0.0, 0.0, 3.0])),
@@ -1581,6 +2240,47 @@ mod tests {
         assert_eq!(rebuild(true), [false, true]);
     }
 
+    #[test]
+    #[ignore = "requires the derived 104319 bot and aura graphs"]
+    fn sound_barrier_uses_the_native_bots_shared_pools() {
+        let data = lucy_testkit::runtime_dir().join("data");
+        let graphs =
+            Arc::new(GraphStore::load_runtime(&data, "game_graphs_bots_174.json.gz").unwrap());
+        let spawn = spawn(None);
+        let vitals = Arc::clone(&spawn.vitals);
+        let mut bot = BotBody::start(graphs, spawn, Unknowns::Tolerate).unwrap();
+        // The body HealthPool graph replaces the bootstrap; never 200 + 200.
+        assert_eq!(vitals.lock().unwrap().total(), 200.0);
+        let change = AuraChange::Apply {
+            source: None,
+            target: ENTITY,
+            aura: 0x04a0_0000_0000_0191,
+            instigator: 0xa000_0201,
+            creator: 0xa000_0201,
+            parameters: vec![(0x0a40_0000_0000_002b, Value::Float(6.0))],
+        };
+        assert!(bot.change_aura(100, &change).unwrap());
+        assert_eq!(vitals.lock().unwrap().total(), 950.0);
+        for frame in 101..=475 {
+            bot.advance_live(frame, None).unwrap();
+            if frame == 101 {
+                // Authored 750 / 6 = 125 per second: 16 ms takes 2.
+                assert_eq!(vitals.lock().unwrap().total(), 948.0);
+            }
+            for change in bot.take_health_changes() {
+                // 0033 node5's passive shield regen still runs after 3 s.
+                // No 073B combat hit is allowed, and those ordinary heals
+                // cannot refill a temporary Sound Barrier pool.
+                assert_eq!(
+                    (change.site.graph, change.site.node, change.heal),
+                    (0x0033, Some(5), true)
+                );
+                assert_eq!(vitals.lock().unwrap().heal(change.amount), 0.0);
+            }
+        }
+        assert_eq!(vitals.lock().unwrap().total(), 200.0);
+    }
+
     /// The pack's Training Bot takes a Heavy Pulse Rifle hit it survives
     /// (`0011.025` with the rifle's tags, graph `0254` rid 25): its flinch
     /// graph `0E8C` sets the strength #1024 to 0.2 for tag `09A2`, with the
@@ -1620,7 +2320,15 @@ mod tests {
             .into_iter()
             .collect();
         let hit = 130;
-        bot.set_health(181.0).unwrap();
+        bot.world.vitals.lock().unwrap().damage(
+            19.0,
+            crate::vitals::Death {
+                time: 0.0,
+                frame: hit,
+                killer: 0,
+            },
+        );
+        bot.health_changed().unwrap();
         assert!(
             bot.take_damage(
                 hit,
@@ -1909,7 +2617,15 @@ mod tests {
             ]);
             let mut damage = parameters.clone();
             damage.insert(DAMAGE_AMOUNT, Value::Float(200.0));
-            bot.set_health(0.0).unwrap();
+            bot.world.vitals.lock().unwrap().damage(
+                200.0,
+                crate::vitals::Death {
+                    time: 0.0,
+                    frame: 200,
+                    killer: KILLER,
+                },
+            );
+            bot.health_changed().unwrap();
             bot.take_damage(200, damage).unwrap();
             assert!(bot.die(200, parameters).unwrap());
             let mut criteria: Vec<_> = Vec::new();

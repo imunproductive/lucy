@@ -380,6 +380,12 @@ impl PlacedScripts {
             .collect()
     }
 
+    pub(crate) fn set_foreign_variables(&mut self, variables: &Arc<[(u32, Variables)]>) {
+        if let Some(world) = &mut self.world {
+            world.set_foreign_variables(variables);
+        }
+    }
+
     /// The running scripts' game messages the match hasn't taken yet.
     pub fn messages(&self) -> &[GameMessage] {
         &self.messages

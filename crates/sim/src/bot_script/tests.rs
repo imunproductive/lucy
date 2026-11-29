@@ -62,18 +62,72 @@ fn practice_scene() -> PreparedScene {
 }
 
 /// match.py: the bots' scripts start one per update; the world waits for
-/// them. Every bot runs its body script, the three firing bots their
-/// firing behavior, which shoots.
+/// them. Audit native startup and timed live work with the room's ordering
+/// and real collision, candidates, ruleset and observer projections. This
+/// bot-runtime fixture does not route placeable or client messages.
 #[test]
 #[ignore = "requires the derived 104319 data with its bot graph bundle"]
 fn practice_bots_start_one_script_per_update_and_the_firing_bots_shoot() {
-    let mut scene = practice_scene();
+    let mut assets = SceneAssets::load(lucy_testkit::runtime_dir()).unwrap();
+    assets.set_bot_unknowns(Unknowns::Refuse);
+    let mut scene = assets.prepare(GameMap::practice_range()).unwrap();
     let count = scene.bots().len();
+    assert_eq!(count, 15, "every standard Range spawner must be audited");
+    let mut combat = crate::combat::Combat::new(&scene);
+    let audit = |scene: &PreparedScene, tick: u32, phase: &str| {
+        let scripts = scene.bot_scripts();
+        assert_eq!(
+            scripts.running(),
+            count - scripts.pending(),
+            "a prepared bot lost its script at tick {tick}, {phase}"
+        );
+        for (slot, bot) in scene.bots().iter().enumerate() {
+            let Some(script) = &scripts.slots[slot] else {
+                continue;
+            };
+            let snapshot = scripts.snapshot(slot, bot.entity).unwrap();
+            assert!(
+                snapshot.diagnostics.is_empty(),
+                "bot {:08X}, body {:016X}, tick {tick}, {phase}: {:?}",
+                bot.entity,
+                bot.spawn.body,
+                snapshot.diagnostics
+            );
+            assert!(snapshot.initialization_complete());
+            assert!(!snapshot.instances.is_empty());
+            let latest = scripts.latest(bot.entity).unwrap();
+            assert!(latest.full.instance_count() > 0);
+            if script.body.frame() == tick {
+                let frame = script
+                    .body
+                    .encoder(scripts.graphs.as_ref().unwrap(), &scripts.codecs)
+                    .full(&latest.full)
+                    .unwrap();
+                assert!(frame.bit_len() > 0);
+            }
+        }
+    };
     assert_eq!(scene.bot_scripts().pending(), count);
     let mut tick = FIRST_TICK;
     for prepared in 1..=count {
         assert!(!scene.bot_scripts_ready());
         scene.step_bots(tick, &[]);
+        audit(&scene, tick, "construction and bot movement");
+        combat.record_poses(&scene, &[], tick);
+        scene.set_bot_target_candidates(&combat.target_candidates(&scene));
+        audit(&scene, tick, "candidate refresh");
+        // The authored firing reset waits 2.75 s; preparing 15 bots takes
+        // only 15 ticks, so no firing bot can shoot during this phase.
+        assert!(scene.bot_weapons(tick).is_empty());
+        audit(&scene, tick, "weapons");
+        scene.advance_live_bots(tick);
+        audit(&scene, tick, "timed live work");
+        assert!(
+            scene
+                .take_bot_events()
+                .iter()
+                .all(|event| matches!(event, BotEvent::Live { .. }))
+        );
         assert_eq!(scene.bot_scripts().pending(), count - prepared);
         tick += 1;
     }
@@ -100,6 +154,10 @@ fn practice_bots_start_one_script_per_update_and_the_firing_bots_shoot() {
     let mut live = BTreeSet::new();
     for _ in 0..600 {
         scene.step_bots(tick, &[]);
+        audit(&scene, tick, "bot movement");
+        combat.record_poses(&scene, &[], tick);
+        scene.set_bot_target_candidates(&combat.target_candidates(&scene));
+        audit(&scene, tick, "candidate refresh");
         for shot in scene.bot_weapons(tick) {
             assert_eq!(shot.tick, tick);
             let BotShotKind::Projectile(projectile) = shot.kind else {
@@ -114,12 +172,23 @@ fn practice_bots_start_one_script_per_update_and_the_firing_bots_shoot() {
             );
             shooters.insert(shot.source);
         }
+        audit(&scene, tick, "weapons");
         for event in scene.take_bot_events() {
             let BotEvent::Live { entity, .. } = event else {
                 panic!("no bot died");
             };
             live.insert(entity);
         }
+        scene.advance_live_bots(tick);
+        audit(&scene, tick, "timed live work");
+        // Keep the existing weapon-event assertion scoped to the weapon
+        // phase above; non-firing bodies can publish their timed work too.
+        assert!(
+            scene
+                .take_bot_events()
+                .iter()
+                .all(|event| matches!(event, BotEvent::Live { .. }))
+        );
         tick += 1;
     }
     assert_eq!(shooters, firing);
@@ -231,7 +300,23 @@ fn a_client_gets_the_bots_frames_nameplates_death_and_respawn() {
         .unwrap()
         .entity;
     tick += 1;
-    scene.bot_health(hit, 150.0);
+    scene
+        .bots()
+        .iter()
+        .find(|bot| bot.entity == hit)
+        .unwrap()
+        .vitals
+        .lock()
+        .unwrap()
+        .damage(
+            50.0,
+            lucy_script::vitals::Death {
+                time: 0.0,
+                frame: tick,
+                killer: OWNER | 1,
+            },
+        );
+    scene.bot_health(hit);
     assert!(scene.take_bot_events().is_empty());
 
     // A death: the script's death message, then its timers. The victim, an
@@ -246,7 +331,15 @@ fn a_client_gets_the_bots_frames_nameplates_death_and_respawn() {
         .unwrap();
     let victim = scene.bots()[slot].entity;
     tick += 1;
-    scene.bot_health(victim, 150.0);
+    scene.bots()[slot].vitals.lock().unwrap().damage(
+        50.0,
+        lucy_script::vitals::Death {
+            time: 0.0,
+            frame: tick,
+            killer: OWNER | 1,
+        },
+    );
+    scene.bot_health(victim);
     let rifle: lucy_script::weapons::DamageTags = [0x03bf, 0x09a2, 0x1e1e, 0x2d2f, 0x4d29]
         .map(|tag| 0x0d80_0000_0000_0000 | tag)
         .into_iter()

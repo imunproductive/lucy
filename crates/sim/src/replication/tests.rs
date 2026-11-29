@@ -1183,10 +1183,11 @@ fn expiry_children_outlive_parent_aliases_without_duplicating_the_shot() {
         definition: Some(DEFINITION),
         direct: None,
         blast: None,
-        radius: 0.0,
+        actor_radii: lucy_script::weapons::ActorRadii::default(),
+        body_continuations: 0,
         map_radius: 0.0,
         gravity: 0.0,
-        fuse: None,
+        stick: None,
         bounce: None,
         landing: None,
         unmodelled: Vec::new(),
@@ -1258,10 +1259,10 @@ fn expiry_children_outlive_parent_aliases_without_duplicating_the_shot() {
     projectiles.owner_arrival(1, true);
     for tick in 101..=111 {
         world
-            .advance_projectiles(tick, |body, flight| {
+            .advance_projectiles(tick, |body, flight, _| {
                 assert_eq!(body, id.entity);
                 flight
-                    .advance(tick, &[], |_, _, _, _, _| Ok(None))
+                    .advance(tick, &[], |_, _| true, |_, _, _, _, _| Ok(None))
                     .map(|step| step.end)
                     .map_err(io::Error::other)
             })
@@ -1311,9 +1312,7 @@ fn expiry_children_outlive_parent_aliases_without_duplicating_the_shot() {
 fn a_tracked_pellet_flight_keeps_its_explosion_without_duplicating_damage_or_auras() {
     use crate::hitscan::TargetPose;
     use lucy_script::vm::ShotEvent;
-    use lucy_script::weapons::{
-        AllyHits, Blast, DamageTags, HitDefinition, Knockback, ProjectileBallistics,
-    };
+    use lucy_script::weapons::{Blast, DamageTags, HitDefinition, Knockback, ProjectileBallistics};
 
     let id = avatar(1, 1);
     let mut world = WorldDelivery::new(OWNER);
@@ -1325,7 +1324,10 @@ fn a_tracked_pellet_flight_keeps_its_explosion_without_duplicating_damage_or_aur
         critical: 1.0,
         falloff: None,
         tags: DamageTags::NONE,
-        allies: AllyHits::None,
+        allies: false,
+        damage: true,
+        filter: None,
+        aura: None,
     };
     script.launch_projectile(PosedProjectile {
         shot: ShotEvent {
@@ -1362,10 +1364,11 @@ fn a_tracked_pellet_flight_keeps_its_explosion_without_duplicating_damage_or_aur
                     upward_rings: vec![(3.0, 1.0)],
                 }),
             }),
-            radius: 0.0,
+            actor_radii: lucy_script::weapons::ActorRadii::default(),
+            body_continuations: 0,
             map_radius: 0.0,
             gravity: 0.0,
-            fuse: None,
+            stick: None,
             bounce: None,
             landing: None,
             unmodelled: Vec::new(),
@@ -1393,26 +1396,42 @@ fn a_tracked_pellet_flight_keeps_its_explosion_without_duplicating_damage_or_aur
         yaw: 0.0,
         shapes: None,
     };
-    let targets = [(OWNER | 2, target)];
+    let targets = [crate::hitscan::ActorTarget {
+        entity: OWNER | 2,
+        pose: target,
+        relation: crate::hitscan::TargetRelation::Enemy,
+    }];
     let no_wall = |_, _, _, _, _| Ok(None);
     let mut tracked = 0;
     for (token, flight) in &mut script.flights {
-        let step = flight.advance(1000, &targets, no_wall).unwrap();
+        let step = flight
+            .advance(1000, &targets, |_, _| true, no_wall)
+            .unwrap();
         assert!(step.end.as_ref().unwrap().exploded);
         if token.is_some() {
             tracked += 1;
             assert!(step.impacts.is_empty());
-            assert!(flight.own_blast(&targets[0].1, no_wall).unwrap().is_none());
-            assert_eq!(flight.blast_aura(&targets[0].1, no_wall).unwrap(), None);
-            assert_eq!(flight.blast_push(&targets[0].1, no_wall).unwrap(), None);
+            assert!(
+                flight
+                    .own_blast(&targets[0].pose, no_wall)
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(flight.blast_aura(&targets[0].pose, no_wall).unwrap(), None);
+            assert_eq!(flight.blast_push(&targets[0].pose, no_wall).unwrap(), None);
         } else {
             assert_eq!(step.impacts.len(), 1);
             assert_eq!(step.impacts[0].damage, 40.0);
             assert_eq!(
-                flight.blast_aura(&targets[0].1, no_wall).unwrap(),
+                flight.blast_aura(&targets[0].pose, no_wall).unwrap(),
                 Some(0x0530_0000_0000_0001)
             );
-            assert!(flight.blast_push(&targets[0].1, no_wall).unwrap().is_some());
+            assert!(
+                flight
+                    .blast_push(&targets[0].pose, no_wall)
+                    .unwrap()
+                    .is_some()
+            );
         }
     }
     assert_eq!(tracked, 1);
@@ -1895,10 +1914,11 @@ fn own_projectile_impulse_waits_for_native_posed_command_boundary() {
             definition: None,
             direct: None,
             blast: None,
-            radius: 0.0,
+            actor_radii: lucy_script::weapons::ActorRadii::default(),
+            body_continuations: 0,
             map_radius: 0.0,
             gravity: 0.0,
-            fuse: None,
+            stick: None,
             bounce: None,
             landing: None,
             unmodelled: Vec::new(),
@@ -1918,14 +1938,14 @@ fn own_projectile_impulse_waits_for_native_posed_command_boundary() {
         .push((None, flight));
     let mut hit_callbacks = 0;
     world
-        .advance_projectiles(4681, |source, flight| {
+        .advance_projectiles(4681, |source, flight, _| {
             assert_eq!(source, id.entity);
             hit_callbacks += 1;
             // Room dispatch begins at4680, independently of shot4677.
             // Two physical steps imply owner impact4679, not room4681.
             for tick in [4680, 4681] {
                 flight
-                    .advance(tick, &[], |_, _, _, _, _| Ok(None))
+                    .advance(tick, &[], |_, _| true, |_, _, _, _, _| Ok(None))
                     .map_err(io::Error::other)?;
             }
             assert_eq!(flight.owner_impact_frame(), Some(4679));

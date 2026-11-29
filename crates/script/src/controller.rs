@@ -293,6 +293,12 @@ impl World for ControllerWorld {
             .map_or(Value::Null, Value::from)
     }
 
+    /// The controller's selected hero is its own component 75, independent
+    /// of possession. No other entity's component resource is published here.
+    fn entity_hero(&self, site: Site, entity: u32) -> Option<Option<u64>> {
+        (site.entity == self.entity && entity == self.entity).then_some(self.hero)
+    }
+
     fn native(&mut self, _site: Site, config: &Json) -> Option<Value> {
         let class = config.get("$")?.as_str()?;
         match class {
@@ -308,13 +314,6 @@ impl World for ControllerWorld {
             "STU_D3EB8D87" if self.owner(config, "m_00903303") => Some(Value::Bool(false)),
             "STU_AC829876" => Some(Value::Bool(true)),
             "STU_9AD08FCC" | "STU_F80D09DB" => Some(Value::Null),
-            // The hero of the given entity's own component 75, else of its
-            // component 123, else none: no step through the possessed body
-            // (`Eval_STU_93DCDDFD` 0x7FF789BEF220; ControllerWorld.md,
-            // "Client tools pass (2026-11-16)").
-            "STU_93DCDDFD" if self.owner(config, "m_entity") => {
-                Some(self.hero.map_or(Value::Null, Value::Asset))
-            }
             "STU_3D5F853C" if self.possessed_body(config, "m_entity") => {
                 Some(Value::Bool(self.body.is_some() && !self.body_dead))
             }

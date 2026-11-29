@@ -367,6 +367,8 @@ impl PatrolCollision {
 pub struct Bot {
     pub entity: u32,
     pub spawn: Arc<BotSpawn>,
+    /// Shared by native combat and this body's statescript pool natives.
+    pub vitals: lucy_script::vitals::SharedVitals,
     pub position: [f64; 3],
     pub yaw: f64,
     pub velocity: [f64; 3],
@@ -424,6 +426,11 @@ impl Bot {
     fn new(entity: u32, spawn: Arc<BotSpawn>, walk: BotWalk) -> Self {
         Self {
             entity,
+            vitals: Arc::new(std::sync::Mutex::new(lucy_script::vitals::Vitals::new(
+                spawn.health,
+                0.0,
+                0.0,
+            ))),
             position: spawn.position,
             yaw: f64::from(spawn.yaw),
             velocity: [0.0; 3],
