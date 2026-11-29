@@ -705,6 +705,9 @@ mod tests {
             component
                 .set_entity_variable(1204, Value::Bool(true), &mut world)
                 .unwrap();
+            // The setter queues Changed events; the runtime drains them in
+            // its script update before observing the resulting graph states.
+            component.run_now(&mut world).unwrap();
             assert!(
                 component
                     .take_move_requests(1)
@@ -730,11 +733,9 @@ mod tests {
                 assert_eq!(retired.end_frame, Some(3));
                 assert!(!component.snapshot().unwrap().instances[&1].states[&8].active);
             } else {
-                // Lose contact on a later command while still holding jump,
-                // not at the initial press's millisecond. AAACB65..AAACB94
-                // accepts a same-ms buffered press even with a null timeout;
-                // rid96/st34 would then correctly fire its down plug and
-                // end rid97/st35 immediately instead of waiting for a repress.
+                // Hold the ride through the next command before contact
+                // loss. advance_command also advances the VM clock through
+                // the command window; no separate clock update is needed.
                 component
                     .advance_command(
                         Command {
@@ -748,6 +749,10 @@ mod tests {
                 component
                     .set_entity_variable(1204, Value::Bool(false), &mut world)
                     .unwrap();
+                // notify_value only posts Event::Changed. Drain that event
+                // so rid15's false output can select the release/repress
+                // branch before inspecting its listener states.
+                component.run_now(&mut world).unwrap();
                 let states = &component.snapshot().unwrap().instances[&1].states;
                 let active = |raw| states.get(&raw).is_some_and(|state| state.active);
                 if on_release {
