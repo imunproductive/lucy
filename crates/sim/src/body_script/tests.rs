@@ -894,10 +894,11 @@ fn projectile_volleys_fly_leased_for_damage_alone_or_not_at_all() {
     assert!(trio.leased);
     assert_eq!(trio.projectiles, 3);
     assert_eq!(trio.direction, aim_direction(&fire));
-    assert_eq!(trio.pellets, [aim_direction(&fire)]);
+    // Without a layout, all three physical indices fly along the aim.
+    assert_eq!(trio.pellets, [aim_direction(&fire); 3]);
     // Echo's Tri-Shot layout (one ring of 3 at 0.6 of the spread, here 5°):
-    // the leased shot still leaves along the aim, and its three pellets
-    // fly 3° around it for the damage, laid out as the client does
+    // the grouped launch names the aim, while its three real projectiles
+    // fly 3° around it along their own trajectories, as the client does
     // (`weapon_spread::ring_directions`).
     fields["m_5EC1EB38"] = json!({"$":"STU_613BDDB0","m_spread":5,"m_0D30E40C":[
         {"$":"STU_B101467F","m_6425FFB9":0.6,"m_B19BD35D":3}]});
