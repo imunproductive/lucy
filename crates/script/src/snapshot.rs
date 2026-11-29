@@ -2669,10 +2669,12 @@ impl<'a> SnapshotEncoder<'a> {
                 bits.bit(true); // Y: this StEC entry has a payload
             }
             bits.bit(state.active);
-            let payload = codec
-                .payload(&state.payload, PayloadMode::Remote { full: true })
-                .map_err(|source| SnapshotError::Payload { site, source })?;
-            bits.append(&payload);
+            if state.active || codec.stec() {
+                let payload = codec
+                    .payload(&state.payload, PayloadMode::Remote { full: true })
+                    .map_err(|source| SnapshotError::Payload { site, source })?;
+                bits.append(&payload);
+            }
             wire.states.insert(slot, bits);
         }
         Ok(())
