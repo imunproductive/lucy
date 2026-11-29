@@ -71,9 +71,15 @@ fn referenced_actor_physics_catalogs_match_their_components() {
     let install = lucy_assets::Install::open(&lucy_testkit::game_dir(), "enUS").unwrap();
     let movers = derived("data/game_movers_174.json");
     let eyes = derived("data/game_eyes_174.json");
-    // D.Va's separate mech and Soldier's Biotic Field are referenced actor
-    // definitions, not playable-hero catalog bodies.
-    for body in [0x0400_0000_0000_0407, 0x0400_0000_0000_03dc] {
+    // D.Va's separate mech, Soldier's Biotic Field, and the map actors
+    // 1735/19CF are not playable-hero catalog bodies. The map actors were
+    // the first two movers added beyond the Python extractor's domain.
+    for body in [
+        0x0400_0000_0000_0407,
+        0x0400_0000_0000_03dc,
+        0x0400_0000_0000_1735,
+        0x0400_0000_0000_19cf,
+    ] {
         let key = format!("0x{body:016X}");
         let asset = install.stu(body).unwrap();
         for (class, table, fields) in [

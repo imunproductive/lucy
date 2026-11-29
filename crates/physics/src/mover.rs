@@ -966,7 +966,7 @@ fn along_ground([x, z]: [f64; 2], [nx, ny, nz]: [f64; 3]) -> [f64; 3] {
 mod tests {
     use std::{
         collections::BTreeSet,
-        fs::{self, File},
+        fs::File,
     };
 
     use sha2::{Digest, Sha256};
@@ -1481,9 +1481,7 @@ mod tests {
         let catalog_path = runtime.join("data/game_movers_174.json");
         // mover.py `SOLDIER_BODY`, the fallback body.
         let settings = MoverCatalog::load(&catalog_path, 0x0400_0000_0000_03cf).unwrap();
-        let records: BTreeMap<String, serde_json::Value> =
-            serde_json::from_slice(&fs::read(catalog_path).unwrap()).unwrap();
-        assert_eq!(records.len(), 38);
+        let records = ported_tests::python_mover_records();
         let sprint = BTreeMap::from([(
             ModifierKey {
                 instance: 1,

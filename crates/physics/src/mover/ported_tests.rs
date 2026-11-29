@@ -35,6 +35,34 @@ use crate::{
     },
 };
 
+/// The Python extractor's input domain: playable hero bodies and the
+/// spawner catalog's bot bodies, not every actor with a mover component.
+/// Keep its exact sorted subjects as well as its historical digests when
+/// the production catalog grows to include graph-created/map actors.
+pub(super) fn python_mover_records() -> BTreeMap<String, serde_json::Value> {
+    let heroes = lucy_testkit::runtime_json("data/game_heroes_174.json");
+    let spawners = lucy_testkit::runtime_json("data/ai_spawners_174.json");
+    let reference_bodies: BTreeSet<&str> = heroes
+        .as_object()
+        .unwrap()
+        .values()
+        .chain(spawners["heroes"].as_object().unwrap().values())
+        .map(|hero| hero["body"].as_str().unwrap())
+        .collect();
+    assert_eq!(reference_bodies.len(), 38);
+    let mut records = lucy_testkit::runtime_json("data/game_movers_174.json");
+    let records = records.as_object_mut().unwrap();
+    reference_bodies
+        .into_iter()
+        .map(|body| {
+            (
+                body.to_owned(),
+                records.remove(body).expect("reference body has a mover"),
+            )
+        })
+        .collect()
+}
+
 const TICK: f64 = 0.016;
 /// The team proxy categories (`MOVER` in `ow174/game/collision.py`).
 const MOVER: u16 = 0x18;
