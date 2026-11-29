@@ -1200,6 +1200,7 @@ fn body_record(asset: &Asset, hero: Json, name: Json) -> Result<(Map<String, Jso
     record.insert("graphs".into(), Json::Array(graphs));
     record.insert("manager".into(), manager);
     record.insert("weapons".into(), Json::Array(weapons));
+    record.insert("pet".into(), component(asset, "STUPetComponent")?.is_some().into());
     Ok((record, used.into_iter().collect()))
 }
 
@@ -1700,5 +1701,19 @@ mod tests {
             spawned_definitions(&record),
             BTreeSet::from([0x01c3, 0x0407, 0x29a8, 0x29a9, 0x304a, 0x304b])
         );
+    }
+
+    #[test]
+    #[ignore = "requires an Overwatch 1.74 install"]
+    fn native_pet_capability_comes_from_the_definition_component_map() {
+        let install = Install::open(&lucy_testkit::game_dir(), "enUS").unwrap();
+        let assets = Assets::new(&install);
+        // The Shadow Step anchor has no native72; bubble/lamp do. Read
+        // only these three definitions, not the complete graph catalog.
+        for (index, expected) in [(0x1f0e, false), (0x01c3, true), (0x29a9, true)] {
+            let asset = assets.entity(index).unwrap();
+            let (record, _) = body_record(&asset, Json::Null, Json::Null).unwrap();
+            assert_eq!(record["pet"], Json::Bool(expected), "{index:04X}");
+        }
     }
 }
