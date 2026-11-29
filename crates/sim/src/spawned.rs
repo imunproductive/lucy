@@ -1046,11 +1046,11 @@ mod tests {
             &PlayRequest {
                 target: ACTOR,
                 graph: 0x00fc,
-                variables: Variables::from([
-                    (0x0044, Value::Integer(700)),
-                    (0x0494, Value::Float(8.0)),
-                ]),
-                parameters: Vec::new(),
+                variables: Variables::new(),
+                parameters: vec![
+                    (0x0a40_0000_0000_0044, Value::Integer(700)),
+                    (0x0a40_0000_0000_0494, Value::Float(8.0)),
+                ],
                 creator: SOURCE,
                 caller: SOURCE,
                 policy: 0,
