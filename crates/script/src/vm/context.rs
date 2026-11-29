@@ -262,6 +262,11 @@ impl<W: World + ?Sized> Context for InstanceContext<'_, W> {
         self.world.body_on_fire(self.site, entity)
     }
 
+    fn entity_hero(&mut self, entity: u32) -> Option<Option<u64>> {
+        self.read_native = true;
+        self.world.entity_hero(self.site, entity)
+    }
+
     /// The world's answer, then, for this entity's own controller, every
     /// running HeroSelect's limits (`vm/hero_select.rs`): a refusal by
     /// any refuses.

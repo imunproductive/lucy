@@ -864,6 +864,39 @@ impl World for PlayerWorld {
             .map(|_| self.controller_on_fire)
     }
 
+    /// This hero body's component 123 and its controller's selected hero
+    /// (component 75). A bundle's template hero is not evidence that an
+    /// arbitrary entity has either component: foreign bodies/NPCs stay unknown.
+    /// PlayerWorld currently runs actual hero bodies, not generic actors.
+    fn entity_hero(&self, site: Site, entity: u32) -> Option<Option<u64>> {
+        if !self.is_player_site(site) {
+            return None;
+        }
+        // Component 75 has no template data class (ElimName.md, pass 2;
+        // owindex.component(75)). These server-only AI entities get no
+        // runtime hero component: only the participant is given one.
+        // Their exact definition supplies component 123's presence. A
+        // present 123 still needs its runtime resource; never borrow ours.
+        if let Some(ai) = self.ai.filter(|ai| ai.entity == entity) {
+            return match ai.has_component_123(self.graphs.ai_definitions()) {
+                Some(false) => Some(None),
+                _ => None,
+            };
+        }
+        let controller = valid_entity(self.controller)
+            && self.controller != self.entity
+            && entity == self.controller;
+        if controller {
+            return Some((self.hero != 0).then_some(self.hero));
+        }
+        if entity != self.entity {
+            return None;
+        }
+        let body = self.graphs.bodies().get(&self.body?)?;
+        let hero = body.hero.as_deref().and_then(lucy_core::guid::parse_guid)?;
+        (hero == self.hero).then_some((hero != 0).then_some(hero))
+    }
+
     fn related_entity(&mut self, site: Site, relation: EntityRelation, entity: u32) -> Option<u32> {
         if relation == EntityRelation::MovementParent {
             return if entity == self.entity {
@@ -1252,12 +1285,40 @@ mod tests {
     /// match's list; anything else stays unknown.
     #[test]
     fn entity_answers_come_from_the_body_and_the_listed_bodies() {
-        let graphs =
-            GraphStore::from_json(br#"{"version":1,"graphs":[],"bodies":{},"missing":[]}"#)
-                .unwrap();
+        use crate::vm::{Component, MAX_INIT_WORK, Root};
+        use serde_json::json;
+
+        const HERO: u64 = 0x02e0_0000_0000_006e;
+        const DEFINITION: u64 = 0x0400_0000_0000_03cf;
+        let graphs = GraphStore::from_json(
+            br#"{"version":1,"graphs":[{"index":42,"items":2,"nodes":[
+                {"pos":0,"class":"STUStatescriptEntry","uid":0,"rid":0,"remote":-1,
+                 "state":null,"client_only":false,"server_only":false,"fields":{
+                    "m_outPlug":{"$":"Plug","links":[[1,"m_beginPlug"]],"m_FF3DAF1E":[]}}},
+                {"pos":1,"class":"STUStatescriptState","uid":1,"rid":1,"remote":-1,
+                 "state":0,"client_only":false,"server_only":false,
+                 "fields":{"m_2BBEEAB8":true}}
+            ],"states":[1],"entries":[0],"remote":[],"sync_vars":[],"containers":{},
+              "unknown_nodes":[],"fields":{},"header":{"m_nodesBitCount":2,
+                "m_statesBitCount":1,"m_remoteSyncNodesBitCount":1,"m_syncVarsBitCount":1}}],
+            "bodies":{"0x04000000000003CF":{"hero":"0x02E000000000006E",
+                "name":"Hero","manager":null,"weapons":[],"graphs":[]}},"missing":[]}"#,
+        )
+        .unwrap()
+        .with_ai_definitions(Arc::new(
+            crate::ai_definitions::AiDefinitions::from_json(
+                br#"{"heroes":{},"definitions":{
+                    "0x04000000000011F4":{"component_92":true,"component_123":false,
+                        "difficulty_profiles":{}},
+                    "0x04000000000011F5":{"component_92":true,"component_123":true,
+                        "difficulty_profiles":{}}
+                },"profiles":{}}"#,
+            )
+            .unwrap(),
+        ));
         // Team 1's filter bit, with the player bit.
         let filter = 0x0004_0001 | (0x80_0000 << 1);
-        let mut world = PlayerWorld::new(Arc::new(graphs), CONTROLLER, BODY, filter, 0, 0);
+        let mut world = PlayerWorld::new(Arc::new(graphs), CONTROLLER, BODY, filter, 0, HERO);
         world.position = [1.0, 2.0, 3.0];
         world.movement.yaw = 16384;
         world.movement.pitch = -100;
@@ -1325,6 +1386,115 @@ mod tests {
             ..site
         };
         assert_eq!(world.entity_exists(other_site, BODY), None);
+        assert_eq!(world.entity_hero(site, CONTROLLER), Some(Some(HERO)));
+        assert_eq!(world.entity_hero(site, BODY), Some(Some(HERO)));
+        assert_eq!(world.entity_hero(site, 0xa000_0102), None);
+        assert_eq!(world.entity_hero(site, 0xa000_0104), None);
+        assert_eq!(world.entity_hero(other_site, BODY), None);
+
+        let component = Component::start(
+            Arc::clone(&world.graphs),
+            BODY,
+            Variables::from([
+                (900, Value::Entity(BODY)),
+                (901, Value::Entity(CONTROLLER)),
+                (902, Value::Entity(0xa000_0104)),
+            ]),
+            vec![Root::new(1, 42)],
+            0,
+            &mut world,
+            MAX_INIT_WORK,
+        )
+        .unwrap();
+        let owner = json!({"$":"STU_B5A0CAF0","m_EE729DCB":0});
+        let dynamic = |id| json!({"$":"STUConfigVarDynamic","m_identifier":id,"m_60DB8F99":1});
+        let hero = |entity| {
+            json!({
+                "$":"STU_93DCDDFD","m_entity":entity,"m_resourceKey":null,"m_EE729DCB":0
+            })
+        };
+        // Actual 01CA node 207: selected hero of the body's own primary
+        // possessor, sent as 01A3.025's 005D parameter. No graph/site exception.
+        for entity in [owner.clone(), dynamic(900)] {
+            let nested = hero(json!({
+                "$":"STU_DB742151","m_entity":entity,"m_EE729DCB":0
+            }));
+            assert_eq!(
+                component.evaluate_state_config(1, 0, &nested, &mut world),
+                Ok(Value::Asset(HERO))
+            );
+        }
+        for entity in [owner, dynamic(901)] {
+            assert_eq!(
+                component.evaluate_state_config(1, 0, &hero(entity), &mut world),
+                Ok(Value::Asset(HERO))
+            );
+        }
+        assert_eq!(
+            component.evaluate_state_config(1, 0, &hero(dynamic(902)), &mut world),
+            Err(crate::expr::EvalError::UnsupportedConfig(
+                "STU_93DCDDFD".into()
+            ))
+        );
+        // The exact headless AI template lacks 123, and no runtime 75 is
+        // injected into its server-only entity: native hero is known null,
+        // independently of the ordinary controller's selected hero.
+        const AI: u32 = 0x8000_7001;
+        world.ai = Some(crate::ai_definitions::AiControl {
+            entity: AI,
+            definition: 0x0400_0000_0000_11f4,
+            difficulty: crate::ai_definitions::EASY,
+        });
+        assert_eq!(
+            world.related_entity(site, EntityRelation::Controller, BODY),
+            Some(AI)
+        );
+        assert_eq!(world.entity_hero(site, AI), Some(None));
+        assert_eq!(world.entity_hero(site, CONTROLLER), Some(Some(HERO)));
+        let ai_primary = hero(json!({
+            "$":"STU_DB742151","m_entity":dynamic(900),"m_EE729DCB":0
+        }));
+        assert_eq!(
+            component.evaluate_state_config(1, 0, &ai_primary, &mut world),
+            Ok(Value::Null)
+        );
+        // A template with 123 but no published resource, or an unknown
+        // template, cannot be mistaken for known absence.
+        for definition in [0x0400_0000_0000_11f5, 0x0400_0000_0000_ffff] {
+            world.ai.as_mut().unwrap().definition = definition;
+            assert_eq!(world.entity_hero(site, AI), None);
+            assert_eq!(
+                component.evaluate_state_config(1, 0, &ai_primary, &mut world),
+                Err(crate::expr::EvalError::UnsupportedConfig(
+                    "STU_93DCDDFD".into()
+                ))
+            );
+        }
+        world.ai = None;
+        // Unknown body metadata (including a different actor definition)
+        // cannot borrow the selected hero merely because this world knows it.
+        for definition in [None, Some(DEFINITION + 1)] {
+            world.body = definition;
+            assert_eq!(world.entity_hero(site, BODY), None);
+            assert_eq!(
+                component.evaluate_state_config(
+                    1,
+                    0,
+                    &hero(json!({"$":"STU_B5A0CAF0"})),
+                    &mut world,
+                ),
+                Err(crate::expr::EvalError::UnsupportedConfig(
+                    "STU_93DCDDFD".into()
+                ))
+            );
+            assert_eq!(world.entity_hero(site, CONTROLLER), Some(Some(HERO)));
+        }
+        world.hero = 0;
+        assert_eq!(world.entity_hero(site, CONTROLLER), Some(None));
+        assert_eq!(
+            component.evaluate_state_config(1, 0, &hero(dynamic(901)), &mut world),
+            Ok(Value::Null)
+        );
     }
 
     /// An AI hero's body is possessed by its AI entity, which has component
@@ -1344,6 +1514,7 @@ mod tests {
         let definitions = AiDefinitions::from_json(
             br#"{"heroes": {}, "definitions": {"0x04000000000011F4": {
                     "component_92": true,
+                    "component_123": false,
                     "difficulty_profiles": {
                         "0x0D8000000000195E": "0x0B50000000000013",
                         "0x0D80000000001960": "0x0B50000000000014"}}},

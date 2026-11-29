@@ -3032,6 +3032,11 @@ fn state_payload(
             | StateKind::AiCandidate { .. }
             | StateKind::MovementMod
             | StateKind::CosmeticEntity
+            // Component 83's look stacks are rebuilt by the client from
+            // the authored graph and its variables. Record 741's writer,
+            // reader and property block are all 0x7FF78ABF5640: no targets,
+            // colours, priorities, renderer handles or binding payload.
+            | StateKind::LookModifier
             | StateKind::Watch
             | StateKind::FilterArray
             | StateKind::Switch { .. }

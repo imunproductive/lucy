@@ -427,10 +427,10 @@ impl World for BotWorld {
             .scalar(self.body, trees, alias, category)
     }
 
-    /// The reconstruction policy for the behaviors the server starts: the
-    /// single authored firing placement selects with an owner position, the
-    /// patrol always (one candidate each; the client has no scoring code,
-    /// AiDefinitions.md).
+    /// [INFERENCE] The reconstruction policy for the behaviors the server
+    /// starts on its collapsed AI host: the single authored firing placement
+    /// selects with an owner position, the patrol always (one candidate each;
+    /// the client has no scoring code, AiDefinitions.md).
     fn selects_ai_behavior(&mut self, site: Site) -> Option<bool> {
         Some(match site.graph {
             FIRING_GRAPH => self.owner_position.is_some(),
@@ -439,9 +439,16 @@ impl World for BotWorld {
         })
     }
 
-    /// The patrol is written for the AI entity that possesses the body: it
-    /// reads the body as `STU_0AC15F78(owner())` (the health test of its
-    /// BooleanSwitch). Here it runs on the body itself, which is that body.
+    /// [INFERENCE] Only this body's active firing root is a collapsed AI host.
+    /// This is metadata for the VM's explicit AI-state lifetime admission,
+    /// not native body self-possession or a retail-server implementation.
+    fn collapsed_ai_host(&self, site: Site) -> bool {
+        site.entity == self.entity && site.graph == FIRING_GRAPH && self.owner_position.is_some()
+    }
+
+    /// [INFERENCE] The patrol is written for the AI entity that possesses
+    /// the body: it reads the body as `STU_0AC15F78(owner())` (its health
+    /// test). Lucy instead aliases that query to its collapsed host's body.
     /// Otherwise as the base world ([`crate::vm::listed_relation`]): a
     /// listed body's controller, which also possesses it now; a spawned
     /// entity's owner, and a projectile's shooter (the damaging Biotic
@@ -452,7 +459,7 @@ impl World for BotWorld {
     fn related_entity(&mut self, site: Site, relation: EntityRelation, entity: u32) -> Option<u32> {
         match relation {
             EntityRelation::Owner
-                if entity == site.entity
+                if entity == self.entity
                     || self
                         .targets
                         .as_deref()
@@ -460,6 +467,9 @@ impl World for BotWorld {
             {
                 Some(0)
             }
+            // [INFERENCE] Lucy's collapsed host has no separate AI-control
+            // entity. Native requests to that absent entity finish at once.
+            EntityRelation::AiControlEntity if entity == self.entity => Some(0),
             EntityRelation::PossessedBody
                 if site.graph == PATROL_GRAPH && entity == site.entity =>
             {
@@ -513,6 +523,8 @@ impl World for BotWorld {
             // filter flag 0x100 means natively is unverified.
             return Some(Value::Bool(true));
         }
+        // [INFERENCE] Collapsed-host adapters for the firing root's possessed
+        // body position, body-yaw aim and absent player, not native possession.
         if site.graph == FIRING_GRAPH && self.owner_position.is_some() {
             let owner = config.get("m_entity");
             let possessed = owner
@@ -524,6 +536,9 @@ impl World for BotWorld {
             if possessed {
                 match class {
                     "STU_71A87E92" => return self.owner_position.map(Value::Vector),
+                    "STU_2200A66D" => {
+                        return Some(Value::Vector(crate::expr::aim([self.yaw, 0])));
+                    }
                     // This NPC has no player possessor.
                     "STU_295D117D" => return Some(Value::Null),
                     _ => (),
@@ -1673,6 +1688,89 @@ mod tests {
     }
 
     #[test]
+    fn collapsed_ai_states_refuse_unauthorized_bot_contexts() {
+        use crate::vm::Root;
+
+        let mut bot =
+            BotBody::start(graphs(), spawn(Some([1.0, 2.0, 3.0])), Unknowns::Refuse).unwrap();
+        for class in ["STU_E88BA88B", "STU_066B4605"] {
+            for (active, entity, graph_id, remote, admitted) in [
+                (true, ENTITY, FIRING_GRAPH, -1, true),
+                (false, ENTITY, FIRING_GRAPH, -1, false),
+                (true, ENTITY, WEAPON, -1, false),
+                (true, ENTITY + 1, FIRING_GRAPH, -1, false),
+                (true, ENTITY, FIRING_GRAPH, 0, false),
+            ] {
+                bot.world.owner_position = active.then_some([1.0, 2.0, 3.0]);
+                let mut state = node(
+                    1,
+                    class,
+                    Some(0),
+                    // No known-absent-target form: 066B4605 retains its
+                    // separate existing admission outside the collapsed host.
+                    json!({"m_00D49978":{"$":"STU_UnimplementedAiConfig"}}),
+                );
+                // Preserve the authored client/server flags, including the
+                // positive case's is_networked() == true with no remote index.
+                state["remote"] = json!(remote);
+                let mut fixture = graph(
+                    graph_id,
+                    vec![
+                        node(
+                            0,
+                            "STUStatescriptEntry",
+                            None,
+                            json!({"m_outPlug":plug(1, "m_beginPlug")}),
+                        ),
+                        state,
+                    ],
+                    json!([1]),
+                    json!([0]),
+                );
+                if remote >= 0 {
+                    fixture["remote"] = json!([1]);
+                }
+                let graphs = Arc::new(
+                    GraphStore::from_json(
+                        &serde_json::to_vec(&json!({
+                            "version":1, "graphs":[fixture], "bodies":{}, "missing":[],
+                        }))
+                        .unwrap(),
+                    )
+                    .unwrap(),
+                );
+                let component = Component::start(
+                    graphs,
+                    entity,
+                    Variables::new(),
+                    vec![Root::new(1, graph_id)],
+                    0,
+                    &mut bot.world,
+                    MAX_INIT_WORK,
+                )
+                .unwrap();
+                let snapshot = component.snapshot().unwrap();
+                let states = &snapshot.instances[&1].states;
+                if admitted {
+                    assert!(snapshot.initialization_complete());
+                    assert!(snapshot.diagnostics.is_empty());
+                    assert!(states[&0].active);
+                    assert_eq!(states[&0].kind, crate::vm::StateKind::CollapsedAi);
+                } else {
+                    assert!(states.is_empty());
+                    assert!(matches!(
+                        snapshot.diagnostics.as_slice(),
+                        [crate::vm::Diagnostic {
+                            issue: crate::vm::Issue::UnsupportedState(unsupported),
+                            ..
+                        }] if unsupported == class
+                    ));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_world_answers_only_the_stock_nameplate_gate_and_firing_owner() {
         let filter = json!({
             "$":"STUConfigVarFilter", "m_84065FD1":0x3fff_ffff_u32, "m_4EA686DB":0x100,
@@ -1707,6 +1805,18 @@ mod tests {
         assert_eq!(world.position(ENTITY), [1.0, 2.0, 3.0]);
         assert_eq!(world.entity_position(site(REBUILD_GRAPH), ENTITY + 1), None);
         assert_eq!(world.entity_facing(site(REBUILD_GRAPH), ENTITY + 1), None);
+        assert_eq!(
+            world.related_entity(site(REBUILD_GRAPH), EntityRelation::AiControlEntity, ENTITY),
+            Some(0)
+        );
+        assert_eq!(
+            world.related_entity(
+                site(REBUILD_GRAPH),
+                EntityRelation::AiControlEntity,
+                ENTITY + 1
+            ),
+            None
+        );
         // Entry runs before the match supplies target candidates. A known
         // body has no component 72; an unknown entity is not a known null.
         assert_eq!(
@@ -1796,7 +1906,40 @@ mod tests {
         let possessed = json!({"$":"STU_0AC15F78","m_entity":{"$":"STU_B5A0CAF0"}});
         let position = json!({"$":"STU_71A87E92","m_entity":possessed});
         let possessor = json!({"$":"STU_295D117D","m_entity":possessed});
+        let facing = json!({"$":"STU_2200A66D","m_entity":possessed});
+        let firing_test_yaw = world.yaw;
+        world.yaw = 0;
+        assert_eq!(
+            world.native(site(FIRING_GRAPH), &facing),
+            Some(Value::Vector([0.0, 0.0, 1.0]))
+        );
+        world.yaw = 16_384;
+        assert_eq!(
+            world.native(site(FIRING_GRAPH), &facing),
+            Some(Value::Vector([
+                1.0,
+                0.0,
+                f64::from(std::f64::consts::FRAC_PI_2.cos() as f32)
+            ]))
+        );
+        assert_eq!(
+            world.related_entity(site(FIRING_GRAPH), EntityRelation::PossessedBody, ENTITY),
+            None,
+            "the collapsed-host native adapter is not native body self-possession"
+        );
+        world.yaw = firing_test_yaw;
+        assert_eq!(world.native(site(WEAPON), &facing), None);
+        let mut foreign_facing = facing.clone();
+        foreign_facing["m_entity"]["m_entity"] = json!({"$":"STU_1FF67CA6"});
+        assert_eq!(world.native(site(FIRING_GRAPH), &foreign_facing), None);
         assert_eq!(world.selects_ai_behavior(site(FIRING_GRAPH)), Some(true));
+        assert!(world.collapsed_ai_host(site(FIRING_GRAPH)));
+        assert!(!world.collapsed_ai_host(site(WEAPON)));
+        assert!(!world.collapsed_ai_host(site(PATROL_GRAPH)));
+        assert!(!world.collapsed_ai_host(Site {
+            entity: ENTITY + 1,
+            ..site(FIRING_GRAPH)
+        }));
         assert_eq!(
             world.native(site(FIRING_GRAPH), &position),
             Some(Value::Vector([1.0, 2.0, 3.0]))
@@ -1814,7 +1957,9 @@ mod tests {
             Some([1.0, 2.0, 3.0])
         );
         assert_eq!(world.selects_ai_behavior(site(FIRING_GRAPH)), Some(false));
+        assert!(!world.collapsed_ai_host(site(FIRING_GRAPH)));
         assert_eq!(world.native(site(FIRING_GRAPH), &position), None);
+        assert_eq!(world.native(site(FIRING_GRAPH), &facing), None);
 
         world.owner_position = Some([1.0, 2.0, 3.0]);
         let mut candidate = TargetCandidate {
@@ -1848,6 +1993,16 @@ mod tests {
         assert_eq!(
             bot.world.entity_position(site(REBUILD_GRAPH), ENTITY + 1),
             Some([4.0, 5.0, 6.0])
+        );
+        assert_eq!(
+            bot.world
+                .related_entity(site(REBUILD_GRAPH), EntityRelation::Owner, ENTITY + 1),
+            Some(0)
+        );
+        assert_eq!(
+            bot.world
+                .related_entity(site(REBUILD_GRAPH), EntityRelation::Owner, ENTITY + 2),
+            None
         );
         assert_eq!(bot.world.owner_position, Some([1.0, 2.0, 3.0]));
         candidate.entity = ENTITY;

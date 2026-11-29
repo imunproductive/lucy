@@ -1051,6 +1051,13 @@ pub trait World {
         None
     }
 
+    /// The queried entity's own component 75/123 resource
+    /// ([`expr::Context::entity_hero`]). Some(None): known absent; None:
+    /// unknown. TargetCandidate does not carry these component facts.
+    fn entity_hero(&self, _site: Site, _entity: u32) -> Option<Option<u64>> {
+        None
+    }
+
     /// None means this relationship is unsupported for the supplied entity.
     /// By default what the listed bodies tell ([`listed_relation`]).
     fn related_entity(&mut self, site: Site, relation: EntityRelation, entity: u32) -> Option<u32> {
@@ -1076,6 +1083,14 @@ pub trait World {
     /// None leaves an encountered AI candidate explicitly unsupported.
     fn selects_ai_behavior(&mut self, _site: Site) -> Option<bool> {
         None
+    }
+
+    /// [INFERENCE] Whether this site runs on Lucy's collapsed AI host.
+    /// This metadata admits only the explicitly listed AI states without a
+    /// remote index to base lifetime; it establishes no native possession
+    /// or gameplay behavior.
+    fn collapsed_ai_host(&self, _site: Site) -> bool {
+        false
     }
 
     /// The logical button an AI weapon slot holds down while an
@@ -1560,6 +1575,9 @@ impl World for EmptyWorld {}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StateKind {
     Plain,
+    /// [INFERENCE] An explicitly admitted no-remote-index state on Lucy's
+    /// collapsed AI host, with base plugs and activation lifetime only.
+    CollapsedAi,
     HealthPool {
         pool: Option<u32>,
     },
@@ -1609,6 +1627,11 @@ pub enum StateKind {
         level: u8,
     },
     Effect,
+    /// `STU_DC80F7E6`: client component 83's look-modifier stack. Its
+    /// targets, rows and reactive bindings belong to the client's renderer;
+    /// the server keeps only the authored plugs and activation lifetime.
+    /// All three native codec slots are empty (record 741).
+    LookModifier,
     SendMessage,
     CosmeticEntity,
     ChaseVar,

@@ -51,6 +51,15 @@ impl AiControl {
             .is_some_and(|definition| definition.component_92)
     }
 
+    /// Whether this exact AI template declares character-body component
+    /// 123 (`STU_BE62FADC`). None: unknown definition, not known absence.
+    pub fn has_component_123(self, definitions: &AiDefinitions) -> Option<bool> {
+        definitions
+            .definitions
+            .get(&self.definition)
+            .map(|definition| definition.component_123)
+    }
+
     /// `identifier`'s value in the AI's difficulty profile; none when the
     /// definition has no profile for the difficulty or the profile no such
     /// value (the graphs then take their authored fallback).
@@ -76,6 +85,7 @@ pub struct AiDefinitions {
 #[derive(Debug)]
 struct Definition {
     component_92: bool,
+    component_123: bool,
     /// The profile of each difficulty identifier.
     profiles: HashMap<u64, u64>,
 }
@@ -95,6 +105,7 @@ struct RawHero {
 #[derive(Deserialize)]
 struct RawDefinition {
     component_92: bool,
+    component_123: bool,
     difficulty_profiles: HashMap<String, String>,
 }
 
@@ -139,6 +150,7 @@ impl AiDefinitions {
                     .collect::<io::Result<_>>()?;
                 let definition = Definition {
                     component_92: record.component_92,
+                    component_123: record.component_123,
                     profiles,
                 };
                 Ok((guid(&key)?, definition))
@@ -184,6 +196,7 @@ mod tests {
                 },
                 "definitions": {"0x04000000000011F4": {
                     "component_92": true,
+                    "component_123": false,
                     "difficulty_profiles": {
                         "0x0D8000000000195E": "0x0B50000000000013",
                         "0x0D80000000001960": "0x0B50000000000014"
@@ -206,6 +219,7 @@ mod tests {
             difficulty,
         };
         assert!(ai(EASY).has_component_92(&definitions));
+        assert_eq!(ai(EASY).has_component_123(&definitions), Some(false));
         assert_eq!(ai(EASY).parameter(&definitions, DAMAGE), Some(4.0));
         assert_eq!(ai(HARD).parameter(&definitions, DAMAGE), Some(20.0));
         // No profile for the difficulty, no such value, no such definition.
@@ -216,6 +230,7 @@ mod tests {
             ..ai(EASY)
         };
         assert!(!unknown.has_component_92(&definitions));
+        assert_eq!(unknown.has_component_123(&definitions), None);
         assert_eq!(unknown.parameter(&definitions, DAMAGE), None);
     }
 }
