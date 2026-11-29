@@ -318,6 +318,13 @@ class Session:
                 pids.add(self.pid)
             started = time.monotonic()
             left = _terminate(pids, wait=30.0)
+            if left and self.job:
+                # TerminateProcess on the game is refused (error 5) in some sessions, yet the game always died
+                # once the session's Python exited: it is in this session's kill-on-close job, and ending the
+                # job needs no right on the game's own handle.
+                import ctypes
+                ctypes.WinDLL("kernel32").TerminateJobObject(ctypes.c_void_p(int(self.job)), 1)
+                left = _terminate(left, wait=30.0)
             for _ in range(2):
                 if not left:
                     break
