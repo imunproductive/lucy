@@ -866,6 +866,115 @@ fn nano_boost_halves_the_damage_a_bot_takes_and_boosts_what_it_deals() {
     assert_eq!((hit.body, hit.amount), (body, 60.0));
 }
 
+/// Exercise the actual recipient VM, script-frame export and Scene::step_bots
+/// together: a native aura must stop the patrol, not only export zero mods.
+#[test]
+#[ignore = "requires the derived 104319 data with its bot graph bundle"]
+fn sleep_aura_stops_and_releases_a_real_patrol_through_the_scene_bridge() {
+    use lucy_script::vm::{AuraChange, TargetCandidate};
+
+    const ANA: u32 = OWNER | 1;
+    let mut scene = practice_scene();
+    let mut tick = FIRST_TICK;
+    while !scene.bot_scripts_ready() {
+        scene.step_bots(tick, &[]);
+        tick += 1;
+    }
+    let slot = scene
+        .bots()
+        .iter()
+        .position(|bot| bot.spawn.team == 1 && !bot.spawn.route.is_empty())
+        .expect("a real enemy Training Bot patrol");
+    for _ in 0..400 {
+        scene.step_bots(tick, &[]);
+        scene.advance_live_bots(tick);
+        if scene.bots()[slot].velocity[0].hypot(scene.bots()[slot].velocity[2]) > 0.5 {
+            break;
+        }
+        tick += 1;
+    }
+    let bot = &scene.bots()[slot];
+    assert!(bot.velocity[0].hypot(bot.velocity[2]) > 0.5);
+    let target = bot.entity;
+    let tags = scene
+        .bot_scripts()
+        .graphs
+        .as_ref()
+        .unwrap()
+        .entity_body(bot.spawn.body)
+        .unwrap()
+        .target_tags
+        .clone()
+        .map(Arc::new);
+    let candidates = [(target, 1, bot.position), (ANA, 0, [0.0; 3])].map(|(entity, team, feet)| {
+        TargetCandidate {
+            entity,
+            team: Some(team),
+            dead: false,
+            controller: Some(entity & !0xff),
+            player: Some(entity & !0xff),
+            ai: false,
+            ai_control: None,
+            feet,
+            height: 1.8,
+            radius: 0.4,
+            yaw: 0.0,
+            tags: (entity == target).then(|| tags.clone()).flatten(),
+            health: None,
+            hardpoints: None,
+            spawned: Vec::new(),
+            movement_parent: None,
+        }
+    });
+    scene.set_bot_target_candidates(&candidates);
+    tick += 1;
+    scene.change_bot_aura(
+        &AuraChange::Apply {
+            source: None,
+            target,
+            aura: 0x04a0_0000_0000_026f,
+            instigator: ANA,
+            creator: ANA,
+            parameters: Vec::new(),
+        },
+        tick,
+    );
+    scene.advance_live_bots(tick);
+    let goal = scene
+        .bot_scripts()
+        .move_goal(slot, target)
+        .expect("the patrol's goal survives application");
+    // 0BDE pos51 supplies 5 seconds to 224E. Observe its middle half,
+    // well after native braking, without asserting a guessed expiry tick.
+    let quarter = 5_000 / lucy_script::timeline::FRAME_MS / 4;
+    for _ in 0..quarter {
+        tick += 1;
+        scene.step_bots(tick, &[]);
+        scene.advance_live_bots(tick);
+    }
+    let stopped = scene.bots()[slot].position;
+    assert_eq!(scene.bots()[slot].velocity, [0.0; 3]);
+    for _ in 0..quarter * 2 {
+        tick += 1;
+        scene.step_bots(tick, &[]);
+        scene.advance_live_bots(tick);
+        assert_eq!(scene.bots()[slot].position, stopped);
+        assert_eq!(
+            scene
+                .bot_scripts()
+                .move_goal(slot, target)
+                .map(|goal| goal.target),
+            Some(goal.target)
+        );
+    }
+    for _ in 0..quarter * 2 {
+        tick += 1;
+        scene.step_bots(tick, &[]);
+        scene.advance_live_bots(tick);
+    }
+    assert_ne!(scene.bots()[slot].position, stopped);
+}
+
 /// Biotic Grenade's aura (`053:0267`) on an enemy bot plays `0C72`, whose
 /// st4 grants the bot tag `02FB`: the bot's world keeps it as a player's
 /// body does, and a client that has the bot gets it as the bot's component
