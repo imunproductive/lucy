@@ -308,6 +308,8 @@ fn layout(index: u8) -> Result<&'static [Field], WorldError> {
         44 => &[Entity, Entity, Entity],
         51 => &HEALTH,
         64 => &STATS,
+        // STUPetComponent mirror STU_AEF0D25F: m_B653A3A6 is teEntityID.
+        72 => &[Entity],
         74 => &[Id, I16, I8, U8, U8, I8, U8, U8, U8],
         // A player's equipped wheel cosmetics, mirror `STU_61125755`
         // ([`WheelLoadout`]).

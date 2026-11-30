@@ -279,6 +279,10 @@ pub(crate) fn map_shapes(
 /// models without static shapes (see the collision test).
 fn root_model(install: &Install, definition: u64) -> Option<(u64, u64)> {
     let asset = install.stu(definition).ok()?;
+    first_model(&asset, false)
+}
+
+fn first_model(asset: &Asset, include_client_only: bool) -> Option<(u64, u64)> {
     let Stu::Map(entries) = asset.root()?.get("m_componentMap")? else {
         return None;
     };
@@ -299,7 +303,7 @@ fn root_model(install: &Install, definition: u64) -> Option<(u64, u64)> {
                 Some(Stu::Guid(look)) => *look,
                 _ => 0,
             };
-            (*model != 0 && !client_only).then_some((*model, look))
+            (*model != 0 && (include_client_only || !client_only)).then_some((*model, look))
         })
 }
 
@@ -316,7 +320,7 @@ pub(crate) fn model_look_override(entity: &Entity<'_>) -> Option<u64> {
 }
 
 /// One static physics shape of a server placeable's model: the category
-/// the client files it under ([`Structured::static_category`]), the model
+/// the client files it under ([`Structured::query_category`]), the model
 /// node it hangs on and that node's place in the model (translation,
 /// rotation x y z w), and the shape in model space.
 pub(crate) struct ModelPart {
@@ -343,6 +347,43 @@ pub(crate) fn definition_shapes(
         &install.raw(model)?,
         category,
         look_override.unwrap_or(look),
+    )
+    .map_err(|reason| asset_error(format!("{}: {reason}", guid_name(model))))?;
+    let parts = read
+        .categories
+        .into_iter()
+        .zip(read.nodes)
+        .zip(read.places)
+        .zip(read.shapes)
+        .map(|(((category, node), node_place), shape)| ModelPart {
+            category,
+            node,
+            node_place,
+            shape,
+        })
+        .collect();
+    Ok(Some((model, parts)))
+}
+
+/// Every physics query shape of the definition's first model, including
+/// dynamic props (0x100), sensors (0x800) and client-only breakables.
+/// Mover/cache callers keep using `definition_shapes`' static-only rule.
+pub(crate) fn definition_query_shapes(
+    install: &Install,
+    definition: u64,
+    mask: u16,
+    look_override: Option<u64>,
+) -> Result<Option<(u64, Vec<ModelPart>)>> {
+    let asset = install.stu(definition)?;
+    let Some((model, look)) = first_model(&asset, true) else {
+        return Ok(None);
+    };
+    let read = read_model_parts(
+        install,
+        &install.raw(model)?,
+        mask,
+        look_override.unwrap_or(look),
+        false,
     )
     .map_err(|reason| asset_error(format!("{}: {reason}", guid_name(model))))?;
     let parts = read
@@ -608,26 +649,49 @@ impl<'a> Structured<'a> {
         }))
     }
 
-    /// The category of a model's list entry when the client makes it a
-    /// static shape (1, 0x80 or 0x1000), the only ones the character mover
-    /// meets (see the module notes); `None` otherwise. The builders pick
+    /// Query caches use the client's flag packing; legacy mover caches
+    /// retain their historical packing for byte-exact fixture parity.
+    fn query_mask(&self, holder: Option<usize>) -> Result<u16, String> {
+        let flags = match holder {
+            Some(holder) => self.inline(holder, FLAGS)?,
+            None => None,
+        };
+        Ok(pack_client_flags(|field| {
+            flags
+                .as_ref()
+                .and_then(|flags| self.raw(flags, field))
+                .and_then(|value| value.first())
+                .map_or(field != FLAG_FIELDS[5], |value| *value != 0)
+        }))
+    }
+
+    /// Every physics query category, including sensors and dynamic props.
+    /// Static-only callers filter the result to 0x1081. The builders pick
     /// 0x80 (motion type 2) or 1 (type 4) when the entry's enum that makes
     /// it is 3, else 0x1000 (`0x7FF78A9CC460` @`0x7FF78A9CDC39`,
     /// `0x7FF78AA31B80` @`0x7FF78AA3153C`); type 0 picks 1, or 0x1000 when
     /// a flag of the model at +177 is set (`0x7FF78A9FD400`
     /// @`0x7FF78A9FDBEA`; what sets it was not read, taken as unset).
-    fn static_category(&self, wrapper: usize, holder: Option<usize>) -> Option<u16> {
+    fn query_category(&self, wrapper: usize, holder: Option<usize>) -> Option<u16> {
         let motion = self.byte(&self.fields[wrapper], MOTION, 0);
+        // Motion type 1 is the native entity-model hit-query list
+        // (`0x7FF78AA3CDE0`), not a physics-world category bitset.
+        if motion == 1 {
+            return Some(0);
+        }
         let (_, holder_class, made, static_default) =
             BUILDERS.iter().find(|builder| builder.0 == motion)?;
         let holder = holder.filter(|holder| self.hashes[*holder] == *holder_class)?;
         let fields = &self.fields[holder];
         let made = self.byte(fields, *made, 3);
-        if made == 0 || self.byte(fields, STATIC, *static_default) == 0 {
+        if made == 0 {
             return None;
         }
         if *holder_class == 0x897B_ADC9 && self.byte(fields, SENSOR, 0) != 0 {
-            return None;
+            return Some(0x800);
+        }
+        if self.byte(fields, STATIC, *static_default) == 0 {
+            return Some(0x100);
         }
         Some(match (motion, made) {
             (0, _) => 1,
@@ -800,7 +864,7 @@ struct Model {
     /// place in the model. A mesh's triangles carry their own masks; the
     /// other shapes the holder's.
     shapes: Vec<Shape>,
-    /// Each shape's category ([`Structured::static_category`]).
+    /// Each shape's category ([`Structured::query_category`]).
     categories: Vec<u16>,
     /// The model node each shape hangs on (`m_30F925F4`), when it names one.
     nodes: Vec<Option<u32>>,
@@ -913,6 +977,16 @@ impl QueryMaterials<'_> {
 }
 
 fn read_model(install: &Install, data: &[u8], category: u16, look: u64) -> Result<Model, String> {
+    read_model_parts(install, data, category, look, true)
+}
+
+fn read_model_parts(
+    install: &Install,
+    data: &[u8],
+    category: u16,
+    look: u64,
+    static_only: bool,
+) -> Result<Model, String> {
     let mut model = Model {
         shapes: Vec::new(),
         categories: Vec::new(),
@@ -966,15 +1040,22 @@ fn read_model(install: &Install, data: &[u8], category: u16, look: u64) -> Resul
                 _ => false,
             };
         }
-        let Some(shape_category) = stu.static_category(wrapper, holder) else {
+        let Some(shape_category) = stu.query_category(wrapper, holder) else {
             continue;
         };
+        if static_only && shape_category & 0x1081 == 0 {
+            continue;
+        }
         let node = stu
             .instance_raw(wrapper, NODE)
             .filter(|node| node.len() >= 4)
             .map(|node| u32_at(node, 0).expect("4 bytes"));
         let frame = node.and_then(|node| node_frame(&table, Some(node)));
-        let mask = stu.mask(holder)?;
+        let mask = if static_only {
+            stu.mask(holder)?
+        } else {
+            stu.query_mask(holder)?
+        };
         let fields = &stu.fields[shape];
         let material = stu
             .instance_raw(wrapper, 0x1DE8_3A05)

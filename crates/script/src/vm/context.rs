@@ -308,6 +308,11 @@ impl<W: World + ?Sized> Context for InstanceContext<'_, W> {
         self.world.entity_position(self.site, entity)
     }
 
+    fn parent_translation_velocity(&mut self, entity: u32) -> Option<[f64; 3]> {
+        self.read_native = true;
+        self.world.parent_translation_velocity(self.site, entity)
+    }
+
     fn entity_eye_position(&mut self, entity: u32) -> Option<[f64; 3]> {
         self.read_native = true;
         self.world.entity_eye_position(self.site, entity)

@@ -72,6 +72,7 @@ pub struct MadeView<'a> {
     pub definition: u64,
     pub position: [f64; 3],
     pub frame: Option<&'a PlacedFrame>,
+    pub create: Option<&'a lucy_wire::entity::Create>,
 }
 
 /// Whether `entity` is one the placeables' graphs made.
@@ -338,6 +339,7 @@ impl PlacedScripts {
                 definition: made.definition,
                 position: made.position,
                 frame: self.made_frames.get(&made.entity).map(|(_, frame)| frame),
+                create: None,
             })
     }
 

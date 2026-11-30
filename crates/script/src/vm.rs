@@ -20,11 +20,13 @@ mod flow;
 mod grapple;
 mod health;
 mod hero_select;
+mod interception;
 mod landing;
 mod lifecycle;
 mod links;
 mod machine;
 mod nodes;
+mod pets;
 mod pickups;
 pub mod placement;
 mod play;
@@ -59,6 +61,9 @@ use std::{
 pub use auras::{AURA_APPLIED, AuraChange, AuraSource};
 pub use health::HealthChange;
 use indexmap::IndexMap;
+pub use interception::{
+    InterceptionBox, InterceptionResult, InterceptionToken, InterceptionVolume,
+};
 pub use pickups::Pickup;
 pub use play::HEALTH_PACK;
 pub use presenter::Presenter;
@@ -909,6 +914,13 @@ pub trait World {
             .map(|body| body.feet)
     }
 
+    /// `STU_A851EEDD`: the movement parent's component 1 +0x1D0
+    /// vector, not the body's own velocity or angular contact-point carry.
+    /// None means the source is unknown, not a stationary parent.
+    fn parent_translation_velocity(&self, _site: Site, _entity: u32) -> Option<[f64; 3]> {
+        None
+    }
+
     /// Where `entity`'s model hardpoint `hardpoint` is (`STU_FC99C77E`):
     /// a listed body's hardpoint, turned by its yaw about its feet, where
     /// the searcher's player saw it when the world rewinds
@@ -1468,6 +1480,10 @@ pub trait World {
 pub struct PlayRequest {
     pub target: u32,
     pub graph: u32,
+    /// Caller-evaluated schema overrides, separate from entry parameters.
+    pub variables: Variables,
+    /// The played instance's creator (#27).
+    pub creator: u32,
     pub parameters: Vec<(u64, Value)>,
     pub policy: i64,
     /// The entity that played it (the start entries' caller).
@@ -1496,13 +1512,25 @@ pub struct Knockback {
 }
 
 /// An entity a graph made ([`World::create_entity`]).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct EntityCreation {
     /// Its entity definition (`003`).
     pub definition: u64,
     /// Where the action put it (`m_position`); none: where it didn't say
     /// (all the Workshop's Create Effect and Create Icon).
     pub position: Option<[f64; 3]>,
+    /// The controller named by native creation's `m_D749D7D8`, distinct
+    /// from the script entity in [`Site::entity`].
+    pub possessor: Option<u32>,
+    /// The source entity named by `m_AA26E7DD`, when authored.
+    pub owner: Option<u32>,
+    /// Authored orientation axes (`m_552BADA4`, `m_AD8E614B`).
+    pub up: Option<[f64; 3]>,
+    pub forward: Option<[f64; 3]>,
+    /// Evaluated native fields whose server-only semantics are unresolved.
+    /// The VM also emits an unsupported-field diagnostic for each; retaining
+    /// them is not an assertion that the world implements their behavior.
+    pub native_fields: BTreeMap<u32, Value>,
 }
 
 /// A criteria a graph raised ([`World::criteria`]).
@@ -1753,6 +1781,8 @@ pub enum StateKind {
     /// casts at its begin and each tick and writes its outputs. Forms the
     /// server can't run write nothing.
     Ray,
+    /// An active DeflectProjectiles native registration (`vm/interception.rs`).
+    Interception,
     /// A wall check (`STU_FBFF5DE7`, `vm/walls.rs`): a trial move of the
     /// body each tick, its output true when a wall turns it.
     WallCheck,
@@ -1962,6 +1992,7 @@ pub struct State {
     pub scopes: Vec<ScopeHit>,
     /// A presenter's fades while active (`vm/presenter.rs`).
     pub presenter: Option<Presenter>,
+    interception: Option<interception::InterceptionState>,
 }
 
 impl State {
@@ -1988,6 +2019,7 @@ impl State {
             ability_stack: None,
             scopes: Vec::new(),
             presenter: None,
+            interception: None,
         }
     }
 }
@@ -3549,6 +3581,7 @@ enum Event {
     /// The walker's report that an AI movement state's walk is over
     /// ([`Component::ai_move_arrived`]).
     AiMoveArrived(u16),
+    Interception(u16),
     WatchChanged(u16),
     /// A reusing scope state took this scope instance
     /// ([`Component::change_scope`]): the client's state event of kind 2,
@@ -3577,6 +3610,7 @@ impl Event {
             | Self::Check(state)
             | Self::ChaseReached(state)
             | Self::AiMoveArrived(state)
+            | Self::Interception(state)
             | Self::WatchChanged(state)
             | Self::Rescope(state)
             | Self::Timer(state, _) => Some(state),
@@ -3947,6 +3981,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                     }
                 }
                 Event::AiMoveArrived(raw) => self.ai_move_arrived(key(raw))?,
+                Event::Interception(raw) => self.deliver_interception(key(raw))?,
                 Event::WatchChanged(raw) => self.deliver_watch(key(raw))?,
                 Event::Rescope(raw) => {
                     if self.state(key(raw)).is_some_and(|state| state.active) {

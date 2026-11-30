@@ -547,15 +547,9 @@ impl SceneAssets {
             .map(|body| body.shapes())
             .collect::<Result<Vec<_>, _>>()
             .map_err(invalid)?;
-        let mut ray_scenes = Vec::new();
-        let mut ray_parts = Vec::new();
+        let mut model_queries = Vec::new();
         for (group, body) in bodies.iter().enumerate() {
-            if let Some(scene) = body.ray_scene().map_err(invalid)? {
-                ray_scenes.push((group, body.entity(), scene));
-            }
-            for (index, category, part) in body.moving_ray_parts().map_err(invalid)? {
-                ray_parts.push((group, body.entity(), index, category, part));
-            }
+            model_queries.extend(body.query_parts(group)?);
         }
         let (ground, contacts, navigation, rays) = std::thread::scope(|scope| {
             let rays = scope.spawn(|| {
@@ -590,25 +584,27 @@ impl SceneAssets {
             .iter()
             .map(|body| (body.entity(), body.raycast_receiver()))
             .collect();
-        let ray_parts = ray_parts
-            .into_iter()
-            .map(|(group, entity, index, category, part)| {
-                (
-                    group,
-                    entity,
-                    contacts.group_shapes(group).start + index,
-                    category,
-                    part,
-                )
-            })
-            .collect();
         let placeable_rays = Arc::new(PlaceableRays::new(
             Arc::clone(&contacts),
-            ray_scenes,
-            ray_parts,
+            Vec::new(),
+            Vec::new(),
+            model_queries,
             query_parts,
             receivers,
         ));
+        for (group, body) in bodies.iter().enumerate() {
+            let first = contacts.group_shapes(group).start;
+            placeable_rays.set_part_nodes(
+                body.part_nodes()
+                    .enumerate()
+                    .map(|(index, node)| (first + index as u32, node)),
+            );
+            let pose = body.root_pose();
+            placeable_rays.pose_frame(body.entity(), None, pose.root());
+            for (node, frame) in pose.nodes() {
+                placeable_rays.pose_frame(body.entity(), Some(node), frame);
+            }
+        }
         let contacts = Some(contacts);
         let rays = Arc::new(rays?);
         let mut bots = self.bots.make(map.map_guid, |body| {
@@ -1181,6 +1177,7 @@ impl PreparedScene {
         self.server_placeables = kept;
         for placed in gone {
             self.placed_scripts.remove(placed.entity());
+            self.placeable_rays.remove_entity_frames(placed.entity());
             self.removed_placeables.push(placed.entity());
         }
         self.switch_placeable_bodies();
@@ -1215,6 +1212,9 @@ impl PreparedScene {
         if !removed.is_empty() {
             self.server_placeables
                 .retain(|placed| !removed.contains(&placed.entity()));
+            for &entity in &removed {
+                self.placeable_rays.remove_entity_frames(entity);
+            }
             self.removed_placeables.extend(removed);
         }
         self.switch_placeable_bodies();
@@ -1240,13 +1240,12 @@ impl PreparedScene {
         for (group, entity, body) in &self.door_bodies {
             let play = map_areas::door_play(world.and_then(|world| world.entity(*entity)));
             let first = contacts.group_shapes(*group).start;
-            let moves = body
-                .frames(play, place_doors)
-                .into_iter()
-                .map(|(index, frame)| (first + index, frame));
+            let pose = body.pose(play, place_doors);
+            let moves = pose.physical().map(|(index, frame)| (first + index, frame));
             contacts
                 .place(moves)
                 .expect("a door's parts are moving shapes at finite frames");
+            self.publish_model_pose(*group, *entity, &pose);
         }
     }
 
@@ -1297,14 +1296,25 @@ impl PreparedScene {
         let Some(contacts) = &self.contacts else {
             return;
         };
-        for (group, frames) in self.moving_bodies.pose(idle, path) {
+        for (group, entity, pose) in self.moving_bodies.pose(idle, path) {
             let first = contacts.group_shapes(group).start;
-            let moves = frames
-                .into_iter()
-                .map(|(index, frame)| (first + index, frame));
+            let moves = pose.physical().map(|(index, frame)| (first + index, frame));
             contacts
                 .place(moves)
                 .expect("a moving body's shapes are moving shapes at finite frames");
+            self.publish_model_pose(group, entity, &pose);
+        }
+    }
+
+    fn publish_model_pose(&self, group: usize, entity: u32, pose: &map_areas::BodyPose<'_>) {
+        if self.removed_placeables.contains(&entity) {
+            return;
+        }
+        self.placeable_rays
+            .pose_models(pose.queries().map(|(part, frame)| (group, part, frame)));
+        self.placeable_rays.pose_frame(entity, None, pose.root());
+        for (node, frame) in pose.nodes() {
+            self.placeable_rays.pose_frame(entity, Some(node), frame);
         }
     }
 
@@ -1549,7 +1559,20 @@ impl PreparedScene {
         profile: Option<u64>,
     ) -> Result<Option<f64>, lucy_physics::collision::index::IndexError> {
         self.projectile_wall(origin, direction, reach, profile, MapShape::Ray)
-            .map(|hit| hit.map(|hit| hit.distance))
+            .map(|hit| {
+                if let Some(hit) = &hit {
+                    tracing::debug!(
+                        target: "lucy::hits",
+                        ?origin,
+                        ?direction,
+                        ?profile,
+                        distance = hit.distance,
+                        point = ?hit.point,
+                        "hitscan stopped by map geometry"
+                    );
+                }
+                hit.map(|hit| hit.distance)
+            })
     }
 
     /// [`Self::hitscan_wall`] with the obstacle witness and normal, using
@@ -1613,15 +1636,29 @@ impl PreparedScene {
         shape: MapShape,
     ) -> Result<Option<WallHit>, lucy_physics::collision::index::IndexError> {
         let mask = profiles.map_mask(profile);
+        let body_mask = profiles.body_mask(profile);
+        let hit_shapes = profiles.meets_bodies(profile);
         let hit = match shape {
-            MapShape::Ray => placeables.cast_ray(rays, None, origin, direction, reach, mask, false),
-            MapShape::ProjectilePoint => placeables
-                .cast_ray_including_origin(rays, None, origin, direction, reach, mask, false),
+            MapShape::Ray => placeables.cast_ray(
+                rays, None, origin, direction, reach, mask, body_mask, hit_shapes,
+            ),
+            MapShape::ProjectilePoint => placeables.cast_ray_including_origin(
+                rays, None, origin, direction, reach, mask, body_mask, hit_shapes,
+            ),
             MapShape::Sphere(radius) => {
                 let start = origin.map(|component| component as f32);
                 let end = std::array::from_fn(|k| (origin[k] + direction[k] * reach) as f32);
                 return placeables
-                    .sweep_sphere(rays, None, start, end, radius as f32, mask, false)
+                    .sweep_sphere(
+                        rays,
+                        None,
+                        start,
+                        end,
+                        radius as f32,
+                        mask,
+                        body_mask,
+                        hit_shapes,
+                    )
                     .map(|hit| {
                         hit.map(|hit| WallHit {
                             distance: f64::from(hit.fraction) * reach,

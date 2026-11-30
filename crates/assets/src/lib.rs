@@ -41,6 +41,7 @@ mod props;
 mod ray_profiles;
 pub mod resource_keys;
 mod seasons;
+mod spawn_geometry;
 mod tunables;
 mod voice_sets;
 mod workshop;
@@ -178,6 +179,10 @@ pub const DERIVATIONS: &[Derivation] = &[
     Derivation {
         name: "game_body_data",
         derive: body_data::derive,
+    },
+    Derivation {
+        name: "game_spawn_geometry",
+        derive: spawn_geometry::derive,
     },
     Derivation {
         name: "game_voice_sets",

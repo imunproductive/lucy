@@ -1167,9 +1167,9 @@ fn overtime_makes_0c8e_count_three_seconds_more() {
 /// loading list, the player and the mode, before the bots: on the Practice
 /// Range its 26 (the spawn room, the six barriers in the three doorways, the
 /// Training Partner console and pad, ...), none of them with an identifier.
-/// The four moving platforms (definition `0516`: 129, 194, 271, 403) are
-/// created in the client's hitscan group (component 26 = 0x10000); the
-/// others carry no components.
+/// The four moving platforms (definition `0516`: 129, 194, 271, 403) and
+/// the three doors (358, 479, 480) are created in the client's hitscan
+/// group (component 26 = 0x10000); the others carry no components.
 #[test]
 #[ignore = "requires a derived 104319 Practice Range pack"]
 fn the_server_placeables_follow_the_player_and_the_mode() {
@@ -1211,7 +1211,7 @@ fn the_server_placeables_follow_the_player_and_the_mode() {
             *entity
         })
         .collect();
-    assert_eq!(moving, [129, 194, 271, 403]);
+    assert_eq!(moving, [129, 194, 271, 358, 403, 479, 480]);
     // The 4 loading placeables, the player and the mode come first.
     assert_eq!(updates[6].entity, 0x8000_0000 | 126);
 }

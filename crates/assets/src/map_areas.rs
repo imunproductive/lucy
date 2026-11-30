@@ -269,7 +269,9 @@ category the client files each under (0x1000 for a state_placed definition's cat
 mask, surface; polytopes: mask, centroid, vertices, planes, faces, half edges as twin, origin, face, \
 next; capsules and spheres: mask and geometry), the model node it hangs on (m_30F925F4) and that \
 node's place in the model (translation, rotation x y z w), and for a moving definition with \
-animated shapes the index of that node's bone in the skeleton; its idle \
+animated shapes the index of that node's bone in the skeleton; \
+query_models: the complete native model-query and physics pieces, including motion-1 category0 meshes; \
+the same model/look keys, node placement, skeleton bones and native solid/triangle surface flags; its idle \
 animations: each moving definition's with animated shapes: its model's skeleton (mskl: id, parent, \
 rotation, scale, translation relative to the parent), its idle clip's keys on those bones (006 \
 m_idleAnimation) and the loop's length in 30 fps frames (embedded STUAnimGameData_Animation \
@@ -335,6 +337,7 @@ pub(crate) fn derive(install: &Install, _out: &Path) -> Result<Vec<Output>> {
     }
     let Models {
         mut shapes,
+        queries,
         idle_animations,
         door_animations,
         ..
@@ -346,6 +349,7 @@ pub(crate) fn derive(install: &Install, _out: &Path) -> Result<Vec<Output>> {
             "source": SOURCE,
             "maps": derived,
             "models": shapes,
+            "query_models": queries,
             "idle_animations": idle_animations,
             "door_animations": door_animations,
         }),
@@ -768,6 +772,7 @@ fn follower_path(
 #[derive(Default)]
 struct Models {
     shapes: Map<String, Json>,
+    queries: Map<String, Json>,
     idle_animations: Map<String, Json>,
     raycast_receivers: HashMap<u64, u64>,
     door_animations: Map<String, Json>,
@@ -798,13 +803,21 @@ fn placeable_shapes(
     if let Some(found) = models.shapes.get(&key) {
         return Ok(!found.is_null());
     }
-    let Some((model, parts)) = props::definition_shapes(install, definition, props::MOVER, look)?
-        .filter(|(_, parts)| !parts.is_empty())
-    else {
+    let queried = props::definition_query_shapes(install, definition, u16::MAX, look)?;
+    let Some((model, query_parts)) = queried else {
         models.shapes.insert(key, Json::Null);
         return Ok(false);
     };
-    let animated = parts.iter().any(|part| part.category == ANIMATED);
+    let physical = props::definition_shapes(install, definition, props::MOVER, look)?;
+    let parts = physical.map_or_else(Vec::new, |(_, parts)| parts);
+    if parts.is_empty() && query_parts.is_empty() {
+        models.shapes.insert(key, Json::Null);
+        return Ok(false);
+    }
+    let animated = parts.iter().any(|part| part.category == ANIMATED)
+        || query_parts
+            .iter()
+            .any(|part| part.category == 0 && part.node.is_some());
     let idle = if moving && animated {
         idle_animation(install, definition, model)?
     } else {
@@ -819,34 +832,33 @@ fn placeable_shapes(
         .as_ref()
         .or(door.as_ref())
         .map(|(skeleton, _)| skeleton);
-    let shapes = parts
-        .iter()
-        .map(|part| {
-            let mut json = shape_json(&part.shape);
-            let category = match part.category {
-                1 if state_placed && !posed => ANIMATED,
-                category => category,
-            };
-            json["category"] = json!(category);
-            if let Some(node) = part.node {
-                json["node"] = json!(node);
-            }
-            if let Some((translation, rotation)) = part.node_place {
-                json["node_place"] = json!({
-                    "translation": translation.map(short),
-                    "rotation": rotation.map(short),
-                });
-            }
-            let bone = skeleton
-                .filter(|_| part.category == ANIMATED)
-                .zip(part.node)
-                .and_then(|(skeleton, node)| skeleton.bone(node));
-            if let Some(bone) = bone {
-                json["bone"] = json!(bone);
-            }
-            json
-        })
-        .collect::<Vec<_>>();
+    let serialize = |part: &props::ModelPart| {
+        let mut json = shape_json(&part.shape);
+        let category = match part.category {
+            1 if state_placed && !posed => ANIMATED,
+            category => category,
+        };
+        json["category"] = json!(category);
+        if let Some(node) = part.node {
+            json["node"] = json!(node);
+        }
+        if let Some((translation, rotation)) = part.node_place {
+            json["node_place"] = json!({
+                "translation": translation.map(short),
+                "rotation": rotation.map(short),
+            });
+        }
+        let bone = skeleton
+            .zip(part.node)
+            .and_then(|(skeleton, node)| skeleton.bone(node));
+        if let Some(bone) = bone {
+            json["bone"] = json!(bone);
+        }
+        json
+    };
+    let shapes = parts.iter().map(serialize).collect::<Vec<_>>();
+    let queries = query_parts.iter().map(serialize).collect::<Vec<_>>();
+    models.queries.insert(key.clone(), Json::from(queries));
     models.shapes.insert(key, Json::from(shapes));
     if let Some((_, animation)) = idle {
         models
@@ -972,7 +984,7 @@ fn idle_animation(
 /// centroid, vertices, planes, faces and half edges `[twin, origin, face,
 /// next]`; a capsule's and a sphere's mask and geometry. The caller adds
 /// the shape's category.
-fn shape_json(shape: &Shape) -> Json {
+pub(crate) fn shape_json(shape: &Shape) -> Json {
     let points = |points: &[[f32; 3]]| -> Vec<[f64; 3]> {
         points.iter().map(|point| point.map(short)).collect()
     };

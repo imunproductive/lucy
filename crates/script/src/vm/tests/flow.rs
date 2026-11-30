@@ -539,6 +539,117 @@ fn a_press_while_another_ability_holds_the_stack_starts_it_when_that_one_stops()
     assert_eq!(run(20, true), Some(20));
 }
 
+/// Lamp's Ability (`1761` st3) keeps at its push priority. An equal-priority
+/// Stack begun later goes beneath it, not above it: would-stack returns true
+/// for the state already on top (native 0x7FF78AAA5E10).
+#[test]
+fn a_running_ability_stays_on_top_when_an_equal_priority_stack_is_pushed_beneath_it() {
+    let priority = |guid| json!({"m_priority":guid});
+    let mut fixture = graph(
+        42,
+        vec![
+            entry(&[(1, "m_beginPlug")]),
+            node(
+                1,
+                "STUStatescriptStateAbility",
+                Some(0),
+                json!({
+                    "m_A5F1A77B":35,
+                    "m_out_StackVar":var(33, true),
+                    "m_5E561E77":priority("0x0C40000000000001"),
+                    "m_343E99EE":priority("0x0C40000000000001"),
+                    "m_EF3C5C73":[{"m_out_Var":var(62, true), "m_value":true}],
+                    "m_19899EAC":[{"m_out_Var":var(62, true), "m_value":false}],
+                }),
+            ),
+            node(
+                2,
+                "STUStatescriptStateStack",
+                Some(1),
+                json!({
+                    "m_out_Var":var(33, true), "m_value":true,
+                    "m_priority":priority("0x0C40000000000001"),
+                }),
+            ),
+            on_message(3, 1, 2, "m_beginPlug"),
+            node(
+                4,
+                "STUStatescriptStateStack",
+                Some(2),
+                json!({
+                    "m_out_Var":var(33, true), "m_value":true,
+                    "m_priority":priority("0x0C40000000000003"),
+                }),
+            ),
+            on_message(5, 2, 4, "m_beginPlug"),
+        ],
+        json!([1, 2, 4]),
+        json!([0, 3, 5]),
+    );
+    fixture["fields"]["m_680A2CB2"] = json!([0]);
+    let mut component = start(Arc::new(store(vec![fixture])), 0, &mut EmptyWorld);
+    drive(&mut component, 1..=1, |_| 0x008);
+    assert_eq!(marked(&component, 62), Some(Value::Bool(true)));
+    message(&mut component, 1, &mut EmptyWorld);
+    assert!(active(&component, 1));
+    drive(&mut component, 2..=3, |_| 0);
+    assert_eq!(marked(&component, 62), Some(Value::Bool(true)));
+    // A genuinely higher entry still displaces and stops the ability.
+    message(&mut component, 2, &mut EmptyWorld);
+    assert!(active(&component, 2));
+    assert_eq!(marked(&component, 62), Some(Value::Bool(false)));
+    assert!(component.snapshot().unwrap().initialization_complete());
+}
+
+/// A failed start condition must not hide a later unsupported condition or
+/// priority. Native evaluates all of them before deciding whether to start.
+#[test]
+fn a_failed_ability_gate_does_not_suppress_later_gate_errors() {
+    let mut fixture = graph(
+        42,
+        vec![
+            entry(&[(1, "m_beginPlug"), (2, "m_beginPlug")]),
+            node(
+                1,
+                "STUStatescriptStateAbility",
+                Some(0),
+                json!({
+                    "m_A5F1A77B":35,
+                    "m_150F0D92":false,
+                    "m_F495731F":{"$":"test-unimplemented-continue"},
+                    "m_out_StackVar":var(33, true),
+                    "m_3C0EB4A6":{"m_priority":"0x0C40000000000001"},
+                    "m_5E561E77":{"m_priority":"invalid"},
+                    "m_EF3C5C73":[{"m_out_Var":var(62, true), "m_value":true}],
+                }),
+            ),
+            node(
+                2,
+                "STUStatescriptStateStack",
+                Some(1),
+                json!({
+                    "m_out_Var":var(33, true), "m_value":true,
+                    "m_priority":{"m_priority":"0x0C40000000000001"},
+                }),
+            ),
+        ],
+        json!([1, 2]),
+        json!([0]),
+    );
+    fixture["fields"]["m_680A2CB2"] = json!([0]);
+    let mut component = start(Arc::new(store(vec![fixture])), 0, &mut EmptyWorld);
+    assert!(component.snapshot().unwrap().initialization_complete());
+    drive(&mut component, 1..=1, |_| 0x008);
+    assert_eq!(marked(&component, 62), None);
+    let snapshot = component.snapshot().unwrap();
+    assert_eq!(snapshot.diagnostics.len(), 2, "{:?}", snapshot.diagnostics);
+    assert!(snapshot.diagnostics.iter().any(|diagnostic| matches!(
+        &diagnostic.issue,
+        Issue::Expression(EvalError::UnsupportedConfig(class))
+            if class == "test-unimplemented-continue"
+    )));
+}
+
 /// Cassidy's Deadeye (graph `022F`): its six-second window (ChaseVar st18,
 /// node 27) feeds two joins through its transitions. It keeps running when it
 /// begins (it used to end at once) until secondary fire (button 29, command

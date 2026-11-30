@@ -669,10 +669,11 @@ pub fn filter_component(bits: u64) -> Component {
     fields(26, vec![Some(ComponentValue::Id(bits))])
 }
 
-/// The components of a server placeable's create: a moving one gets
-/// [`MOVING_KINDS`].
+/// The components of a server placeable's create. Idle-animated models and
+/// collision-bearing doors need the entity-query group: their category
+/// 0x1000 shapes are deliberately excluded from a shot's world ray.
 pub fn placeable_components(placed: &PlacedScript) -> Vec<Component> {
-    if placed.moving {
+    if placed.moving || placed.mode_door {
         vec![filter_component(MOVING_KINDS)]
     } else {
         Vec::new()

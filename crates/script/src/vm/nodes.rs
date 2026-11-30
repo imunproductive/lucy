@@ -372,42 +372,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 Ok(true)
             }
             "STUStatescriptActionPlayScript" => {
-                let graph = self.graph(id).index;
-                let played = || {
-                    node.field("m_script.m_graph")
-                        .and_then(asset_guid)
-                        .filter(|&played| played >> 48 == 0x0580)
-                        .and_then(|played| u32::try_from(played & 0xFFFF_FFFF_FFFF).ok())
-                };
-                if let Some(played) = wheel::played_graph(graph, node.pos)
-                    .or_else(|| play::server_played_graph(graph, node.pos))
-                {
-                    self.play_script(id, node, played, play::Plays::Everywhere)?;
-                } else if self.graphs.is_aura_graph(graph)
-                    || self.graphs.is_workshop_action(graph)
-                    || play::HEALTH_PACKS.contains(&graph)
-                    || graph == play::BEST_DEFENSE
-                {
-                    // An aura's graph plays its effect on the body
-                    // (`vm/auras.rs`: `0C71` plays `0B99` or `0C72`); a
-                    // Workshop action its helper on its targets (Chase
-                    // Player Variable At Rate `1CCC` plays `1CCF` on each
-                    // player's controller, `vm/workshop.rs`); a health
-                    // pack `0046` on itself and `0046` its visual's `0EB9`
-                    // ([`play::HEALTH_PACKS`]); Doomfist's passive its
-                    // shield grant ([`play::BEST_DEFENSE`]).
-                    if let Some(played) = played() {
-                        self.play_script(id, node, played, play::Plays::Everywhere)?;
-                    }
-                } else if self.graphs.ability_button(graph).is_some()
-                    && let Some(played) = played()
-                {
-                    // A hero ability's graph plays its victim's graph on
-                    // the bodies it struck (Rocket Punch `0D06` plays
-                    // `0D07`, Soundwave `0776` plays `0ECA`): on other
-                    // entities only ([`play::Plays::Others`]).
-                    self.play_script(id, node, played, play::Plays::Others)?;
-                }
+                self.play_script(id, node)?;
                 self.follow(id, node, "m_outPlug", None, depth)?;
                 Ok(true)
             }
@@ -549,6 +514,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             "STU_523EE38D" => self.destroy_entity(id, node, depth),
             "STU_FC3921B1" => self.create_dummy_bot(id, node, depth),
             "STUStatescriptActionCreateEntity" => self.create_entity(id, node, depth),
+            "STU_B6E3C77D" => self.create_native_entity(id, node, depth),
             "STU_C1561031" => self.remove_dummy_bot(id, node, depth),
             "STU_4A4BEDAA" => self.place_on_track(id, node, depth),
             "STU_5E019216" => self.start_game_mode(id, node, depth),
@@ -1256,6 +1222,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             "STU_2F4E2E3F" => StateKind::Watch,
             "STUStatescriptStateTrackTargets" => StateKind::TrackTargets,
             "STUStatescriptStateRayCast" | "STUStatescriptStateTrackRay" => StateKind::Ray,
+            interception::CLASS => StateKind::Interception,
             "STU_FBFF5DE7" => StateKind::WallCheck,
             "STU_96F571ED" => StateKind::AreaResidency,
             "STU_4C96470A" => StateKind::Landing,
@@ -1337,7 +1304,9 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             // st11 for the pickup it touches.
             "STU_913C09E4" => StateKind::Pickup,
             "STU_87621906" => StateKind::PickupSearch { found: None },
-            "STUStatescriptStateCreateEntity" => StateKind::CreateEntity { entity: None },
+            "STUStatescriptStateCreateEntity" | "STUStatescriptStatePet" => {
+                StateKind::CreateEntity { entity: None }
+            }
             // A wait the server ends (`begin_server_wait`, `end_wind_up`).
             "STU_54FEB21C" => StateKind::Plain,
             class if ASSUMED_PLAIN_STATES.contains(&class) => StateKind::Plain,
@@ -1483,6 +1452,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             StateKind::WeaponVolley { .. } => self.begin_volley(key, node, depth)?,
             StateKind::TrackTargets => self.begin_track_targets(key, node)?,
             StateKind::Ray => self.begin_ray(key, node, depth)?,
+            StateKind::Interception => self.begin_interception(key, node),
             StateKind::WallCheck => self.begin_wall_check(key, node)?,
             StateKind::AreaResidency => self.begin_area_residency(key, node)?,
             StateKind::Landing => self.begin_landing(key, node)?,
@@ -1502,6 +1472,9 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             StateKind::ScaleTime { .. } => self.begin_scale_time(key, node),
             StateKind::Scope => self.begin_scope(key, node, depth)?,
             StateKind::TrackMove { .. } => self.begin_track_move(key, node)?,
+            StateKind::CreateEntity { .. } if node.class == "STUStatescriptStatePet" => {
+                self.begin_pet(key, node)?;
+            }
             StateKind::CreateEntity { .. } => self.begin_create_entity(key, node)?,
             StateKind::Pickup => self.begin_pickup(key, node),
             StateKind::PickupSearch { .. } => {

@@ -673,9 +673,6 @@ pub struct GraphStore {
     ai_definitions: Arc<AiDefinitions>,
     missing: Vec<u32>,
     auras: BTreeMap<u64, Aura>,
-    /// The aura graphs and the graphs they play (`PlayScript`), whose
-    /// PlayScript actions the server runs.
-    aura_graphs: BTreeSet<u32>,
     /// The Workshop's action graphs: the 211 that hold its server-only
     /// done node `STU_1E93FE1F` (`refs/reports/Workshop.md` §2), whose
     /// PlayScript actions the server runs (Chase Variable `1CCC` plays
@@ -737,7 +734,6 @@ impl GraphStore {
                 (guid, Aura { graph, seconds })
             })
             .collect();
-        let aura_graphs = played_closure(&graphs, auras.values().filter_map(|aura| aura.graph));
         let mode_variables: BTreeMap<u64, Arc<BTreeMap<u32, ModeValue>>> =
             keyed_by_guid(bundle.mode_variables)?
                 .into_iter()
@@ -804,7 +800,6 @@ impl GraphStore {
             ai_definitions: Arc::default(),
             missing: bundle.missing,
             auras,
-            aura_graphs,
             workshop_actions,
             ability_buttons,
             workshop_values,
@@ -817,11 +812,6 @@ impl GraphStore {
     /// The aura `guid` (a `053` GUID).
     pub fn aura(&self, guid: u64) -> Option<&Aura> {
         self.auras.get(&guid)
-    }
-
-    /// Whether `graph` runs as an aura or is played by one.
-    pub fn is_aura_graph(&self, graph: u32) -> bool {
-        self.aura_graphs.contains(&graph)
     }
 
     /// Whether `graph` is one of the Workshop's actions.
@@ -1280,33 +1270,6 @@ fn collect_graphs(value: &Value, out: &mut BTreeSet<u64>) {
     }
 }
 
-/// `roots` and every graph their `PlayScript` actions play, in turn.
-fn played_closure(
-    graphs: &BTreeMap<u32, Arc<Graph>>,
-    roots: impl Iterator<Item = u32>,
-) -> BTreeSet<u32> {
-    let mut found = BTreeSet::new();
-    let mut queue: Vec<u32> = roots.collect();
-    while let Some(index) = queue.pop() {
-        if !found.insert(index) {
-            continue;
-        }
-        let Some(graph) = graphs.get(&index) else {
-            continue;
-        };
-        queue.extend(
-            graph
-                .nodes
-                .iter()
-                .filter(|node| node.class == "STUStatescriptActionPlayScript")
-                .filter_map(|node| node.field("m_script.m_graph").and_then(asset_guid))
-                .filter(|&played| played >> 48 == GRAPH_TYPE)
-                .filter_map(|played| u32::try_from(played & 0xFFFF_FFFF_FFFF).ok()),
-        );
-    }
-    found
-}
-
 /// The graph whose state holds the Workshop's value table: `0CBB` (every
 /// mode entity's shared subgraph) plays it from its entry.
 const WORKSHOP_VALUES_GRAPH: u32 = 0x1b4a;
@@ -1677,7 +1640,7 @@ mod tests {
         // hide a graph:
         // - the spawned graphs above;
         // - the aura graphs (2026-11-13, `aura_graphs`): an aura's
-        //   `m_5A4051BC` (`GraphStore::is_aura_graph`), or its
+        //   `m_5A4051BC`, or its
         //   `m_14AA219A` (the 24 auras without the first), and what they
         //   reference;
         // - entity-root graphs: map placeables (2026-11-14,
