@@ -267,6 +267,18 @@ impl<W: World + ?Sized> Context for InstanceContext<'_, W> {
         self.world.entity_hero(self.site, entity)
     }
 
+    /// Recorded under the class, as [`Self::native`] records its reads, so
+    /// a change of the participants re-evaluates the readers
+    /// (`Component::natives_changed`; the client's dependency channel 2).
+    fn participant_bodies(&mut self) -> Option<Vec<u32>> {
+        const CLASS: &str = "STU_BD2D717B";
+        self.read_native = true;
+        if !self.natives.iter().any(|read| read == CLASS) {
+            self.natives.push(CLASS.to_owned());
+        }
+        self.world.participant_bodies(self.site)
+    }
+
     /// The world's answer, then, for this entity's own controller, every
     /// running HeroSelect's limits (`vm/hero_select.rs`): a refusal by
     /// any refuses.

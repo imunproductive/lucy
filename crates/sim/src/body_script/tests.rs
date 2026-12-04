@@ -431,13 +431,15 @@ fn entity_relations_resolve_only_the_active_player_pair() {
         evaluate(&mut second, &possessor, Value::Entity(spawn.entity)),
         Err(EvalError::UnsupportedConfig("STU_F7262B36".into()))
     );
+    // An integer is no entity: `ScriptValue_GetEntity` (0x7FF789E74C20)
+    // gives the invalid id for it, which relates to none.
     assert_eq!(
         evaluate(
             &mut second,
             &body,
             Value::Integer(i64::from(spawn.controller))
         ),
-        unsupported_body()
+        Ok(Value::Entity(0))
     );
     assert_eq!(
         evaluate(

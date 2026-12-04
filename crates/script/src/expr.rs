@@ -307,6 +307,13 @@ pub trait Context {
         None
     }
 
+    /// `STU_BD2D717B`: the body of each participant in the game's
+    /// participant list, in its order; a participant without a body gives
+    /// none. None: the world can't list the participants.
+    fn participant_bodies(&mut self) -> Option<Vec<u32>> {
+        None
+    }
+
     /// Whether `controller` may play `hero` (`STU_9AE5FC4C`); None: the
     /// world can't tell.
     fn hero_available(&mut self, _controller: u32, _hero: u64) -> Option<bool> {
@@ -2235,6 +2242,32 @@ impl Evaluator<'_> {
                     .filter(|&hero| hero != 0)
                     .map_or(Value::Null, Value::Asset)
             }
+            // Eval_STU_BD2D717B's array evaluate (slot 5 0x7FF789BF2E40)
+            // walks the game's participant list (`sub_7FF7895BC390`) and
+            // gives one entity each from component 44 of the participant:
+            // byte `m_B257A3A4` 0 its `+0xD0` (0x7FF789CB5E40 →
+            // 0x7FF789AE4710), 1 its `+0xD8` (0x7FF789CB7460 →
+            // 0x7FF789AE5370). Both are possession relations to a body,
+            // not the controller (IDA and a live Nepal capture: both held
+            // the possessed body; refs/reports/ModeGraphGaps.md,
+            // "Participant selectors"). Lucy's participant has one body,
+            // so both bytes read it; a participant without one gives no row.
+            "STU_BD2D717B" => {
+                let unsupported = || EvalError::UnsupportedConfig(class.into());
+                if !native_fields(config, &["m_B257A3A4"])
+                    || !matches!(child(config, "m_B257A3A4").as_u64(), Some(0 | 1))
+                {
+                    return Err(unsupported());
+                }
+                Value::Array(
+                    context
+                        .participant_bodies()
+                        .ok_or_else(unsupported)?
+                        .into_iter()
+                        .map(Value::Entity)
+                        .collect(),
+                )
+            }
             "STU_25ECB55F" => {
                 let unsupported = || EvalError::UnsupportedConfig(class.into());
                 if !native_fields(config, &["m_entity", "m_88B0050A"]) {
@@ -3021,14 +3054,18 @@ impl Evaluator<'_> {
                 if !native_shape(config, class, Some(operand)) {
                     return Err(EvalError::UnsupportedConfig(class.into()));
                 }
-                // An entity, or the first of an array (as `to_entity` reads
-                // it): a PlayScript's parameters are arrays (`0C72`'s
-                // instigator `#40`).
-                let Some(entity) =
-                    to_entity(&self.config(child(config, operand), context, nested)?)
-                else {
-                    return Err(EvalError::UnsupportedConfig(class.into()));
-                };
+                // The operand's entity as `ScriptValue_GetEntity`
+                // (0x7FF789E74C20) takes it: an entity, an array's first
+                // element (recursively), else the global invalid id
+                // (0x7FF78C151288, 0); a failed operand evaluation takes
+                // that id too. Every evaluator of this arm does so
+                // (0x7FF789BEBDE0, 0x7FF789BF2CF0, 0x7FF789BFDBD0,
+                // 0x7FF789BE1940, 0x7FF789BF3A40, 0x7FF789BD90F0,
+                // 0x7FF789BE5950): a PlayScript's parameters are arrays
+                // (`0C72`'s instigator `#40`), and `01CB` rid13 sends `0077`
+                // to `STU_F7262B36(#769)`, which rid14 left an empty list.
+                let entity =
+                    to_entity(&self.config(child(config, operand), context, nested)?).unwrap_or(0);
                 // No entity relates to none (the client's lookups fail):
                 // `0033` rid40 asks which body the owner's owner possesses,
                 // and a body has no owner.

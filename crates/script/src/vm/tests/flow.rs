@@ -37,6 +37,47 @@ fn marked(component: &Component, id: u32) -> Option<Value> {
     component.snapshot().unwrap().variables.get(&id).cloned()
 }
 
+/// The match's result report `STU_F9F42280` (`0C35` rid106: the match's
+/// winner #7525) is server-only: the client runs the base action, which
+/// succeeds and follows the out plug. The server does the same, with no
+/// assumption and no gap.
+#[test]
+fn the_result_report_follows_its_out_plug() {
+    let graphs = Arc::new(store(vec![graph(
+        42,
+        vec![
+            entry(&[(1, "m_inPlug")]),
+            node(
+                1,
+                "STU_F9F42280",
+                None,
+                json!({
+                    "m_7AA54C78":{"$":"STUConfigVarBool","m_value":1},
+                    "m_433896DB":var(7858, false),
+                    "m_F97A13C6":var(7525, false),
+                    "m_outPlug":plug(&[(2, "m_inPlug")], &[]),
+                }),
+            ),
+            set_entity(2, 100, json!(true)),
+        ],
+        json!([]),
+        json!([0]),
+    )]));
+    let component = start(graphs, 100, &mut EmptyWorld);
+    let snapshot = component.snapshot().unwrap();
+    assert!(
+        snapshot.diagnostics.is_empty(),
+        "{:?}",
+        snapshot.diagnostics
+    );
+    assert!(
+        snapshot.assumptions.is_empty(),
+        "{:?}",
+        snapshot.assumptions
+    );
+    assert_eq!(marked(&component, 100), Some(Value::Bool(true)));
+}
+
 /// Deadeye's shape (graph `022F`): the six-second state's transition is one
 /// input of a two-input join. Its first input is not taken, so the state
 /// keeps running; the second distinct input (here a message) follows the out
