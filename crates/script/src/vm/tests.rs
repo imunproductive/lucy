@@ -6990,6 +6990,16 @@ fn projectile_entity_outputs_wake_the_waiting_graph_on_the_volleys_frame() {
             .collect::<Vec<_>>(),
         [(0, 0), (1, 0)],
     );
+    // Both volleys author an output; state 2 (the switch) is no volley.
+    assert!(
+        shots
+            .iter()
+            .all(|shot| component.has_projectile_entity_output(shot))
+    );
+    assert!(!component.has_projectile_entity_output(&ShotEvent {
+        raw_state: 2,
+        ..shots[0]
+    }));
     assert_eq!(
         component.snapshot().unwrap().entity_variables()[&602],
         Value::Integer(5)

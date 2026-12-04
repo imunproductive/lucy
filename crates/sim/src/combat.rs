@@ -2868,7 +2868,35 @@ pub fn deliver_projectiles(
     combat
         .spawned
         .receive_projectile_contacts(tick, combat.projectile_contacts.drain(..));
-    for (key, entity) in combat.spawned.take_projectile_births() {
+    let births: Vec<_> = combat.spawned.take_projectile_births().collect();
+    // The output's dependent graph may test the actor's existence at once
+    // (`STU_E72F6348`): every script world sees this tick's live births
+    // before any output is written, not from the next tick's snapshot.
+    if !births.is_empty()
+        && let Some(current) = worlds
+            .iter()
+            .flatten()
+            .next()
+            .map(|world| Arc::clone(world.map_variables()))
+    {
+        let born: Vec<_> = combat
+            .spawned
+            .entity_variables()
+            .into_iter()
+            .filter(|(entity, _)| {
+                births.iter().any(|(_, born)| born == entity)
+                    && !current.iter().any(|(known, _)| known == entity)
+            })
+            .collect();
+        if !born.is_empty() {
+            let shared: Arc<[(u32, Variables)]> = current.iter().cloned().chain(born).collect();
+            combat.set_foreign_variables(&shared);
+            for world in worlds.iter_mut().flatten() {
+                world.set_map_variables(&shared);
+            }
+        }
+    }
+    for &(key, entity) in &births {
         if key.index() != 0 {
             continue;
         }
@@ -2882,6 +2910,10 @@ pub fn deliver_projectiles(
                 }
             }
         }
+    }
+    // Their volleys' commands held the drain for this publication.
+    for world in worlds.iter_mut().flatten() {
+        world.release_projectile_outputs();
     }
     for shot in combat.spawned.take_ended() {
         for world in worlds.iter_mut().flatten() {

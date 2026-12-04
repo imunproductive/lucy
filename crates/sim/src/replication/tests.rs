@@ -2429,6 +2429,124 @@ fn scripted_world(owner: u32, id: BodyId, runtime: Box<dyn OwnerBodyRuntime>) ->
     world
 }
 
+/// A body whose volleys name an `m_505472EF` actor output
+/// ([`OwnerBodyRuntime::projectile_output_due`]).
+struct OutputOwner(SyntheticOwner);
+
+impl OwnerBodyRuntime for OutputOwner {
+    fn snapshot(&self) -> Option<&Snapshot> {
+        self.0.snapshot()
+    }
+
+    fn encoder(&self) -> SnapshotEncoder<'_> {
+        self.0.encoder()
+    }
+
+    fn advance(&mut self, command: Command, mover: &Mover, step: BodyStep) -> io::Result<()> {
+        self.0.advance(command, mover, step)
+    }
+
+    fn frame_ms(&self) -> u32 {
+        self.0.frame_ms()
+    }
+
+    fn movement_modifiers(&self) -> Option<&MovementModifiers> {
+        self.0.movement_modifiers()
+    }
+
+    fn projectile_output_due(&self, _shot: &lucy_script::vm::ShotEvent) -> bool {
+        true
+    }
+}
+
+/// The volley's actor output is written on the volley's own frame
+/// (`Component::publish_projectile_entity_output` refuses any other), so
+/// the command drain holds after it until the room published the actor;
+/// a volley without such an output holds nothing.
+#[test]
+fn an_output_volley_holds_later_commands_until_the_room_publishes_its_actor() {
+    use lucy_script::{
+        vm::ShotEvent,
+        weapons::{HitDefinition, ProjectileBallistics},
+    };
+    let id = avatar(1, 1);
+    let launch = |world: &mut WorldDelivery| {
+        world
+            .body_script
+            .as_mut()
+            .unwrap()
+            .launch_projectile(PosedProjectile {
+                shot: ShotEvent {
+                    entity: id.entity,
+                    instance: 1,
+                    graph: 42,
+                    raw_state: 0,
+                    frame: 101,
+                    time_ms: 101 * FRAME_MS,
+                    activation: 1,
+                    activation_ms: 101 * FRAME_MS,
+                    ordinal: 0,
+                    spread: None,
+                },
+                ballistics: ProjectileBallistics {
+                    speed: 50.0,
+                    lifetime: 2.0,
+                    range: None,
+                    definition: Some(0x0400_0000_0000_0c19),
+                    direct: Some(HitDefinition {
+                        amount: 40.0,
+                        loadout: None,
+                        critical: 1.0,
+                        falloff: None,
+                        tags: Default::default(),
+                        allies: false,
+                        damage: true,
+                        filter: None,
+                        aura: None,
+                    }),
+                    blast: None,
+                    actor_radii: Default::default(),
+                    body_continuations: 0,
+                    map_radius: 0.0,
+                    gravity: 0.0,
+                    stick: None,
+                    bounce: None,
+                    landing: None,
+                    unmodelled: Vec::new(),
+                    ray_profile: None,
+                },
+                origin: [0.0, 1.0, 0.0],
+                direction: [0.0, 0.0, 1.0],
+                leased: false,
+                server_shown: true,
+                spawn: None,
+                field: false,
+                feet: [0.0; 3],
+                volleys: 1,
+                projectiles: 1,
+                pellets: vec![[0.0, 0.0, 1.0]],
+                lift: 0.0,
+                expiry_volley: None,
+            });
+    };
+    let output = Box::new(OutputOwner(synthetic_owner(id.entity, 100, Arc::default())));
+    let mut world = scripted_world(OWNER, id, output).unbuffered();
+    world.queue_commands(101, &[forward(102), forward(103)]);
+    assert!(world.has_input_work());
+    launch(&mut world);
+    assert_eq!(world.body_script.as_ref().unwrap().flights.len(), 1);
+    assert!(!world.has_input_work());
+    world.release_projectile_outputs();
+    assert!(world.has_input_work());
+
+    let plain = Box::new(synthetic_owner(id.entity, 100, Arc::default()));
+    let mut world = scripted_world(OWNER, id, plain).unbuffered();
+    world.queue_commands(101, &[forward(102)]);
+    launch(&mut world);
+    assert_eq!(world.body_script.as_ref().unwrap().flights.len(), 1);
+    assert!(world.has_input_work());
+}
+
 #[test]
 fn every_physical_index_keeps_its_damage_and_frozen_canonical_identity() {
     use crate::hitscan::TargetPose;

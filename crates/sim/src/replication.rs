@@ -808,6 +808,11 @@ struct BodyScript {
     projection: Option<ProjectionCache>,
     /// What the other clients get of the script, shared between them.
     observers: ObserverCache,
+    /// A volley of the last command authors its actor into `m_505472EF`:
+    /// no later command runs until the room admits that actor and
+    /// publishes it on the volley's own frame
+    /// ([`WorldDelivery::release_projectile_outputs`]).
+    output_birth: bool,
 }
 
 impl BodyScript {
@@ -862,6 +867,7 @@ impl BodyScript {
             input: None,
             projection: None,
             observers: ObserverCache::default(),
+            output_birth: false,
         })
     }
 
@@ -1121,6 +1127,11 @@ impl BodyScript {
         launch(last_index, last_direction, projectile.ballistics, expiry);
         if self.flights.len() == first {
             return;
+        }
+        // The actor's native output is written on this command's frame, so
+        // the drain waits for the room to admit and publish it.
+        if token.is_some() && self.runtime.projectile_output_due(&shot) {
+            self.output_birth = true;
         }
         if let Some((token, definition)) = token.filter(|_| projectile.spawn.is_none()) {
             let entities = if leased {
@@ -4660,7 +4671,28 @@ impl WorldDelivery {
     }
 
     pub fn has_input_work(&self) -> bool {
-        !self.input.work.is_empty()
+        !self.input.work.is_empty() && !self.output_birth_pending()
+    }
+
+    /// A volley's actor output is still unpublished: the command drain
+    /// holds until [`Self::release_projectile_outputs`].
+    fn output_birth_pending(&self) -> bool {
+        self.body_script
+            .as_ref()
+            .is_some_and(|script| script.output_birth)
+    }
+
+    /// The room published this tick's actor births
+    /// ([`crate::combat::deliver_projectiles`]); later commands may run.
+    pub(crate) fn release_projectile_outputs(&mut self) {
+        if let Some(script) = &mut self.body_script {
+            script.output_birth = false;
+        }
+    }
+
+    /// The shared entity snapshot this tick's scripts see.
+    pub(crate) fn map_variables(&self) -> &Arc<[(u32, Variables)]> {
+        &self.map_variables
     }
 
     pub fn combat_body_active(&self) -> bool {
@@ -6993,6 +7025,9 @@ impl WorldDelivery {
         budget: usize,
         rewind: Option<&TargetRewind<'_>>,
     ) -> io::Result<(usize, bool)> {
+        if self.output_birth_pending() {
+            return Ok((0, false));
+        }
         let Some(mover) = &mut self.mover else {
             return Ok((1, true));
         };
@@ -7066,90 +7101,103 @@ impl WorldDelivery {
         let quanta = (dt * 1_000_000.0).round() as u32;
         // A jump or a landing cancels another's knock ([`KnockCredit`]).
         let knocks = &mut self.knocks;
-        let stepped =
-            mover.step_pending_with(&mut pending.poses, budget - used, |mover, command| {
-                // The idle-animated and path-following placeables where this
-                // client had them as it predicted the command.
-                scene.pose_moving_for(&command, quanta);
-                tracing::debug!(
-                    target: "lucy::pose",
-                    frame = command.frame,
-                    forward = command.forward,
-                    right = command.right,
-                    yaw = command.yaw,
-                    pitch = command.pitch,
-                    buttons = format_args!("{:#x}", command.buttons),
-                    extra = command.extra,
-                    subframe = command.subframe(),
-                    "command"
-                );
-                let Some(script) = script.as_mut().filter(|_| failed.is_none()) else {
-                    mover.step_pose_to(rays, command, dt, None)?;
-                    knocks.posed(mover.landed(), mover.jumped());
-                    return Ok(());
-                };
-                // B4B1D0 visits every active row per hook, in native priority
-                // order. A prior handled result is input to later handlers,
-                // not permission to drop their graph states.
-                let requests = script.runtime.take_move_requests(command.frame);
-                mover.step_pose_requests(
-                    rays,
-                    command,
-                    dt,
-                    requests
-                        .iter()
-                        .map(|request| lucy_physics::mover::BehaviourRequest {
-                            key: MoveKey {
-                                instance: request.instance,
-                                raw_state: request.raw_state,
-                                node_rid: request.node_rid,
-                                activation: request.activation,
-                            },
-                            priority: request.priority,
-                            start_frame: Some(request.start_frame),
-                            end_frame: request.end_frame,
-                            params: &request.params,
-                        }),
-                )?;
+        let paused = std::cell::Cell::new(false);
+        let mut each = |mover: &mut Mover,
+                        command: Command|
+         -> Result<(), lucy_physics::contact::hull::HullContactError> {
+            // The idle-animated and path-following placeables where this
+            // client had them as it predicted the command.
+            scene.pose_moving_for(&command, quanta);
+            tracing::debug!(
+                target: "lucy::pose",
+                frame = command.frame,
+                forward = command.forward,
+                right = command.right,
+                yaw = command.yaw,
+                pitch = command.pitch,
+                buttons = format_args!("{:#x}", command.buttons),
+                extra = command.extra,
+                subframe = command.subframe(),
+                "command"
+            );
+            let Some(script) = script.as_mut().filter(|_| failed.is_none()) else {
+                mover.step_pose_to(rays, command, dt, None)?;
                 knocks.posed(mover.landed(), mover.jumped());
-                let ended = mover.move_ends().iter().try_for_each(|(key, end)| {
-                    let request = requests
-                        .iter()
-                        .find(|request| {
-                            request.instance == key.instance
-                                && request.raw_state == key.raw_state
-                                && request.node_rid == key.node_rid
-                                && request.activation == key.activation
-                        })
-                        .expect("a native completion belongs to a held state");
-                    // Retired rows may still produce native hook results.
-                    // They must not finish a new activation in the same slot.
-                    if request.end_frame.is_some() {
-                        return Ok(());
-                    }
-                    script
-                        .runtime
-                        .finish_move(*request, *end == MoveEnd::Arrived, command.frame)
-                });
-                let advanced = ended
-                    .and_then(|()| script.advance(mover, command, BodyStep::Posed, rewind, false));
-                match advanced {
-                    Ok(hits) => {
-                        shots.extend(hits);
-                        start_motions(mover, script.runtime.take_motions(), dt);
-                        let capsule = mover.capsule();
-                        if peers.iter().any(|&peer| touching(capsule, peer)) {
-                            script.met_enemy(command.frame);
-                        }
-                    }
-                    Err(error) => {
-                        mover.track_modifiers(command.frame, &BTreeMap::new());
-                        mover.track_vectors(command.frame, &BTreeMap::new());
-                        failed = Some(error.to_string());
+                return Ok(());
+            };
+            // B4B1D0 visits every active row per hook, in native priority
+            // order. A prior handled result is input to later handlers,
+            // not permission to drop their graph states.
+            let requests = script.runtime.take_move_requests(command.frame);
+            mover.step_pose_requests(
+                rays,
+                command,
+                dt,
+                requests
+                    .iter()
+                    .map(|request| lucy_physics::mover::BehaviourRequest {
+                        key: MoveKey {
+                            instance: request.instance,
+                            raw_state: request.raw_state,
+                            node_rid: request.node_rid,
+                            activation: request.activation,
+                        },
+                        priority: request.priority,
+                        start_frame: Some(request.start_frame),
+                        end_frame: request.end_frame,
+                        params: &request.params,
+                    }),
+            )?;
+            knocks.posed(mover.landed(), mover.jumped());
+            let ended = mover.move_ends().iter().try_for_each(|(key, end)| {
+                let request = requests
+                    .iter()
+                    .find(|request| {
+                        request.instance == key.instance
+                            && request.raw_state == key.raw_state
+                            && request.node_rid == key.node_rid
+                            && request.activation == key.activation
+                    })
+                    .expect("a native completion belongs to a held state");
+                // Retired rows may still produce native hook results.
+                // They must not finish a new activation in the same slot.
+                if request.end_frame.is_some() {
+                    return Ok(());
+                }
+                script
+                    .runtime
+                    .finish_move(*request, *end == MoveEnd::Arrived, command.frame)
+            });
+            let advanced =
+                ended.and_then(|()| script.advance(mover, command, BodyStep::Posed, rewind, false));
+            match advanced {
+                Ok(hits) => {
+                    shots.extend(hits);
+                    paused.set(script.output_birth);
+                    start_motions(mover, script.runtime.take_motions(), dt);
+                    let capsule = mover.capsule();
+                    if peers.iter().any(|&peer| touching(capsule, peer)) {
+                        script.met_enemy(command.frame);
                     }
                 }
-                Ok(())
-            });
+                Err(error) => {
+                    mover.track_modifiers(command.frame, &BTreeMap::new());
+                    mover.track_vectors(command.frame, &BTreeMap::new());
+                    failed = Some(error.to_string());
+                }
+            }
+            Ok(())
+        };
+        let mut stepped = Ok(0);
+        while let Ok(count) = stepped
+            && used + count < budget
+            && pending.poses.len() != 0
+            && !paused.get()
+        {
+            stepped = mover
+                .step_pending_with(&mut pending.poses, 1, &mut each)
+                .map(|one| count + one);
+        }
         if let Some(error) = failed {
             self.drop_failed_script(&error);
         }
