@@ -123,11 +123,17 @@ const SERVER_NO_OPS: &[&str] = &[
     // (the base action's run and `execute` 0x7FF789C44A80, `mov al, 1`;
     // `python tools/stu.py`): `STU_43B63AD0` (an identifier
     // `m_9ACAD20A`, a text `m_980D78D3` and `m_targets`; `0E8E` rid70 as
-    // a point falls, `0F4A` rid107/rid109/rid244) and `STU_E160831C` (an
-    // enum `m_5ED79353`, `0F4A` rid241). The client runs the base action;
-    // what the retail server kept of them is not in the data.
+    // a point falls, `0F4A` rid107/rid109/rid244), `STU_E160831C` (an
+    // enum `m_5ED79353`, `0F4A` rid241) and `STU_F9F42280` (two bools
+    // and an int: the round's or match's result report, `0EC2` rid225
+    // with the round's winner #7759, `0C35` rid14/rid106 with the match's
+    // winner #7525 and #7858; no client code reads its three fields,
+    // refs/reports/ModeGraphGaps.md, "Result report"). The client runs
+    // the base action; what the retail server kept of them is not in the
+    // data. The graphs decide scores and winners themselves.
     "STU_43B63AD0",
     "STU_E160831C",
+    "STU_F9F42280",
 ];
 
 /// Unnamed actions the server runs as no-ops without knowing what they do,

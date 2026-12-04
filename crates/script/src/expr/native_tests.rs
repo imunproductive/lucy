@@ -1059,3 +1059,89 @@ fn eye_points_resolve_dynamic_entities_without_reconstructing_the_eye() {
         assert_eq!(evaluate(&config, &mut world), Ok(Value::Null));
     }
 }
+
+/// `STU_BD2D717B` walks the participant list: both selector bytes read
+/// each participant's body (component 44 `+0xD0` and `+0xD8`, which hold
+/// the one body a Lucy participant has), never its controller.
+#[test]
+fn the_participant_selector_reads_each_participants_body() {
+    struct Participants(Option<Vec<u32>>);
+    impl Context for Participants {
+        fn variable(&mut self, _: Variable) -> Value {
+            Value::Null
+        }
+        fn owner(&mut self) -> Value {
+            Value::Entity(BODY)
+        }
+        fn participant_bodies(&mut self) -> Option<Vec<u32>> {
+            self.0.clone()
+        }
+    }
+    let selector = |byte: u64| json!({"$":"STU_BD2D717B","m_B257A3A4":byte,"m_EE729DCB":0});
+    let unsupported = || Err(EvalError::UnsupportedConfig("STU_BD2D717B".into()));
+    let mut world = Participants(Some(vec![OTHER, BODY]));
+    for byte in [0, 1] {
+        assert_eq!(
+            evaluate(&selector(byte), &mut world),
+            Ok(Value::Array(vec![
+                Value::Entity(OTHER),
+                Value::Entity(BODY)
+            ]))
+        );
+    }
+    // The evaluate reads no other byte.
+    assert_eq!(evaluate(&selector(2), &mut world), unsupported());
+    world.0 = Some(Vec::new());
+    assert_eq!(
+        evaluate(&selector(0), &mut world),
+        Ok(Value::Array(Vec::new()))
+    );
+    world.0 = None;
+    assert_eq!(evaluate(&selector(0), &mut world), unsupported());
+}
+
+/// The entity relations take their operand as `ScriptValue_GetEntity`
+/// (0x7FF789E74C20) does: an entity, an array's first element, else the
+/// invalid id, which relates to none. `01CB` rid13 asks the current
+/// possessor of the empty list rid14 wrote.
+#[test]
+fn an_entity_relation_of_an_operand_without_an_entity_relates_to_none() {
+    struct Possessor(Value);
+    impl Context for Possessor {
+        fn variable(&mut self, _: Variable) -> Value {
+            self.0.clone()
+        }
+        fn owner(&mut self) -> Value {
+            Value::Entity(BODY)
+        }
+        fn related_entity(&mut self, relation: EntityRelation, entity: u32) -> Option<u32> {
+            assert_eq!(relation, EntityRelation::CurrentPossessor);
+            (entity == BODY).then_some(OTHER)
+        }
+    }
+    let config = json!({"$":"STU_F7262B36","m_801B298F":var(769),"m_EE729DCB":0});
+    for (operand, expected) in [
+        (Value::Array(Vec::new()), 0),
+        (Value::Null, 0),
+        (Value::Integer(i64::from(BODY)), 0),
+        (Value::Array(vec![Value::Integer(i64::from(BODY))]), 0),
+        (Value::Array(vec![Value::Entity(BODY)]), OTHER),
+        (
+            Value::Array(vec![Value::Array(vec![Value::Entity(BODY)])]),
+            OTHER,
+        ),
+        (Value::Entity(BODY), OTHER),
+    ] {
+        let mut world = Possessor(operand.clone());
+        assert_eq!(
+            evaluate(&config, &mut world),
+            Ok(Value::Entity(expected)),
+            "{operand:?}"
+        );
+    }
+    // An entity the world doesn't know stays refused.
+    assert_eq!(
+        evaluate(&config, &mut Possessor(Value::Entity(UNKNOWN))),
+        Err(EvalError::UnsupportedConfig("STU_F7262B36".into()))
+    );
+}

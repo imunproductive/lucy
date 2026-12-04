@@ -881,6 +881,21 @@ pub trait World {
         None
     }
 
+    /// `STU_BD2D717B` ([`expr::Context::participant_bodies`]): the bodies
+    /// of [`Self::target_candidates`] that a participant possesses (a
+    /// player's or an AI hero's, [`TargetCandidate::player`]; a training
+    /// bot is no participant), in their order, which is the match's player
+    /// order. None: this world lists no bodies.
+    fn participant_bodies(&self, site: Site) -> Option<Vec<u32>> {
+        Some(
+            self.target_candidates(site)?
+                .iter()
+                .filter(|body| body.player.is_some())
+                .map(|body| body.entity)
+                .collect(),
+        )
+    }
+
     /// Where the searcher on `site` saw the bodies of
     /// [`Self::target_candidates`], for a search that rewinds them
     /// (`TrackTargets` `m_1C2A9945`). None: this world can't tell, and the

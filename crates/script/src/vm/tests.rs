@@ -5598,6 +5598,32 @@ fn body(entity: u32, team: u8, feet: [f64; 3]) -> TargetCandidate {
     }
 }
 
+/// `STU_BD2D717B` in a world that lists the match's bodies: the bodies a
+/// participant (a player or an AI hero) possesses, in the listed order; a
+/// training bot is no participant. A world that lists none can't tell.
+#[test]
+fn the_participants_bodies_are_the_listed_bodies_of_players() {
+    let site = Site {
+        entity: SEARCHER,
+        instance: 1,
+        graph: 42,
+        node: None,
+    };
+    let player = |entity: u32| TargetCandidate {
+        controller: Some(entity & !0xff),
+        player: Some(entity & !0xff),
+        ..body(entity, 0, [0.0; 3])
+    };
+    let training_bot = TargetCandidate {
+        controller: Some(0x8000_0601),
+        ai: true,
+        ..body(ALLY, 1, [0.0; 3])
+    };
+    let world = Bodies(vec![player(ENEMY), training_bot, player(SEARCHER)]);
+    assert_eq!(world.participant_bodies(site), Some(vec![ENEMY, SEARCHER]));
+    assert_eq!(EmptyWorld.participant_bodies(site), None);
+}
+
 #[test]
 fn foreign_health_reads_keep_pool_kinds_and_a_known_zero_pool_set() {
     use crate::vitals::{PoolFlags, Vitals};
