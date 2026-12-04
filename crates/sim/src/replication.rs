@@ -513,9 +513,9 @@ pub trait OwnerBodyRuntime: Send {
         Ok(false)
     }
 
-    /// Once-only physical actor birth feedback. Native script runtimes
-    /// defer the authored output until their next shared snapshot install.
-    fn queue_projectile_output(
+    /// Physical actor birth feedback on the volley's frame, after its real
+    /// membership is visible and before any dependent command advances.
+    fn publish_projectile_output(
         &mut self,
         _shot: lucy_script::vm::ShotEvent,
         _entity: u32,
@@ -6592,7 +6592,7 @@ impl WorldDelivery {
 
     /// Birth feedback for the exact current source. Possessed/retired-body
     /// routing is intentionally left to the possession backend.
-    pub fn queue_projectile_output(
+    pub fn publish_projectile_output(
         &mut self,
         key: ProjectileActorKey,
         entity: u32,
@@ -6610,7 +6610,7 @@ impl WorldDelivery {
         else {
             return Ok(false);
         };
-        script.runtime.queue_projectile_output(shot, entity)
+        script.runtime.publish_projectile_output(shot, entity)
     }
 
     /// Explicit graph removal cancels only a still-active physical index.

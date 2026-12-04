@@ -6228,100 +6228,111 @@ fn a_modify_health_rate_applies_a_share_each_tick() {
 }
 
 #[test]
-fn projectile_entity_outputs_wait_for_snapshot_install_and_publish_once() {
+fn projectile_entity_outputs_wake_the_waiting_graph_on_the_volleys_frame() {
     const BODY: u32 = 0x8000_0100;
     const ACTOR: u32 = 0x8001_0000;
     const RETIRED: u32 = 0x8001_0001;
     let graphs = Arc::new(store(vec![graph(
         42,
         vec![
-            node(0, "STUStatescriptEntry", None, json!({})),
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({"m_outPlug":plug(&[(1,"m_beginPlug"),(2,"m_beginPlug"),(3,"m_beginPlug")],&[])}),
+            ),
             node(
                 1,
                 "STUStatescriptStateWeaponVolley",
                 Some(0),
-                json!({"m_505472EF":var(600,false)}),
+                json!({"m_A17BE89B":1,"m_numShotsPerSecond":1,"m_505472EF":var(600,false)}),
             ),
             node(
                 2,
                 "STUStatescriptStateWeaponVolley",
                 Some(1),
-                json!({"m_505472EF":var(601,true)}),
+                json!({"m_A17BE89B":1,"m_numShotsPerSecond":1,"m_505472EF":var(601,true)}),
+            ),
+            node(
+                3,
+                "STUStatescriptStateBooleanSwitch",
+                Some(2),
+                json!({"m_condition":{"$":"STU_E72F6348","m_entity":var(600,false)},
+                       "m_trueSubgraphPlug":plug(&[(4,"m_beginPlug")],&[3])}),
+            ),
+            node(
+                4,
+                "STUStatescriptStateStack",
+                Some(3),
+                json!({"m_out_Var":var(602,true),"m_value":7}),
             ),
         ],
-        json!([1, 2]),
+        json!([1, 2, 3, 4]),
         json!([0]),
     )]));
     let mut world = PlayerWorld::new(Arc::clone(&graphs), 0xa000_0100, BODY, 0x41, 0, 0);
+    let absent: Arc<[(u32, Variables)]> = Arc::from([]);
+    world.install_foreign_snapshot(&absent);
     let mut component = Component::start(
         graphs,
         BODY,
-        Variables::from([(601, Value::Null)]),
+        Variables::from([(601, Value::Null), (602, Value::Integer(5))]),
         vec![Root::new(1, 42)],
         0,
         &mut world,
         MAX_INIT_WORK,
     )
     .unwrap();
-    let shot = ShotEvent {
-        entity: BODY,
-        instance: 1,
-        graph: 42,
-        raw_state: 0,
-        frame: 0,
-        time_ms: 0,
-        activation: 0,
-        activation_ms: 0,
-        ordinal: 0,
-        spread: None,
-    };
-    assert!(
-        component
-            .queue_projectile_entity_output(shot, ACTOR)
-            .unwrap()
-    );
-    assert!(
-        component
-            .queue_projectile_entity_output(
-                ShotEvent {
-                    raw_state: 1,
-                    ..shot
-                },
-                ACTOR,
-            )
-            .unwrap()
-    );
-    assert!(component.has_pending_projectile_outputs());
+    component.advance_frame(0, &mut world).unwrap();
+    let shots = component.take_shots().unwrap();
     assert_eq!(
-        component.snapshot().unwrap().entity_variables()[&601],
-        Value::Null
-    );
-    let published: Arc<[(u32, Variables)]> = Arc::from([(ACTOR, Variables::new())]);
-    let previous = world.install_foreign_snapshot(&published);
-    component
-        .foreign_snapshot_changed(previous.as_deref().unwrap_or(&[]), &published, &mut world)
-        .unwrap();
-    assert_eq!(
-        component.snapshot().unwrap().instances[&1].variables[&600],
-        Value::Entity(ACTOR)
+        shots
+            .iter()
+            .map(|shot| (shot.raw_state, shot.frame))
+            .collect::<Vec<_>>(),
+        [(0, 0), (1, 0)],
     );
     assert_eq!(
-        component.snapshot().unwrap().entity_variables()[&601],
-        Value::Entity(ACTOR)
+        component.snapshot().unwrap().entity_variables()[&602],
+        Value::Integer(5)
     );
-    assert!(!component.has_pending_projectile_outputs());
 
-    // Born and retired within one settle: the next installed snapshot can
-    // be the very same Arc. Publish the real, now-absent handle regardless.
+    // The volley boundary admits the real actors first. There is no later
+    // foreign-snapshot callback between publishing the output and this graph.
+    let published: Arc<[(u32, Variables)]> = Arc::from([(ACTOR, Variables::new())]);
+    world.install_foreign_snapshot(&published);
+    let now_ms = component.now_ms();
     assert!(
         component
-            .queue_projectile_entity_output(shot, RETIRED)
+            .publish_projectile_entity_output(shots[0], ACTOR, &mut world)
             .unwrap()
     );
-    world.install_foreign_snapshot(&published);
+    let snapshot = component.snapshot().unwrap();
+    assert_eq!(component.machine.frame, shots[0].frame);
+    assert_eq!(component.now_ms(), now_ms);
+    assert_eq!(snapshot.instances[&1].variables[&600], Value::Entity(ACTOR));
+    assert_eq!(snapshot.entity_variables()[&602], Value::Integer(7));
+    assert!(
+        component
+            .publish_projectile_entity_output(shots[1], ACTOR, &mut world)
+            .unwrap()
+    );
+    assert_eq!(
+        component.snapshot().unwrap().entity_variables()[&601],
+        Value::Entity(ACTOR)
+    );
+
+    // A real birth can retire in this very frame. Publish that ID, not a
+    // synthetic live row; its native existence predicate must remain false.
+    let previous = world.install_foreign_snapshot(&absent);
     component
-        .foreign_snapshot_changed(&published, &published, &mut world)
+        .foreign_snapshot_changed(previous.as_deref().unwrap_or(&[]), &absent, &mut world)
         .unwrap();
+    assert!(
+        component
+            .publish_projectile_entity_output(shots[0], RETIRED, &mut world)
+            .unwrap()
+    );
     assert_eq!(
         component.snapshot().unwrap().instances[&1].variables[&600],
         Value::Entity(RETIRED)
@@ -6336,21 +6347,39 @@ fn projectile_entity_outputs_wait_for_snapshot_install_and_publish_once() {
             },
             RETIRED,
         ),
-        Some(false)
+        Some(false),
+    );
+    assert_eq!(
+        component.snapshot().unwrap().entity_variables()[&602],
+        Value::Integer(5)
     );
 
-    // The graph owns clearing/reset. Later snapshots must not rebind it.
+    // The graph owns clearing/reset. No future snapshot may rebind an output.
     component
         .set_instance_variable(1, 600, Value::Null, &mut world)
         .unwrap();
     component
-        .foreign_snapshot_changed(&published, &published, &mut world)
+        .foreign_snapshot_changed(&absent, &absent, &mut world)
         .unwrap();
     assert_eq!(
         component.snapshot().unwrap().instances[&1].variables[&600],
         Value::Null
     );
-    assert!(!component.has_pending_projectile_outputs());
+
+    // The boundary may not silently defer feedback into the next command.
+    component.advance_frame(1, &mut world).unwrap();
+    let now_ms = component.now_ms();
+    assert_eq!(
+        component.publish_projectile_entity_output(shots[0], ACTOR, &mut world),
+        Err(InitFault::FrameOrder {
+            frame: shots[0].frame,
+            now_ms
+        }),
+    );
+    assert_eq!(
+        component.snapshot().unwrap().instances[&1].variables[&600],
+        Value::Null
+    );
 }
 
 /// Cross-entity song/amp-style reads must follow the source, not stay at

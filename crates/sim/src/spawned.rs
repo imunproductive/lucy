@@ -147,7 +147,6 @@ impl SpawnedEntities {
                 .map_variables
                 .as_ref()
                 .is_some_and(|old| Arc::ptr_eq(old, variables))
-                && !actor.component.has_pending_projectile_outputs()
             {
                 continue;
             }
@@ -1398,6 +1397,20 @@ mod tests {
                 .actors()
                 .all(|actor| actor.world.actor_owner == Some(first.owner))
         );
+        // Empty roots still produce a live snapshot: membership is physical,
+        // not a consequence of having an active graph instance.
+        for actor in spawned.actors() {
+            let snapshot = actor.component.snapshot().expect("a live empty-root actor");
+            assert!(snapshot.instances.is_empty());
+        }
+        assert_eq!(
+            spawned
+                .entity_variables()
+                .into_iter()
+                .map(|(entity, _)| entity)
+                .collect::<Vec<_>>(),
+            [first.entity, second.entity],
+        );
         let moved = ProjectileActorFlight {
             position: [8.0, 9.0, 10.0],
             ..second
@@ -1414,6 +1427,18 @@ mod tests {
             spawned.flight_speeds().collect::<Vec<_>>(),
             [(second.key, 1.0)]
         );
+        assert_eq!(
+            spawned
+                .entity_variables()
+                .into_iter()
+                .map(|(entity, _)| entity)
+                .collect::<Vec<_>>(),
+            [second.entity],
+        );
+        spawned.advance(12, vec![], [], &[]);
+        assert!(spawned.entities().is_empty());
+        assert!(spawned.entity_variables().is_empty());
+        assert_eq!(spawned.take_ended_flights(), [second.key]);
     }
 
     /// The damaging orb (`1E61.003`, graph `1100`): `02D5` (50 a second)
