@@ -527,12 +527,23 @@ impl ModeRunner {
     /// its objectives (`0F4A`: `#10551.id(10552)` the time an objective
     /// adds, `#9901.id(9866)` a point's progress, `#9901.id(99)` its owner).
     /// A failure stops the graph as in [`Self::advance`].
-    pub fn set_map_variables(&mut self, entities: &[(u32, Variables)]) {
+    pub fn update_placeable_variables(&mut self, entities: &[(u32, Variables)]) {
         let Self::Graph { script, .. } = self else {
             return;
         };
         let result = script.set_foreign_variables(entities);
         if let Err(error) = result {
+            self.stop(&error);
+        }
+    }
+
+    /// The same authoritative current-entity snapshot used by every script
+    /// world, including actor birth/removal with no scalar change.
+    pub fn set_map_variables(&mut self, variables: &Arc<[(u32, Variables)]>) {
+        let Self::Graph { script, .. } = self else {
+            return;
+        };
+        if let Err(error) = script.set_map_variables(variables) {
             self.stop(&error);
         }
     }

@@ -471,6 +471,9 @@ pub struct Body {
     pub graphs: Vec<GraphBinding>,
     pub manager: Option<u32>,
     pub weapons: Vec<Option<u32>>,
+    /// The definition explicitly contains STUPetComponent (native72).
+    #[serde(default)]
+    pub pet: bool,
     #[serde(default)]
     pub ai_weapon_buttons: Map<String, Value>,
     /// An omitted list means the source definition was unavailable.

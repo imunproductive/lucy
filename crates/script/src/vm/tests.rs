@@ -6925,6 +6925,161 @@ fn a_modify_health_rate_applies_a_share_each_tick() {
     );
 }
 
+#[test]
+fn projectile_entity_outputs_wake_the_waiting_graph_on_the_volleys_frame() {
+    const BODY: u32 = 0x8000_0100;
+    const ACTOR: u32 = 0x8001_0000;
+    const RETIRED: u32 = 0x8001_0001;
+    let graphs = Arc::new(store(vec![graph(
+        42,
+        vec![
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({"m_outPlug":plug(&[(1,"m_beginPlug"),(2,"m_beginPlug"),(3,"m_beginPlug")],&[])}),
+            ),
+            node(
+                1,
+                "STUStatescriptStateWeaponVolley",
+                Some(0),
+                json!({"m_A17BE89B":1,"m_numShotsPerSecond":1,"m_505472EF":var(600,false)}),
+            ),
+            node(
+                2,
+                "STUStatescriptStateWeaponVolley",
+                Some(1),
+                json!({"m_A17BE89B":1,"m_numShotsPerSecond":1,"m_505472EF":var(601,true)}),
+            ),
+            node(
+                3,
+                "STUStatescriptStateBooleanSwitch",
+                Some(2),
+                json!({"m_condition":{"$":"STU_E72F6348","m_entity":var(600,false)},
+                       "m_trueSubgraphPlug":plug(&[(4,"m_beginPlug")],&[3])}),
+            ),
+            node(
+                4,
+                "STUStatescriptStateStack",
+                Some(3),
+                json!({"m_out_Var":var(602,true),"m_value":7}),
+            ),
+        ],
+        json!([1, 2, 3, 4]),
+        json!([0]),
+    )]));
+    let mut world = PlayerWorld::new(Arc::clone(&graphs), 0xa000_0100, BODY, 0x41, 0, 0);
+    let absent: Arc<[(u32, Variables)]> = Arc::from([]);
+    world.install_foreign_snapshot(&absent);
+    let mut component = Component::start(
+        graphs,
+        BODY,
+        Variables::from([(601, Value::Null), (602, Value::Integer(5))]),
+        vec![Root::new(1, 42)],
+        0,
+        &mut world,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    component.advance_frame(0, &mut world).unwrap();
+    let shots = component.take_shots().unwrap();
+    assert_eq!(
+        shots
+            .iter()
+            .map(|shot| (shot.raw_state, shot.frame))
+            .collect::<Vec<_>>(),
+        [(0, 0), (1, 0)],
+    );
+    assert_eq!(
+        component.snapshot().unwrap().entity_variables()[&602],
+        Value::Integer(5)
+    );
+
+    // The volley boundary admits the real actors first. There is no later
+    // foreign-snapshot callback between publishing the output and this graph.
+    let published: Arc<[(u32, Variables)]> = Arc::from([(ACTOR, Variables::new())]);
+    world.install_foreign_snapshot(&published);
+    let now_ms = component.now_ms();
+    assert!(
+        component
+            .publish_projectile_entity_output(shots[0], ACTOR, &mut world)
+            .unwrap()
+    );
+    let snapshot = component.snapshot().unwrap();
+    assert_eq!(component.machine.frame, shots[0].frame);
+    assert_eq!(component.now_ms(), now_ms);
+    assert_eq!(snapshot.instances[&1].variables[&600], Value::Entity(ACTOR));
+    assert_eq!(snapshot.entity_variables()[&602], Value::Integer(7));
+    assert!(
+        component
+            .publish_projectile_entity_output(shots[1], ACTOR, &mut world)
+            .unwrap()
+    );
+    assert_eq!(
+        component.snapshot().unwrap().entity_variables()[&601],
+        Value::Entity(ACTOR)
+    );
+
+    // A real birth can retire in this very frame. Publish that ID, not a
+    // synthetic live row; its native existence predicate must remain false.
+    let previous = world.install_foreign_snapshot(&absent);
+    component
+        .foreign_snapshot_changed(previous.as_deref().unwrap_or(&[]), &absent, &mut world)
+        .unwrap();
+    assert!(
+        component
+            .publish_projectile_entity_output(shots[0], RETIRED, &mut world)
+            .unwrap()
+    );
+    assert_eq!(
+        component.snapshot().unwrap().instances[&1].variables[&600],
+        Value::Entity(RETIRED)
+    );
+    assert_eq!(
+        world.entity_exists(
+            Site {
+                entity: BODY,
+                instance: 1,
+                graph: 42,
+                node: None
+            },
+            RETIRED,
+        ),
+        Some(false),
+    );
+    assert_eq!(
+        component.snapshot().unwrap().entity_variables()[&602],
+        Value::Integer(5)
+    );
+
+    // The graph owns clearing/reset. No future snapshot may rebind an output.
+    component
+        .set_instance_variable(1, 600, Value::Null, &mut world)
+        .unwrap();
+    component
+        .foreign_snapshot_changed(&absent, &absent, &mut world)
+        .unwrap();
+    assert_eq!(
+        component.snapshot().unwrap().instances[&1].variables[&600],
+        Value::Null
+    );
+
+    // The boundary may not silently defer feedback into the next command.
+    component.advance_frame(1, &mut world).unwrap();
+    let now_ms = component.now_ms();
+    assert_eq!(
+        component.publish_projectile_entity_output(shots[0], ACTOR, &mut world),
+        Err(InitFault::FrameOrder {
+            frame: shots[0].frame,
+            now_ms
+        }),
+    );
+    assert_eq!(
+        component.snapshot().unwrap().instances[&1].variables[&600],
+        Value::Null
+    );
+}
+
 /// Cross-entity song/amp-style reads must follow the source, not stay at
 /// the null seen at initialization. Links override stored bases in exports.
 #[test]
@@ -6997,6 +7152,73 @@ fn a_foreign_snapshot_rechecks_linked_values_and_removals() {
         let snapshot = component.snapshot().unwrap();
         assert_eq!(snapshot.entity_variables()[&600], Value::Integer(expected));
         let revision = snapshot.revision();
+        component
+            .foreign_snapshot_changed(&current, &current, &mut world)
+            .unwrap();
+        assert_eq!(component.snapshot().unwrap().revision(), revision);
+    }
+}
+
+#[test]
+fn foreign_entity_birth_and_retirement_recheck_native_existence_without_scalar_writes() {
+    const SOURCE: u32 = 0x8001_0000;
+    let graphs = Arc::new(store(vec![graph(
+        42,
+        vec![
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({"m_outPlug":plug(&[(1,"m_beginPlug")],&[])}),
+            ),
+            node(
+                1,
+                "STUStatescriptStateBooleanSwitch",
+                Some(0),
+                json!({"m_condition":{"$":"STU_E72F6348","m_entity":var(500,true)},
+                       "m_trueSubgraphPlug":plug(&[(2,"m_beginPlug")],&[1])}),
+            ),
+            node(
+                2,
+                "STUStatescriptStateStack",
+                Some(1),
+                json!({"m_out_Var":var(600,true),"m_value":7}),
+            ),
+        ],
+        json!([1, 2]),
+        json!([0]),
+    )]));
+    let mut world = PlayerWorld::new(Arc::clone(&graphs), 0xa000_0100, SEARCHER, 0x41, 0, 0);
+    let mut component = Component::start(
+        graphs,
+        SEARCHER,
+        Variables::from([(500, Value::Entity(SOURCE)), (600, Value::Integer(5))]),
+        vec![Root::new(1, 42)],
+        0,
+        &mut world,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    assert_eq!(
+        component.snapshot().unwrap().entity_variables()[&600],
+        Value::Integer(5)
+    );
+    for (variables, expected) in [
+        (vec![(SOURCE, Variables::new())], 7),
+        (vec![], 5),
+        (vec![(SOURCE, Variables::new())], 7),
+        (vec![], 5),
+    ] {
+        let current: Arc<[(u32, Variables)]> = variables.into();
+        let previous = world.install_foreign_snapshot(&current);
+        component
+            .foreign_snapshot_changed(previous.as_deref().unwrap_or(&[]), &current, &mut world)
+            .unwrap();
+        assert_eq!(
+            component.snapshot().unwrap().entity_variables()[&600],
+            Value::Integer(expected)
+        );
+        let revision = component.snapshot().unwrap().revision();
         component
             .foreign_snapshot_changed(&current, &current, &mut world)
             .unwrap();

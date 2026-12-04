@@ -2488,6 +2488,11 @@ pub enum InitFault {
     PendingEvents {
         limit: usize,
     },
+    ProjectileOutput {
+        graph: u32,
+        state: u16,
+        error: EvalError,
+    },
     PendingShots,
     FrameOrder {
         frame: u32,
@@ -2512,6 +2517,16 @@ impl fmt::Display for InitFault {
             }
             Self::MissingPlayerGraph(graph) => {
                 write!(f, "player statescript graph {graph:04X} is missing")
+            }
+            Self::ProjectileOutput {
+                graph,
+                state,
+                error,
+            } => {
+                write!(
+                    f,
+                    "statescript graph {graph:04X} volley state {state} output failed: {error}"
+                )
             }
             Self::RootBinding { id, graph, error } => {
                 write!(
@@ -2669,6 +2684,50 @@ impl Component {
             .graph(shot.graph)?
             .state(usize::from(shot.raw_state))
             .filter(|node| node.class == "STUStatescriptStateWeaponVolley")
+    }
+
+    /// Whether the shot's volley names an `m_505472EF` entity output: its
+    /// firing command must not be followed by another before the room
+    /// publishes the admitted actor ([`Self::publish_projectile_entity_output`]).
+    pub fn has_projectile_entity_output(&self, shot: &ShotEvent) -> bool {
+        self.shot_node(shot).is_some_and(|node| {
+            matches!(expr::lvalue(field(&node.fields, "m_505472EF")), Ok(Some(_)))
+        })
+    }
+
+    /// Publish the admitted physical actor before the next command advances.
+    /// The world's membership must already reflect its real lifetime.
+    /// A birth retired in this frame still publishes its actual, absent ID.
+    pub fn publish_projectile_entity_output(
+        &mut self,
+        shot: ShotEvent,
+        entity: u32,
+        world: &mut impl World,
+    ) -> Result<bool, InitFault> {
+        if self.machine.frame != shot.frame {
+            return Err(InitFault::FrameOrder {
+                frame: shot.frame,
+                now_ms: self.machine.now_ms,
+            });
+        }
+        let Some(node) = self.shot_node(&shot) else {
+            return Ok(false);
+        };
+        let Some(target) = expr::lvalue(field(&node.fields, "m_505472EF")).map_err(|error| {
+            InitFault::ProjectileOutput {
+                graph: shot.graph,
+                state: shot.raw_state,
+                error,
+            }
+        })?
+        else {
+            return Ok(false);
+        };
+        self.run(erase(world), |vm| {
+            vm.write(source_key(shot.instance, target), Value::Entity(entity))?;
+            vm.run()
+        })?;
+        Ok(true)
     }
 
     pub fn evaluate_shot_config(
@@ -2939,6 +2998,16 @@ impl Component {
                 .and_then(|(_, variables)| variables.get(&id))
                 .unwrap_or(&Value::Null)
         }
+        // Stable snapshot order makes the common check linear. A producer
+        // reordering existing entries is not an existence change.
+        let membership_changed = previous.len() != current.len()
+            || (!previous
+                .iter()
+                .map(|(entity, _)| entity)
+                .eq(current.iter().map(|(entity, _)| entity))
+                && previous
+                    .iter()
+                    .any(|(entity, _)| !current.iter().any(|(current, _)| current == entity)));
         let changed: Vec<_> = self
             .machine
             .foreign_watchers
@@ -2948,11 +3017,14 @@ impl Component {
             })
             .copied()
             .collect();
-        if changed.is_empty() {
+        if changed.is_empty() && !membership_changed {
             return Ok(());
         }
         for (entity, id) in changed {
             self.foreign_variable_changed(entity, id, world)?;
+        }
+        if membership_changed {
+            self.natives_changed(&["STU_E72F6348"], world)?;
         }
         self.run_now(world)
     }
