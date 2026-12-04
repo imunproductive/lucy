@@ -278,9 +278,12 @@ mod tests {
     const ALTERNATE: u64 = 0x0690_0000_0000_0002;
 
     fn fixture() -> (SpawnedEntities, Arc<SpawnGeometry>) {
+        // Each definition authors STUPetComponent: component72 then names
+        // the creation's owner (the foundation writes it only for pets).
         let body = |graph| {
             json!({
                 "hero":null,"name":"query fixture","manager":null,"weapons":[],
+                "pet":true,
                 "graphs":[{"graph":graph,"m_1EB5A024":null,"m_75408640":0}]
             })
         };
@@ -343,19 +346,19 @@ mod tests {
                 r#"{
             "0x0400000000000001":{
                 "parts":[{"category":0,"kind":"sphere","mask":65535,
-                    "center":[0,0,0],"radius":1}],
+                    "surface_flags":0,"center":[0,0,0],"radius":1}],
                 "receiver":{"result_a":0,"result_b":7,"overrides":[
                     {"profiles":["0x0690000000000002"],"result_a":1,"result_b":0}
                 ]}
             },
             "0x0400000000000002":{
                 "parts":[{"category":0,"kind":"sphere","mask":65535,
-                    "center":[0,0,0],"radius":1}],
+                    "surface_flags":0,"center":[0,0,0],"radius":1}],
                 "receiver":{"result_a":0,"result_b":7,"overrides":[]}
             },
             "0x0400000000000003":{
                 "parts":[{"category":256,"kind":"sphere","mask":65535,
-                    "center":[0,0,0],"radius":1}],
+                    "surface_flags":0,"center":[0,0,0],"radius":1}],
                 "receiver":{"result_a":1,"result_b":13,"overrides":[]}
             }
         }"#,
@@ -640,7 +643,7 @@ mod tests {
             r#"{
             "0x0400000000000001":{
                 "parts":[{"category":0,"kind":"sphere","mask":65535,
-                    "center":[0,0,2],"radius":1}],
+                    "surface_flags":0,"center":[0,0,2],"radius":1}],
                 "receiver":{"result_a":0,"result_b":7,"overrides":[]}
             }
         }"#,
