@@ -112,8 +112,10 @@ pub struct PlayerWorld {
     pub ai: Option<AiControl>,
     pub body_filter: u64,
     pub position: [f64; 3],
-    /// How far above its feet the body's eye is now (crouched or not); none
-    /// when the match doesn't say.
+    /// A native actor's authoritative component-1 pose, when its producer supplies it.
+    pub model_transform: Option<crate::expr::EntityTransform>,
+    /// The body's base eye height above its feet (crouched or not), before
+    /// the graph's additional offset; none when the match doesn't say.
     pub eye_height: Option<f64>,
     pub movement: Movement,
     /// `movement` came from this frame's move (not retained over a command
@@ -845,6 +847,42 @@ impl World for PlayerWorld {
             .or_else(|| self.map_entity(entity).map(|placed| placed.position))
     }
 
+    fn entity_transform(
+        &self,
+        site: Site,
+        entity: u32,
+        bone: Option<u32>,
+        hardpoint: Option<u64>,
+    ) -> Option<crate::expr::EntityTransform> {
+        use crate::expr::EntityTransform;
+        if !self.is_player_site(site) {
+            return None;
+        }
+        let listed = self.listed(entity);
+        let root = if entity == self.entity {
+            self.model_transform
+                .or_else(|| {
+                    listed.and_then(|body| body.transform).map(|mut frame| {
+                        frame.translation = self.position;
+                        frame
+                    })
+                })
+                .unwrap_or_else(|| {
+                    EntityTransform::from_position_yaw(self.position, self.movement.yaw)
+                })
+        } else if let Some(body) = listed {
+            body.transform
+                .unwrap_or_else(|| EntityTransform::from_position_yaw(body.feet, body.yaw_units()))
+        } else {
+            let placed = self.map_entity(entity)?;
+            EntityTransform::from_srt(placed.rotation, [1.0; 3], placed.position)
+        };
+        if hardpoint.is_none() && bone.is_none_or(|bone| bone == 0) {
+            return Some(root);
+        }
+        listed?.model_frames.as_ref()?.frame(root, bone, hardpoint)
+    }
+
     /// The body looks along its last movement record's yaw and pitch
     /// (`Match.script_body_facing` in leafall903/ORPHEUS, commit c239a84).
     /// Other bodies' facing is unknown here.
@@ -1231,6 +1269,7 @@ impl PlayerWorld {
             ai: None,
             body_filter,
             position: [0.0; 3],
+            model_transform: None,
             eye_height: None,
             movement: Movement::default(),
             movement_fresh: false,
@@ -1472,6 +1511,8 @@ mod tests {
             yaw: 0.0,
             health: None,
             hardpoints: None,
+            transform: None,
+            model_frames: None,
             spawned: Vec::new(),
             movement_parent: None,
             tags: None,
@@ -1607,6 +1648,69 @@ mod tests {
             graph: 42,
             node: None,
         };
+        {
+            use crate::expr::{EntityTransform, ModelAttachmentPoint, ModelFrames};
+            let root = EntityTransform {
+                rows: [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]],
+                translation: [4.0, 0.0, 4.0],
+            };
+            let listed = &mut world.targets.as_mut().unwrap()[1];
+            listed.transform = Some(root);
+            listed.model_frames = Some(Arc::new(ModelFrames {
+                root: 7,
+                bones: BTreeMap::from([(
+                    7,
+                    EntityTransform {
+                        translation: [1.0, 2.0, 3.0],
+                        ..EntityTransform::IDENTITY
+                    },
+                )]),
+                hardpoints: BTreeMap::from([(
+                    42,
+                    ModelAttachmentPoint {
+                        bone: 7,
+                        translation: [0.0, 1.0, 0.0],
+                    },
+                )]),
+            }));
+            assert_eq!(
+                world.entity_transform(site, 0xa000_0102, Some(0), None),
+                Some(root)
+            );
+            assert_eq!(
+                world
+                    .entity_transform(site, 0xa000_0102, Some(7), None)
+                    .unwrap()
+                    .translation,
+                [7.0, 2.0, 3.0]
+            );
+            assert_eq!(
+                world
+                    .entity_transform(site, 0xa000_0102, None, Some(42))
+                    .unwrap()
+                    .translation,
+                [7.0, 3.0, 3.0]
+            );
+            assert_eq!(
+                world.entity_transform(site, 0xa000_0102, Some(99), None),
+                None
+            );
+            assert_eq!(
+                world.entity_transform(site, 0xa000_0102, None, Some(99)),
+                None
+            );
+            assert_eq!(world.entity_transform(site, 0xa000_ffff, None, None), None);
+            let own = EntityTransform {
+                rows: [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+                translation: world.position,
+            };
+            world.model_transform = Some(own);
+            assert_eq!(world.entity_transform(site, BODY, None, None), Some(own));
+            world.model_transform = None;
+            let listed = &mut world.targets.as_mut().unwrap()[1];
+            listed.transform = None;
+            listed.model_frames = None;
+        }
         let definition = 0x0400_0000_0000_1f0e;
         let anchor = world
             .create_entity(

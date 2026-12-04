@@ -609,6 +609,7 @@ impl ProjectileFlight {
                     self.ballistics.actor_radii,
                     self.ballistics.map_radius,
                     if self.passes_bodies { &[] } else { targets },
+                    None,
                     &self.contact_history,
                     |entity| accepts(self.ballistics.direct, entity),
                     |radius| {
@@ -1404,6 +1405,7 @@ mod tests {
             ActorRadii::default(),
             0.1,
             &[],
+            None,
             &[],
             |_| true,
             |radius| query([0.0, 1.0, 0.0], [0.0, 0.0, 1.0], 2.0, radius),

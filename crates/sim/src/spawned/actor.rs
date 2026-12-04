@@ -2,18 +2,22 @@
 
 use std::{io, sync::Arc};
 
+use lucy_physics::mover::platform::AttachmentFrame;
+use lucy_script::expr::EntityTransform;
+use lucy_script::weapons::DamageTags;
 use lucy_script::{
     graph::GraphStore,
     player::PlayerWorld,
     snapshot::{ProjectedSnapshot, SnapshotEncoder, View},
     vm::{
         Component, EntityCreation, GameMessage, InitFault, MAX_INIT_WORK, MapRays, Site,
-        TargetCandidate, player_entity_variables, player_roots,
+        TargetCandidate, World, player_entity_variables, player_roots,
     },
     wire::Value,
 };
 use lucy_wire::entity::{
     Component as WireComponent, ComponentValue, Create, CreateFrame, FRAME_ZERO_BACK, Movement,
+    MovementParent,
 };
 
 use crate::{
@@ -21,6 +25,10 @@ use crate::{
     placed_script::PlacedFrame,
     scene::{filter_component, team_bit},
 };
+
+#[path = "attachment.rs"]
+mod attachment;
+use attachment::{Attachment, Pose, Selected, native_frame};
 
 /// A native actor, not a second implementation of its ability graph.
 /// Its creation metadata remains available to possession and attachment
@@ -38,6 +46,7 @@ pub struct Actor {
     /// Startup already consumed the birth frame. Message/health processing
     /// can run again in that frame, but its clock must not advance twice.
     last_advanced_frame: u32,
+    attachment: Attachment,
 }
 
 impl Actor {
@@ -92,6 +101,7 @@ impl Actor {
         mode_random: f32,
         map_rays: Option<Arc<dyn MapRays>>,
         foreign_variables: &Arc<[(u32, lucy_script::wire::Variables)]>,
+        filter_bits: u64,
         projectile: bool,
         candidates: &mut Vec<TargetCandidate>,
     ) -> io::Result<Self> {
@@ -110,6 +120,7 @@ impl Actor {
             .and_then(|team| team_bit(team).ok())
             .unwrap_or(0);
         let mut world = PlayerWorld::new(Arc::clone(&graphs), owner, entity, team_bit, mode, hero);
+        world.body_filter |= filter_bits;
         world.body = Some(creation.definition);
         world.actor_owner = Some(if pet {
             creation.owner.unwrap_or(owner)
@@ -121,6 +132,28 @@ impl Actor {
         world.map_variables = Some(Arc::clone(foreign_variables));
         world.mode_random = Some(mode_random);
         world.position = creation.position.unwrap_or_default();
+        let forward = creation
+            .forward
+            .unwrap_or([0.0, 0.0, 1.0])
+            .map(|axis| axis as f32);
+        let up = creation
+            .up
+            .unwrap_or([0.0, 1.0, 0.0])
+            .map(|axis| axis as f32);
+        let place = StatePlace::new(world.position, crate::path_follower::from_axes(forward, up));
+        let initial = Pose::of(
+            Movement {
+                position: place.position,
+                yaw: place.yaw,
+                euler_pitch: place.pitch,
+                euler_roll: place.roll,
+                ..Movement::default()
+            },
+            None,
+        );
+        world.position = initial.frame.translation;
+        world.model_transform = Some(initial.frame);
+        world.movement = initial.movement;
         world.ruleset = ruleset;
         world.pool_types_known = true;
         world.target_tags = tags;
@@ -164,26 +197,10 @@ impl Actor {
             components.push(world.vitals.component());
         }
         let mut create = Create::new(creation.definition, components);
-        create.position = world.position.map(|part| part as f32);
-        let forward = creation
-            .forward
-            .unwrap_or([0.0, 0.0, 1.0])
-            .map(|axis| axis as f32);
-        let up = creation
-            .up
-            .unwrap_or([0.0, 1.0, 0.0])
-            .map(|axis| axis as f32);
-        create.rotation = crate::path_follower::from_axes(forward, up);
-        let place = StatePlace::new(world.position, create.rotation);
-        // Component 28/31-backed models take their initial transform from
-        // the create's movement state, as ordinary bodies/placeables do.
-        create.movement = Some(Movement {
-            position: place.position,
-            yaw: place.yaw,
-            euler_pitch: place.pitch,
-            euler_roll: place.roll,
-            ..Movement::default()
-        });
+        create.position = initial.frame.translation.map(|part| part as f32);
+        create.rotation = initial.rotation;
+        // Keep flags0: native orientation is parent * stored local quaternion.
+        create.movement = Some(initial.movement);
         create.frame = CreateFrame::Back(FRAME_ZERO_BACK);
         world.vitals.clear_changed();
         let mut actor = Self {
@@ -197,8 +214,10 @@ impl Actor {
             logged_assumptions: 0,
             logged_diagnostics: 0,
             last_advanced_frame: tick,
+            attachment: Attachment::default(),
         };
         actor.log_content_gaps();
+        actor.run(candidates, |_, _| Ok(()))?;
         Ok(actor)
     }
 
@@ -208,9 +227,11 @@ impl Actor {
         &mut self,
         candidates: &mut Vec<TargetCandidate>,
         run: impl FnOnce(&mut Component, &mut PlayerWorld) -> Result<(), InitFault>,
-    ) -> Result<(), InitFault> {
+    ) -> io::Result<()> {
         self.world.targets = Some(std::mem::take(candidates));
-        let result = run(&mut self.component, &mut self.world);
+        let result = run(&mut self.component, &mut self.world)
+            .map_err(io::Error::other)
+            .and_then(|()| self.update_attachment());
         *candidates = self.world.targets.take().unwrap_or_default();
         self.log_content_gaps();
         result
@@ -220,7 +241,7 @@ impl Actor {
         &mut self,
         tick: u32,
         candidates: &mut Vec<TargetCandidate>,
-    ) -> Result<(), InitFault> {
+    ) -> io::Result<()> {
         if tick == self.last_advanced_frame {
             return Ok(());
         }
@@ -235,7 +256,7 @@ impl Actor {
         &mut self,
         candidates: &mut Vec<TargetCandidate>,
         message: &GameMessage,
-    ) -> Result<(), InitFault> {
+    ) -> io::Result<()> {
         self.run(candidates, |component, world| {
             component.receive_message(
                 message.sender,
@@ -247,7 +268,7 @@ impl Actor {
         })
     }
 
-    pub(super) fn stop(&mut self, candidates: &mut Vec<TargetCandidate>) -> Result<(), InitFault> {
+    pub(super) fn stop(&mut self, candidates: &mut Vec<TargetCandidate>) -> io::Result<()> {
         self.run(candidates, |component, world| {
             let ids: Vec<_> = component
                 .snapshot()
@@ -259,6 +280,144 @@ impl Actor {
             }
             Ok(())
         })
+    }
+
+    /// Query admission is read from this actor's live graph registrations.
+    pub(crate) fn native_model_enabled(&mut self) -> io::Result<bool> {
+        self.component
+            .model_query_enabled(&mut self.world)
+            .map_err(io::Error::other)
+    }
+
+    /// Combat and replication share this exact component1 pose.
+    pub(crate) fn model_frame(&self) -> EntityTransform {
+        self.world
+            .model_transform
+            .expect("actor component1 is initialized before graphs start")
+    }
+
+    pub(crate) fn combat_scale(
+        &mut self,
+        kind: u64,
+        tags: &mut DamageTags,
+        other: u32,
+    ) -> lucy_script::vm::Scaled {
+        let passed = self.component.passed_party_filters(
+            &mut self.world,
+            |world| &world.effects,
+            kind,
+            other,
+        );
+        self.world.effects.scale(kind, tags, &passed)
+    }
+
+    fn parent_frame(&self, parent: MovementParent) -> io::Result<AttachmentFrame> {
+        let site = Site {
+            entity: self.entity,
+            instance: 0,
+            graph: 0,
+            node: None,
+        };
+        let frame = self
+            .world
+            .entity_transform(site, parent.entity, Some(parent.node), None)
+            .ok_or_else(|| {
+                io::Error::other(format!(
+                    "actor {:08X}: missing attachment parent {:08X} node {:08X}",
+                    self.entity, parent.entity, parent.node,
+                ))
+            })?;
+        Ok(native_frame(frame, parent.node))
+    }
+
+    /// Called while the shared candidate vector is lent to this world, even
+    /// when no graph state changed: the parent can move every simulation tick.
+    fn update_attachment(&mut self) -> io::Result<()> {
+        let movement = self.create.movement.expect("actor movement is initialized");
+        let action = self.component.native_attachment().copied();
+        let selected = if let Some(action) = action {
+            Attachment::validate(&action)?;
+            let point = if action.hardpoint.is_some() {
+                self.world
+                    .targets
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .find(|target| target.entity == action.parent)
+                    .and_then(|target| target.model_frames.as_ref())
+                    .and_then(|frames| frames.attachment(action.bone, action.hardpoint))
+                    .ok_or_else(|| {
+                        io::Error::other(format!(
+                            "actor {:08X}: missing native hardpoint {:?} on {:08X}",
+                            self.entity, action.hardpoint, action.parent,
+                        ))
+                    })?
+            } else {
+                lucy_script::expr::ModelAttachmentPoint {
+                    bone: action.bone,
+                    translation: [0.0; 3],
+                }
+            };
+            let parent = MovementParent {
+                entity: action.parent,
+                node: point.bone,
+            };
+            Some(Selected {
+                action,
+                parent,
+                frame: self.parent_frame(parent)?,
+                offset: std::array::from_fn(|i| {
+                    (action.offset[i] as f32) + (point.translation[i] as f32)
+                }),
+            })
+        } else {
+            None
+        };
+        let previous = match selected.as_ref() {
+            Some(selected) if selected.action.angle.is_none() => None,
+            Some(selected) if movement.parent == Some(selected.parent) => Some(selected.frame),
+            _ => movement
+                .parent
+                .map(|parent| self.parent_frame(parent))
+                .transpose()?,
+        };
+        let pose = self.attachment.solve(
+            movement,
+            self.world.position,
+            selected,
+            previous,
+            self.component.now_ms(),
+        );
+        tracing::debug!(
+            target: "lucy::actor_pose",
+            entity = self.entity,
+            script_ms = self.component.now_ms(),
+            parent_root = ?pose.movement.parent.and_then(|parent| {
+                self.world
+                    .targets
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .find(|target| target.entity == parent.entity)
+                    .and_then(|target| target.transform)
+            }),
+            parent = ?pose.movement.parent,
+            local_position = ?pose.movement.position,
+            local_yaw = pose.movement.yaw,
+            local_pitch = pose.movement.euler_pitch,
+            local_roll = pose.movement.euler_roll,
+            world_rows = ?pose.frame.rows,
+            world_position = ?pose.frame.translation,
+            world_rotation = ?pose.rotation,
+            "native actor attachment pose"
+        );
+        self.world.position = pose.frame.translation;
+        self.world.model_transform = Some(pose.frame);
+        self.world.movement = pose.movement;
+        self.create.position = pose.frame.translation.map(|part| part as f32);
+        self.create.rotation = pose.rotation;
+        self.create.movement = Some(pose.movement);
+        Ok(())
     }
 
     pub(super) fn refresh_health(
@@ -276,10 +435,13 @@ impl Actor {
             ] {
                 component.set_entity_variable(id, Value::Float(value), world)?;
             }
-            component.set_entity_variable(478, Value::Bool(world.vitals.total() <= 0.0), world)?;
+            component.set_entity_variable(
+                478,
+                Value::Bool(world.vitals.death().is_some()),
+                world,
+            )?;
             component.run_now(world)
-        })
-        .map_err(io::Error::other)?;
+        })?;
         self.world.vitals.clear_changed();
         let health = self.world.vitals.cumulative_component();
         if let Some(component) = self.create.components.iter_mut().find(|c| c.index == 51) {
@@ -348,7 +510,10 @@ impl Actor {
         self.frame.as_ref().map(|(_, frame)| frame)
     }
 
-    pub fn into_parts(self) -> (Component, PlayerWorld) {
+    pub fn into_parts(mut self) -> (Component, PlayerWorld) {
+        // Possession hands pose authority to the body mover. Its subsequent
+        // position/yaw queries must not retain this actor producer's last pose.
+        self.world.model_transform = None;
         (self.component, self.world)
     }
 }
@@ -393,6 +558,7 @@ mod tests {
             0.0,
             None,
             &Arc::from([]),
+            0,
             false,
             &mut Vec::new(),
         )

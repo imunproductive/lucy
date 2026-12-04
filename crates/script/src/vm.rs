@@ -25,6 +25,7 @@ mod landing;
 mod lifecycle;
 mod links;
 mod machine;
+mod model;
 mod nodes;
 mod pets;
 mod pickups;
@@ -64,6 +65,7 @@ use indexmap::IndexMap;
 pub use interception::{
     InterceptionBox, InterceptionResult, InterceptionToken, InterceptionVolume,
 };
+pub use model::ModelAttachment;
 pub use pickups::Pickup;
 pub use play::HEALTH_PACK;
 pub use presenter::Presenter;
@@ -358,6 +360,10 @@ pub struct TargetCandidate {
     /// Its body definition's model hardpoints in its frame (feet at the
     /// origin, +Z forward), which `STU_FC99C77E` reads; None: unknown.
     pub hardpoints: Option<Arc<Hardpoints>>,
+    /// Full component1 root frame, before any model bone; None if unknown.
+    pub transform: Option<expr::EntityTransform>,
+    /// The one shared posed-skeleton source for its definition.
+    pub model_frames: Option<Arc<expr::ModelFrames>>,
 }
 
 /// A body's model hardpoints: each `0DC` GUID's point in the body's frame
@@ -1798,6 +1804,8 @@ pub enum StateKind {
     Ray,
     /// An active DeflectProjectiles native registration (`vm/interception.rs`).
     Interception,
+    /// Component-31 action 8, cached at begin (`vm/model.rs`).
+    Attachment,
     /// A wall check (`STU_FBFF5DE7`, `vm/walls.rs`): a trial move of the
     /// body each tick, its output true when a wall turns it.
     WallCheck,
@@ -2008,6 +2016,7 @@ pub struct State {
     /// A presenter's fades while active (`vm/presenter.rs`).
     pub presenter: Option<Presenter>,
     interception: Option<interception::InterceptionState>,
+    attachment: Option<ModelAttachment>,
 }
 
 impl State {
@@ -2035,6 +2044,7 @@ impl State {
             scopes: Vec::new(),
             presenter: None,
             interception: None,
+            attachment: None,
         }
     }
 }

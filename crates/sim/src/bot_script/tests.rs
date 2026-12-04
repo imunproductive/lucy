@@ -713,6 +713,7 @@ fn a_firing_bots_rocket_hits_the_player_in_front_of_it() {
         dead: false,
         health: None,
         hardpoints: None,
+        model_frames: None,
         tags: None,
         ai: None,
         dealt: Vec::new(),
@@ -821,6 +822,7 @@ fn nano_boost_halves_the_damage_a_bot_takes_and_boosts_what_it_deals() {
         dead: false,
         health: None,
         hardpoints: None,
+        model_frames: None,
         tags: None,
         ai: None,
         dealt: Vec::new(),
@@ -932,6 +934,8 @@ fn a_bots_target_tags_go_out_as_its_component_76() {
         tags: None,
         health: None,
         hardpoints: None,
+        transform: None,
+        model_frames: None,
         spawned: Vec::new(),
         movement_parent: None,
     };
@@ -1040,6 +1044,8 @@ fn the_damaging_orbs_aura_hurts_a_bot_for_its_thrower() {
         tags: None,
         health: None,
         hardpoints: None,
+        transform: None,
+        model_frames: None,
         spawned: Vec::new(),
         movement_parent: None,
     };

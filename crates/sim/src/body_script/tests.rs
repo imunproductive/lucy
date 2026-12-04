@@ -2213,6 +2213,8 @@ fn a_dead_body_counts_its_respawn_down_in_the_mode_body_script() {
         tags: Some(Arc::new(BTreeSet::new())),
         health: None,
         hardpoints: None,
+        transform: None,
+        model_frames: None,
         spawned: Vec::new(),
         movement_parent: None,
     }]);
@@ -2636,6 +2638,8 @@ fn the_charge_graph_charges_soldier_s_ultimate() {
         tags: None,
         health: None,
         hardpoints: None,
+        transform: None,
+        model_frames: None,
         spawned: Vec::new(),
         movement_parent: None,
     };
@@ -2730,6 +2734,8 @@ fn doomfists_passive_grants_temporary_shields_that_drain() {
         spawned: Vec::new(),
         movement_parent: None,
         hardpoints: None,
+        transform: None,
+        model_frames: None,
     }]);
     let mover = Mover::new(
         MoverSettings::default(),
@@ -3071,6 +3077,8 @@ fn standing(entity: u32, team: u8, controller: u32, feet: [f64; 3]) -> TargetCan
         tags: None,
         health: None,
         hardpoints: None,
+        transform: None,
+        model_frames: None,
         spawned: Vec::new(),
         movement_parent: None,
     }
@@ -3333,6 +3341,8 @@ fn the_biotic_field_aura_heals_the_body_through_its_own_graph() {
         tags: None,
         health: None,
         hardpoints: None,
+        transform: None,
+        model_frames: None,
         movement_parent: None,
         spawned: vec![lucy_script::vm::OwnedEntity {
             entity: FIELD,
@@ -3413,6 +3423,8 @@ fn the_healing_orbs_aura_heals_an_ally_for_its_thrower() {
         tags: None,
         health: None,
         hardpoints: None,
+        transform: None,
+        model_frames: None,
         spawned,
         movement_parent: None,
     };
@@ -3490,6 +3502,8 @@ fn crossfade_follows_foreign_song_and_amp_changes() {
         tags: None,
         health: Some(lucy_script::vitals::Vitals::new(200.0, 0.0, 0.0).health_snapshot()),
         hardpoints: None,
+        transform: None,
+        model_frames: None,
         spawned: vec![],
         movement_parent: None,
     }]);

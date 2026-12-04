@@ -591,6 +591,7 @@ fn shooters_hit_other_teams_and_everyone_in_a_free_for_all() {
                 vitals.health_snapshot()
             }),
             hardpoints: None,
+            model_frames: None,
             tags: None,
             ai: None,
             dealt: Vec::new(),
@@ -621,6 +622,7 @@ fn shooters_hit_other_teams_and_everyone_in_a_free_for_all() {
                 )
                 .unwrap(),
             ),
+            Arc::default(),
             0,
             0,
             0.0,
@@ -709,6 +711,7 @@ fn target_searches_see_the_players_then_the_bots() {
         dead: true,
         health: None,
         hardpoints: None,
+        model_frames: None,
         tags: None,
         ai: None,
         dealt: Vec::new(),
@@ -737,6 +740,11 @@ fn target_searches_see_the_players_then_the_bots() {
             tags: None,
             health: None,
             hardpoints: None,
+            transform: Some(lucy_script::expr::EntityTransform {
+                translation: [1.0, 2.0, 3.0],
+                ..lucy_script::expr::EntityTransform::IDENTITY
+            }),
+            model_frames: None,
             spawned: Vec::new(),
             movement_parent: Some(0x8000_0123),
         }
@@ -806,6 +814,7 @@ fn a_players_shot_on_another_player_carries_its_tags_and_way() {
         dead: false,
         health: None,
         hardpoints: None,
+        model_frames: None,
         tags: None,
         ai: None,
         dealt: Vec::new(),
@@ -1011,6 +1020,7 @@ fn the_biotic_rifle_heals_hurt_allies_and_damages_enemies() {
             vitals.health_snapshot()
         }),
         hardpoints: None,
+        model_frames: None,
         tags: None,
         ai: None,
         dealt: Vec::new(),
@@ -1187,6 +1197,7 @@ fn a_projectile_deals_with_the_modifiers_of_its_launch() {
         dead: false,
         health: None,
         hardpoints: None,
+        model_frames: None,
         tags: None,
         ai: None,
         dealt,
