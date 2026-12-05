@@ -67,6 +67,7 @@ fn hull_box(x: [f32; 2], y: [f32; 2], z: [f32; 2]) -> Hull {
     }
     Hull {
         mask: 0x1FDF,
+        material: 0x11,
         surface_flags: 0x24,
         centroid: [0, 1, 2].map(|axis| {
             let [low, high] = [x, y, z][axis];
@@ -83,18 +84,41 @@ fn put(out: &mut [u8], at: usize, bytes: &[u8]) {
     out[at..at + bytes.len()].copy_from_slice(bytes);
 }
 
-/// A hand-made chunk 0x11: one polytope cube at x 10..11 and two meshes over
-/// the same four vertices, the second holding the first's third triangle
-/// again (`ChunkTests.chunk`).
+/// A hand-made chunk 0x11: a sensor sphere at x 20 that stops the mover, a
+/// capsule at x 30, one polytope cube at x 10..11 and two meshes over the
+/// same four vertices, the second (a sensor) holding the first's third
+/// triangle again (`ChunkTests.chunk`, with the round tables, materials,
+/// sensors and BVHs of format 8). The first mesh's BVH is a root splitting
+/// on x over two leaves, the second's one leaf.
 fn chunk() -> Vec<u8> {
     let vertices: [[f32; 3]; 4] = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [5.0; 3]];
-    let triangles: [([u32; 3], u16, u16); 3] = [
-        ([0, 1, 2], 0x1FDF, 0),
-        ([0, 1, 3], 0x04C0, 0),
-        ([1, 2, 3], 0x1B9F, 1),
+    let triangles: [([u32; 3], u16, u16, u16); 3] = [
+        ([0, 1, 2], 0x1FDF, 0, 3),
+        ([0, 1, 3], 0x04C0, 0, 4),
+        ([1, 2, 3], 0x1B9F, 1, 0x8005),
     ];
     let cube = hull_box([10.0, 11.0], [0.0, 1.0], [0.0, 1.0]);
     let mut out = vec![0; 48];
+    let sphere_at = out.len();
+    out.resize(out.len() + 36, 0);
+    for (k, value) in [20.0f32, 1.0, 0.0, 0.5].into_iter().enumerate() {
+        put(&mut out, sphere_at + 4 * k, &value.to_le_bytes());
+    }
+    for (k, word) in [0x18u16, 7, 0x21].into_iter().enumerate() {
+        put(&mut out, sphere_at + 28 + 2 * k, &word.to_le_bytes());
+    }
+    out[sphere_at + 34] = 1;
+    let capsule_at = out.len();
+    out.resize(out.len() + 56, 0);
+    for (k, value) in [30.0f32, 0.0, 0.0, 30.0, 2.0, 0.0, 0.25]
+        .into_iter()
+        .enumerate()
+    {
+        put(&mut out, capsule_at + 8 + 4 * k, &value.to_le_bytes());
+    }
+    for (k, word) in [0x1FDFu16, 9, 0x40].into_iter().enumerate() {
+        put(&mut out, capsule_at + 48 + 2 * k, &word.to_le_bytes());
+    }
     let polytope_at = out.len();
     out.resize(out.len() + 88, 0);
     let verts_at = out.len();
@@ -122,12 +146,12 @@ fn chunk() -> Vec<u8> {
     for (k, count) in [8u32, 6, 24].into_iter().enumerate() {
         put(&mut out, polytope_at + 44 + 4 * k, &count.to_le_bytes());
     }
-    put(&mut out, polytope_at + 76, &0x1FDFu16.to_le_bytes());
-    put(
-        &mut out,
-        polytope_at + 80,
-        &cube.surface_flags.to_le_bytes(),
-    );
+    for (k, word) in [0x1FDFu16, cube.material, cube.surface_flags]
+        .into_iter()
+        .enumerate()
+    {
+        put(&mut out, polytope_at + 76 + 2 * k, &word.to_le_bytes());
+    }
     let mesh_at = out.len();
     out.resize(out.len() + 2 * 56, 0);
     let points_at = out.len();
@@ -135,28 +159,76 @@ fn chunk() -> Vec<u8> {
         out.extend(point.into_iter().chain([0.0]).flat_map(f32::to_le_bytes));
     }
     let tris_at = out.len();
-    for (corners, mask, surface) in triangles {
+    for (corners, mask, surface, material) in triangles {
         out.extend(corners.into_iter().flat_map(u32::to_le_bytes));
         out.extend([3i32, -1, -1].into_iter().flat_map(i32::to_le_bytes));
         out.extend(
-            [0u16, surface, mask, 0]
+            [material, surface, mask, 0]
                 .into_iter()
                 .flat_map(u16::to_le_bytes),
         );
     }
-    for (k, (tris, count)) in [(tris_at, 2u32), (tris_at + 64, 1)].into_iter().enumerate() {
+    let nodes_at = out.len();
+    let bvh = bvh_nodes();
+    for node in bvh {
+        out.extend(node);
+    }
+    for (k, (tris, count, nodes, node_count)) in [
+        (tris_at, 2u32, nodes_at, 3u32),
+        (tris_at + 64, 1, nodes_at + 96, 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let base = mesh_at + 56 * k;
+        put(&mut out, base, &(nodes as u64).to_le_bytes());
         put(&mut out, base + 8, &(points_at as u64).to_le_bytes());
         put(&mut out, base + 16, &(tris as u64).to_le_bytes());
+        put(&mut out, base + 24, &node_count.to_le_bytes());
         put(&mut out, base + 28, &4u32.to_le_bytes());
         put(&mut out, base + 32, &count.to_le_bytes());
         put(&mut out, base + 36, &1u32.to_le_bytes());
+        put(&mut out, base + 48, &bvh[3 * k][28..30]);
+        out[base + 50] = k as u8;
     }
-    put(&mut out, 8, &1u32.to_le_bytes());
-    put(&mut out, 12, &2u32.to_le_bytes());
-    put(&mut out, 32, &(polytope_at as u64).to_le_bytes());
-    put(&mut out, 40, &(mesh_at as u64).to_le_bytes());
+    for (k, (count, table)) in [
+        (1u32, sphere_at),
+        (1, capsule_at),
+        (1, polytope_at),
+        (2, mesh_at),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        put(&mut out, 4 * k, &count.to_le_bytes());
+        put(&mut out, 16 + 8 * k, &(table as u64).to_le_bytes());
+    }
     out
+}
+
+/// One BVH node: bounds, first triangle or second-child offset, mask, split
+/// axis, leaf count.
+fn bvh_node(low: [f32; 3], high: [f32; 3], index: i32, mask: u16, axis: u8, count: u8) -> [u8; 32] {
+    let mut node = [0; 32];
+    for (k, value) in low.into_iter().chain(high).enumerate() {
+        put(&mut node, 4 * k, &value.to_le_bytes());
+    }
+    put(&mut node, 24, &index.to_le_bytes());
+    put(&mut node, 28, &mask.to_le_bytes());
+    node[30] = axis;
+    node[31] = count;
+    node
+}
+
+/// The first mesh's root over its two triangles' leaves, then the second
+/// mesh's single leaf.
+fn bvh_nodes() -> [[u8; 32]; 4] {
+    [
+        bvh_node([0.0; 3], [5.0; 3], 2, 0x1FDF, 0, 0),
+        bvh_node([0.0; 3], [1.0, 0.0, 1.0], 0, 0x1FDF, 0, 1),
+        bvh_node([0.0; 3], [5.0; 3], 1, 0x04C0, 0, 1),
+        bvh_node([0.0; 3], [5.0; 3], 0, 0x1B9F, 0, 1),
+    ]
 }
 
 /// The header's source of a test cache (`{"map": "0x0"}`).
@@ -171,25 +243,46 @@ fn source() -> Source {
 }
 
 /// A parsed mesh the way the server's reader returns it.
-fn read_back((vertices, records): &Mesh) -> cache::Mesh {
+fn read_back(mesh: &Mesh) -> cache::Mesh {
     cache::Mesh {
-        vertices: vertices.clone(),
-        triangles: records
+        vertices: mesh.vertices.clone(),
+        triangles: mesh
+            .records
             .iter()
-            .map(|&(corners, mask, surface)| cache::Triangle {
+            .map(|&(corners, mask, surface, material)| cache::Triangle {
                 corners: [corners[0], corners[1], corners[2]],
                 wings: [corners[3], corners[4], corners[5]],
                 mask,
                 surface,
+                material,
             })
             .collect(),
+        nodes: mesh
+            .nodes
+            .chunks_exact(32)
+            .map(|node| {
+                let float =
+                    |k: usize| f32::from_le_bytes(node[4 * k..4 * k + 4].try_into().unwrap());
+                cache::BvhNode {
+                    low: [float(0), float(1), float(2)],
+                    high: [float(3), float(4), float(5)],
+                    index: i32::from_le_bytes(node[24..28].try_into().unwrap()),
+                    mask: u16::from_le_bytes([node[28], node[29]]),
+                    axis: node[30],
+                    count: node[31],
+                }
+            })
+            .collect(),
+        body: mesh.body,
     }
 }
 
 /// A parsed polytope the way the server's reader returns it.
-fn hull_back(hull: &Hull) -> cache::Hull {
+fn hull_back(body: u16, hull: &Hull) -> cache::Hull {
     cache::Hull {
+        body,
         mask: hull.mask,
+        material: hull.material,
         surface_flags: hull.surface_flags,
         centroid: hull.centroid,
         vertices: hull.points.clone(),
@@ -217,39 +310,84 @@ fn kind(geometry: &StaticGeometry) -> &'static str {
 }
 
 /// `tests/test_game_mover.py::ChunkTests::test_only_what_stops_the_mover_is_kept_and_survives_the_cache`
+/// with the format-8 additions: the round tables, sensors (body 0x800),
+/// both property words, and no BVH once triangles are filtered.
 #[test]
 fn only_what_stops_the_mover_is_kept_and_survives_the_cache() {
-    let (meshes, hulls) = parse_chunk(&chunk(), CATEGORY).unwrap();
+    let parsed = parse_chunk(&chunk(), CATEGORY).unwrap();
+    let meshes = &parsed.meshes;
     // The 0x04C0 triangle stops only shots; vertex numbers are the kept ones,
     // wings too.
     assert_eq!(
-        meshes[0],
+        (&meshes[0].vertices, &meshes[0].records, meshes[0].body),
         (
-            vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [5.0; 3]],
-            vec![([0, 1, 2, 3, -1, -1], 0x1FDF, 0)]
+            &vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [5.0; 3]],
+            &vec![([0, 1, 2, 3, -1, -1], 0x1FDF, 0, 3)],
+            1
         )
     );
-    assert_eq!(meshes[1].1, [([0, 1, 2, 2, -1, -1], 0x1B9F, 1)]);
+    assert_eq!(
+        (&meshes[1].records[..], meshes[1].body),
+        (&[([0, 1, 2, 2, -1, -1], 0x1B9F, 1, 0x8005)][..], 0x800)
+    );
+    assert!(meshes.iter().all(|mesh| mesh.nodes.is_empty()));
+    let (body, hull) = &parsed.hulls[0];
     assert_eq!(
         (
-            hulls.len(),
-            hulls[0].mask,
-            hulls[0].points.len(),
-            hulls[0].half.len()
+            parsed.hulls.len(),
+            *body,
+            hull.mask,
+            hull.material,
+            hull.points.len(),
+            hull.half.len()
         ),
-        (1, 0x1FDF, 8, 24)
+        (1, 1, 0x1FDF, 0x11, 8, 24)
     );
-    let blob = pack("test", &meshes, &hulls, &source(), &[], &[], &[]).unwrap();
+    let blob = pack("test", &parsed, &source(), &[], &[], &[]).unwrap();
     let cache = read_movement_cache(blob.as_slice()).unwrap();
     assert_eq!(
         cache.meshes,
         meshes.iter().map(read_back).collect::<Vec<_>>()
     );
-    assert_eq!(cache.hulls, hulls.iter().map(hull_back).collect::<Vec<_>>());
+    assert_eq!(
+        cache.hulls,
+        parsed
+            .hulls
+            .iter()
+            .map(|(body, hull)| hull_back(*body, hull))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        cache.rounds,
+        [
+            cache::Shape::Sphere {
+                body: 0x800,
+                mask: 0x18,
+                material: 7,
+                surface_flags: 0x21,
+                center: [20.0, 1.0, 0.0],
+                radius: 0.5,
+            },
+            cache::Shape::Capsule {
+                body: 1,
+                mask: 0x1FDF,
+                material: 9,
+                surface_flags: 0x40,
+                a: [30.0, 0.0, 0.0],
+                b: [30.0, 2.0, 0.0],
+                radius: 0.25,
+            },
+        ]
+    );
     assert!(cache.models.is_empty() && cache.placements.is_empty());
     assert_eq!(
-        (&cache.header.source["triangles"], cache.header.hulls),
-        (&serde_json::json!(2), 1)
+        (
+            &cache.header.source["triangles"],
+            cache.header.hulls,
+            cache.header.spheres,
+            cache.header.capsules
+        ),
+        (&serde_json::json!(2), 1, 1, 1)
     );
     let identifiers = BTreeSet::new();
     let scene = CollisionScene::movement_probe(&cache, &identifiers).unwrap();
@@ -265,43 +403,59 @@ fn only_what_stops_the_mover_is_kept_and_survives_the_cache() {
         .iter()
         .map(|shape| kind(shape.geometry()))
         .collect();
-    assert_eq!(kinds, ["hull", "mesh", "mesh"]); // polytopes first
-    assert_eq!(world.shapes()[0].surface_flags(), 0x24);
-    // A prop's solid records retain the same highword through v7 and
-    // placement, without spending bytes on a physical-material index.
+    // In AA51DA0's creation order: spheres, capsules, polytopes, meshes.
+    assert_eq!(kinds, ["round", "round", "hull", "mesh", "mesh"]);
+    assert_eq!(world.shapes()[2].surface_flags(), 0x24);
+    // A prop's solid records retain both property words and the body
+    // category through v8 and placement.
     let models = vec![vec![
-        Shape::Sphere(0x18, 0xA501, [0.0, 1.0, 0.0], 0.5),
-        Shape::Capsule(0x18, 0xB602, [2.0, 0.0, 0.0], [2.0, 1.0, 0.0], 0.25),
-        Shape::Hull(hull_box([4.0, 5.0], [0.0, 1.0], [0.0, 1.0])),
+        (1, Shape::Sphere(0x18, 3, 0xA501, [0.0, 1.0, 0.0], 0.5)),
+        (
+            0x80,
+            Shape::Capsule(0x18, 4, 0xB602, [2.0, 0.0, 0.0], [2.0, 1.0, 0.0], 0.25),
+        ),
+        (
+            0x1000,
+            Shape::Hull(hull_box([4.0, 5.0], [0.0, 1.0], [0.0, 1.0])),
+        ),
     ]];
     let placed = [(0, 0, [0.0; 3], [1.0; 3], [0.0, 0.0, 0.0, 1.0])];
-    let blob = pack("solids", &[], &[], &source(), &models, &placed, &[]).unwrap();
+    let empty = Chunk {
+        meshes: Vec::new(),
+        hulls: Vec::new(),
+        rounds: Vec::new(),
+    };
+    let blob = pack("solids", &empty, &source(), &models, &placed, &[]).unwrap();
     let cache = read_movement_cache(blob.as_slice()).unwrap();
     let world = ContactWorld::from_movement_cache(cache, &identifiers).unwrap();
     assert_eq!(
         world
             .shapes()
             .iter()
-            .map(|shape| shape.surface_flags())
+            .map(|shape| (shape.properties(), shape.filter().body))
             .collect::<Vec<_>>(),
-        [0xA501, 0xB602, 0x24],
+        [(0xA501_0003, 1), (0xB602_0004, 0x80), (0x0024_0011, 0x1000)],
     );
 }
 
 /// Beyond the Python port: the ray cache keeps the triangles the mover's
 /// leaves out, says so in its header, and reads as ray geometry. A shot
 /// (the profiles' map mask `1FDF`) meets the `0x04C0` triangle the movement
-/// geometry lacks, before the `1FDF` floor behind it.
+/// geometry lacks, before the `1FDF` floor behind it. Its meshes stay whole
+/// with their native BVHs, whose leaves name triangles in record order.
 #[test]
 fn the_ray_cache_keeps_every_category() {
-    let (meshes, hulls) = parse_chunk(&chunk(), ALL_CATEGORIES).unwrap();
+    let parsed = parse_chunk(&chunk(), ALL_CATEGORIES).unwrap();
     assert_eq!(
-        meshes[0].1,
+        parsed.meshes[0].records,
         [
-            ([0, 1, 2, 3, -1, -1], 0x1FDF, 0),
-            ([0, 1, 3, 3, -1, -1], 0x04C0, 0)
+            ([0, 1, 2, 3, -1, -1], 0x1FDF, 0, 3),
+            ([0, 1, 3, 3, -1, -1], 0x04C0, 0, 4)
         ]
     );
+    let bvh = bvh_nodes();
+    assert_eq!(parsed.meshes[0].nodes, bvh[..3].concat());
+    assert_eq!(parsed.meshes[1].nodes, bvh[3]);
     let map = PRACTICE_RANGE;
     let source = Source {
         map,
@@ -310,7 +464,7 @@ fn the_ray_cache_keeps_every_category() {
         props: 0,
         geometry: Geometry::Rays,
     };
-    let blob = pack("test", &meshes, &hulls, &source, &[], &[], &[]).unwrap();
+    let blob = pack("test", &parsed, &source, &[], &[], &[]).unwrap();
     assert!(matches!(
         read_movement_cache(blob.as_slice()),
         Err(CacheError::RayUsedForMovement)
@@ -322,6 +476,18 @@ fn the_ray_cache_keeps_every_category() {
         prop_records_sha256: None,
     };
     let cache = read_ray_cache(blob.as_slice(), identity).unwrap();
+    assert_eq!(
+        cache.meshes,
+        parsed.meshes.iter().map(read_back).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        cache
+            .meshes
+            .iter()
+            .map(|mesh| mesh.admission(0))
+            .collect::<Vec<_>>(),
+        [0x1FDF, 0x1B9F]
+    );
     let scene = CollisionScene::expanded_rays(&cache, &BTreeSet::new(), identity).unwrap();
     // Toward (0.3, 0.1, 0.1) on the 0x04C0 triangle, along its normal; the
     // floor (y = 0) is 0.64 m along.
@@ -375,23 +541,32 @@ fn box_mesh(x: [f32; 2], y: [f32; 2], z: [f32; 2], mask: u16) -> Mesh {
                     .and_then(|&other| corners[other].into_iter().find(|&x| x != u && x != w))
                     .unwrap_or(-1)
             });
-            ([a, b, c, wings[0], wings[1], wings[2]], mask, 0)
+            ([a, b, c, wings[0], wings[1], wings[2]], mask, 0, 0)
         })
         .collect();
-    (vertices, records)
+    Mesh {
+        body: 1,
+        vertices,
+        records,
+        nodes: Vec::new(),
+    }
 }
 
 /// `tests/test_game_mover.py::ChunkTests::test_a_prop_that_needs_an_identifier_is_kept_only_in_the_modes_that_list_it`
 #[test]
 fn a_prop_that_needs_an_identifier_is_kept_only_in_the_modes_that_list_it() {
     let floor = box_mesh([-5.0, 5.0], [0.0, 1.0], [-5.0, 5.0], 0x1FDF);
-    let crate_model = vec![Shape::Hull(hull_box([0.0, 1.0], [1.0, 2.0], [0.0, 1.0]))];
+    let crate_model = vec![(1, Shape::Hull(hull_box([0.0, 1.0], [1.0, 2.0], [0.0, 1.0])))];
     // Needs 0x1234.
     let placements: [Placed; 1] = [(0, 0x1234, [0.0; 3], [1.0; 3], [0.0, 0.0, 0.0, 1.0])];
+    let chunk = Chunk {
+        meshes: vec![floor],
+        hulls: Vec::new(),
+        rounds: Vec::new(),
+    };
     let blob = pack(
         "test",
-        &[floor],
-        &[],
+        &chunk,
         &source(),
         &[crate_model],
         &placements,

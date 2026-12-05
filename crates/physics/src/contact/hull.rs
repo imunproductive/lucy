@@ -421,6 +421,8 @@ mod tests {
         })
         .collect();
         Hull {
+            body: 1,
+            material: 0,
             mask: 1,
             surface_flags: 0,
             centroid: [0.0; 3],

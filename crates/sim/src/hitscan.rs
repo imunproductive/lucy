@@ -177,8 +177,9 @@ pub struct ModelQueryPart {
     pub frame: ContactFrame,
     pub scene: CollisionScene,
     pub native: Arc<StaticGeometry>,
-    /// Solid highword flags; meshes preserve their flags per triangle.
-    pub surface_flags: Option<u16>,
+    /// A solid's property dword (low material, high surface flags); meshes
+    /// keep theirs per triangle.
+    pub properties: Option<u32>,
 }
 
 struct ModelQueryGeometry {
@@ -276,7 +277,7 @@ impl PlaceableRays {
                     category: model.category,
                     scene: model.scene,
                     native: model.native,
-                    surface_flags: model.surface_flags,
+                    surface_flags: model.properties.map(|properties| (properties >> 16) as u16),
                     native_proxy: None,
                 }
             })
@@ -309,11 +310,17 @@ impl PlaceableRays {
             let slot = self.model_slots[&(group, part)];
             let id = contacts.group_shapes(group).start + index;
             self.models[slot].native_proxy = Some(id);
-            self.poses.get_mut().unwrap().part_nodes.insert(id, self.models[slot].node);
+            self.poses
+                .get_mut()
+                .unwrap()
+                .part_nodes
+                .insert(id, self.models[slot].node);
         }
         let legacy = self.query_parts.len();
         for model in &self.models {
-            let Some(id) = model.native_proxy else { continue };
+            let Some(id) = model.native_proxy else {
+                continue;
+            };
             let metadata = (id, model.entity, model.category);
             match self.query_parts[..legacy].binary_search_by_key(&id, |&(id, _, _)| id) {
                 Ok(index) => self.query_parts[index] = metadata,
@@ -2098,7 +2105,10 @@ mod tests {
                         wings: [-1; 3],
                         mask: 0x1FDF,
                         surface: 0,
+                        material: 0,
                     }],
+                    nodes: Vec::new(),
+                    body: 1,
                 },
             };
             let placement = Placement {
@@ -2361,7 +2371,10 @@ mod tests {
                 wings: [-1; 3],
                 mask,
                 surface: 0x6021,
+                material: 0,
             }],
+            nodes: Vec::new(),
+            body: 1,
         };
         let wall = |z: f32, mask| {
             CollisionScene::placed_model(
@@ -2425,7 +2438,7 @@ mod tests {
                     frame,
                     scene: wall(0.0, u16::MAX),
                     native: Arc::clone(&native_model),
-                    surface_flags: None,
+                    properties: None,
                 },
                 ModelQueryPart {
                     group: 0,
@@ -2436,7 +2449,7 @@ mod tests {
                     frame,
                     scene: wall(0.0, 0x98),
                     native: Arc::clone(&native_physics),
-                    surface_flags: None,
+                    properties: None,
                 },
             ],
             Vec::new(),

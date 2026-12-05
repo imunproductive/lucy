@@ -128,24 +128,107 @@ impl StaticGeometry {
         }
     }
 
+    /// The native admission mask (proxy `+146`): a mesh with its BVH takes
+    /// the root's (`0x7FF789D044F0`), other shapes their holder's.
+    pub fn admission(&self) -> u16 {
+        match self {
+            Self::Mesh(mesh) => mesh.admission(),
+            _ => self.mask(),
+        }
+    }
+
     /// Canonical native bounds for a query part at its current rigid pose.
     pub fn bounds(&self, frame: Option<ContactFrame>) -> Option<ContactBounds> {
         shape_bounds(self, frame, frame.map(Into::into))
     }
 }
 
-/// The existing world/entity scene admission rule. Model-only category zero
-/// belongs to the separate hit-shapes pass and is never physics-world geometry.
+/// The shots' f64 ray view's scene admission (`crate::collision::scene`):
+/// static-world geometry counts as category 0x81 there. Model-only category
+/// zero belongs to the separate hit-shapes pass and is never physics-world
+/// geometry. The canonical world's own queries use [`SceneFilter`].
 pub fn scene_category_admitted(category: Option<u16>, scene_flags: u16) -> bool {
     scene_flags & category.unwrap_or(0x81) != 0
+}
+
+/// The bodies the character mover admits (`0x7FF789B463F0`'s include word;
+/// the ground probe's `0x1091/0x1089` admit the same static bodies).
+pub const MOVER_BODIES: u16 = 0x1481;
+
+/// A shape's native filter words (proxy `+144/+146/+148`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ShapeFilter {
+    /// Body category: 1 static, 0x80/0x1000 static model parts, 0x100
+    /// dynamic, 0x800 sensor.
+    pub body: u16,
+    /// Admission mask: the query categories it stops.
+    pub mask: u16,
+    /// Signed collision group.
+    pub group: i16,
+}
+
+/// A query's native filter words, as `0x7FF789D077A0` reads them: `+0`
+/// the categories it is (tested against a shape's admission mask), `+2` the
+/// bodies it admits, `+4` its signed group, `+7` a mode that skips the mask
+/// test.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SceneFilter {
+    pub mask: u16,
+    pub bodies: u16,
+    pub group: i16,
+    pub skip_mask: bool,
+}
+
+impl SceneFilter {
+    /// The terrain packet's filter, header `0x000F000010810018`: categories
+    /// 0x18, bodies 0x1081, group 0, the mask tested. Its point branch is a
+    /// zero-radius [`SceneCast`] (margin 0.005, inclusive `0 <= f <= max`);
+    /// its owner include word `0x0001000000000000` is
+    /// [`ContactWorld::scene_query`]'s `admit` (refs `QueryWorldNative.md`).
+    pub const TERRAIN: Self = Self {
+        mask: 0x18,
+        bodies: 0x1081,
+        group: 0,
+        skip_mask: false,
+    };
+
+    /// The character mover's filter for its team proxy category.
+    pub fn mover(category: u16) -> Self {
+        Self {
+            mask: category,
+            bodies: MOVER_BODIES,
+            group: 0,
+            skip_mask: false,
+        }
+    }
+
+    /// `0x7FF789D077A0`: the bodies, then (unless skipped) the mask, then
+    /// the signed groups: both 0 admit; equal magnitudes admit only when
+    /// both are positive; unequal magnitudes admit only when neither is.
+    pub fn admits(self, shape: ShapeFilter) -> bool {
+        if self.bodies & shape.body == 0 || !self.skip_mask && shape.mask & self.mask == 0 {
+            return false;
+        }
+        let (query, shape) = (self.group, shape.group);
+        if query == 0 && shape == 0 {
+            return true;
+        }
+        if query.unsigned_abs() == shape.unsigned_abs() {
+            query > 0 && shape > 0
+        } else {
+            query <= 0 && shape <= 0
+        }
+    }
 }
 
 pub struct StaticShape {
     geometry: StaticGeometry,
     placed: Placed,
-    surface_flags: u16,
-    /// Authored model category; `None` denotes cache static-world geometry.
-    body_category: Option<u16>,
+    /// A solid's native property dword (proxy `+162/+164`: low material,
+    /// high surface flags); a mesh hit takes its triangle's instead.
+    properties: u32,
+    /// The native filter words (proxy `+144/+146/+148`).
+    filter: ShapeFilter,
     /// Authored model-part ordinal for scene queries; mover IDs stay unchanged.
     scene_order: Option<u32>,
     /// A moving shape's place now ([`ContactWorld::place`]); `placed` is
@@ -238,17 +321,25 @@ impl Placed {
 }
 
 impl StaticShape {
+    /// A shape with the native defaults of a static solid: body category 1
+    /// (`0x7FF78AA51DA0`, `0x7FF78A9CA720`), its geometry's mask as the
+    /// admission mask, signed group 0, and material 0 under `surface_flags`.
     pub fn new(
         geometry: StaticGeometry,
         frame: Option<ContactFrame>,
         surface_flags: u16,
     ) -> Result<Self, ContactWorldError> {
         let placed = Placed::new(&geometry, frame)?;
+        let filter = ShapeFilter {
+            body: 1,
+            mask: geometry.admission(),
+            group: 0,
+        };
         Ok(Self {
             geometry,
             placed,
-            surface_flags,
-            body_category: None,
+            properties: u32::from(surface_flags) << 16,
+            filter,
             scene_order: None,
             moving: None,
             enabled: AtomicBool::new(true),
@@ -256,6 +347,12 @@ impl StaticShape {
             platform: None,
             ground: None,
         })
+    }
+
+    /// This shape with a solid's native property dword (low material, high
+    /// surface flags), replacing `surface_flags` given to [`Self::new`].
+    pub fn with_properties(self, properties: u32) -> Self {
+        Self { properties, ..self }
     }
 
     /// This shape, whose triangles `local` (in its frame,
@@ -310,19 +407,32 @@ impl StaticShape {
 
     /// Native query highword; meshes supply the word of the hit triangle.
     pub fn surface_flags(&self) -> u16 {
-        self.surface_flags
+        (self.properties >> 16) as u16
     }
 
-    /// Native scene-query category, independent of the geometry's map mask.
-    /// Cache static-world geometry has no authored entity-body category:
-    /// its scene admission is `scene_flags & 0x81 != 0`.
-    pub fn body_category(&self) -> Option<u16> {
-        self.body_category
+    /// A solid's native property dword (low material, high surface flags);
+    /// meshes supply the dword of the hit triangle.
+    pub fn properties(&self) -> u32 {
+        self.properties
+    }
+
+    /// The native filter words D077A0 tests.
+    pub fn filter(&self) -> ShapeFilter {
+        self.filter
+    }
+
+    /// Native body category (proxy `+144`), independent of the geometry's
+    /// admission mask.
+    pub fn body_category(&self) -> u16 {
+        self.filter.body
     }
 
     pub fn with_body_category(self, category: u16) -> Self {
         Self {
-            body_category: Some(category),
+            filter: ShapeFilter {
+                body: category,
+                ..self.filter
+            },
             ..self
         }
     }
@@ -453,15 +563,16 @@ pub struct WorldHit {
     pub triangle: Option<u32>,
 }
 
-/// A single-point scene ray or sphere query, as submitted by the native
-/// mover's `B575C0` / `B57730`. This is distinct from a movement capsule
-/// sweep: zero-radius rays do not acquire the GJK proxy's skin.
+/// A single-point scene ray or sphere query (`0x7FF789D25900` ->
+/// `0x7FF789D1D7E0`), as submitted by the native mover's `B575C0` /
+/// `B57730` and other scene queries. This is distinct from a movement
+/// capsule sweep: zero-radius rays do not acquire the GJK proxy's skin.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SceneCast {
     pub start: Vec3,
     pub end: Vec3,
     pub radius: f32,
-    pub category: u16,
+    pub filter: SceneFilter,
     /// B57730 enables this; B575C0 leaves it disabled.
     pub hit_initial_overlap: bool,
 }
@@ -471,11 +582,20 @@ pub struct SceneCastHit {
     pub point: Vec3,
     pub normal: Vec3,
     pub fraction: f32,
-    /// Exact upper word of the native query result's flags at +60.
-    /// The lower material word is not represented by this API.
-    pub surface_flags: u16,
+    /// The native result's property dword at `+60/+62`: low material, high
+    /// surface flags (a mesh's from the hit triangle, `0x7FF789CF3B20`; a
+    /// solid's from its proxy, `0x7FF789D22360`).
+    pub properties: u32,
     pub shape: u32,
     pub triangle: Option<u32>,
+}
+
+impl SceneCastHit {
+    /// The upper word of [`Self::properties`] (surface bit 0 is the air
+    /// rejection bit `0x10000`).
+    pub fn surface_flags(&self) -> u16 {
+        (self.properties >> 16) as u16
+    }
 }
 
 /// A command's contact-world view. The caller has admitted only living,
@@ -825,7 +945,11 @@ impl ContactWorld {
         let mut best: Option<(GroundHit, u32)> = None;
         for &id in &self.grounded {
             let shape = &self.shapes[id as usize];
-            let Some(ground) = shape.ground.as_ref().filter(|_| self.shape_enabled(id)) else {
+            let Some(ground) = shape
+                .ground
+                .as_ref()
+                .filter(|_| self.shape_enabled(id) && shape.filter.body & MOVER_BODIES != 0)
+            else {
                 continue;
             };
             let index = Arc::clone(&ground.placed.read().unwrap_or_else(PoisonError::into_inner));
@@ -866,17 +990,24 @@ impl ContactWorld {
     ) -> Result<Self, ContactWorldError> {
         let groups = cache.header.placement_groups(identifiers);
         let mut shapes = Vec::new();
+        // `0x7FF78AA51DA0` makes the chunk's spheres, capsules, polytopes,
+        // then meshes.
+        for round in &cache.rounds {
+            let geometry = scaled_solid(round, [1.0; 3]).expect("a chunk round is a solid");
+            let properties = round.properties().expect("a round has solid words");
+            shapes.push(native_shape(geometry, None, round.body(), properties)?);
+        }
         for hull in cache.hulls {
-            let surface_flags = hull.surface_flags;
-            shapes.push(StaticShape::new(
-                StaticGeometry::Hull(Arc::new(hull)),
-                None,
-                surface_flags,
-            )?);
+            let properties = u32::from(hull.material) | u32::from(hull.surface_flags) << 16;
+            let body = hull.body;
+            let geometry = StaticGeometry::Hull(Arc::new(hull));
+            shapes.push(native_shape(geometry, None, body, properties)?);
         }
         for mesh in cache.meshes {
+            let body = mesh.body;
             let mesh = Arc::new(ContactMesh::new(mesh, [1.0; 3], u16::MAX)?);
-            shapes.push(StaticShape::new(StaticGeometry::Mesh(mesh), None, 0)?);
+            // A mesh hit keeps its triangle's words (`0x7FF789D22360`).
+            shapes.push(native_shape(StaticGeometry::Mesh(mesh), None, body, 0)?);
         }
         // Move each model mesh into shared ownership once, before any scale
         // variants are constructed. No native query needs a second raw copy.
@@ -905,13 +1036,15 @@ impl ContactWorld {
                         slot_entry.insert(placed_geometry(shape, placement)?)
                     }
                 };
-                shapes.push(StaticShape::new(
+                let (body, properties) = match shape {
+                    CachedShape::Solid(shape) => (shape.body(), shape.properties()),
+                    CachedShape::Mesh { mesh, .. } => (mesh.body, None),
+                };
+                shapes.push(native_shape(
                     geometry.clone(),
                     Some(frame),
-                    match shape {
-                        CachedShape::Solid(shape) => shape.surface_flags().unwrap_or(0),
-                        CachedShape::Mesh { .. } => 0,
-                    },
+                    body,
+                    properties.unwrap_or(0),
                 )?);
             }
         }
@@ -927,23 +1060,22 @@ impl ContactWorld {
         self.query_precise(bounds.low.map(f64::from), bounds.high.map(f64::from))
     }
 
-    /// Native scene candidates, with cache proxies first in native cache order
-    /// and switched proxies in group/authored-part order. Unlike mover queries,
-    /// appended query-only parts regain their original position among siblings.
-    /// Category admission is independent of the geometry's map/triangle mask.
+    /// Native scene candidates, in this world's scene order: the cache's
+    /// proxies in cache order (the chunk's spheres, capsules, polytopes,
+    /// meshes, then the props by placement), then the switched groups in
+    /// group order, each in its model's authored part order. The client's
+    /// broadphase order is its live dynamic trees' (`0x7FF789D04880` ->
+    /// `0x7FF789CD63F0` insertion), which the assets do not hold; it decides
+    /// only equal-fraction winners between proxies. Admission is
+    /// `0x7FF789D077A0` ([`SceneFilter::admits`]).
     pub fn scene_candidates(
         &self,
         low: [f64; 3],
         high: [f64; 3],
-        scene_flags: u16,
-        map_mask: u16,
+        filter: SceneFilter,
     ) -> impl Iterator<Item = u32> {
         let mut found = self.query_candidates(low, high);
-        found.retain(|&id| {
-            let shape = &self.shapes[id as usize];
-            scene_category_admitted(shape.body_category, scene_flags)
-                && shape.geometry.mask() & map_mask != 0
-        });
+        found.retain(|&id| filter.admits(self.shapes[id as usize].filter));
         found.sort_unstable_by_key(|&id| {
             let shape = &self.shapes[id as usize];
             match shape.switch {
@@ -1024,7 +1156,7 @@ impl ContactWorld {
         let mut max_fraction = 1.0;
         for id in self.query_precise(low, high) {
             let shape = &self.shapes[id as usize];
-            if shape.geometry.mask() & probe.category == 0 {
+            if !SceneFilter::mover(probe.category).admits(shape.filter) {
                 continue;
             }
             let placed = shape.placed();
@@ -1076,37 +1208,53 @@ impl ContactWorld {
     }
 
     /// Native scene-query primitive dispatch (`D05490`), including its
-    /// analytic ray branches (`CECE40`, `CE9A00`) and round-shape casts
-    /// (`CEC7F0`, `CEBEB0`). Unlike `scene_sweep`, a zero-radius ray is
-    /// tested at its exact location, not expanded by a contact skin.
+    /// analytic ray branches (`CECE40`, `CE9A00`, a mesh's own BVH walk
+    /// `CF3B20`) and round-shape casts (`CEC7F0`, `CEBEB0`). Unlike
+    /// `scene_sweep`, a zero-radius ray is tested at its exact location, not
+    /// expanded by a contact skin. Every proxy is offered the best fraction
+    /// so far, and an accepted hit replaces the closest, so a later proxy at
+    /// an equal fraction wins where its kernel admits equality (CECE40's
+    /// inclusive bound).
     pub fn scene_cast(&self, query: SceneCast) -> Result<Option<SceneCastHit>, PointSetSize> {
+        self.scene_query(query, |_| true)
+    }
+
+    /// [`Self::scene_cast`] with the owner admission `0x7FF78AA60950` asks
+    /// of a proxy's owning entity (its include/exclude words and ignore
+    /// lists): `admit` answers it for a shape id; ownerless baked geometry
+    /// is the caller's to admit.
+    pub fn scene_query(
+        &self,
+        query: SceneCast,
+        mut admit: impl FnMut(u32) -> bool,
+    ) -> Result<Option<SceneCastHit>, PointSetSize> {
         let reach = f64::from(query.radius) + SWEEP_REACH;
         let low = std::array::from_fn(|k| f64::from(minps(query.start[k], query.end[k])) - reach);
         let high = std::array::from_fn(|k| f64::from(maxps(query.start[k], query.end[k])) + reach);
         let mut nearest = None;
         let mut max_fraction = 1.0;
-        for id in self.query_precise(low, high) {
+        for id in self.scene_candidates(low, high, query.filter) {
             let shape = &self.shapes[id as usize];
-            if shape.geometry.mask() & query.category == 0 {
-                continue;
-            }
             let Some((hit, triangle)) =
                 cast::cast_shape(&shape.geometry, shape.placed().frame, query, max_fraction)?
             else {
                 continue;
             };
-            let surface_flags = match (&shape.geometry, triangle) {
+            if !admit(id) {
+                continue;
+            }
+            let properties = match (&shape.geometry, triangle) {
                 (StaticGeometry::Mesh(mesh), Some(triangle)) => mesh
-                    .surface_flags(triangle)
+                    .properties(triangle)
                     .expect("mesh cast returned a valid triangle"),
-                _ => shape.surface_flags(),
+                _ => shape.properties,
             };
             max_fraction = hit.fraction;
             nearest = Some(SceneCastHit {
                 point: hit.point,
                 normal: hit.normal,
                 fraction: hit.fraction,
-                surface_flags,
+                properties,
                 shape: id,
                 triangle,
             });
@@ -1166,6 +1314,20 @@ impl From<Shape> for CachedShape {
     }
 }
 
+/// A cached shape with its native body category and property dword; its
+/// admission mask is its geometry's ([`StaticGeometry::admission`]) and its
+/// signed group the default 0 (refs `QueryWorldNative.md`).
+fn native_shape(
+    geometry: StaticGeometry,
+    frame: Option<ContactFrame>,
+    body: u16,
+    properties: u32,
+) -> Result<StaticShape, ContactWorldError> {
+    Ok(StaticShape::new(geometry, frame, 0)?
+        .with_body_category(body)
+        .with_properties(properties))
+}
+
 fn placed_geometry(
     shape: &CachedShape,
     placement: Placement,
@@ -1222,7 +1384,7 @@ pub fn scaled_solid(shape: &Shape, scale: [f32; 3]) -> Option<StaticGeometry> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::collision::cache::Triangle;
+    use crate::collision::cache::{BvhNode, Triangle};
     use crate::contact::round::{Capsule, Sphere};
     use serde_json::json;
 
@@ -1236,6 +1398,8 @@ mod tests {
 
     fn cube() -> Hull {
         Hull {
+            body: 1,
+            material: 0,
             mask: 1,
             surface_flags: 0,
             centroid: [-2.0, 0.6, 0.0],
@@ -1341,7 +1505,10 @@ mod tests {
                 wings: [-1; 3],
                 mask: 0x1081,
                 surface: 0x0001,
+                material: 0x0002,
             }],
+            nodes: Vec::new(),
+            body: 1,
         };
         let mesh = ContactMesh::new(mesh, [1.0; 3], 0x1081).unwrap();
         let world = ContactWorld::new(vec![
@@ -1352,7 +1519,7 @@ mod tests {
             start: [0.0; 3],
             end: [0.0, 0.0, 4.0],
             radius: 0.0,
-            category: 0x1081,
+            filter: SceneFilter::mover(0x1081),
             hit_initial_overlap: false,
         };
         for radius in [0.0, 0.004, 0.005] {
@@ -1365,7 +1532,7 @@ mod tests {
             let gain = (0.5 - (seed * seed) * 8.0) * seed + seed;
             assert_eq!(hit.normal, [0.0, 0.0, -4.0 * gain]);
             assert_eq!(hit.fraction, 0.5);
-            assert_eq!(hit.surface_flags, 1);
+            assert_eq!((hit.surface_flags(), hit.properties), (1, 0x0001_0002));
             assert_eq!((hit.shape, hit.triangle), (0, Some(0)));
         }
         let sphere_hit = world
@@ -1389,11 +1556,11 @@ mod tests {
         let gain = (0.5 - (seed * seed) * 8.0) * seed + seed;
         let normal = -4.0 * gain;
         assert_eq!(sphere_hit.point, [0.0, 0.0, witness + normal * SKIN]);
-        assert_eq!(sphere_hit.surface_flags, 1);
+        assert_eq!(sphere_hit.properties, 0x0001_0002);
         assert!(
             world
                 .scene_cast(SceneCast {
-                    category: 0x2,
+                    filter: SceneFilter::mover(0x2),
                     ..ray
                 })
                 .unwrap()
@@ -1410,18 +1577,44 @@ mod tests {
                 .is_none()
         );
         let solid = ContactWorld::new(vec![
-            StaticShape::new(sphere([0.0, 0.0, 2.0], 0.5, 0x2), None, 0x8123).unwrap(),
+            StaticShape::new(sphere([0.0, 0.0, 2.0], 0.5, 0x2), None, 0)
+                .unwrap()
+                .with_properties(0x8123_0042),
         ])
         .unwrap();
         let hit = solid
             .scene_cast(SceneCast {
-                category: 0x2,
+                filter: SceneFilter::mover(0x2),
                 ..ray
             })
             .unwrap()
             .unwrap();
         assert_eq!(hit.point, [0.0, 0.0, 1.5]);
-        assert_eq!(hit.surface_flags, 0x8123);
+        assert_eq!(hit.properties, 0x8123_0042);
+        // A sensor body is outside the mover's bodies (`0x7FF789D077A0`).
+        let sensor = ContactWorld::new(vec![
+            StaticShape::new(sphere([0.0, 0.0, 2.0], 0.5, 0x2), None, 0)
+                .unwrap()
+                .with_body_category(0x800),
+        ])
+        .unwrap();
+        let ray = SceneCast {
+            filter: SceneFilter::mover(0x2),
+            ..ray
+        };
+        assert_eq!(sensor.scene_cast(ray).unwrap(), None);
+        let sensors = SceneFilter {
+            bodies: 0x800,
+            ..ray.filter
+        };
+        let hit = sensor
+            .scene_cast(SceneCast {
+                filter: sensors,
+                ..ray
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(hit.point, [0.0, 0.0, 1.5]);
     }
 
     #[test]
@@ -1505,7 +1698,7 @@ mod tests {
                             start,
                             end,
                             radius,
-                            category: 1,
+                            filter: SceneFilter::mover(1),
                             hit_initial_overlap: false,
                         })
                         .unwrap()
@@ -1605,7 +1798,10 @@ mod tests {
                 wings: [-1; 3],
                 mask: 0x18,
                 surface: 0,
+                material: 0,
             }],
+            nodes: Vec::new(),
+            body: 1,
         };
         let shape = Shape::Mesh {
             mesh: mesh.clone(),
@@ -1704,7 +1900,10 @@ mod tests {
                 wings: [-1; 3],
                 mask: 1,
                 surface: 0,
+                material: 0,
             }],
+            nodes: Vec::new(),
+            body: 1,
         };
         let placement = |group, x| Placement {
             model: 0,
@@ -1715,12 +1914,14 @@ mod tests {
         };
         let cache = CollisionCache {
             header: serde_json::from_value(json!({
-                "meshes": [[3, 1]], "hulls": 1, "models": 1, "placements": 2,
+                "meshes": [[3, 1, 0]], "hulls": 1, "spheres": 0, "capsules": 0,
+                "models": 1, "placements": 2,
                 "identifiers": ["AB"],
             }))
             .unwrap(),
             meshes: vec![mesh.clone()],
             hulls: vec![cube()],
+            rounds: vec![],
             models: vec![vec![Shape::Mesh { mesh, mask: 1 }]],
             placements: vec![placement(0, 5.0), placement(1, 10.0)],
         };
@@ -1743,7 +1944,7 @@ mod tests {
     }
 
     #[test]
-    fn full_ray_cache_validates_identity_and_retains_all_native_records() {
+    fn full_ray_cache_validates_identity_and_builds_the_native_scene_world() {
         let map = 0x0800_0000_0000_0688;
         let identity = RayCacheIdentity {
             map_guid: map,
@@ -1764,18 +1965,50 @@ mod tests {
                     wings: [-1, 3, -1],
                     mask: 0x40,
                     surface: 0x6021,
+                    material: 0x0003,
                 },
                 Triangle {
                     corners: [2, 1, 3],
                     wings: [0, -1, -1],
                     mask: 0x18,
                     surface: 0x8000,
+                    material: 0x0004,
                 },
             ],
+            nodes: vec![
+                // The root splits on x; its first child (the next node) holds
+                // triangle 0, its second (two nodes on) triangle 1.
+                BvhNode {
+                    low: [-1.0, -1.0, 2.0],
+                    high: [1.0, 1.0, 2.0],
+                    index: 2,
+                    mask: 0x58,
+                    axis: 0,
+                    count: 0,
+                },
+                BvhNode {
+                    low: [-1.0, -1.0, 2.0],
+                    high: [1.0, 1.0, 2.0],
+                    index: 0,
+                    mask: 0x40,
+                    axis: 0,
+                    count: 1,
+                },
+                BvhNode {
+                    low: [-1.0, -1.0, 2.0],
+                    high: [1.0, 1.0, 2.0],
+                    index: 1,
+                    mask: 0x18,
+                    axis: 0,
+                    count: 1,
+                },
+            ],
+            body: 1,
         };
         let cache = CollisionCache {
             header: serde_json::from_value(json!({
-                "meshes": [[4, 2]], "hulls": 1, "models": 1, "placements": 2,
+                "meshes": [[4, 2, 3]], "hulls": 1, "spheres": 1, "capsules": 1,
+                "models": 1, "placements": 2,
                 "identifiers": ["AB"],
                 "geometry": "expanded-static-rays", "category_mask": 65535,
                 "prop_scope": "indexed-static-models",
@@ -1786,6 +2019,25 @@ mod tests {
             .unwrap(),
             meshes: vec![mesh.clone()],
             hulls: vec![cube()],
+            rounds: vec![
+                Shape::Sphere {
+                    body: 0x800,
+                    mask: 0x18,
+                    material: 0x0007,
+                    surface_flags: 0x0021,
+                    center: [20.0, 0.0, 0.0],
+                    radius: 1.0,
+                },
+                Shape::Capsule {
+                    body: 1,
+                    mask: 0x18,
+                    material: 0x0009,
+                    surface_flags: 0x0040,
+                    a: [30.0, 0.0, 0.0],
+                    b: [30.0, 2.0, 0.0],
+                    radius: 0.5,
+                },
+            ],
             models: vec![vec![Shape::Mesh { mask: 0x58, mesh }]],
             placements: [0, 1]
                 .map(|group| Placement {
@@ -1805,44 +2057,157 @@ mod tests {
             ContactWorld::from_full_ray_cache(
                 cache.clone(),
                 &BTreeSet::new(),
-                RayCacheIdentity { map_guid: map + 1, ..identity },
+                RayCacheIdentity {
+                    map_guid: map + 1,
+                    ..identity
+                },
             ),
             Err(ContactWorldError::Cache(CacheError::RayIdentity(_)))
         ));
         let mut unauthenticated = cache.clone();
         unauthenticated.header.source.remove("prop_scope");
-        assert!(ContactWorld::from_full_ray_cache(
-            unauthenticated,
-            &BTreeSet::new(),
-            identity,
-        ).is_err());
+        assert!(
+            ContactWorld::from_full_ray_cache(unauthenticated, &BTreeSet::new(), identity,)
+                .is_err()
+        );
         let core =
             ContactWorld::from_full_ray_cache(cache.clone(), &BTreeSet::new(), identity).unwrap();
         let mode =
-            ContactWorld::from_full_ray_cache(cache, &BTreeSet::from([0xab]), identity).unwrap();
-        assert_eq!((core.shapes().len(), mode.shapes().len()), (3, 4));
-        assert!(matches!(mode.shapes()[0].geometry(), StaticGeometry::Hull(_)));
-        assert!(mode.shapes().iter().all(|shape| shape.body_category().is_none()));
-        let StaticGeometry::Mesh(map_mesh) = mode.shapes()[1].geometry() else {
+            ContactWorld::from_full_ray_cache(cache.clone(), &BTreeSet::from([0xab]), identity)
+                .unwrap();
+        assert_eq!((core.shapes().len(), mode.shapes().len()), (5, 6));
+        // `0x7FF78AA51DA0`'s order: spheres, capsules, polytopes, meshes;
+        // then the props.
+        assert!(matches!(
+            mode.shapes()[0].geometry(),
+            StaticGeometry::Round {
+                shape: RoundShape::Sphere(_),
+                ..
+            }
+        ));
+        assert!(matches!(
+            mode.shapes()[1].geometry(),
+            StaticGeometry::Round {
+                shape: RoundShape::Capsule(_),
+                ..
+            }
+        ));
+        assert!(matches!(
+            mode.shapes()[2].geometry(),
+            StaticGeometry::Hull(_)
+        ));
+        let filter = |body, mask| ShapeFilter {
+            body,
+            mask,
+            group: 0,
+        };
+        // A mesh admits by its BVH root's mask, not its holder's.
+        assert_eq!(
+            mode.shapes()
+                .iter()
+                .map(StaticShape::filter)
+                .collect::<Vec<_>>(),
+            [
+                filter(0x800, 0x18),
+                filter(1, 0x18),
+                filter(1, 1),
+                filter(1, 0x58),
+                filter(1, 0x58),
+                filter(1, 0x58),
+            ]
+        );
+        assert_eq!(
+            mode.shapes()
+                .iter()
+                .map(StaticShape::properties)
+                .collect::<Vec<_>>(),
+            [0x0021_0007, 0x0040_0009, 0, 0, 0, 0]
+        );
+        let mover = SceneFilter::mover(0x18);
+        assert!(!mover.admits(mode.shapes()[0].filter()));
+        assert!(mover.admits(mode.shapes()[1].filter()));
+        let StaticGeometry::Mesh(map_mesh) = mode.shapes()[3].geometry() else {
             panic!("map mesh follows chunk hulls");
         };
-        assert_eq!(
-            map_mesh.query([-2.0; 3], [3.0; 3], 0x40),
-            [0],
-        );
+        assert_eq!(map_mesh.query([-2.0; 3], [3.0; 3], 0x40), [0],);
         for category in [8, 16] {
             assert_eq!(map_mesh.query([-2.0; 3], [3.0; 3], category), [1]);
         }
         assert_eq!(map_mesh.triangle(0).unwrap().surface, 0x6021);
         assert_eq!(map_mesh.surface_flags(1), Some(0x8000));
+        assert_eq!(map_mesh.properties(1), Some(0x8000_0004));
         assert_eq!(map_mesh.raw_corners(1).unwrap()[2], [1.0, 1.0, 2.0]);
         let (StaticGeometry::Mesh(a), StaticGeometry::Mesh(b)) =
-            (mode.shapes()[2].geometry(), mode.shapes()[3].geometry())
+            (mode.shapes()[4].geometry(), mode.shapes()[5].geometry())
         else {
             panic!("placed models remain meshes");
         };
         assert!(Arc::ptr_eq(a, b));
         assert_eq!(a.scale(), [1.25, 0.75, 1.5]);
-        assert_eq!(mode.shapes()[3].frame().unwrap().translation, [5.0, 0.0, 0.0]);
+        assert_eq!(
+            mode.shapes()[5].frame().unwrap().translation,
+            [5.0, 0.0, 0.0]
+        );
+
+        // The terrain packet's point query.
+        let terrain = SceneFilter::TERRAIN;
+        let ray = |filter, x, y| SceneCast {
+            start: [x, y, -4.0],
+            end: [x, y, 4.0],
+            radius: 0.0,
+            filter,
+            hit_initial_overlap: false,
+        };
+        let hit = |world: &ContactWorld, query| {
+            world
+                .scene_cast(query)
+                .unwrap()
+                .map(|hit| (hit.shape, hit.triangle, hit.properties))
+        };
+        // The ray meets both triangles on their shared edge at z 2 (fraction
+        // 0.75); 0x18 admits only triangle 1.
+        assert_eq!(
+            hit(&mode, ray(terrain, 0.0, 0.0)),
+            Some((3, Some(1), 0x8000_0004))
+        );
+        // Both admitted: the walk visits the root's second child first,
+        // since the ray does not run up x, and CECE40's inclusive bound lets
+        // triangle 0 replace triangle 1 at the equal fraction.
+        let both = SceneFilter {
+            mask: 0x58,
+            ..terrain
+        };
+        assert_eq!(
+            hit(&mode, ray(both, 0.0, 0.0)),
+            Some((3, Some(0), 0x6021_0003))
+        );
+        // Split on z, which the ray runs up: the first child comes first, so
+        // triangle 1 has the last word.
+        let mut on_z = cache;
+        on_z.meshes[0].nodes[0].axis = 2;
+        let on_z = ContactWorld::from_full_ray_cache(on_z, &BTreeSet::new(), identity).unwrap();
+        assert_eq!(
+            hit(&on_z, ray(both, 0.0, 0.0)),
+            Some((3, Some(1), 0x8000_0004))
+        );
+        // The chunk sensor sphere answers only a query that admits sensors.
+        assert_eq!(hit(&mode, ray(terrain, 20.0, 0.0)), None);
+        let sensors = SceneFilter {
+            bodies: 0x800,
+            ..terrain
+        };
+        assert_eq!(
+            hit(&mode, ray(sensors, 20.0, 0.0)),
+            Some((0, None, 0x0021_0007))
+        );
+        // The chunk capsule stops the mover and the terrain packet.
+        assert_eq!(
+            hit(&mode, ray(mover, 30.0, 1.0)),
+            Some((1, None, 0x0040_0009))
+        );
+        assert_eq!(
+            hit(&mode, ray(terrain, 30.0, 1.0)),
+            Some((1, None, 0x0040_0009))
+        );
     }
 }

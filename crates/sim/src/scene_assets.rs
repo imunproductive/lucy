@@ -111,15 +111,12 @@ fn append_query_shapes(
         let members = &mut groups[model.group];
         let index = u32::try_from(members.len()).map_err(invalid)?;
         members.push(
-            StaticShape::new(
-                model.native.as_ref().clone(),
-                Some(model.frame),
-                model.surface_flags.unwrap_or(0),
-            )
-            .map_err(invalid)?
-            .with_body_category(model.category)
-            .with_scene_order(model.part)
-            .moving(),
+            StaticShape::new(model.native.as_ref().clone(), Some(model.frame), 0)
+                .map_err(invalid)?
+                .with_properties(model.properties.unwrap_or(0))
+                .with_body_category(model.category)
+                .with_scene_order(model.part)
+                .moving(),
         );
         bindings.push((model.group, model.part, index));
     }
@@ -582,7 +579,11 @@ impl SceneAssets {
             let shapes = body.shapes_with_queries(&queries).map_err(invalid)?;
             if !body.team_wall {
                 query_bindings.extend(shapes.iter().enumerate().map(|(index, shape)| {
-                    (group, shape.model_part().expect("authored mover source"), index as u32)
+                    (
+                        group,
+                        shape.model_part().expect("authored mover source"),
+                        index as u32,
+                    )
                 }));
             }
             body_shapes.push(shapes);
@@ -593,8 +594,8 @@ impl SceneAssets {
             let native = scope.spawn(|| {
                 let cache = read_ray_cache(BufReader::new(File::open(&rays_path)?), identity)
                     .map_err(invalid)?;
-                let rays =
-                    CollisionScene::expanded_rays(&cache, identifiers, identity).map_err(invalid)?;
+                let rays = CollisionScene::expanded_rays(&cache, identifiers, identity)
+                    .map_err(invalid)?;
                 let contacts = ContactWorld::from_full_ray_cache(cache, identifiers, identity)
                     .and_then(|world| world.with_switched(body_shapes))
                     .map(Arc::new)

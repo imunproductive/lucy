@@ -594,7 +594,10 @@ mod tests {
                 wings: [3, -1, -1],
                 mask: 8,
                 surface: 11,
+                material: 0,
             }],
+            nodes: Vec::new(),
+            body: 1,
         };
         let tri = ContactTriangle::from_mesh(&mesh, 0, [2.0, 3.0, 4.0]).unwrap();
         assert_eq!(

@@ -194,7 +194,7 @@ use std::{
 use lucy_content::maps::{GameMap, SpawnChoice};
 use lucy_physics::{
     collision::{
-        cache::{HalfEdge, Hull, Mesh, Placement as CachePlacement, Shape, Triangle},
+        cache::{HalfEdge, Hull, Mesh, Placement as CachePlacement, Shape, Triangle, bvh_nodes},
         index::SceneTriangle,
         scene::{CollisionScene, SceneError, probe_triangles},
     },
@@ -1021,7 +1021,9 @@ impl PlaceableBody {
         }
         let mut ordinals = self.shape_query_ordinals();
         self.build_shapes(|_, _, _| {
-            let part = ordinals.next().expect("one source ordinal per placed mover");
+            let part = ordinals
+                .next()
+                .expect("one source ordinal per placed mover");
             let query = &queries[part as usize];
             Ok((query.native.as_ref().clone(), part))
         })
@@ -1043,10 +1045,10 @@ impl PlaceableBody {
                     ShapePlace::Moving(_) | ShapePlace::Door(_) => (self.frame, self.scale),
                 };
                 let (geometry, part) = native(shape, scale, index as u32)?;
-                let surface_flags = shape.surface_flags().unwrap_or(0);
                 let ground = probe_triangles(&shape.cache_shape(), scale)
                     .map_err(|_| ContactWorldError::InvalidGeometry)?;
-                let placed = StaticShape::new(geometry, Some(frame), surface_flags)?
+                let placed = StaticShape::new(geometry, Some(frame), 0)?
+                    .with_properties(shape.properties().unwrap_or(0))
                     .with_body_category(shape.category)
                     .with_scene_order(part)
                     .with_ground(ground)?;
@@ -1237,7 +1239,7 @@ impl PlaceableBody {
                     frame: self.frame,
                     scene,
                     native,
-                    surface_flags: shape.surface_flags(),
+                    properties: shape.properties(),
                 })
             })
             .collect()
@@ -1276,11 +1278,16 @@ impl ModelShape {
                 }
                 let mut actual = b.triangles.iter().filter(|face| face.mask & 0x18 != 0);
                 for expected in &a.triangles {
-                    let Some(face) = actual.next() else { return false };
+                    let Some(face) = actual.next() else {
+                        return false;
+                    };
                     if expected.mask != face.mask || expected.surface != face.surface {
                         return false;
                     }
-                    for (left, right) in expected.corners.into_iter().zip(face.corners)
+                    for (left, right) in expected
+                        .corners
+                        .into_iter()
+                        .zip(face.corners)
                         .chain(expected.wings.into_iter().zip(face.wings))
                     {
                         let point = |mesh: &Mesh, index: i32| {
@@ -1312,10 +1319,12 @@ impl ModelShape {
         })
     }
 
-    pub(crate) fn surface_flags(&self) -> Option<u16> {
+    /// A solid's native property dword (low material, high surface flags);
+    /// a mesh keeps its words per triangle.
+    pub(crate) fn properties(&self) -> Option<u32> {
         match &self.geometry {
             ModelGeometry::Mesh(..) => None,
-            ModelGeometry::Solid(solid) => solid.surface_flags(),
+            ModelGeometry::Solid(solid) => solid.properties(),
         }
     }
 
@@ -1572,20 +1581,24 @@ struct RawNodePlace {
     rotation: [f32; 4],
 }
 
-/// A model's physics shape: a mesh's holder mask, vertices and triangles
-/// (corners, wings, mask, surface); a polytope's mask, centroid, vertices,
-/// planes, faces and half edges (twin, origin, face, next); a capsule's or
-/// a sphere's mask and geometry.
+/// A model's physics shape: a mesh's holder mask, vertices, triangles
+/// (corners, wings, mask, surface, material) and native BVH (hex of its
+/// 32-byte nodes; empty for the movement parts, whose triangles are
+/// filtered); a polytope's mask, material, surface flags, centroid,
+/// vertices, planes, faces and half edges (twin, origin, face, next); a
+/// capsule's or a sphere's mask, material, surface flags and geometry.
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub(crate) enum RawShape {
     Mesh {
         mask: u16,
         vertices: Vec<[f32; 3]>,
-        triangles: Vec<[i32; 8]>,
+        triangles: Vec<[i32; 9]>,
+        nodes: String,
     },
     Hull {
         mask: u16,
+        material: u16,
         surface_flags: u16,
         centroid: [f32; 3],
         vertices: Vec<[f32; 3]>,
@@ -1595,6 +1608,7 @@ pub(crate) enum RawShape {
     },
     Capsule {
         mask: u16,
+        material: u16,
         surface_flags: u16,
         a: [f32; 3],
         b: [f32; 3],
@@ -1602,6 +1616,7 @@ pub(crate) enum RawShape {
     },
     Sphere {
         mask: u16,
+        material: u16,
         surface_flags: u16,
         center: [f32; 3],
         radius: f32,
@@ -1622,12 +1637,14 @@ impl RawShape {
                 mask,
                 vertices,
                 triangles,
+                nodes,
             } => {
                 let count = vertices.len();
                 let vertex = |index: i32| usize::try_from(index).is_ok_and(|index| index < count);
+                let word = |value: i32, what| u16::try_from(value).map_err(|_| what);
                 let triangles = triangles
                     .into_iter()
-                    .map(|[a, b, c, wa, wb, wc, mask, surface]| {
+                    .map(|[a, b, c, wa, wb, wc, mask, surface, material]| {
                         let (corners, wings) = ([a, b, c], [wa, wb, wc]);
                         if !corners.into_iter().all(vertex)
                             || !wings.into_iter().all(|wing| wing == -1 || vertex(wing))
@@ -1637,21 +1654,34 @@ impl RawShape {
                         Ok(Triangle {
                             corners,
                             wings,
-                            mask: u16::try_from(mask).map_err(|_| "a triangle's mask")?,
-                            surface: u16::try_from(surface).map_err(|_| "a triangle's surface")?,
+                            mask: word(mask, "a triangle's mask")?,
+                            surface: word(surface, "a triangle's surface")?,
+                            material: word(material, "a triangle's material")?,
                         })
                     })
-                    .collect::<Result<_, _>>()?;
+                    .collect::<Result<Vec<_>, _>>()?;
+                let nodes = (0..nodes.len() / 2)
+                    .map(|at| u8::from_str_radix(nodes.get(2 * at..2 * at + 2)?, 16).ok())
+                    .collect::<Option<Vec<u8>>>()
+                    .filter(|_| nodes.len() % 2 == 0)
+                    .ok_or("a mesh's BVH is not hex")?;
+                let nodes = bvh_nodes(&nodes, triangles.len())
+                    .map_err(|_| "a mesh's BVH is out of range")?;
                 Shape::Mesh {
                     mask,
+                    // A model part's body category is its placeable's
+                    // ([`ModelShape`]), not the raw mesh's.
                     mesh: Mesh {
                         vertices,
                         triangles,
+                        nodes,
+                        body: 1,
                     },
                 }
             }
             Self::Hull {
                 mask,
+                material,
                 surface_flags,
                 centroid,
                 vertices,
@@ -1692,7 +1722,9 @@ impl RawShape {
                     return Err("a polytope's face or edge is out of range");
                 }
                 Shape::Hull(Hull {
+                    body: 1,
                     mask,
+                    material,
                     surface_flags,
                     centroid,
                     vertices,
@@ -1703,12 +1735,15 @@ impl RawShape {
             }
             Self::Capsule {
                 mask,
+                material,
                 surface_flags,
                 a,
                 b,
                 radius,
             } => Shape::Capsule {
+                body: 1,
                 mask,
+                material,
                 surface_flags,
                 a,
                 b,
@@ -1716,11 +1751,14 @@ impl RawShape {
             },
             Self::Sphere {
                 mask,
+                material,
                 surface_flags,
                 center,
                 radius,
             } => Shape::Sphere {
+                body: 1,
                 mask,
+                material,
                 surface_flags,
                 center,
                 radius,

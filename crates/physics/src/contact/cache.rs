@@ -556,6 +556,7 @@ mod tests {
             wings,
             mask: 1,
             surface: 0,
+            material: 0,
         }
     }
 
@@ -573,6 +574,8 @@ mod tests {
                 Mesh {
                     vertices,
                     triangles,
+                    nodes: Vec::new(),
+                    body: 1,
                 },
                 [1.0; 3],
                 1,
@@ -673,6 +676,8 @@ mod tests {
                 triangle([0, 2, 1], [3, -1, -1]),
                 triangle([0, 3, 2], [-1, -1, 1]),
             ],
+            nodes: Vec::new(),
+            body: 1,
         };
         let geometry = StaticGeometry::Mesh(Arc::new(ContactMesh::new(mesh, [1.0; 3], 1).unwrap()));
         let wall = StaticShape::new(geometry, None, 0).unwrap();

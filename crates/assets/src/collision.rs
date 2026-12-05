@@ -1,4 +1,4 @@
-//! The collision caches `collision/<map>.col` (format 7): a map's static
+//! The collision caches `collision/<map>.col` (format 8): a map's static
 //! collision as the character mover sees it (`tools/build_collision.py`,
 //! `ow174/game/collision.py`), and `collision/<map>.rays.col`, the same
 //! with every category, as the shots see it (`--ray-geometry`). The
@@ -6,24 +6,33 @@
 //!
 //! Where it comes from (the client's map chunk 0x11): each map has one chunk
 //! of kind 0x11 (see [`crate::map_chunk`]). It holds the game's own physics
-//! shapes:
-//! - `u32 count[4], u64 offset[4]`: slot 2 convex polytopes, slot 3 triangle
-//!   meshes;
+//! shapes, which `0x7FF78AA51DA0` makes in this order:
+//! - `u32 count[4], u64 offset[4]`: slot 0 spheres, 1 capsules, 2 convex
+//!   polytopes, 3 triangle meshes;
+//! - sphere (36 B): `f32 centre[3], radius; 12 B; u16 mask, material,
+//!   surface flags; u8 sensor, u8 0`;
+//! - capsule (56 B): `8 B; f32 a[3], b[3], radius; 12 B; u16 mask,
+//!   material, surface flags; u8 sensor, u8 0`;
 //! - mesh (56 B each): `u64 nodes, verts, tris; u32 node count, vert count,
-//!   tri count, depth; f32 area; u32 0, root mask, 0`; vertex `f32 x, y, z, 0`;
-//!   triangle (32 B) `u32 v[3], i32 neighbour[3], u16 material, u16 surface,
-//!   u16 mask, u16 0`; the BVH nodes are not needed here;
+//!   tri count, depth; f32 area; u32 0; u16 root mask; u8 sensor; u8 0;
+//!   u32 0`; vertex `f32 x, y, z, 0`; triangle (32 B) `u32 v[3], i32
+//!   neighbour[3], u16 material, u16 surface, u16 mask, u16 0`; BVH node
+//!   (32 B) `f32 low[3], high[3]; i32 first triangle (leaf) or offset to the
+//!   second child (the first is the next node); u16 mask; u8 split axis;
+//!   u8 leaf triangle count`;
 //! - polytope (88 B): `u64 verts, planes, half edges, faces; f32
 //!   centroid[3]; u32 vert, face, edge count; f32 volume, area, 3 x f32; u16
 //!   mask, u16 material, u16 surface_flags, u8 sensor, u8 0, u32 0`;
 //!   vertices `f32[3]`; faces `u8 first edge`; half edges `{s8 twin,
 //!   u8 origin, u8 face, u8 next}`.
 //!
-//! A triangle's mask is the query categories it stops. The mover queries
-//! with its team's proxy bit (0x08 team 0, 0x10 team 1), so only triangles
-//! with one of them matter: about a sixth of a map's triangles (the movement
-//! hull). A triangle whose surface has bit 0 is not ground (the client's
-//! probe skips it).
+//! A shape's body category is 1, or 0x800 when its sensor byte is set
+//! (`0x7FF78AA51DA0`); the mover (`0x1481`) and most queries do not admit
+//! sensors. A triangle's mask is the query categories it stops. The mover
+//! queries with its team's proxy bit (0x08 team 0, 0x10 team 1), so only
+//! triangles with one of them matter: about a sixth of a map's triangles
+//! (the movement hull). A triangle whose surface has bit 0 is not ground
+//! (the client's probe skips it).
 //!
 //! The chunk does not hold the props the client makes from the map's entity
 //! placeables (fences, crates, clip boxes): their models' physics shapes are
@@ -33,14 +42,19 @@
 //! The cache keeps the shapes the way the client's physics engine has them:
 //! each mesh's triangles in chunk order with their wing vertices, the
 //! polytopes whole, the props as their models' shapes placed with the
-//! placeable's translation, rotation and scale.
+//! placeable's translation, rotation and scale, every shape with its native
+//! body category, admission mask and low (material) and high (surface)
+//! property words.
 //!
 //! The ray cache (Python's `--ray-geometry` side cache) keeps every shape of
 //! every category, the props' static shapes too, and says so in its header
 //! (`geometry`, `category_mask`, `prop_scope`). The shots and projectiles
 //! query it with their ray profile's map mask: about six times the
 //! movement cache's triangles, the visual detail the mover's hull leaves
-//! out (refs report `WeaponRays.md`).
+//! out (refs report `WeaponRays.md`). It keeps each mesh whole, with its
+//! native BVH, whose leaves name triangles by their record order, and the
+//! props' holder masks as the client packs them; the server's canonical
+//! contact world is built from it.
 
 use std::io::Write;
 
@@ -53,9 +67,10 @@ use crate::{
 };
 
 const MAGIC: &[u8; 8] = b"OW174COL";
-/// 7 retains the native query surface flags of every solid. Earlier formats
-/// omitted them and cannot safely answer wall/ledge queries.
-const VERSION: u32 = 7;
+/// 8 retains every native descriptor word of a shape (body category, low
+/// material, high surface flags), the chunk's spheres and capsules and the
+/// meshes' BVHs. Earlier formats omitted them.
+const VERSION: u32 = 8;
 /// The Practice Range, the map the runtime pack ships a cache for.
 const PRACTICE_RANGE: u64 = 0x0800_0000_0000_0688;
 const PRACTICE_RANGE_NAME: &str = "Practice Range";
@@ -132,9 +147,9 @@ fn cache(install: &Install, map: u64, name: &str, geometry: Geometry) -> Result<
         })
         .expect("a chunk that reads has a manifest record");
     let category = geometry.category();
-    let (meshes, hulls) = parse_chunk(&data, category)
+    let parsed = parse_chunk(&data, category)
         .map_err(|reason| asset_error(format!("{}: {reason}", guid_name(chunk))))?;
-    let (models, placed) = props::map_shapes(install, map, category)
+    let (models, placed) = props::map_shapes(install, map, category, geometry == Geometry::Rays)
         .map_err(|error| asset_error(format!("the props of map {map:#x}: {error}")))?;
     let mut identifiers: Vec<u64> = placed
         .iter()
@@ -156,27 +171,39 @@ fn cache(install: &Install, map: u64, name: &str, geometry: Geometry) -> Result<
     };
     Ok(Output {
         path: format!("collision/{:04X}.{suffix}", map & 0xFFFF_FFFF),
-        bytes: pack(
-            name,
-            &meshes,
-            &hulls,
-            &source,
-            &models,
-            &placed,
-            &identifiers,
-        )?,
+        bytes: pack(name, &parsed, &source, &models, &placed, &identifiers)?,
     })
 }
 
-/// A mesh of the chunk: its kept vertices and triangles, vertex numbers into
-/// the kept vertices.
-type Mesh = (Vec<[f32; 3]>, Vec<Record>);
+/// A mesh of the chunk: its native body category, its kept vertices and
+/// triangles (vertex numbers into the kept vertices) and, when it keeps
+/// every triangle, its native BVH nodes (32 bytes each, verbatim).
+struct Mesh {
+    body: u16,
+    vertices: Vec<[f32; 3]>,
+    records: Vec<Record>,
+    nodes: Vec<u8>,
+}
 
-/// The shapes of a collision chunk that stop the category: (meshes,
-/// polytopes). A mesh keeps only its triangles that stop it, in chunk order,
-/// its vertices renumbered in the order those triangles name them (corners
-/// and wings; a wing out of the mesh is -1).
-fn parse_chunk(data: &[u8], category: u16) -> Result<(Vec<Mesh>, Vec<Hull>), String> {
+/// The shapes of a collision chunk that stop the category, each with its
+/// native body category (1, or 0x800 for a sensor, `0x7FF78AA51DA0`).
+struct Chunk {
+    meshes: Vec<Mesh>,
+    hulls: Vec<(u16, Hull)>,
+    /// Spheres, then capsules.
+    rounds: Vec<(u16, Shape)>,
+}
+
+fn body(sensor: u8) -> u16 {
+    if sensor != 0 { 0x800 } else { 1 }
+}
+
+/// The shapes of a collision chunk that stop the category. A mesh keeps
+/// only its triangles that stop it, in chunk order, its vertices renumbered
+/// in the order those triangles name them (corners and wings; a wing out of
+/// the mesh is -1); for every category ([`ALL_CATEGORIES`]) it keeps all of
+/// them, so its BVH leaves still name them, and the BVH.
+fn parse_chunk(data: &[u8], category: u16) -> Result<Chunk, String> {
     let u16_at = |at: usize| -> Result<u16, String> { Ok(u16::from_le_bytes(take(data, at)?)) };
     let u32_at = |at: usize| -> Result<u32, String> { Ok(u32::from_le_bytes(take(data, at)?)) };
     let u64_at = |at: usize| -> Result<usize, String> {
@@ -184,9 +211,47 @@ fn parse_chunk(data: &[u8], category: u16) -> Result<(Vec<Mesh>, Vec<Hull>), Str
             .map_err(|_| "offset out of range".into())
     };
     let f32_at = |at: usize| -> Result<f32, String> { Ok(f32::from_le_bytes(take(data, at)?)) };
+    let byte = |at: usize| -> Result<u8, String> { Ok(take::<1>(data, at)?[0]) };
     let point = |at: usize| -> Result<[f32; 3], String> {
         Ok([f32_at(at)?, f32_at(at + 4)?, f32_at(at + 8)?])
     };
+    let every = category == ALL_CATEGORIES;
+    let mut rounds = Vec::new();
+    let (sphere_count, sphere_table) = (u32_at(0)? as usize, u64_at(16)?);
+    for number in 0..sphere_count {
+        let base = sphere_table + 36 * number;
+        let mask = u16_at(base + 28)?;
+        if mask & category != 0 {
+            rounds.push((
+                body(byte(base + 34)?),
+                Shape::Sphere(
+                    mask,
+                    u16_at(base + 30)?,
+                    u16_at(base + 32)?,
+                    point(base)?,
+                    f32_at(base + 12)?,
+                ),
+            ));
+        }
+    }
+    let (capsule_count, capsule_table) = (u32_at(4)? as usize, u64_at(24)?);
+    for number in 0..capsule_count {
+        let base = capsule_table + 56 * number;
+        let mask = u16_at(base + 48)?;
+        if mask & category != 0 {
+            rounds.push((
+                body(byte(base + 54)?),
+                Shape::Capsule(
+                    mask,
+                    u16_at(base + 50)?,
+                    u16_at(base + 52)?,
+                    point(base + 8)?,
+                    point(base + 20)?,
+                    f32_at(base + 32)?,
+                ),
+            ));
+        }
+    }
     let (hull_count, mesh_count) = (u32_at(8)? as usize, u32_at(12)? as usize);
     let (hull_table, mesh_table) = (u64_at(32)?, u64_at(40)?);
     let mut hulls = Vec::new();
@@ -238,23 +303,30 @@ fn parse_chunk(data: &[u8], category: u16) -> Result<(Vec<Mesh>, Vec<Hull>), Str
                 ])
             })
             .collect::<Result<Vec<_>, String>>()?;
-        hulls.push(Hull {
-            mask,
-            surface_flags: u16_at(base + 80)?,
-            centroid,
-            points,
-            planes: plane_list,
-            faces: face_list,
-            half,
-        });
+        hulls.push((
+            body(byte(base + 82)?),
+            Hull {
+                mask,
+                material: u16_at(base + 78)?,
+                surface_flags: u16_at(base + 80)?,
+                centroid,
+                points,
+                planes: plane_list,
+                faces: face_list,
+                half,
+            },
+        ));
     }
     let mut meshes = Vec::new();
     for number in 0..mesh_count {
         let base = mesh_table + 56 * number;
-        let verts = u64_at(base + 8)?;
-        let tris = u64_at(base + 16)?;
+        let (nodes, verts, tris) = (u64_at(base)?, u64_at(base + 8)?, u64_at(base + 16)?);
+        let node_count = u32_at(base + 24)? as usize;
         let vert_count = u32_at(base + 28)? as usize;
         let tri_count = u32_at(base + 32)? as usize;
+        if nodes + 32 * node_count > data.len() {
+            return Err("mesh BVH runs past the chunk".into());
+        }
         if verts + 16 * vert_count > data.len() || tris + 32 * tri_count > data.len() {
             return Err("mesh runs past the chunk".into());
         }
@@ -264,8 +336,8 @@ fn parse_chunk(data: &[u8], category: u16) -> Result<(Vec<Mesh>, Vec<Hull>), Str
         for record in data[tris..tris + 32 * tri_count].chunks_exact(32) {
             let word = |k: usize| i32::from_le_bytes(record[4 * k..4 * k + 4].try_into().unwrap());
             let half = |k: usize| u16::from_le_bytes([record[2 * k], record[2 * k + 1]]);
-            let (surface, mask) = (half(13), half(14));
-            if mask & category == 0 {
+            let (material, surface, mask) = (half(12), half(13), half(14));
+            if !every && mask & category == 0 {
                 continue;
             }
             // The corners are unsigned, the wings signed; both index the mesh.
@@ -292,15 +364,28 @@ fn parse_chunk(data: &[u8], category: u16) -> Result<(Vec<Mesh>, Vec<Hull>), Str
             if renamed[..3].iter().any(|vertex| *vertex < 0) {
                 return Err("triangle corner out of the mesh".into());
             }
-            kept.push((renamed, mask, surface));
+            kept.push((renamed, mask, surface, material));
         }
         let vertices = order
             .iter()
             .map(|vertex| point(verts + 16 * vertex))
             .collect::<Result<Vec<_>, _>>()?;
-        meshes.push((vertices, kept));
+        meshes.push(Mesh {
+            body: body(byte(base + 50)?),
+            vertices,
+            records: kept,
+            nodes: if every {
+                data[nodes..nodes + 32 * node_count].to_vec()
+            } else {
+                Vec::new()
+            },
+        });
     }
-    Ok((meshes, hulls))
+    Ok(Chunk {
+        meshes,
+        hulls,
+        rounds,
+    })
 }
 
 /// The triangles of a collision chunk's meshes whose mask is exactly `mask`,
@@ -355,55 +440,39 @@ struct Source {
 }
 
 /// The cache file: magic, version, a JSON header and the zlib-packed shapes:
-/// the chunk's meshes (vertices f32 x, y, z; triangles i32 corners and wings;
-/// u16 masks; u16 surfaces), its polytopes, the props' models (their shapes)
-/// and the placements (u32 model, u16 group: 0, or k when only the game
-/// modes that list the header's k-th identifier have it; translation, scale,
-/// rotation).
+/// the chunk's meshes ([`put_mesh`]), its polytopes ([`put_hull`]), its
+/// spheres and capsules ([`put_shape`]), the props' models (their shapes,
+/// each a kind byte and its record) and the placements (u32 model, u16
+/// group: 0, or k when only the game modes that list the header's k-th
+/// identifier have it; translation, scale, rotation).
 fn pack(
     name: &str,
-    meshes: &[Mesh],
-    hulls: &[Hull],
+    chunk: &Chunk,
     source: &Source,
-    models: &[Vec<Shape>],
+    models: &[Vec<(u16, Shape)>],
     placed: &[Placed],
     identifiers: &[u64],
 ) -> Result<Vec<u8>> {
     let mut out = Vec::new();
-    for (vertices, records) in meshes {
-        put_mesh(&mut out, vertices, records);
+    for mesh in &chunk.meshes {
+        put_mesh(
+            &mut out,
+            mesh.body,
+            &mesh.vertices,
+            &mesh.records,
+            &mesh.nodes,
+        );
     }
-    for hull in hulls {
-        put_hull(&mut out, hull);
+    for (body, hull) in &chunk.hulls {
+        put_hull(&mut out, *body, hull);
+    }
+    for (body, shape) in &chunk.rounds {
+        put_shape(&mut out, *body, shape);
     }
     for shapes in models {
         out.extend((shapes.len() as u16).to_le_bytes());
-        for shape in shapes {
-            match shape {
-                Shape::Sphere(mask, flags, centre, radius) => {
-                    out.push(0);
-                    out.extend(mask.to_le_bytes());
-                    out.extend(flags.to_le_bytes());
-                    floats(&mut out, centre.iter().chain([radius]));
-                }
-                Shape::Capsule(mask, flags, a, b, radius) => {
-                    out.push(1);
-                    out.extend(mask.to_le_bytes());
-                    out.extend(flags.to_le_bytes());
-                    floats(&mut out, a.iter().chain(b).chain([radius]));
-                }
-                Shape::Hull(hull) => {
-                    out.push(2);
-                    put_hull(&mut out, hull);
-                }
-                Shape::Mesh(mask, vertices, records) => {
-                    out.push(3);
-                    out.extend(mask.to_le_bytes());
-                    out.extend((vertices.len() as u32).to_le_bytes());
-                    out.extend((records.len() as u32).to_le_bytes());
-                    put_mesh(&mut out, vertices, records);
-                }
-            }
+        for (body, shape) in shapes {
+            put_shape(&mut out, *body, shape);
         }
     }
     for (model, identifier, translation, scale, rotation) in placed {
@@ -415,15 +484,7 @@ fn pack(
         out.extend(group.to_le_bytes());
         floats(&mut out, translation.iter().chain(scale).chain(rotation));
     }
-    let header = header(
-        name,
-        meshes,
-        hulls,
-        source,
-        models.len(),
-        placed.len(),
-        identifiers,
-    );
+    let header = header(name, chunk, source, models.len(), placed.len(), identifiers);
     // The fastest level packs these shapes as small as the default does.
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
     encoder.write_all(&out)?;
@@ -443,31 +504,42 @@ fn floats<'a>(out: &mut Vec<u8>, values: impl Iterator<Item = &'a f32>) {
     }
 }
 
-fn put_mesh(out: &mut Vec<u8>, vertices: &[[f32; 3]], records: &[Record]) {
+/// A mesh: vertices (f32 x, y, z), triangles (i32 corners and wings), u16
+/// masks, u16 surfaces, u16 materials, BVH nodes (32 bytes each), u16 body.
+fn put_mesh(out: &mut Vec<u8>, body: u16, vertices: &[[f32; 3]], records: &[Record], nodes: &[u8]) {
     floats(out, vertices.iter().flatten());
-    for (corners, _, _) in records {
+    for (corners, ..) in records {
         for corner in corners {
             out.extend(corner.to_le_bytes());
         }
     }
-    for (_, mask, _) in records {
+    for (_, mask, ..) in records {
         out.extend(mask.to_le_bytes());
     }
-    for (_, _, surface) in records {
+    for (_, _, surface, _) in records {
         out.extend(surface.to_le_bytes());
     }
+    for (.., material) in records {
+        out.extend(material.to_le_bytes());
+    }
+    out.extend(nodes);
+    out.extend(body.to_le_bytes());
 }
 
-fn put_hull(out: &mut Vec<u8>, hull: &Hull) {
+/// A polytope: u16 body, mask, vertex, face and edge counts, material and
+/// surface flags, then its centroid, vertices, planes, faces, half edges.
+fn put_hull(out: &mut Vec<u8>, body: u16, hull: &Hull) {
     for count in [
+        body as usize,
         hull.mask as usize,
         hull.points.len(),
         hull.planes.len(),
         hull.half.len(),
+        hull.material as usize,
+        hull.surface_flags as usize,
     ] {
         out.extend((count as u16).to_le_bytes());
     }
-    out.extend(hull.surface_flags.to_le_bytes());
     floats(out, hull.centroid.iter());
     floats(out, hull.points.iter().flatten());
     floats(out, hull.planes.iter().flatten());
@@ -475,30 +547,78 @@ fn put_hull(out: &mut Vec<u8>, hull: &Hull) {
     out.extend(hull.half.iter().flatten());
 }
 
+/// A shape: its kind (0 sphere, 1 capsule, 2 polytope, 3 mesh), then a
+/// round's u16 body, mask, material, surface flags and geometry; a
+/// polytope's record; a mesh's u16 holder mask, u32 vertex, triangle and
+/// node counts and record.
+fn put_shape(out: &mut Vec<u8>, body: u16, shape: &Shape) {
+    match shape {
+        Shape::Sphere(mask, material, flags, centre, radius) => {
+            out.push(0);
+            for word in [body, *mask, *material, *flags] {
+                out.extend(word.to_le_bytes());
+            }
+            floats(out, centre.iter().chain([radius]));
+        }
+        Shape::Capsule(mask, material, flags, a, b, radius) => {
+            out.push(1);
+            for word in [body, *mask, *material, *flags] {
+                out.extend(word.to_le_bytes());
+            }
+            floats(out, a.iter().chain(b).chain([radius]));
+        }
+        Shape::Hull(hull) => {
+            out.push(2);
+            put_hull(out, body, hull);
+        }
+        Shape::Mesh(mask, vertices, records, nodes) => {
+            out.push(3);
+            out.extend(mask.to_le_bytes());
+            for count in [vertices.len(), records.len(), nodes.len() / 32] {
+                out.extend((count as u32).to_le_bytes());
+            }
+            put_mesh(out, body, vertices, records, nodes);
+        }
+    }
+}
+
 /// The JSON header as Python's `json.dumps(header, sort_keys=True)` writes
 /// it: keys sorted, `", "` and `": "` between items, non-ASCII escaped.
 fn header(
     name: &str,
-    meshes: &[Mesh],
-    hulls: &[Hull],
+    chunk: &Chunk,
     source: &Source,
     models: usize,
     placements: usize,
     identifiers: &[u64],
 ) -> String {
-    let mesh_counts: Vec<String> = meshes
+    let mesh_counts: Vec<String> = chunk
+        .meshes
         .iter()
-        .map(|(vertices, records)| format!("[{}, {}]", vertices.len(), records.len()))
+        .map(|mesh| {
+            format!(
+                "[{}, {}, {}]",
+                mesh.vertices.len(),
+                mesh.records.len(),
+                mesh.nodes.len() / 32
+            )
+        })
         .collect();
     let identifiers: Vec<String> = identifiers
         .iter()
         .map(|id| python_string(&format!("0x{id:016X}")))
         .collect();
-    let triangles: usize = meshes.iter().map(|(_, records)| records.len()).sum();
+    let triangles: usize = chunk.meshes.iter().map(|mesh| mesh.records.len()).sum();
+    let spheres = chunk
+        .rounds
+        .iter()
+        .filter(|(_, shape)| matches!(shape, Shape::Sphere(..)))
+        .count();
     let mut fields = vec![
+        ("capsules", (chunk.rounds.len() - spheres).to_string()),
         ("chunk", python_string(&format!("0x{:016X}", source.chunk))),
         ("ckey", python_string(&source.ckey)),
-        ("hulls", hulls.len().to_string()),
+        ("hulls", chunk.hulls.len().to_string()),
         ("identifiers", format!("[{}]", identifiers.join(", "))),
         ("map", python_string(&format!("0x{:016X}", source.map))),
         ("meshes", format!("[{}]", mesh_counts.join(", "))),
@@ -506,6 +626,7 @@ fn header(
         ("name", python_string(name)),
         ("placements", placements.to_string()),
         ("props", source.props.to_string()),
+        ("spheres", spheres.to_string()),
         ("triangles", triangles.to_string()),
     ];
     if source.geometry == Geometry::Rays {

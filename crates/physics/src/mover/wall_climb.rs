@@ -9,7 +9,7 @@ use super::{kinematics::MotionInput, settings::MoverSettings};
 use crate::contact::{
     gjk::PointSetSize,
     math::{Vec3, add, cross, scale, sub},
-    world::{ContactWorld, SceneCast, SceneCastHit},
+    world::{ContactWorld, SceneCast, SceneCastHit, SceneFilter},
 };
 
 pub(super) const TINY: f32 = 1.175_494_4e-36;
@@ -530,7 +530,12 @@ pub(super) fn cast(
         start,
         end,
         radius,
-        category,
+        filter: SceneFilter {
+            mask: category,
+            bodies: 0x1081,
+            group: 0,
+            skip_mask: false,
+        },
         hit_initial_overlap,
     })
 }

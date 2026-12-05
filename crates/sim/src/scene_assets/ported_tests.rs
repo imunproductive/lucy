@@ -10,7 +10,7 @@ use lucy_physics::{
     },
     contact::{
         mesh::ContactMesh,
-        world::{StaticGeometry, StaticShape},
+        world::{SceneFilter, StaticGeometry, StaticShape},
     },
 };
 use lucy_wire::commands::{CROUCH, Command};
@@ -51,14 +51,18 @@ fn flat_floor() -> (TriangleIndex, Arc<ContactWorld>) {
                 wings: [-1, -1, 3],
                 mask: MOVER_CATEGORY,
                 surface: 0,
+                material: 0,
             },
             Triangle {
                 corners: [0, 2, 3],
                 wings: [1, -1, -1],
                 mask: MOVER_CATEGORY,
                 surface: 0,
+                material: 0,
             },
         ],
+        nodes: Vec::new(),
+        body: 1,
     };
     let mesh = ContactMesh::new(mesh, [1.0; 3], u16::MAX).unwrap();
     let shape = StaticShape::new(StaticGeometry::Mesh(Arc::new(mesh)), None, 0).unwrap();
@@ -368,7 +372,10 @@ fn query_only_native_parts_follow_original_groups_and_model_lifecycle() {
             wings: [-1; 3],
             mask: 0x40,
             surface: 0x6021,
+            material: 0,
         }],
+        nodes: Vec::new(),
+        body: 1,
     };
     let native = Arc::new(StaticGeometry::Mesh(Arc::new(
         ContactMesh::new(mesh.clone(), [1.0; 3], 0x40).unwrap(),
@@ -398,7 +405,7 @@ fn query_only_native_parts_follow_original_groups_and_model_lifecycle() {
             )
             .unwrap(),
             native: Arc::clone(&native),
-            surface_flags: None,
+            properties: None,
         })
         .collect();
     let bindings = append_query_shapes(&mut groups, &parts).unwrap();
@@ -417,7 +424,7 @@ fn query_only_native_parts_follow_original_groups_and_model_lifecycle() {
             .iter()
             .map(StaticShape::body_category)
             .collect::<Vec<_>>(),
-        [Some(0x400), Some(0x80), Some(0x80), Some(0x1000), Some(1)],
+        [0x400, 0x80, 0x80, 0x1000, 1],
     );
     let StaticGeometry::Mesh(shared) = contacts.shapes()[2].geometry() else {
         panic!("query proxy keeps native mesh geometry");
@@ -460,7 +467,7 @@ fn query_only_native_parts_follow_original_groups_and_model_lifecycle() {
                 start: [x, 0.0, 0.0],
                 end: [x, 0.0, 6.0],
                 radius: 0.0,
-                category,
+                filter: SceneFilter::mover(category),
                 hit_initial_overlap: false,
             })
             .unwrap()
@@ -562,12 +569,14 @@ fn query_only_native_parts_follow_original_groups_and_model_lifecycle() {
 /// A cache proxy projected onto one owner's admitted records. Mesh indices are
 /// renumbered in first-use order (corners, then wings), exactly as the movement
 /// extractor does, so full-cache feature numbers may differ without hiding a
-/// changed record, topology, native order, flag or floating-point bit.
+/// changed record, topology, native order, word or floating-point bit.
 #[derive(Debug, PartialEq)]
 struct MovementProjection {
     identifier: Option<u64>,
     frame: Option<([u32; 3], [u32; 4])>,
-    flags: u16,
+    /// Native body category and a solid's property dword (0 for a mesh).
+    body: u16,
+    properties: u32,
     geometry: Arc<MovementGeometry>,
 }
 
@@ -586,13 +595,33 @@ enum MovementGeometry {
     },
 }
 
+/// Which movement a projection describes.
+#[derive(Clone, Copy, PartialEq)]
+enum Admission {
+    /// `main`'s before the canonical world: a shape's mask against the
+    /// owner, whatever its body; no chunk round.
+    Legacy,
+    /// The mover's `0x7FF789D077A0` filter ([`SceneFilter::mover`]): bodies
+    /// 0x1481, a mesh's BVH root mask; the chunk's rounds first.
+    Native,
+}
+
+/// A ray cache's prop holder mask in the movement cache's packing: the
+/// client puts STUDominoFlags fields 0, 5 and 6 at bits 2, 13 and 0, the
+/// movement cache at bits 0, 5 and 2 (`lucy_assets` `props`).
+fn movement_packing(mask: u16) -> u16 {
+    let bit = |from: u16, to: u16| ((mask >> from) & 1) << to;
+    (mask & !(1 | 1 << 2 | 1 << 13)) | bit(2, 0) | bit(13, 5) | bit(0, 2)
+}
+
 fn project_movement_mesh(
     mesh: &Mesh,
     mask: u16,
+    admission: u16,
     scale: [f32; 3],
     owner: u16,
 ) -> Option<MovementGeometry> {
-    if mask & owner == 0 {
+    if admission & owner == 0 {
         return None;
     }
     let mut numbers = HashMap::new();
@@ -616,8 +645,7 @@ fn project_movement_mesh(
         triangles.push(Triangle {
             corners: triangle.corners.map(&mut number),
             wings: triangle.wings.map(number),
-            mask: triangle.mask,
-            surface: triangle.surface,
+            ..*triangle
         });
     }
     (!triangles.is_empty()).then_some(MovementGeometry::Mesh {
@@ -645,31 +673,55 @@ fn project_movement_solid(
     }
 }
 
+/// `cache` projected onto `owner`'s movement under `admission`; `prop_mask`
+/// repacks the props' holder masks.
 fn project_movement_cache(
     cache: &lucy_physics::collision::cache::CollisionCache,
     owner: u16,
+    admission: Admission,
+    prop_mask: fn(u16) -> u16,
 ) -> Vec<MovementProjection> {
     use lucy_physics::collision::cache::Shape;
+    use lucy_physics::contact::world::MOVER_BODIES;
+    let native = admission == Admission::Native;
+    let admitted = |body: u16| !native || body & MOVER_BODIES != 0;
     let mut projected = Vec::new();
-    let mut push = |identifier, frame, flags, geometry| {
+    let mut push = |identifier, frame, body, properties, geometry| {
         projected.push(MovementProjection {
             identifier,
             frame,
-            flags,
+            body,
+            properties,
             geometry,
         });
     };
-    for hull in cache.hulls.iter().filter(|hull| hull.mask & owner != 0) {
-        push(
-            None,
-            None,
-            hull.surface_flags,
-            Arc::new(MovementGeometry::Hull(hull.clone())),
-        );
+    if native {
+        for round in cache.rounds.iter().filter(|round| admitted(round.body())) {
+            if let Some(geometry) = project_movement_solid(round, [1.0; 3], owner) {
+                let properties = round.properties().unwrap();
+                push(None, None, round.body(), properties, Arc::new(geometry));
+            }
+        }
     }
-    for mesh in &cache.meshes {
-        if let Some(geometry) = project_movement_mesh(mesh, u16::MAX, [1.0; 3], owner) {
-            push(None, None, 0, Arc::new(geometry));
+    for hull in cache.hulls.iter().filter(|hull| hull.mask & owner != 0) {
+        if admitted(hull.body) {
+            push(
+                None,
+                None,
+                hull.body,
+                u32::from(hull.material) | u32::from(hull.surface_flags) << 16,
+                Arc::new(MovementGeometry::Hull(hull.clone())),
+            );
+        }
+    }
+    for mesh in cache.meshes.iter().filter(|mesh| admitted(mesh.body)) {
+        let admission = if native {
+            mesh.admission(u16::MAX)
+        } else {
+            u16::MAX
+        };
+        if let Some(geometry) = project_movement_mesh(mesh, u16::MAX, admission, [1.0; 3], owner) {
+            push(None, None, mesh.body, 0, Arc::new(geometry));
         }
     }
     let mut models = HashMap::new();
@@ -681,13 +733,35 @@ fn project_movement_cache(
             placement.rotation.map(f32::to_bits),
         ));
         for (part, shape) in cache.models[placement.model as usize].iter().enumerate() {
+            if !admitted(shape.body()) {
+                continue;
+            }
             let key = (placement.model, part, placement.scale.map(f32::to_bits));
             let geometry = models.entry(key).or_insert_with(|| {
                 match shape {
                     Shape::Mesh { mask, mesh } => {
-                        project_movement_mesh(mesh, *mask, placement.scale, owner)
+                        let admission = if native { shape.admission() } else { *mask };
+                        let mask = prop_mask(*mask);
+                        project_movement_mesh(mesh, mask, admission, placement.scale, owner)
                     }
-                    _ => project_movement_solid(shape, placement.scale, owner),
+                    Shape::Hull(hull) => {
+                        let mut hull = hull.clone();
+                        hull.mask = prop_mask(hull.mask);
+                        project_movement_solid(&Shape::Hull(hull), placement.scale, owner)
+                    }
+                    Shape::Sphere { .. } | Shape::Capsule { .. } => {
+                        project_movement_solid(shape, placement.scale, owner).map(|geometry| {
+                            match geometry {
+                                MovementGeometry::Round { shape, mask } => {
+                                    MovementGeometry::Round {
+                                        shape,
+                                        mask: prop_mask(mask),
+                                    }
+                                }
+                                other => other,
+                            }
+                        })
+                    }
                 }
                 .map(Arc::new)
             });
@@ -695,7 +769,8 @@ fn project_movement_cache(
                 push(
                     identifier,
                     frame,
-                    shape.surface_flags().unwrap_or(0),
+                    shape.body(),
+                    shape.properties().unwrap_or(0),
                     Arc::clone(geometry),
                 );
             }
@@ -706,25 +781,22 @@ fn project_movement_cache(
 
 /// Check every native admitted feature against the independent source record
 /// projection, including raw/scaled vertices, native normal/wing normals and
-/// highword flags. Mesh::query is used, so feature traversal is checked too.
+/// property words. Mesh::query is used, so feature traversal is checked too;
+/// a proxy is the mover's when its `SceneFilter::mover` filter admits it.
 fn assert_native_movement_projection(
     world: &ContactWorld,
     expected: &[MovementProjection],
     owner: u16,
 ) {
-    use lucy_physics::contact::triangle::ContactTriangle;
+    use lucy_physics::contact::{triangle::ContactTriangle, world::SceneFilter};
     let mut expected = expected.iter();
     for shape in world.shapes() {
-        assert_eq!(shape.body_category(), None);
-        if shape.geometry().mask() & owner == 0 {
+        if !SceneFilter::mover(owner).admits(shape.filter()) {
             continue;
         }
         let features = match shape.geometry() {
             StaticGeometry::Mesh(mesh) => {
-                let Some(bounds) = mesh.bounds() else {
-                    continue;
-                };
-                let features = mesh.query(bounds.low, bounds.high, owner);
+                let features = every_feature(mesh, owner);
                 if features.is_empty() {
                     continue;
                 }
@@ -735,7 +807,10 @@ fn assert_native_movement_projection(
         let source = expected
             .next()
             .expect("no extra owner-admitted native proxy");
-        assert_eq!(shape.surface_flags(), source.flags);
+        assert_eq!(
+            (shape.body_category(), shape.properties()),
+            (source.body, source.properties)
+        );
         assert_eq!(
             shape.frame().map(|frame| (
                 frame.translation.map(f32::to_bits),
@@ -763,6 +838,8 @@ fn assert_native_movement_projection(
                         .map(|point| point.map(f32::from_bits))
                         .collect(),
                     triangles: triangles.clone(),
+                    nodes: Vec::new(),
+                    body: 1,
                 };
                 for (ordinal, feature) in features.into_iter().enumerate() {
                     let projected =
@@ -773,6 +850,10 @@ fn assert_native_movement_projection(
                     assert_eq!(
                         (native.mask, native.surface),
                         (projected.mask, projected.surface)
+                    );
+                    assert_eq!(
+                        actual.properties(feature),
+                        Some(raw.triangles[ordinal].properties())
                     );
                     assert_eq!(
                         actual
@@ -820,13 +901,36 @@ fn assert_native_movement_projection(
     );
 }
 
+/// Every triangle of `mesh` that stops `owner`, by [`ContactMesh::query`]
+/// over a box a metre beyond the mesh's: at the mesh's own bounds a flat
+/// triangle on a face of the box (Anubis' prop bases at y 0.002156837) can
+/// round out of the box test.
+fn every_feature(mesh: &ContactMesh, owner: u16) -> Vec<u32> {
+    mesh.bounds().map_or_else(Vec::new, |bounds| {
+        mesh.query(
+            bounds.low.map(|value| value - 1.0),
+            bounds.high.map(|value| value + 1.0),
+            owner,
+        )
+    })
+}
+
 /// Global source/native parity, not a hand-picked ray or map sample. Every
 /// authored map and every mode's conditional prop subset is covered, including
 /// identifiers not selected by any current mode. One Install and one pair of
 /// authored cache inputs per map avoid reopening CASC or rebuilding per mode.
+///
+/// `main`'s movement before the canonical world was the movement cache by
+/// mask ([`Admission::Legacy`]); the canonical world's is the mover's native
+/// filter ([`Admission::Native`]). They differ by two findings only, counted
+/// over every map (refs `QueryWorldNative.md`): the chunk's spheres and
+/// capsules that stop a team's mover are there now, and the mover
+/// triangles of the chunk's sensor meshes (body 0x800, outside the mover's
+/// 0x1481) are gone.
 #[test]
 #[ignore = "slow: requires an Overwatch 1.74 install; checks every authored map's native collision"]
-fn slow_every_authored_map_preserves_owner_movement_native_records() {
+fn slow_every_authored_map_moves_on_the_canonical_world_with_only_the_native_findings() {
+    use lucy_physics::contact::world::MOVER_BODIES;
     let install = lucy_assets::Install::open(&lucy_testkit::game_dir(), "enUS").unwrap();
     let runtime = lucy_testkit::runtime_dir();
     let maps = lucy_testkit::runtime_json("data/game_maps_174.json");
@@ -835,6 +939,9 @@ fn slow_every_authored_map_preserves_owner_movement_native_records() {
     let mode_props = read_mode_props(&runtime.join("data/collision_props_174.json")).unwrap();
     let model_areas = MapAreaData::load(&runtime.join("data")).unwrap();
     let mut covered = BTreeSet::new();
+    let mut mover_rounds = BTreeMap::new();
+    let mut sensor_triangles = BTreeMap::new();
+    let same: fn(u16) -> u16 = |mask| mask;
     for (map, authored) in maps {
         let guid = parse_guid(map).unwrap();
         let name = authored["name"].as_str().expect("authored map name");
@@ -851,12 +958,41 @@ fn slow_every_authored_map_preserves_owner_movement_native_records() {
             prop_records_sha256: None,
         };
         let rays = read_ray_cache(rays.bytes.as_slice(), identity).unwrap();
-        let old = [8, 16].map(|owner| project_movement_cache(&movement, owner));
-        let full = [8, 16].map(|owner| project_movement_cache(&rays, owner));
-        for (owner, (old, full)) in [8, 16].into_iter().zip(old.iter().zip(&full)) {
+        let project = |cache, admission, packing| {
+            [8, 16].map(|owner| project_movement_cache(cache, owner, admission, packing))
+        };
+        let legacy = project(&movement, Admission::Legacy, same);
+        let native = project(&movement, Admission::Native, same);
+        // The ray cache's props in the movement cache's flag packing, then
+        // as its own world holds them.
+        let legacy_full = project(&rays, Admission::Legacy, movement_packing);
+        let native_full = project(&rays, Admission::Native, movement_packing);
+        let native_rays = project(&rays, Admission::Native, same);
+        for (index, owner) in [8u16, 16].into_iter().enumerate() {
             assert_eq!(
-                old, full,
+                legacy[index], legacy_full[index],
                 "{map} {name}: owner {owner}: complete source records/order"
+            );
+            assert_eq!(
+                native[index], native_full[index],
+                "{map} {name}: owner {owner}: native records/order"
+            );
+            // The canonical movement: the chunk's rounds first, then the
+            // old records without the sensor bodies; nothing else differs.
+            let rounds = native_full[index]
+                .iter()
+                .take_while(|proxy| {
+                    proxy.frame.is_none()
+                        && matches!(proxy.geometry.as_ref(), MovementGeometry::Round { .. })
+                })
+                .count();
+            assert_eq!(
+                native_full[index][rounds..].iter().collect::<Vec<_>>(),
+                legacy_full[index]
+                    .iter()
+                    .filter(|proxy| proxy.body & MOVER_BODIES != 0)
+                    .collect::<Vec<_>>(),
+                "{map} {name}: owner {owner}: canonical movement findings",
             );
             let modes = authored["modes"].as_array().expect("authored map modes");
             assert!(
@@ -867,16 +1003,6 @@ fn slow_every_authored_map_preserves_owner_movement_native_records() {
                 let mode = parse_guid(mode.as_str().unwrap()).unwrap();
                 let empty = BTreeSet::new();
                 let identifiers = mode_props.get(&mode).unwrap_or(&empty);
-                let selected = |proxy: &&MovementProjection| {
-                    proxy
-                        .identifier
-                        .is_none_or(|identifier| identifiers.contains(&identifier))
-                };
-                assert_eq!(
-                    old.iter().filter(selected).collect::<Vec<_>>(),
-                    full.iter().filter(selected).collect::<Vec<_>>(),
-                    "{map} {name}: mode {mode:016X}, owner {owner}",
-                );
                 // Different cache catalogs can number the same prop group
                 // differently; selection is checked by authored identifier.
                 for cache in [&movement, &rays] {
@@ -891,6 +1017,30 @@ fn slow_every_authored_map_preserves_owner_movement_native_records() {
                 }
             }
         }
+        let short = guid & 0xFFFF_FFFF;
+        let rounds = rays
+            .rounds
+            .iter()
+            .filter(|round| round.body() & MOVER_BODIES != 0 && round.admission() & 0x18 != 0)
+            .count();
+        if rounds > 0 {
+            mover_rounds.insert(short, rounds);
+        }
+        // The movement cache keeps only mover triangles.
+        let sensors: usize = movement
+            .meshes
+            .iter()
+            .filter(|mesh| mesh.body & MOVER_BODIES == 0)
+            .map(|mesh| mesh.triangles.len())
+            .sum::<usize>()
+            + movement
+                .hulls
+                .iter()
+                .filter(|hull| hull.body & MOVER_BODIES == 0)
+                .count();
+        if sensors > 0 {
+            sensor_triangles.insert(short, sensors);
+        }
         let all: BTreeSet<_> = movement
             .header
             .identifiers
@@ -901,10 +1051,17 @@ fn slow_every_authored_map_preserves_owner_movement_native_records() {
         let old_world = ContactWorld::from_movement_cache(movement, &all).unwrap();
         let full_world = ContactWorld::from_full_ray_cache(rays, &all, identity).unwrap();
         for (index, owner) in [8, 16].into_iter().enumerate() {
-            assert_native_movement_projection(&old_world, &old[index], owner);
-            assert_native_movement_projection(&full_world, &full[index], owner);
+            assert_native_movement_projection(&old_world, &native[index], owner);
+            assert_native_movement_projection(&full_world, &native_rays[index], owner);
         }
-        drop((old_world, full_world, old, full));
+        drop((
+            old_world,
+            full_world,
+            legacy,
+            native,
+            legacy_full,
+            native_full,
+        ));
         assert!(
             covered.insert(guid),
             "map catalog identities must be unique"
@@ -916,6 +1073,37 @@ fn slow_every_authored_map_preserves_owner_movement_native_records() {
         maps.keys()
             .map(|map| parse_guid(map).unwrap())
             .collect::<BTreeSet<_>>()
+    );
+    // Finding 1, by map: the chunk's non-sensor spheres and capsules with a
+    // team bit (137 capsules and 23 spheres, 22 of them on `0891`).
+    assert_eq!(
+        mover_rounds,
+        BTreeMap::from([
+            (0x0184, 2),
+            (0x01DB, 4),
+            (0x02AF, 4),
+            (0x04B7, 14),
+            (0x05BB, 8),
+            (0x068D, 6),
+            (0x06AB, 6),
+            (0x06C9, 3),
+            (0x0717, 11),
+            (0x0736, 19),
+            (0x0738, 6),
+            (0x07F4, 23),
+            (0x07FD, 23),
+            (0x0891, 22),
+            (0x0A84, 4),
+            (0x0CAC, 4),
+            (0x0CD3, 1),
+        ])
+    );
+    assert_eq!(mover_rounds.values().sum::<usize>(), 160);
+    // Finding 2: the mover triangles of chunk sensor meshes, four on each of
+    // four maps; no sensor polytope carries a team bit.
+    assert_eq!(
+        sensor_triangles,
+        BTreeMap::from([(0x069E, 4), (0x074A, 4), (0x074C, 4), (0x074D, 4)])
     );
 }
 
@@ -969,13 +1157,17 @@ fn native_scene_order_restores_authored_parts_without_changing_mover_order() {
             .filter(|&id| world.shapes()[id as usize].geometry().mask() & 8 != 0)
             .collect::<Vec<_>>()
     };
-    let scene = |flags, mask| {
+    let scene = |bodies, mask| {
         world
             .scene_candidates(
                 bounds.low.map(f64::from),
                 bounds.high.map(f64::from),
-                flags,
-                mask,
+                SceneFilter {
+                    mask,
+                    bodies,
+                    group: 0,
+                    skip_mask: false,
+                },
             )
             .collect::<Vec<_>>()
     };
@@ -1009,7 +1201,7 @@ fn native_scene_order_restores_authored_parts_without_changing_mover_order() {
                 start: [0.0; 3],
                 end: [0.0, 0.0, 6.0],
                 radius: 0.0,
-                category: 8,
+                filter: SceneFilter::mover(8),
                 hit_initial_overlap: false,
             })
             .unwrap()
@@ -1026,7 +1218,7 @@ fn mover_ordinals_match_full_native_sources_not_just_nodes_or_categories() {
         json!({
             "kind": "mesh", "category": 128, "mask": 88, "node": 17,
             "vertices": [[x, 0, 0], [x, 1, 0], [x + 1, 0, 0], [x + 1, 1, 0]],
-            "triangles": [[0, 1, 2, -1, 3, -1, mask, 24609]],
+            "triangles": [[0, 1, 2, -1, 3, -1, mask, 24609, 0]], "nodes": "",
         })
     };
     let first = mover(0, 8);
@@ -1035,8 +1227,8 @@ fn mover_ordinals_match_full_native_sources_not_just_nodes_or_categories() {
         "kind": "mesh", "category": 128, "mask": 88, "node": 17,
         "vertices": [[10, 0, 0], [10, 1, 0], [11, 0, 0],
                      [0, 0, 0], [0, 1, 0], [1, 0, 0], [1, 1, 0]],
-        "triangles": [[0, 1, 2, -1, -1, -1, 64, 1],
-                      [3, 4, 5, -1, 6, -1, 8, 24609]],
+        "triangles": [[0, 1, 2, -1, -1, -1, 64, 1, 0],
+                      [3, 4, 5, -1, 6, -1, 8, 24609, 0]], "nodes": "",
     });
     let mut query_only = mover(10, 64);
     query_only["mask"] = json!(64);
@@ -1125,16 +1317,16 @@ fn mover_ordinals_match_full_native_sources_not_just_nodes_or_categories() {
 /// retains original native indices, whereas the old cache compacted them.
 /// Every geometry/metadata float is compared by bits.
 fn native_mover_records(world: &ContactWorld, owner: u16) -> Vec<Vec<u32>> {
-    use lucy_physics::contact::round::RoundShape;
+    use lucy_physics::contact::{round::RoundShape, world::SceneFilter};
     let mut records = Vec::new();
     for proxy in world.shapes() {
-        if proxy.geometry().mask() & owner == 0 {
+        if !SceneFilter::mover(owner).admits(proxy.filter()) {
             continue;
         }
         let mut record = vec![
             u32::from(proxy.geometry().mask()),
-            u32::from(proxy.surface_flags()),
-            proxy.body_category().map_or(u32::MAX, u32::from),
+            proxy.properties(),
+            u32::from(proxy.body_category()),
         ];
         if let Some(frame) = proxy.frame() {
             record.push(1);
@@ -1145,10 +1337,7 @@ fn native_mover_records(world: &ContactWorld, owner: u16) -> Vec<Vec<u32>> {
         }
         match proxy.geometry() {
             StaticGeometry::Mesh(mesh) => {
-                let Some(bounds) = mesh.bounds() else {
-                    continue;
-                };
-                let features = mesh.query(bounds.low, bounds.high, owner);
+                let features = every_feature(mesh, owner);
                 if features.is_empty() {
                     continue;
                 }
