@@ -74,7 +74,7 @@ pub const CATEGORY_VARIABLE: u64 = 1226;
 pub const ARMS_FORWARD: u64 = 0x0280_0000_0000_007F;
 
 /// A bone's transform: rotation (x, y, z, w), scale, translation.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 pub(crate) struct Transform {
     pub rotation: [f64; 4],
     pub scale: Vec3,

@@ -202,6 +202,7 @@ pub struct SceneAssets {
     /// The bot bodies' rigs (`game_bot_animation_174.json`).
     bot_rigs: BotRigCatalog,
     respawns: RespawnTimes,
+    spawn_geometry: Arc<crate::spawn_geometry::SpawnGeometry>,
     stats: Arc<StatsCatalog>,
     /// The stats the server counts (the Tab board's player list).
     board: BoardStats,
@@ -300,6 +301,7 @@ pub struct PreparedScene {
     stats: Arc<StatsCatalog>,
     board: BoardStats,
     pub owner_body_factory: Option<Arc<OwnerBodyFactory>>,
+    spawn_geometry: Arc<crate::spawn_geometry::SpawnGeometry>,
     /// The mode posts hero switches in the chat (notices.py).
     switch_notices: bool,
     /// The map's AI navigation, when the data has it (Practice vs AI).
@@ -406,6 +408,9 @@ impl SceneAssets {
                 build_collision: None,
                 mode_props: read_mode_props(&data.join("collision_props_174.json"))?,
                 scripts: OnceLock::new(),
+                spawn_geometry: Arc::new(crate::spawn_geometry::SpawnGeometry::load(
+                    data.join(crate::spawn_geometry::FILE),
+                )?),
                 codecs,
                 owner_bodies: Mutex::default(),
                 bot_unknowns: Unknowns::for_build(),
@@ -772,6 +777,7 @@ impl SceneAssets {
             stats: Arc::clone(&self.stats),
             board: self.board,
             owner_body_factory: None,
+            spawn_geometry: Arc::clone(&self.spawn_geometry),
             switch_notices: switch_notices(self.modes.get(map_mode)),
             navigation,
             paths: PathBudget::default(),
@@ -1113,6 +1119,11 @@ impl PreparedScene {
     /// gives none.
     pub fn body_hardpoints(&self, body: u64) -> Option<Arc<Hardpoints>> {
         self.hitboxes.hardpoints(body)
+    }
+
+    /// The single shared skeleton source which places this body's hit shapes.
+    pub fn body_model_frames(&self, body: u64) -> Option<Arc<lucy_script::expr::ModelFrames>> {
+        self.hitboxes.model_frames(body)
     }
 
     /// The body's derived first-person profile, without fallback-hero eyes.
@@ -1527,6 +1538,14 @@ impl PreparedScene {
     /// The stats the server counts for each player.
     pub fn board_stats(&self) -> &BoardStats {
         &self.board
+    }
+
+    pub(crate) fn spawn_geometry(&self) -> &Arc<crate::spawn_geometry::SpawnGeometry> {
+        &self.spawn_geometry
+    }
+
+    pub(crate) fn ray_body_mask(&self, profile: Option<u64>) -> u16 {
+        self.ray_profiles.body_mask(profile)
     }
 
     /// A player's body as a target (combat.py `_targets`): standing, the
@@ -2000,12 +2019,19 @@ type BodyTags = HashMap<u64, Arc<BTreeSet<u64>>>;
 /// The target tags of every body definition the bundles give them for: the
 /// heroes' (hero bundle) and the bots' (bot bundle).
 fn body_tags(graphs: &GraphStore, bots: Option<&GraphStore>) -> BodyTags {
-    let heroes = graphs.bodies().iter();
-    let bots = bots.into_iter().flat_map(|bots| bots.entity_bodies());
-    heroes
-        .chain(bots)
-        .filter_map(|(guid, body)| Some((*guid, Arc::new(body.target_tags.clone()?))))
-        .collect()
+    let mut tags = BodyTags::new();
+    for store in std::iter::once(graphs).chain(bots) {
+        for definitions in [store.bodies(), store.entity_bodies()] {
+            for (&guid, body) in definitions {
+                if let Some(authored) = body.target_tags.as_ref()
+                    && let std::collections::hash_map::Entry::Vacant(entry) = tags.entry(guid)
+                {
+                    entry.insert(Arc::new(authored.clone()));
+                }
+            }
+        }
+    }
+    tags
 }
 
 /// The version of a collision cache file, `None` when it is none
@@ -2424,6 +2450,8 @@ mod tests {
             tags: None,
             health: None,
             hardpoints: None,
+            transform: None,
+            model_frames: None,
             spawned: Vec::new(),
             movement_parent: None,
         };
@@ -2536,6 +2564,8 @@ mod tests {
             tags: None,
             health: None,
             hardpoints: None,
+            transform: None,
+            model_frames: None,
             spawned: Vec::new(),
             movement_parent: None,
         };
@@ -2652,6 +2682,7 @@ mod tests {
             dead: false,
             health: None,
             hardpoints: None,
+            model_frames: None,
             tags: None,
             ai: None,
             dealt: Vec::new(),
@@ -2950,6 +2981,7 @@ mod tests {
             dead: false,
             health: None,
             hardpoints: scene.body_hardpoints(hero.body),
+            model_frames: scene.body_model_frames(hero.body),
             tags: scene.body_tags(hero.body),
             ai: None,
             dealt: Vec::new(),

@@ -80,6 +80,12 @@ impl AttachmentFrame {
         Self(Matrix::from_rows(rows, origin, node != 0))
     }
 
+    /// Tick-end live-position quantization (B745E0 -> B746F0 -> B77730).
+    /// Keep the multiply and half-step in float32, including negative ties.
+    pub fn snap(position: Vec3) -> Vec3 {
+        position.map(|part| (part * 1024.0 + 0.5).floor() / 1024.0)
+    }
+
     pub fn place(&self, local: Vec3) -> Vec3 {
         self.0.place(local)
     }

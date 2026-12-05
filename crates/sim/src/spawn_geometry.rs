@@ -105,13 +105,18 @@ impl SpawnGeometry {
         self.0.contains_key(&definition)
     }
 
-    /// Whether this definition has a native hostile-only damage barrier
-    /// receiver. This is data-driven; no hero/definition list is involved.
-    pub fn barrier(&self, definition: u64) -> bool {
-        self.0
+    /// Native rays visit model hit shapes in component26 spatial group0x10000.
+    /// Derive only that routing membership, not unrelated hero/body kinds.
+    pub(crate) fn query_filter_bits(&self, definition: u64) -> u64 {
+        if self
+            .0
             .get(&definition)
-            .and_then(|model| model.receiver.as_ref())
-            .is_some_and(|receiver| receiver.result_a == 0 && receiver.result_b == 7)
+            .is_some_and(|model| model.parts.iter().any(|part| part.category == 0))
+        {
+            0x1_0000
+        } else {
+            0
+        }
     }
 
     /// A model at `position`/`rotation`, swept by the shot's sphere. Physics
@@ -128,9 +133,12 @@ impl SpawnGeometry {
         radius: f64,
         profile: Option<u64>,
         body_mask: u16,
+        model_shapes: bool,
         hostile: bool,
     ) -> Option<ModelHit> {
         let model = self.0.get(&definition)?;
+        // AFE420 returns13 for hostile/source-less contacts when no valid
+        // receiver resolves, and0 for nonhostile contacts.
         let receiver = model
             .receiver
             .as_ref()
@@ -154,7 +162,9 @@ impl SpawnGeometry {
         let direction = rotate(back, direction);
         let mut hit: Option<SurfaceHit> = None;
         for part in &model.parts {
-            if part.category != 0 && part.category & body_mask == 0 {
+            if (part.category == 0 && !model_shapes)
+                || (part.category != 0 && part.category & body_mask == 0)
+            {
                 continue;
             }
             let reach = hit.map_or(reach, |hit| hit.distance);
@@ -343,6 +353,11 @@ mod tests {
                 "receiver":{"result_a":0,"result_b":7,"overrides":[
                     {"profiles":["0x0690000000000002"],"result_a":1,"result_b":0}
                 ]}
+            },
+            "0x04000000000013F5":{
+                "parts":[{"category":0,"kind":"sphere","mask":65535,
+                    "material":0,"surface_flags":0,"center":[0,0,0],"radius":1.5}],
+                "receiver":null
             }
         }"#,
         )
@@ -358,6 +373,7 @@ mod tests {
                 0.25,
                 profile,
                 0,
+                true,
                 hostile,
             )
         };
@@ -369,5 +385,40 @@ mod tests {
             cast(Some(0x0690_0000_0000_0002), false).unwrap().receiver,
             1
         );
+        assert_eq!(geometry.query_filter_bits(0x0400_0000_0000_13f4), 0x1_0000);
+        assert!(
+            geometry
+                .cast(
+                    0x0400_0000_0000_13f4,
+                    [10.0, 0.0, 0.0],
+                    [0.0, 0.0, 0.0, 1.0],
+                    [10.0, 0.0, -4.0],
+                    [0.0, 0.0, 1.0],
+                    10.0,
+                    0.25,
+                    None,
+                    0,
+                    false,
+                    true,
+                )
+                .is_none()
+        );
+        let without_receiver = |hostile| {
+            geometry.cast(
+                0x0400_0000_0000_13f5,
+                [10.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+                [10.0, 0.0, -4.0],
+                [0.0, 0.0, 1.0],
+                10.0,
+                0.25,
+                None,
+                0,
+                true,
+                hostile,
+            )
+        };
+        assert_eq!(without_receiver(true).unwrap().receiver, 13);
+        assert!(without_receiver(false).is_none());
     }
 }

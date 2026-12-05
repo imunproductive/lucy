@@ -3,7 +3,7 @@
 //! cleanup; the match supplies native transform/ownership and routes the
 //! graphs' outputs, rather than implementing each hero's ability again.
 
-use std::sync::Arc;
+use std::{io, sync::Arc};
 
 use lucy_script::{
     codecs::CodecTable,
@@ -60,6 +60,7 @@ struct Spawned {
 pub struct SpawnedEntities {
     graphs: Arc<GraphStore>,
     codecs: CodecTable,
+    geometry: Arc<crate::spawn_geometry::SpawnGeometry>,
     mode: u64,
     ruleset: u64,
     mode_random: f32,
@@ -86,6 +87,7 @@ pub struct SpawnedEntities {
 impl SpawnedEntities {
     pub fn new(
         graphs: Arc<GraphStore>,
+        geometry: Arc<crate::spawn_geometry::SpawnGeometry>,
         mode: u64,
         ruleset: u64,
         mode_random: f32,
@@ -94,6 +96,7 @@ impl SpawnedEntities {
         Self {
             graphs,
             codecs: CodecTable::client(),
+            geometry,
             mode,
             ruleset,
             mode_random,
@@ -180,6 +183,46 @@ impl SpawnedEntities {
         self.spawned.iter_mut().map(|item| &mut item.actor)
     }
 
+    /// Run a native query against each existing actor with the shared
+    /// candidate buffer lent to its world, without cloning it per actor.
+    pub(crate) fn try_for_each_actor(
+        &mut self,
+        mut visit: impl FnMut(&mut Actor) -> io::Result<()>,
+    ) -> io::Result<()> {
+        for item in &mut self.spawned {
+            item.actor.world.targets = Some(std::mem::take(&mut self.candidates));
+            let result = visit(&mut item.actor);
+            self.candidates = item
+                .actor
+                .world
+                .targets
+                .take()
+                .expect("native actor query preserves its lent candidates");
+            result?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn with_actor<R>(
+        &mut self,
+        entity: u32,
+        visit: impl FnOnce(&mut Actor) -> R,
+    ) -> Option<R> {
+        let actor = &mut self
+            .spawned
+            .iter_mut()
+            .find(|item| item.actor.entity == entity)?
+            .actor;
+        actor.world.targets = Some(std::mem::take(&mut self.candidates));
+        let result = visit(actor);
+        self.candidates = actor
+            .world
+            .targets
+            .take()
+            .expect("native actor query preserves its lent candidates");
+        Some(result)
+    }
+
     /// Transfer a live native component to possession without ending or
     /// restarting any of its instances.
     pub fn take_actor(&mut self, entity: u32) -> Option<Actor> {
@@ -192,8 +235,7 @@ impl SpawnedEntities {
 
     /// Apply native damage using the caller's pool policy, then deliver
     /// the ordinary graph damage/death messages on this exact component.
-    /// Barrier receivers drain pools without latching a body death; the
-    /// receiver service, not a hero check here, selects that policy.
+    /// Graph-owned actors drain pools without inventing a native death rule.
     pub fn damage_actor(
         &mut self,
         entity: u32,
@@ -230,7 +272,7 @@ impl SpawnedEntities {
             }
             component.set_entity_variable(
                 478,
-                lucy_script::wire::Value::Bool(world.vitals.total() <= 0.0),
+                lucy_script::wire::Value::Bool(world.vitals.death().is_some()),
                 world,
             )?;
             component.receive_message(source.killer, message, parameters, world)?;
@@ -336,6 +378,7 @@ impl SpawnedEntities {
         origin: ActorOrigin,
     ) -> bool {
         self.frame = tick;
+        let filter_bits = self.geometry.query_filter_bits(creation.definition);
         match Actor::start(
             Arc::clone(&self.graphs),
             entity,
@@ -350,6 +393,7 @@ impl SpawnedEntities {
             self.mode_random,
             self.map_rays.clone(),
             &self.foreign_variables,
+            filter_bits,
             matches!(origin, ActorOrigin::Projectile(_)),
             &mut self.candidates,
         ) {
@@ -797,6 +841,8 @@ mod tests {
             tags: None,
             health: None,
             hardpoints: None,
+            transform: None,
+            model_frames: None,
             spawned: Vec::new(),
             movement_parent: None,
         }
@@ -806,7 +852,7 @@ mod tests {
         const SOURCE: u32 = 0xa000_0101;
         let data = lucy_testkit::runtime_dir().join("data");
         let graphs = Arc::new(GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap());
-        let mut spawned = SpawnedEntities::new(graphs, 0, 0, 0.0, None);
+        let mut spawned = SpawnedEntities::new(graphs, Arc::default(), 0, 0, 0.0, None);
         let foreign: Arc<[(u32, Variables)]> =
             Arc::from([(SOURCE, Variables::from([(253, Value::Float(200.0))]))]);
         spawned.set_foreign_variables(&foreign);
@@ -1022,7 +1068,7 @@ mod tests {
         const ACTOR: u32 = 0x8f00_0042;
         let data = lucy_testkit::runtime_dir().join("data");
         let graphs = Arc::new(GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap());
-        let mut spawned = SpawnedEntities::new(graphs, 0, 0, 0.0, None);
+        let mut spawned = SpawnedEntities::new(graphs, Arc::default(), 0, 0, 0.0, None);
         let foreign: Arc<[(u32, lucy_script::wire::Variables)]> = Arc::from([(
             SOURCE,
             lucy_script::wire::Variables::from([(253, Value::Float(100.0))]),
@@ -1129,7 +1175,7 @@ mod tests {
         const OPEN: u32 = 100;
         let data = lucy_testkit::runtime_dir().join("data");
         let graphs = Arc::new(GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap());
-        let mut fields = SpawnedEntities::new(Arc::clone(&graphs), 0, 0, 0.0, None);
+        let mut fields = SpawnedEntities::new(Arc::clone(&graphs), Arc::default(), 0, 0, 0.0, None);
         let shot = (
             BodyId {
                 entity: SOLDIER,
@@ -1265,6 +1311,7 @@ mod tests {
         let graphs = Arc::new(GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap());
         let mut spawned = SpawnedEntities::new(
             Arc::clone(&graphs),
+            Arc::default(),
             PRACTICE_RANGE_MODE,
             PRACTICE_RANGE_RULESET,
             0.0,
@@ -1383,7 +1430,7 @@ mod tests {
         );
         // Real derivation omits this empty-root definition from the legacy
         // graph index. Metadata alone must admit both physical identities.
-        let mut spawned = SpawnedEntities::new(graphs, 0, 0, 0.0, None);
+        let mut spawned = SpawnedEntities::new(graphs, Arc::default(), 0, 0, 0.0, None);
         let shot = (
             BodyId {
                 entity: 0xa000_0101,

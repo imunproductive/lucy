@@ -73,6 +73,8 @@ use lucy_wire::{
     entity::{EntityUpdate, GAME_MODE_ENTITY, Operation},
 };
 
+mod actors;
+
 /// Stand-in respawn wait in a mode whose graph sends no respawn time
 /// (combat.py `RESPAWN`), for a body no mode body script counts the respawn
 /// of (`crate::replication::WorldDelivery::respawn_due`); [`RespawnTimes`]
@@ -590,6 +592,7 @@ pub struct PlayerTarget {
     /// Its body definition's model hardpoints, if the data gives them
     /// ([`PreparedScene::body_hardpoints`]).
     pub hardpoints: Option<Arc<Hardpoints>>,
+    pub model_frames: Option<Arc<lucy_script::expr::ModelFrames>>,
     /// An AI hero's AI entity, which possesses the body; none for a
     /// human's.
     pub ai: Option<AiControl>,
@@ -737,6 +740,7 @@ impl Combat {
             field_ids: FieldIds::default(),
             spawned: SpawnedEntities::new(
                 scene.shared_graphs(),
+                Arc::clone(scene.spawn_geometry()),
                 scene.map().mode_guid,
                 scene.map().ruleset,
                 scene.mode_random(),
@@ -814,6 +818,14 @@ impl Combat {
                     spawned: Vec::new(),
                     movement_parent: None,
                     hardpoints: None,
+                    transform: Some({
+                        let (sin, cos) = pose.yaw.sin_cos();
+                        lucy_script::expr::EntityTransform {
+                            rows: [[cos, 0.0, sin], [0.0, 1.0, 0.0], [-sin, 0.0, cos]],
+                            translation: pose.feet,
+                        }
+                    }),
+                    model_frames: None,
                 }
             };
         self.players
@@ -828,6 +840,7 @@ impl Combat {
                     ai_control: target.ai,
                     spawned: self.spawned.owned_by(target.body),
                     hardpoints: target.hardpoints.clone(),
+                    model_frames: target.model_frames.clone(),
                     movement_parent: target.movement_parent,
                     eye_position: target.eye_position,
                     ..candidate(
@@ -852,6 +865,7 @@ impl Combat {
                     .map(|target| target.vitals.lock().expect("bot vitals poisoned"));
                 TargetCandidate {
                     hardpoints: scene.body_hardpoints(bot.spawn.body),
+                    model_frames: scene.body_model_frames(bot.spawn.body),
                     movement_parent: bot.movement_parent(),
                     eye_position: scene.body_eyes(bot.spawn.body).map(|eyes| {
                         let [x, y, z] = bot.position;
@@ -1111,6 +1125,21 @@ impl Combat {
         if traced {
             trace_shot(shooter, shot_frame, view, ray, &candidates);
         }
+        let actor = if ray.hit.amount.is_finite() && ray.hit.amount > 0.0 {
+            self.actor_query(
+                scene,
+                &actors::ModelQuery {
+                    origin: ray.origin,
+                    direction: ray.direction,
+                    reach: ray.reach,
+                    radius: 0.0,
+                    source: Some(shooter.source),
+                    ray_profile,
+                },
+            )?
+        } else {
+            None
+        };
         let impact = {
             let (mut wall, bot_scripts, bots, _) = scene.projectile_rays_and_bots();
             let eligible = |entity| {
@@ -1126,19 +1155,24 @@ impl Combat {
                         })
                     })
             };
-            ray.resolve(&candidates, eligible, |origin, direction, reach, radius| {
-                wall(
-                    origin,
-                    direction,
-                    reach,
-                    ray_profile,
-                    if radius > 0.0 {
-                        crate::projectile_flight::MapShape::Sphere(radius)
-                    } else {
-                        crate::projectile_flight::MapShape::Ray
-                    },
-                )
-            })
+            ray.resolve(
+                &candidates,
+                actor.map(|contact| (contact.model.distance, contact.entity)),
+                eligible,
+                |origin, direction, reach, radius| {
+                    wall(
+                        origin,
+                        direction,
+                        reach,
+                        ray_profile,
+                        if radius > 0.0 {
+                            crate::projectile_flight::MapShape::Sphere(radius)
+                        } else {
+                            crate::projectile_flight::MapShape::Ray
+                        },
+                    )
+                },
+            )
             .map_err(io::Error::other)?
         };
         if traced {
@@ -1187,8 +1221,9 @@ impl Combat {
     /// is: the damage message, the stats, a death and its respawn follow.
     /// Its instigator is the shooter, a player's body or a bot as the match
     /// last placed them, or a server placeable of the map (the spawn room
-    /// `0D62` that `0C8E` st13's heal names, `#40`); another instigator
-    /// changes nothing. The server's native rule decides who takes it
+    /// `0D62` that `0C8E` st13's heal names, `#40`), or a graph-created
+    /// actor. Actor targets take the graph's explicit damage/heal choice.
+    /// Another instigator changes nothing. The native rule for bodies is
     /// (assumption, as for the shots: combat.py `_enemies`): damage strikes
     /// an enemy of the instigator (anyone in a free-for-all) and the
     /// instigator's own body (the enemy spawn room `0C8E` st45), a heal an
@@ -1297,9 +1332,6 @@ impl Combat {
             self.auras.extend(aura);
             return None;
         }
-        if environment || !visible(target) {
-            return None;
-        }
         let impact = Impact {
             entity: target,
             distance: 0.0,
@@ -1309,6 +1341,21 @@ impl Combat {
             tags: change.tags,
             heal: if change.heal { change.amount } else { 0.0 },
         };
+        if self.apply_actor_impact(
+            scene,
+            shooter,
+            None,
+            context,
+            &impact,
+            None,
+            Some(change.heal),
+        ) {
+            self.auras.extend(aura);
+            return None;
+        }
+        if environment || !visible(target) {
+            return None;
+        }
         let mut hit =
             self.apply_bot_impact(scene, shooter, change.frame, None, context, &impact, None)?;
         hit.source = change.source;
@@ -1323,7 +1370,7 @@ impl Combat {
     /// it (his player entity, the controller, standing for it: the
     /// Workshop's Heal `137C` names the healer player as its instigator,
     /// `STU_77B0987E(#18739[1])`, where Damage `1483` takes his body with
-    /// `STU_CF348C08`), or a living bot.
+    /// `STU_CF348C08`), a living bot, or a graph-created actor.
     fn shooter(&self, scene: &PreparedScene, entity: u32) -> Option<Shooter> {
         if let Some(slot) = self
             .players
@@ -1344,6 +1391,19 @@ impl Combat {
                 source: entity,
                 team: bot.spawn.team,
                 bot: true,
+            })
+            .or_else(|| {
+                self.spawned
+                    .actors()
+                    .find(|actor| actor.entity == entity)
+                    .map(|actor| Shooter {
+                        source: entity,
+                        team: u8::try_from(lucy_script::expr::team_from_filter(
+                            actor.world.body_filter,
+                        ))
+                        .unwrap_or(u8::MAX),
+                        bot: false,
+                    })
             })
     }
 
@@ -1398,8 +1458,8 @@ impl Combat {
         (scaled.apply(amount), tags)
     }
 
-    /// The modifiers the shooter holds now: a bot's from its script, a
-    /// player's as [`PlayerTarget::dealt`] has them.
+    /// The modifiers the shooter holds now: a bot's or actor's from its
+    /// existing script world, a player's as [`PlayerTarget::dealt`] has them.
     fn dealt_modifiers<'a>(
         &'a self,
         scene: &'a PreparedScene,
@@ -1417,7 +1477,12 @@ impl Combat {
             .flatten()
             .into_iter()
             .flat_map(|slot| &slot.target.dealt);
-        bot.chain(player)
+        let actor = self
+            .spawned
+            .actors()
+            .filter(move |actor| actor.entity == source)
+            .flat_map(|actor| actor.world.effects.modifiers());
+        bot.chain(player).chain(actor)
     }
 
     /// The notices of the changes modifiers made to the hits since the
@@ -1855,7 +1920,7 @@ impl Combat {
         failed.map_or(Ok(hits), Err)
     }
 
-    /// combat.py `_damage`: a bot's pools change here; a player's hit waits
+    /// combat.py `_damage`: bot and actor pools change here; a player's hit waits
     /// for the match. An ally of the shooter (the hits that strike allies
     /// alone reach one) takes the impact's heal instead (combat.py
     /// `_heal`, leafall903/ORPHEUS (MIT) commit c239a84), and no damage.
@@ -1913,13 +1978,16 @@ impl Combat {
             }
             return None;
         }
+        if self.apply_actor_impact(scene, shooter, world_tick, context, impact, launched, None) {
+            return None;
+        }
         self.apply_bot_impact(
             scene, shooter, shot_frame, world_tick, context, impact, launched,
         )
     }
 
     /// Where a shooter's feet were as the match last placed them: a
-    /// player's body as recorded this tick, else a bot.
+    /// player's body as recorded this tick, else a bot or actor.
     fn feet(&self, scene: &PreparedScene, entity: u32) -> Option<Vec3> {
         self.players
             .iter()
@@ -1931,6 +1999,12 @@ impl Combat {
                     .iter()
                     .find(|bot| bot.entity == entity)
                     .map(|bot| bot.position)
+                    .or_else(|| {
+                        self.spawned
+                            .actors()
+                            .find(|actor| actor.entity == entity)
+                            .map(|actor| actor.model_frame().translation)
+                    })
             })
     }
 

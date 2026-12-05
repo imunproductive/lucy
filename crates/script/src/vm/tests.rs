@@ -5593,6 +5593,8 @@ fn body(entity: u32, team: u8, feet: [f64; 3]) -> TargetCandidate {
         tags: None,
         health: None,
         hardpoints: None,
+        transform: None,
+        model_frames: None,
         spawned: Vec::new(),
         movement_parent: None,
     }
@@ -8459,6 +8461,65 @@ fn weapon_hit_filters_read_live_health_relationship_and_actor_masks() {
     .unwrap();
     assert!(heal.admits_relation(false));
     assert!(!heal.admits_relation(true));
+}
+
+#[test]
+fn client_model_looks_keep_their_strict_state_lifetime_without_a_server_renderer() {
+    let fixture = graph(
+        42,
+        vec![
+            node(
+                0,
+                "STU_7D71FDF3",
+                Some(0),
+                json!({
+                    "m_BBBF2499":{"$":"STU_B5A0CAF0"},
+                    "m_CC4BEAB2":{"$":"STUConfigVarModelLook","m_modelLook":"0x01A0000000004366"},
+                }),
+            ),
+            node(
+                1,
+                "STUStatescriptEntry",
+                None,
+                json!({"m_outPlug":plug(&[(0,"m_beginPlug")], &[])}),
+            ),
+            node(
+                2,
+                "STUStatescriptEntryGameMessage",
+                None,
+                json!({
+                    "m_gameMessage":{"m_gameMessage":"0x0240000000000002"},
+                    "m_outPlug":plug(&[(0,"m_F198FD3A")], &[]),
+                }),
+            ),
+        ],
+        json!([0]),
+        json!([1, 2]),
+    );
+    let mut world = EmptyWorld;
+    let mut component = Component::start(
+        Arc::new(store(vec![fixture])),
+        7,
+        Variables::new(),
+        vec![Root::new(1, 42)],
+        0,
+        &mut world,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    for frame in [1, 16] {
+        component.advance_frame(frame, &mut world).unwrap();
+        let snapshot = component.snapshot().unwrap();
+        assert!(snapshot.diagnostics.is_empty(), "{snapshot:#?}");
+        assert!(snapshot.assumptions.is_empty(), "{snapshot:#?}");
+        assert!(snapshot.instances[&1].states[&0].active);
+    }
+    component
+        .queue_message(1, 0x0240_0000_0000_0002, Variables::new())
+        .unwrap();
+    component.run_now(&mut world).unwrap();
+    component.advance_frame(32, &mut world).unwrap();
+    assert!(!component.snapshot().unwrap().instances[&1].states[&0].active);
 }
 
 #[test]

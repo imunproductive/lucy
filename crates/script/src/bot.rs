@@ -1837,6 +1837,8 @@ mod tests {
         let projectile = ENTITY + 3;
         let deployable = ENTITY + 4;
         world.targets = Some(vec![TargetCandidate {
+            transform: None,
+            model_frames: None,
             eye_position: None,
             published_hero: None,
             entity: other,
@@ -1970,6 +1972,8 @@ mod tests {
 
         world.owner_position = Some([1.0, 2.0, 3.0]);
         let mut candidate = TargetCandidate {
+            transform: None,
+            model_frames: None,
             eye_position: None,
             published_hero: None,
             entity: ENTITY + 1,
@@ -2677,6 +2681,8 @@ mod tests {
                 tags: None,
                 health: None,
                 hardpoints: None,
+                transform: None,
+                model_frames: None,
                 spawned: Vec::new(),
                 movement_parent: None,
             };

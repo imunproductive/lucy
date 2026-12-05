@@ -201,6 +201,18 @@ pub struct ModelFrames {
 }
 
 impl ModelFrames {
+    /// Native parent-node and local offset without composing a world frame.
+    pub fn attachment(&self, bone: u32, hardpoint: Option<u64>) -> Option<ModelAttachmentPoint> {
+        match hardpoint {
+            Some(id) => self.hardpoints.get(&id).copied(),
+            None if bone == 0 || self.bones.contains_key(&bone) => Some(ModelAttachmentPoint {
+                bone,
+                translation: [0.0; 3],
+            }),
+            None => None,
+        }
+    }
+
     /// Resolve a root frame, explicit model bone, or authored hardpoint.
     /// None/None and native node0 select the component1 root before bones.
     /// B71FD0 supplies this same frame to action8 through B4ADA0/B76A30.
