@@ -39,7 +39,8 @@ use crate::{
     contact::solver::{Constraint, ContactPlane, project_target},
     contact::triangle::{SKIN, TOUCH, closest_parameters},
     contact::world::{
-        ContactQuery, ContactWorld, PROXY_MARGIN, StaticGeometry, StaticShape, WorldHit, overlaps,
+        ContactQuery, ContactWorld, PROXY_MARGIN, SceneFilter, StaticGeometry, StaticShape,
+        WorldHit, overlaps,
     },
 };
 
@@ -234,7 +235,7 @@ impl CharacterBody {
         let bounds = segment_bounds(capsule.a, capsule.b, reach);
         for id in self.world.query(bounds) {
             let shape = &self.world.shapes()[id as usize];
-            if shape.geometry().mask() & self.category != 0
+            if SceneFilter::mover(self.category).admits(shape.filter())
                 && overlaps_segment(shape, [capsule.a, capsule.b], reach, self.category)?
             {
                 return Ok(false);
@@ -390,7 +391,7 @@ impl CharacterBody {
         let before = self.contacts.len();
         for id in self.world.query(self.fat) {
             let shape = &self.world.shapes()[id as usize];
-            if shape.geometry().mask() & self.category != 0 && self.pairs.insert(id) {
+            if SceneFilter::mover(self.category).admits(shape.filter()) && self.pairs.insert(id) {
                 self.contacts
                     .push((id, ProxyContact::new(shape, self.category)));
             }
@@ -559,16 +560,20 @@ mod tests {
                             wings: [-1, first + 3, -1],
                             mask: 0x18,
                             surface: 0,
+                            material: 0,
                         },
                         Triangle {
                             corners: [first + 3, first + 2, first + 1],
                             wings: [-1, first, -1],
                             mask: 0x18,
                             surface: 0,
+                            material: 0,
                         },
                     ]
                 })
                 .collect(),
+            nodes: Vec::new(),
+            body: 1,
         };
         let geometry =
             StaticGeometry::Mesh(Arc::new(ContactMesh::new(mesh, [1.0; 3], 0x18).unwrap()));
@@ -747,14 +752,18 @@ mod tests {
                     wings: [-1, 3, -1],
                     mask,
                     surface: 0,
+                    material: 0,
                 },
                 Triangle {
                     corners: [3, 2, 1],
                     wings: [-1, 0, -1],
                     mask,
                     surface: 0,
+                    material: 0,
                 },
             ],
+            nodes: Vec::new(),
+            body: 1,
         };
         let geometry =
             StaticGeometry::Mesh(Arc::new(ContactMesh::new(mesh, [1.0; 3], mask).unwrap()));

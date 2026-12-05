@@ -31,7 +31,7 @@ use lucy_physics::{
     contact::{
         math::{ContactFrame, rotate as rotate_contact},
         mesh::ContactBounds,
-        world::{ContactWorld, StaticGeometry},
+        world::{ContactWorld, StaticGeometry, scene_category_admitted},
     },
     static_ray::{Vec3, capsule_entry_distance, segment_distance},
 };
@@ -177,8 +177,9 @@ pub struct ModelQueryPart {
     pub frame: ContactFrame,
     pub scene: CollisionScene,
     pub native: Arc<StaticGeometry>,
-    /// Solid highword flags; meshes preserve their flags per triangle.
-    pub surface_flags: Option<u16>,
+    /// A solid's property dword (low material, high surface flags); meshes
+    /// keep theirs per triangle.
+    pub properties: Option<u32>,
 }
 
 struct ModelQueryGeometry {
@@ -190,6 +191,8 @@ struct ModelQueryGeometry {
     scene: CollisionScene,
     native: Arc<StaticGeometry>,
     surface_flags: Option<u16>,
+    /// The shared physics proxy owned by this existing model slot, when placed.
+    native_proxy: Option<u32>,
 }
 
 /// The server placeables' models that the client's rays meet
@@ -242,8 +245,10 @@ impl PlaceableRays {
     /// `models`: authored parts with their initial query frames. Category
     /// zero is model-only geometry whose masks must already be normalized
     /// to `u16::MAX`; physics parts retain their authored geometry masks.
-    /// `query_parts`: legacy mover-shape IDs, entities and categories,
-    /// not a second model-geometry registry; `receivers`: entity receiver IDs.
+    /// `query_parts`: unique, ID-sorted legacy proxy metadata for shapes without
+    /// model slots (for example team walls). `bind_query_proxies` supplies exact
+    /// entity/category metadata for every bound physics part and replaces any
+    /// overlapping legacy record; `receivers`: entity receiver IDs.
     pub fn new(
         contacts: Arc<ContactWorld>,
         scenes: Vec<(usize, u32, u16, CollisionScene)>,
@@ -272,7 +277,8 @@ impl PlaceableRays {
                     category: model.category,
                     scene: model.scene,
                     native: model.native,
-                    surface_flags: model.surface_flags,
+                    surface_flags: model.properties.map(|properties| (properties >> 16) as u16),
+                    native_proxy: None,
                 }
             })
             .collect();
@@ -291,6 +297,39 @@ impl PlaceableRays {
         }
     }
 
+    /// Bind group-local physics proxies to their authored model slots. Their
+    /// pose and eligibility have exactly the same owner as the model query.
+    /// Publish their exact entity/category metadata for placement queries too,
+    /// retaining legacy unmapped proxies and sorting once by global proxy ID.
+    pub(crate) fn bind_query_proxies(
+        &mut self,
+        bindings: impl IntoIterator<Item = (usize, u32, u32)>,
+    ) {
+        let contacts = self.contacts.as_ref().expect("registered native world");
+        for (group, part, index) in bindings {
+            let slot = self.model_slots[&(group, part)];
+            let id = contacts.group_shapes(group).start + index;
+            self.models[slot].native_proxy = Some(id);
+            self.poses
+                .get_mut()
+                .unwrap()
+                .part_nodes
+                .insert(id, self.models[slot].node);
+        }
+        let legacy = self.query_parts.len();
+        for model in &self.models {
+            let Some(id) = model.native_proxy else {
+                continue;
+            };
+            let metadata = (id, model.entity, model.category);
+            match self.query_parts[..legacy].binary_search_by_key(&id, |&(id, _, _)| id) {
+                Ok(index) => self.query_parts[index] = metadata,
+                Err(_) => self.query_parts.push(metadata),
+            }
+        }
+        self.query_parts.sort_unstable_by_key(|&(id, _, _)| id);
+    }
+
     /// Publish the current query frames of registered model parts.
     /// Unknown keys are ignored; omitted parts retain their previous pose.
     pub(crate) fn pose_models(&self, frames: impl IntoIterator<Item = (usize, u32, ContactFrame)>) {
@@ -301,6 +340,15 @@ impl PlaceableRays {
                 if pose.frame != frame {
                     pose.frame = frame;
                     pose.bounds = self.models[slot].native.bounds(Some(frame));
+                    if let Some(id) = self.models[slot].native_proxy {
+                        let contacts = self.contacts.as_ref().expect("registered native world");
+                        let proxy = &contacts.shapes()[id as usize];
+                        if proxy.is_moving() && proxy.frame() != Some(frame) {
+                            contacts
+                                .place([(id, frame)])
+                                .expect("a moving model proxy has a finite frame");
+                        }
+                    }
                 }
             }
         }
@@ -312,6 +360,13 @@ impl PlaceableRays {
     pub fn set_model_part_enabled(&self, group: usize, part: u32, on: bool) {
         if let Some(&slot) = self.model_slots.get(&(group, part)) {
             self.poses.write().unwrap().query_poses[slot].enabled = on;
+            if let Some(id) = self.models[slot].native_proxy {
+                self.contacts
+                    .as_ref()
+                    .expect("registered native world")
+                    .set_shape_enabled(id, on)
+                    .expect("a model query proxy belongs to its native world");
+            }
         }
     }
 
@@ -550,7 +605,7 @@ impl PlaceableRays {
                 model.cast_ray(origin, direction, length, mask)
             }
         };
-        let mut hit = if body_mask & 0x81 != 0 {
+        let mut hit = if scene_category_admitted(None, body_mask) {
             cast(scene, origin, direction, length, mask)?.map(|hit| MapContact {
                 hit,
                 entity: 0,
@@ -564,7 +619,10 @@ impl PlaceableRays {
             return Ok(hit);
         };
         for (group, entity, category, model) in &self.scenes {
-            if category & body_mask == 0 || !contacts.is_on(*group) || caster == Some(*entity) {
+            if !scene_category_admitted(Some(*category), body_mask)
+                || !contacts.is_on(*group)
+                || caster == Some(*entity)
+            {
                 continue;
             }
             let reach = hit.as_ref().map_or(length, |contact| contact.hit.distance);
@@ -582,7 +640,7 @@ impl PlaceableRays {
         let moving = self
             .moving
             .iter()
-            .filter(|(.., category, _)| category & body_mask != 0);
+            .filter(|(.., category, _)| scene_category_admitted(Some(*category), body_mask));
         for (group, entity, shape, _, part) in moving {
             if !contacts.is_on(*group) || !contacts.shape_enabled(*shape) || caster == Some(*entity)
             {
@@ -630,7 +688,7 @@ impl PlaceableRays {
                     }
                     u16::MAX
                 } else {
-                    if part.category & body_mask == 0 {
+                    if !scene_category_admitted(Some(part.category), body_mask) {
                         continue;
                     }
                     mask
@@ -703,7 +761,7 @@ impl PlaceableRays {
         body_mask: u16,
         hit_shapes: bool,
     ) -> Result<Option<MapContact<SphereHit>>, IndexError> {
-        let mut hit = if body_mask & 0x81 != 0 {
+        let mut hit = if scene_category_admitted(None, body_mask) {
             scene
                 .sweep_sphere(start, end, radius, mask)?
                 .map(|hit| MapContact {
@@ -719,7 +777,10 @@ impl PlaceableRays {
             return Ok(hit);
         };
         for (group, entity, category, model) in &self.scenes {
-            if category & body_mask == 0 || !contacts.is_on(*group) || caster == Some(*entity) {
+            if !scene_category_admitted(Some(*category), body_mask)
+                || !contacts.is_on(*group)
+                || caster == Some(*entity)
+            {
                 continue;
             }
             let fraction = hit.as_ref().map_or(1.0, |contact| contact.hit.fraction);
@@ -738,7 +799,7 @@ impl PlaceableRays {
         let moving = self
             .moving
             .iter()
-            .filter(|(.., category, _)| category & body_mask != 0);
+            .filter(|(.., category, _)| scene_category_admitted(Some(*category), body_mask));
         for (group, entity, shape, _, part) in moving {
             if !contacts.is_on(*group) || !contacts.shape_enabled(*shape) || caster == Some(*entity)
             {
@@ -778,7 +839,7 @@ impl PlaceableRays {
                     }
                     u16::MAX
                 } else {
-                    if part.category & body_mask == 0 {
+                    if !scene_category_admitted(Some(part.category), body_mask) {
                         continue;
                     }
                     mask
@@ -2109,7 +2170,10 @@ mod tests {
                         wings: [-1; 3],
                         mask: 0x1FDF,
                         surface: 0,
+                        material: 0,
                     }],
+                    nodes: Vec::new(),
+                    body: 1,
                 },
             };
             let placement = Placement {
@@ -2372,7 +2436,10 @@ mod tests {
                 wings: [-1; 3],
                 mask,
                 surface: 0x6021,
+                material: 0,
             }],
+            nodes: Vec::new(),
+            body: 1,
         };
         let wall = |z: f32, mask| {
             CollisionScene::placed_model(
@@ -2436,7 +2503,7 @@ mod tests {
                     frame,
                     scene: wall(0.0, u16::MAX),
                     native: Arc::clone(&native_model),
-                    surface_flags: None,
+                    properties: None,
                 },
                 ModelQueryPart {
                     group: 0,
@@ -2447,7 +2514,7 @@ mod tests {
                     frame,
                     scene: wall(0.0, 0x98),
                     native: Arc::clone(&native_physics),
-                    surface_flags: None,
+                    properties: None,
                 },
             ],
             Vec::new(),

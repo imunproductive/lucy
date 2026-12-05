@@ -17,7 +17,7 @@ use std::error::Error;
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
-use crate::collision::cache::{Mesh, Triangle};
+use crate::collision::cache::{BvhNode, Mesh, Triangle};
 use crate::collision::grid::{ColumnGrid, ColumnRange, GridBuilder};
 use crate::contact::math::{Vec3, add, cross, dot, maxps, minps, mul, normalize, scale, sub};
 use crate::contact::triangle::{ContactTriangle, TOUCH};
@@ -286,6 +286,30 @@ impl ContactMesh {
             .map(|face| face.surface)
     }
 
+    /// A scene hit's property dword for the triangle: its low material
+    /// (`+24`) and high surface (`+26`) words.
+    pub fn properties(&self, number: u32) -> Option<u32> {
+        self.raw
+            .triangles
+            .get(number as usize)
+            .map(Triangle::properties)
+    }
+
+    /// The native admission mask (proxy `+146`): the BVH root's when the
+    /// mesh keeps its BVH (`0x7FF789D044F0`), else the holder's.
+    pub fn admission(&self) -> u16 {
+        self.raw.admission(self.mask)
+    }
+
+    /// The native BVH in node order; empty when not retained.
+    pub(crate) fn nodes(&self) -> &[BvhNode] {
+        &self.raw.nodes
+    }
+
+    pub(crate) fn raw_triangle(&self, number: u32) -> Option<&Triangle> {
+        self.raw.triangles.get(number as usize)
+    }
+
     pub fn triangle(&self, number: u32) -> Option<&ContactTriangle> {
         let record = self.records.get(number as usize)?;
         Some(record.triangle.get_or_init(|| {
@@ -368,6 +392,7 @@ mod tests {
             wings: [-1; 3],
             mask,
             surface,
+            material: 0,
         }
     }
 
@@ -387,6 +412,8 @@ mod tests {
                 record([3, 4, 5], 0x08, 11),
                 record([3, 4, 5], 0x08, 11),
             ],
+            nodes: Vec::new(),
+            body: 1,
         };
         let mesh = ContactMesh::new(raw, [1.0; 3], 0xffff).unwrap();
         let low = [-4.0, -1.0, -4.0];
@@ -403,6 +430,8 @@ mod tests {
         let raw = Arc::new(Mesh {
             vertices: vec![[0.0; 3], [0.0, 0.0, 2.0], [2.0, 0.0, 0.0]],
             triangles: vec![record([0, 1, 2], 0x08, 11)],
+            nodes: Vec::new(),
+            body: 1,
         });
         let mesh = ContactMesh::new(raw.clone(), [2.0, 3.0, 4.0], 0x80).unwrap();
         assert_eq!(mesh.mask, 0x80);

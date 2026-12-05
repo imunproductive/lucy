@@ -13,6 +13,7 @@ use crate::contact::math::{
     ContactFrame, TINY, Vec3, add, cross, dot, maxps, minps, mul, native_normalize as normalize,
     rotate, scale, sub,
 };
+use crate::contact::mesh::ContactMesh;
 use crate::contact::round::{Capsule, RoundShape, Sphere};
 use crate::contact::triangle::{SKIN, TOUCH};
 
@@ -37,34 +38,44 @@ pub(crate) fn cast_shape(
                         radius: query.radius,
                         start: query.start,
                         end: query.end,
-                        category: query.category,
+                        category: query.filter.mask,
                     },
                     max_fraction,
                     query.hit_initial_overlap,
                 )?
                 .map(|hit| (hit.hit, Some(hit.triangle))));
             }
-            // Candidate boxes use the mesh's scaled vertices; the
-            // analytic kernel uses its raw vertices.
+            let mesh_scale = mesh.scale();
+            let place = |mut hit: ShapeHit, triangle: u32| {
+                hit.point = frame.place(mul(hit.point, mesh_scale));
+                // CF42D9 scales the point, but CF4334..CF4394 only
+                // rotates the raw normal: no inverse-transpose scale.
+                hit.normal = rotate(frame.rotation, hit.normal);
+                (hit, Some(triangle))
+            };
+            if !mesh.nodes().is_empty() {
+                let start = mul(start, inverse);
+                let end = mul(end, inverse);
+                return Ok(bvh_ray(mesh, start, end, query.filter.mask, max_fraction)
+                    .map(|(hit, triangle)| place(hit, triangle)));
+            }
+            // A mesh without its BVH (filtered movement-cache triangles):
+            // triangles in number order. Candidate boxes use the mesh's
+            // scaled vertices; the analytic kernel uses its raw vertices.
             let low = std::array::from_fn(|k| f64::from(minps(start[k], end[k])));
             let high = std::array::from_fn(|k| f64::from(maxps(start[k], end[k])));
             let start = mul(start, inverse);
             let end = mul(end, inverse);
             let translation = sub(end, start);
-            let mesh_scale = mesh.scale();
             let mut limit = max_fraction;
             let mut nearest = None;
-            for triangle in mesh.query_precise(low, high, query.category) {
+            for triangle in mesh.query_precise(low, high, query.filter.mask) {
                 let corners = mesh
                     .raw_corners(triangle)
                     .expect("mesh query returned a valid face");
-                if let Some(mut hit) = triangle_ray(corners, start, translation, limit) {
+                if let Some(hit) = triangle_ray(corners, start, translation, limit) {
                     limit = hit.fraction;
-                    hit.point = frame.place(mul(hit.point, mesh_scale));
-                    // CF42D9 scales the point, but CF4334..CF4394 only
-                    // rotates the raw normal: no inverse-transpose scale.
-                    hit.normal = rotate(frame.rotation, hit.normal);
-                    nearest = Some((hit, Some(triangle)));
+                    nearest = Some(place(hit, triangle));
                 }
             }
             return Ok(nearest);
@@ -137,6 +148,97 @@ pub(crate) fn cast_shape(
             None,
         )
     }))
+}
+
+/// `0x7FF789CF3B20`'s walk of a mesh's native BVH for a point ray (no
+/// support points, radius 0): `start`/`end` in the mesh's raw (inverse
+/// scaled) space. A node is skipped when the query's categories miss its
+/// mask, when its box misses the segment's box up to the best fraction so
+/// far (sign bits of `hi - low` and `high - lo`), or by the segment/box
+/// separating axes; an inner node pushes its children so that the first
+/// (the next node) is visited first when the ray runs up its split axis,
+/// the second (`index` nodes on) otherwise; a leaf casts its triangles in
+/// stored order, each admitted triangle with the best fraction so far as
+/// its inclusive limit (CECE40), so a later equal hit replaces the earlier.
+fn bvh_ray(
+    mesh: &ContactMesh,
+    start: Vec3,
+    end: Vec3,
+    mask: u16,
+    max_fraction: f32,
+) -> Option<(ShapeHit, u32)> {
+    let nodes = mesh.nodes();
+    let direction = sub(end, start);
+    let size = direction.map(|lane| maxps(0.0 - lane, lane));
+    let segment = |fraction: f32| {
+        let reach = add(scale(direction, fraction), start);
+        (minps3(start, reach), maxps3(start, reach))
+    };
+    let mut limit = max_fraction;
+    let (mut low, mut high) = segment(limit);
+    let mut nearest = None;
+    let mut stack = vec![0usize];
+    while let Some(index) = stack.pop() {
+        let node = nodes[index];
+        if mask & node.mask == 0 {
+            continue;
+        }
+        if (0..3).any(|k| {
+            (high[k] - node.low[k]).is_sign_negative() || (node.high[k] - low[k]).is_sign_negative()
+        }) {
+            continue;
+        }
+        let half: Vec3 = std::array::from_fn(|k| (node.high[k] - node.low[k]) * 0.5);
+        let centre: Vec3 = std::array::from_fn(|k| start[k] - (node.high[k] + node.low[k]) * 0.5);
+        let [d, c, h, a] = [direction, centre, half, size];
+        let axes = [
+            d[2] * c[1] - c[2] * d[1],
+            d[0] * c[2] - c[0] * d[2],
+            d[1] * c[0] - c[1] * d[0],
+        ];
+        let extents = [
+            h[1] * a[2] + h[2] * a[1],
+            h[2] * a[0] + h[0] * a[2],
+            h[0] * a[1] + h[1] * a[0],
+        ];
+        if (0..3).any(|k| 0.0 < maxps(0.0 - axes[k], axes[k]) - extents[k]) {
+            continue;
+        }
+        if node.count == 0 {
+            let (first, second) = (index + 1, index + node.index as usize);
+            if 0.0 < direction[usize::from(node.axis)] {
+                stack.extend([second, first]);
+            } else {
+                stack.extend([first, second]);
+            }
+            continue;
+        }
+        for number in node.index as u32..node.index as u32 + u32::from(node.count) {
+            let triangle = mesh
+                .raw_triangle(number)
+                .expect("the cache checked BVH leaf ranges");
+            if mask & triangle.mask == 0 {
+                continue;
+            }
+            let corners = mesh
+                .raw_corners(number)
+                .expect("the cache checked triangle corners");
+            if let Some(hit) = triangle_ray(corners, start, direction, limit) {
+                limit = hit.fraction;
+                (low, high) = segment(limit);
+                nearest = Some((hit, number));
+            }
+        }
+    }
+    nearest
+}
+
+fn minps3(a: Vec3, b: Vec3) -> Vec3 {
+    std::array::from_fn(|k| minps(a[k], b[k]))
+}
+
+fn maxps3(a: Vec3, b: Vec3) -> Vec3 {
+    std::array::from_fn(|k| maxps(a[k], b[k]))
 }
 
 fn triangle_ray(
@@ -467,6 +569,7 @@ mod tests {
     fn nonuniform_mesh_scale_keeps_the_native_raw_normal() {
         use crate::collision::cache::{Mesh, Triangle};
         use crate::contact::mesh::ContactMesh;
+        use crate::contact::world::SceneFilter;
         use std::sync::Arc;
 
         let mesh = ContactMesh::new(
@@ -477,7 +580,10 @@ mod tests {
                     wings: [-1; 3],
                     mask: 0x1081,
                     surface: 0,
+                    material: 0,
                 }],
+                nodes: Vec::new(),
+                body: 1,
             },
             [2.0, 1.0, 1.0],
             0x1081,
@@ -490,7 +596,7 @@ mod tests {
                 start: [2.0, 0.0, 0.0],
                 end: [2.0, 0.0, 2.0],
                 radius: 0.0,
-                category: 0x1081,
+                filter: SceneFilter::mover(0x1081),
                 hit_initial_overlap: false,
             },
             1.0,

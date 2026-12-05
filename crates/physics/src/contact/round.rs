@@ -592,6 +592,8 @@ mod tests {
     #[test]
     fn placed_cache_capsule_uses_contact_scale_and_both_frames() {
         let shape = Shape::Capsule {
+            body: 1,
+            material: 0,
             a: [0.0, -0.1, 0.0],
             b: [0.35, 0.1, 0.15],
             radius: 0.125,

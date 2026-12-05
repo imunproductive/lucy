@@ -153,7 +153,7 @@ impl Run {
             prediction.state = 2;
             return Ok(false);
         };
-        if landing.surface_flags & 1 != 0 || landing.normal[1] <= slope_cosine {
+        if landing.surface_flags() & 1 != 0 || landing.normal[1] <= slope_cosine {
             prediction.state = 2;
             return Ok(false);
         }

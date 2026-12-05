@@ -349,14 +349,14 @@ mod tests {
             r#"{
             "0x04000000000013F4":{
                 "parts":[{"category":0,"kind":"sphere","mask":65535,
-                    "surface_flags":0,"center":[0,0,0],"radius":1.5}],
+                    "material":0,"surface_flags":0,"center":[0,0,0],"radius":1.5}],
                 "receiver":{"result_a":0,"result_b":7,"overrides":[
                     {"profiles":["0x0690000000000002"],"result_a":1,"result_b":0}
                 ]}
             },
             "0x04000000000013F5":{
                 "parts":[{"category":0,"kind":"sphere","mask":65535,
-                    "surface_flags":0,"center":[0,0,0],"radius":1.5}],
+                    "material":0,"surface_flags":0,"center":[0,0,0],"radius":1.5}],
                 "receiver":null
             }
         }"#,

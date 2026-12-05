@@ -18,6 +18,7 @@ use crate::collision::index::{
 use crate::contact::gjk::sweep::{CastOptions, CastShape, shape_cast};
 use crate::contact::math::ContactFrame;
 use crate::contact::triangle::SKIN;
+use crate::contact::world::MOVER_BODIES;
 use crate::nav::FastSet;
 use crate::static_ray::{MIN_SURFACE_DISTANCE, SurfaceStart, Vec3, round_hit_with_start};
 
@@ -165,18 +166,25 @@ impl CollisionScene {
         Self::new(triangles, round_props)
     }
 
+    /// The movement probe (not `expanded`) keeps what the mover's ground
+    /// rays admit of the static world: no sensor bodies (outside
+    /// [`MOVER_BODIES`]), and the chunk's spheres and capsules as this
+    /// view's prop rounds are, prisms, after the props so that every other
+    /// triangle keeps its number. The shots' expanded view keeps its
+    /// historical scope: every chunk mesh and polytope, no chunk round.
     fn build(
         cache: &CollisionCache,
         identifiers: &BTreeSet<u64>,
         expanded: bool,
     ) -> Result<Self, SceneError> {
         let groups = cache.header.placement_groups(identifiers);
+        let admitted = |body: u16| expanded || body & MOVER_BODIES != 0;
         let mut triangles = Vec::new();
         let mut round_props = Vec::new();
-        for mesh in &cache.meshes {
+        for mesh in cache.meshes.iter().filter(|mesh| admitted(mesh.body)) {
             append_mesh(&mut triangles, mesh, true)?;
         }
-        for hull in &cache.hulls {
+        for hull in cache.hulls.iter().filter(|hull| admitted(hull.body)) {
             append_hull(&mut triangles, hull)?;
         }
         let mut local_models = HashMap::new();
@@ -204,6 +212,12 @@ impl CollisionScene {
                 *placement,
                 analytic,
             )?;
+        }
+        if !expanded {
+            for round in cache.rounds.iter().filter(|round| admitted(round.body())) {
+                let round = RoundProp::from_shape(round).expect("a chunk round is round");
+                append_prism(&mut triangles, round)?;
+            }
         }
         Self::new(triangles, round_props)
     }
@@ -715,7 +729,10 @@ mod tests {
                 wings: [-1; 3],
                 mask,
                 surface,
+                material: 0,
             }],
+            nodes: Vec::new(),
+            body: 1,
         }
     }
 
@@ -731,7 +748,8 @@ mod tests {
 
     fn fixture(expanded: bool) -> CollisionCache {
         let mut header = json!({
-            "meshes": [[3, 1], [3, 1]], "hulls": 0, "models": 1, "placements": 1,
+            "meshes": [[3, 1, 0], [3, 1, 0]], "hulls": 0, "spheres": 0, "capsules": 0,
+            "models": 1, "placements": 1,
             "identifiers": [format!("{MODE_PROP:X}")],
         });
         if expanded {
@@ -746,8 +764,11 @@ mod tests {
             header: serde_json::from_value(header).unwrap(),
             meshes: vec![wall(0.0, 1.0, TEAM0, 7), wall(0.0, 5.0, TEAM1, 11)],
             hulls: vec![],
+            rounds: vec![],
             models: vec![vec![
                 Shape::Sphere {
+                    body: 1,
+                    material: 0,
                     center: [0.0; 3],
                     radius: 1.0,
                     mask: TEAM1,
@@ -825,12 +846,16 @@ mod tests {
     fn analytic_sphere_and_capsule_sweeps_keep_round_geometry_and_query_policy() {
         for shape in [
             Shape::Sphere {
+                body: 1,
+                material: 0,
                 center: [0.0; 3],
                 radius: 1.0,
                 mask: TEAM1,
                 surface_flags: 0,
             },
             Shape::Capsule {
+                body: 1,
+                material: 0,
                 a: [0.0, -1.0, 0.0],
                 b: [0.0, 1.0, 0.0],
                 radius: 1.0,
@@ -958,8 +983,59 @@ mod tests {
     }
 
     #[test]
+    fn movement_probe_admits_the_mover_bodies_and_keeps_chunk_rounds_as_prisms() {
+        let sphere = Shape::Sphere {
+            body: 1,
+            mask: TEAM0,
+            material: 0,
+            surface_flags: 0,
+            center: [0.0, 0.0, 3.0],
+            radius: 0.5,
+        };
+        let cast = |scene: &CollisionScene| {
+            let hit = scene
+                .cast_ray(ORIGIN, FORWARD, 8.0, TEAM0)
+                .unwrap()
+                .unwrap();
+            (hit.distance, hit.surface)
+        };
+        // The near TEAM0 wall (z 1, surface 7) made a sensor, the sphere one
+        // of the chunk's rounds.
+        let mut chunk = fixture(false);
+        chunk.meshes[0].body = 0x800;
+        chunk.rounds = vec![sphere.clone()];
+        let probe = CollisionScene::movement_probe(&chunk, &BTreeSet::new()).unwrap();
+        // The same sphere as an unscaled prop in place: the same prism.
+        let mut prop = fixture(false);
+        prop.meshes[0].body = 0x800;
+        prop.models = vec![vec![sphere]];
+        prop.placements = vec![Placement {
+            model: 0,
+            group: 0,
+            translation: [0.0; 3],
+            scale: [1.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        }];
+        let reference = CollisionScene::movement_probe(&prop, &BTreeSet::new()).unwrap();
+        assert_eq!(cast(&probe), cast(&reference));
+        assert_ne!(cast(&probe), (1.0, 7), "the sensor wall is not the mover's");
+        // A static body's wall still stops the probe first.
+        chunk.meshes[0].body = 1;
+        let probe = CollisionScene::movement_probe(&chunk, &BTreeSet::new()).unwrap();
+        assert_eq!(cast(&probe), (1.0, 7));
+        // The shots' view keeps the sensor wall and no chunk round.
+        let mut rays = fixture(true);
+        rays.meshes[0].body = 0x800;
+        rays.rounds = chunk.rounds;
+        let expanded = CollisionScene::expanded_rays(&rays, &BTreeSet::new(), identity()).unwrap();
+        assert_eq!(cast(&expanded), (1.0, 7));
+    }
+
+    #[test]
     fn hull_face_fan_preserves_order_and_rejects_a_nonclosing_cycle() {
         let mut hull = Hull {
+            body: 1,
+            material: 0,
             mask: TEAM1,
             surface_flags: 0x4321,
             centroid: [1.0, 0.0, 1.0],

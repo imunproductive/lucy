@@ -1,5 +1,7 @@
-//! Test-only projection of the v5/v6 oracle's geometry. Native solid flags
-//! were not stored in those formats; this representation has no such field.
+//! Test-only projection of the v5/v6 oracle's geometry. Native solid flags,
+//! low material words, body categories, round tables and mesh BVHs were not
+//! stored in those formats; this representation has no such field (a
+//! projected mesh carries them as zero/empty on both sides).
 
 use std::io::Read;
 
@@ -67,9 +69,22 @@ impl From<cache::Shape> for Shape {
                 mask, a, b, radius, ..
             } => Self::Capsule { mask, a, b, radius },
             cache::Shape::Hull(hull) => Self::Hull(hull.into()),
-            cache::Shape::Mesh { mask, mesh } => Self::Mesh { mask, mesh },
+            cache::Shape::Mesh { mask, mesh } => Self::Mesh {
+                mask,
+                mesh: legacy_mesh(mesh),
+            },
         }
     }
+}
+
+/// A v8 mesh without the fields the legacy formats lacked.
+fn legacy_mesh(mut mesh: Mesh) -> Mesh {
+    for triangle in &mut mesh.triangles {
+        triangle.material = 0;
+    }
+    mesh.nodes.clear();
+    mesh.body = 0;
+    mesh
 }
 
 pub struct Geometry {
@@ -84,7 +99,7 @@ impl From<CollisionCache> for Geometry {
     fn from(cache: CollisionCache) -> Self {
         Self {
             header: cache.header,
-            meshes: cache.meshes,
+            meshes: cache.meshes.into_iter().map(legacy_mesh).collect(),
             hulls: cache.hulls.into_iter().map(Into::into).collect(),
             models: cache
                 .models
@@ -136,11 +151,14 @@ impl Bytes<'_> {
                 wings,
                 mask,
                 surface: self.u16(),
+                material: 0,
             })
             .collect();
         Mesh {
             vertices,
             triangles,
+            nodes: Vec::new(),
+            body: 0,
         }
     }
 
@@ -202,7 +220,14 @@ pub fn read(data: &[u8]) -> Geometry {
     let version = u32::from_le_bytes(data[8..12].try_into().unwrap());
     assert!(matches!(version, 5 | 6), "legacy oracle version {version}");
     let length = u32::from_le_bytes(data[12..16].try_into().unwrap()) as usize;
-    let header: CacheHeader = serde_json::from_slice(&data[16..16 + length]).unwrap();
+    // The legacy header has no round tables or BVH node counts.
+    let mut header: serde_json::Value = serde_json::from_slice(&data[16..16 + length]).unwrap();
+    for mesh in header["meshes"].as_array_mut().unwrap() {
+        mesh.as_array_mut().unwrap().push(0.into());
+    }
+    header["spheres"] = 0.into();
+    header["capsules"] = 0.into();
+    let header: CacheHeader = serde_json::from_value(header).unwrap();
     let input = &data[16 + length..];
     let mut payload = Vec::new();
     if version == 5 {
@@ -215,7 +240,11 @@ pub fn read(data: &[u8]) -> Geometry {
             .unwrap();
     }
     let mut raw = Bytes(&payload);
-    let meshes = header.meshes.iter().map(|&[v, t]| raw.mesh(v, t)).collect();
+    let meshes = header
+        .meshes
+        .iter()
+        .map(|&[v, t, _]| raw.mesh(v, t))
+        .collect();
     let hulls = (0..header.hulls).map(|_| raw.hull()).collect();
     let models = (0..header.models)
         .map(|_| {

@@ -230,14 +230,18 @@ fn patrol_uses_the_shared_capsule_and_team_mask() {
                 wings: [-1, 3, -1],
                 mask: 0x08,
                 surface: 0,
+                material: 0,
             },
             Triangle {
                 corners: [3, 2, 1],
                 wings: [-1, 0, -1],
                 mask: 0x08,
                 surface: 0,
+                material: 0,
             },
         ],
+        nodes: Vec::new(),
+        body: 1,
     };
     let mesh = ContactMesh::new(wall, [1.0; 3], u16::MAX).unwrap();
     let wall = StaticShape::new(StaticGeometry::Mesh(Arc::new(mesh)), None, 0).unwrap();
@@ -381,14 +385,18 @@ fn flat_floor() -> (TriangleIndex, Arc<ContactWorld>) {
                 wings: [-1, -1, 3],
                 mask: MASK,
                 surface: 0,
+                material: 0,
             },
             Triangle {
                 corners: [0, 2, 3],
                 wings: [1, -1, -1],
                 mask: MASK,
                 surface: 0,
+                material: 0,
             },
         ],
+        nodes: Vec::new(),
+        body: 1,
     };
     let mesh = ContactMesh::new(mesh, [1.0; 3], u16::MAX).unwrap();
     let shape = StaticShape::new(StaticGeometry::Mesh(Arc::new(mesh)), None, 0).unwrap();

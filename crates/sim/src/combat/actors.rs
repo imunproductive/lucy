@@ -346,19 +346,19 @@ mod tests {
                 r#"{
             "0x0400000000000001":{
                 "parts":[{"category":0,"kind":"sphere","mask":65535,
-                    "surface_flags":0,"center":[0,0,0],"radius":1}],
+                    "material":0,"surface_flags":0,"center":[0,0,0],"radius":1}],
                 "receiver":{"result_a":0,"result_b":7,"overrides":[
                     {"profiles":["0x0690000000000002"],"result_a":1,"result_b":0}
                 ]}
             },
             "0x0400000000000002":{
                 "parts":[{"category":0,"kind":"sphere","mask":65535,
-                    "surface_flags":0,"center":[0,0,0],"radius":1}],
+                    "material":0,"surface_flags":0,"center":[0,0,0],"radius":1}],
                 "receiver":{"result_a":0,"result_b":7,"overrides":[]}
             },
             "0x0400000000000003":{
                 "parts":[{"category":256,"kind":"sphere","mask":65535,
-                    "surface_flags":0,"center":[0,0,0],"radius":1}],
+                    "material":0,"surface_flags":0,"center":[0,0,0],"radius":1}],
                 "receiver":{"result_a":1,"result_b":13,"overrides":[]}
             }
         }"#,
@@ -643,7 +643,7 @@ mod tests {
             r#"{
             "0x0400000000000001":{
                 "parts":[{"category":0,"kind":"sphere","mask":65535,
-                    "surface_flags":0,"center":[0,0,2],"radius":1}],
+                    "material":0,"surface_flags":0,"center":[0,0,2],"radius":1}],
                 "receiver":{"result_a":0,"result_b":7,"overrides":[]}
             }
         }"#,
