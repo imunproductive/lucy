@@ -2456,4 +2456,74 @@ mod tests {
         assert_eq!(frame.snap_flags(&c, Some(&requests)), (false, false, false));
         assert!(!frame.snap_latch);
     }
+
+    /// Reinhardt's authored turn (`0040000000000044`, `9288D2C6`: 100°
+    /// segment, 90° limit, 120/150°/s, 1.2/1.4, 0.1), standing (allow), one
+    /// 16 ms command per call, the aim yaw held at 0 for 30 frames and then
+    /// at `degrees`. Returns (residual, base) bits per frame.
+    fn reinhardt_turn(degrees: &[f32]) -> Vec<(u32, u32)> {
+        let mut yaw = YawState::new(TurnParameters {
+            category_disabling_turn: 0,
+            segment_degrees: 100.0,
+            residual_limit_degrees: 90.0,
+            rate_a_degrees: 120.0,
+            rate_b_degrees: 150.0,
+            profile_a: 1.2,
+            profile_b: 1.4,
+            speed_to_threshold: 0.1,
+            disable_record_yaw_correction: false,
+        });
+        degrees
+            .iter()
+            .map(|&degrees| {
+                yaw.update(
+                    degrees * 0.017_453_292,
+                    0.016,
+                    true,
+                    false,
+                    false,
+                    false,
+                    0.0,
+                );
+                (yaw.residual.to_bits(), yaw.base.to_bits())
+            })
+            .collect()
+    }
+
+    /// The client's own yaw state (`B1BBB0` + `B1E6C0`, run through the probe
+    /// on the same inputs, 2026-12-05) keeps a 60° turn as residual 1/3
+    /// (60°/180°) for good: a leg segment starts only beyond the 90° limit
+    /// (min of 0.9 x 100° and 90°). Every frame matched bit for bit.
+    #[test]
+    fn a_60_degree_turn_leaves_a_third_residual_without_turning_the_legs() {
+        let frames = reinhardt_turn(&[&[0.0; 30][..], &[60.0; 250]].concat());
+        assert_eq!(frames[29], (0, 0));
+        for &frame in &frames[30..] {
+            assert_eq!(frame, (0x3eaa_aaa8, 0));
+        }
+    }
+
+    /// Native, beyond the limit: a 100° turn runs one segment; the residual
+    /// falls 0.5, ..., and the base takes the segment at frame 60.
+    #[test]
+    fn a_100_degree_turn_runs_one_leg_segment() {
+        let frames = reinhardt_turn(&[&[0.0; 30][..], &[100.0; 200]].concat());
+        assert_eq!(frames[30], (0x3f00_0000, 0));
+        assert_eq!(frames[31], (0x3ef7_88f0, 0));
+        assert_eq!(frames[45], (0x3e70_d610, 0));
+        assert_eq!(frames[59], (0x3c25_4100, 0));
+        for &frame in &frames[60..] {
+            assert_eq!(frame, (0x8000_0000, 0x3fdf_66f4));
+        }
+    }
+
+    /// Native: turning back 90° from the 60° residual leaves -1/6 (-30°).
+    #[test]
+    fn turning_back_inside_the_limit_moves_only_the_residual() {
+        let frames = reinhardt_turn(&[&[0.0; 30][..], &[60.0; 120], &[-30.0; 120]].concat());
+        assert_eq!(frames[149], (0x3eaa_aaa8, 0));
+        for &frame in &frames[150..] {
+            assert_eq!(frame, (0xbe2a_aab0, 0));
+        }
+    }
 }
