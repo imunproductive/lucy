@@ -33,13 +33,27 @@ use super::{
     terrain::{self, AirConfig, AirPrediction, GroundConfig, GroundSample, SceneHit, SceneQueries},
 };
 
+/// The pose pack under the game data's `data/`.
+pub const PACK: &str = "game_model_pose_174.json.gz";
+
+/// The client's process-wide pose switches, as the 104319 client holds them
+/// in a match (read from the running game, `LiveHeroPoseIntegration.md`).
+pub const NATIVE_SWITCHES: NativeSwitches = NativeSwitches {
+    direction_ik: true,
+    inherit_scale: true,
+    trig: super::math::NativeTrig::Fma3,
+    common_child_limit: 0xFFFF,
+};
+
 /// Native command-frame quantum (`qword_7FF78BC26B30`, 16000 µs on disk).
 pub const TICK_QUANTUM_US: u64 = 16_000;
 
 /// The pose catalog's per-set data the runtime reads every frame.
 pub struct PoseSet {
     pub set: Arc<Set>,
-    pub biped: Option<BipedConfig>,
+    /// Its `9260236F` updater's inputs; another updater class (`7E3B5755`
+    /// and the rest) has no server runtime yet.
+    pub biped: Result<BipedConfig, PoseUnavailable>,
     /// Each compiled program's named float channels as `B1F230` reads them.
     pub channels: Box<[Box<[ChannelMetadata]>]>,
 }
@@ -60,7 +74,11 @@ impl PoseCatalog {
             let Some(compiled) = set.compiled.as_ref() else {
                 continue;
             };
-            let biped = set.biped().map_err(std::io::Error::other)?;
+            let biped = match set.biped() {
+                Ok(Some(biped)) => Ok(biped),
+                Ok(None) => Err(PoseUnavailable::NoUpdater),
+                Err(error) => Err(PoseUnavailable::Updater(error.to_string())),
+            };
             let channels = compiled
                 .programs
                 .iter()
@@ -393,11 +411,45 @@ pub struct BodyPose {
     reported: bool,
 }
 
+/// What starts a body's pose: the pack, its set and its rest store.
+#[derive(Clone)]
+pub struct PoseSource {
+    pub catalog: Arc<PoseCatalog>,
+    pub pose: Arc<PoseSet>,
+    pub rest: Arc<ModelFrames>,
+    pub switches: NativeSwitches,
+}
+
+impl std::fmt::Debug for PoseSource {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "PoseSource({:016X})", self.pose.set.guid)
+    }
+}
+
+/// The retained publications a body keeps: the candidates of a tick and of
+/// the one before, the combat targets, the actors' parent reads and a few
+/// command frames run in one tick.
+const RETAINED_FRAMES: usize = 16;
+
+impl PoseSource {
+    pub fn start(&self) -> Result<BodyPose, PoseUnavailable> {
+        BodyPose::new(
+            Arc::clone(&self.catalog),
+            Arc::clone(&self.pose),
+            &self.rest,
+            RETAINED_FRAMES,
+            self.switches,
+        )
+    }
+}
+
 /// Why a body has no live pose runtime.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum PoseUnavailable {
     NoCompiledSet,
     NoUpdater,
+    /// An updater the server does not run (its class and decode result).
+    Updater(String),
     Biped(BipedError),
 }
 
@@ -415,7 +467,7 @@ impl BodyPose {
             .compiled
             .as_ref()
             .ok_or(PoseUnavailable::NoCompiledSet)?;
-        let config = pose.biped.clone().ok_or(PoseUnavailable::NoUpdater)?;
+        let config = pose.biped.clone()?;
         let biped = Biped::new(config, TICK_QUANTUM_US).map_err(PoseUnavailable::Biped)?;
         let bones = compiled.skeleton.bones.len();
         Ok(Self {

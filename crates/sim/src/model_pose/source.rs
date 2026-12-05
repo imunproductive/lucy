@@ -169,7 +169,8 @@ impl<'de> Visitor<'de> for SetsSeed {
             // Release each raw tree before reading the next. Dense pose data
             // must not coexist with every other set's temporary JSON tree.
             let raw: Vec<Option<Value>> = map.next_value()?;
-            let set = compile_set(id, &raw).map_err(de::Error::custom)?;
+            let set = compile_set(id, &raw)
+                .map_err(|error| de::Error::custom(format!("set {id:016X}: {error}")))?;
             if sets.insert(id, Arc::new(set)).is_some() {
                 return Err(de::Error::custom("duplicate native set"));
             }
@@ -260,8 +261,35 @@ impl Set {
             return Ok(None);
         };
         let root = Object::from_value(updater)?.require(0x9260_236F)?;
-        let turn = Object::from_value(root.field("m_D5AF8608")?)?.require(0x9288_D2C6)?;
-        let category = turn.field("m_8F5C8462")?;
+        // An unstored inline 9288D2C6 carries its declared initializers
+        // (types.txt: no category, 120, 90, 120, 150, 1.2, 1.4, 0.1, 0).
+        let turn = match root.field("m_D5AF8608")? {
+            Value::Null => TurnParameters {
+                category_disabling_turn: 0,
+                segment_degrees: 120.0,
+                residual_limit_degrees: 90.0,
+                rate_a_degrees: 120.0,
+                rate_b_degrees: 150.0,
+                profile_a: 1.2,
+                profile_b: 1.4,
+                speed_to_threshold: 0.1,
+                disable_record_yaw_correction: false,
+            },
+            value => {
+                let turn = Object::from_value(value)?.require(0x9288_D2C6)?;
+                TurnParameters {
+                    category_disabling_turn: number(turn.field("m_8F5C8462")?)?,
+                    segment_degrees: turn.float("m_946D26E1")?,
+                    residual_limit_degrees: turn.float("m_1E8E92CC")?,
+                    rate_a_degrees: turn.float("m_54A12FD0")?,
+                    rate_b_degrees: turn.float("m_1E2C4675")?,
+                    profile_a: turn.float("m_20FDCFD4")?,
+                    profile_b: turn.float("m_FDE68C76")?,
+                    speed_to_threshold: turn.float("m_46715402")?,
+                    disable_record_yaw_correction: turn.boolean("m_AAA3BF24")?,
+                }
+            }
+        };
         // An unstored inline 1AC9AD09 carries its declared initializers
         // (types.txt: 125, 25, 125, 25, 0), as the native constructor does.
         let locomotion = match root.field("m_AFA9EED7")? {
@@ -335,21 +363,7 @@ impl Set {
             }
         };
         Ok(Some(BipedConfig {
-            turn: TurnParameters {
-                category_disabling_turn: if category.is_null() {
-                    0
-                } else {
-                    number(category)?
-                },
-                segment_degrees: turn.float("m_946D26E1")?,
-                residual_limit_degrees: turn.float("m_1E8E92CC")?,
-                rate_a_degrees: turn.float("m_54A12FD0")?,
-                rate_b_degrees: turn.float("m_1E2C4675")?,
-                profile_a: turn.float("m_20FDCFD4")?,
-                profile_b: turn.float("m_FDE68C76")?,
-                speed_to_threshold: turn.float("m_46715402")?,
-                disable_record_yaw_correction: turn.boolean("m_AAA3BF24")?,
-            },
+            turn,
             locomotion,
             scripted_aliases: scripted_aliases.into_boxed_slice(),
             air,
@@ -655,7 +669,7 @@ impl<'a> Object<'a> {
         let class = value
             .get("class")
             .and_then(Value::as_str)
-            .ok_or_else(|| invalid("missing native class"))?;
+            .ok_or_else(|| invalid(format!("missing native class: {value:.80}")))?;
         let class = u32::from_str_radix(class, 16).map_err(|error| invalid(error.to_string()))?;
         let fields = value
             .get("fields")
@@ -685,6 +699,7 @@ impl<'a> Object<'a> {
     }
     fn number(self, field: &'static str) -> Result<u64, SourceError> {
         number(self.field(field)?)
+            .map_err(|error| invalid(format!("{:08X}.{field}: {error}", self.class)))
     }
     fn int(self, field: &'static str) -> Result<i64, SourceError> {
         integer(self.field(field)?)
@@ -703,6 +718,7 @@ impl<'a> Object<'a> {
     }
     fn float(self, field: &'static str) -> Result<f32, SourceError> {
         scalar(self.field(field)?)
+            .map_err(|error| invalid(format!("{:08X}.{field}: {error}", self.class)))
     }
     fn boolean(self, field: &'static str) -> Result<bool, SourceError> {
         Ok(self.number(field)? != 0)
@@ -745,6 +761,10 @@ fn guid(value: &str) -> Result<u64, SourceError> {
         .map_err(|error| invalid(error.to_string()))
 }
 fn number(value: &Value) -> Result<u64, SourceError> {
+    // An unset asset reference decodes as null: its GUID payload is zero.
+    if value.is_null() {
+        return Ok(0);
+    }
     if let Some(value) = value.as_u64() {
         return Ok(value);
     }
@@ -810,8 +830,21 @@ fn vector<const N: usize>(value: &Value) -> Result<[f32; N], SourceError> {
 fn vectors<const N: usize>(value: &Value) -> Result<Box<[[f32; N]]>, SourceError> {
     array(value)?.iter().map(vector).collect()
 }
+/// An unstored inline `6BC13553` is its implicit construction: every field
+/// zero (no declared initializers), so `E61010` returns its zero constant.
+const ZERO_DRIVER: Driver = Driver {
+    scale: 0.0,
+    bias: 0.0,
+    parameter: 0,
+    wrap: false,
+    clamp: false,
+    shape: 0,
+};
 fn driver<'a>(raw: &Raw<'a>, value: &'a Value) -> Result<Driver, SourceError> {
-    let object = raw.required(value)?.require(0x6BC13553)?;
+    let Some(object) = raw.resolve(value)? else {
+        return Ok(ZERO_DRIVER);
+    };
+    let object = object.require(0x6BC13553)?;
     Ok(Driver {
         scale: object.float("m_0DEFD4FE")?,
         bias: object.float("m_BD631144")?,
@@ -848,7 +881,11 @@ fn stored_pose(value: &Value, width: usize) -> Result<Box<[Sqt]>, SourceError> {
 fn compile_set(id: u64, values: &[Option<Value>]) -> Result<Set, SourceError> {
     let raw = Raw(values);
     let root = raw.root()?.require(0xFC47A2ED)?;
-    let compiled_root = raw.resolve(root.field("m_D1467FCA")?)?;
+    // A compiled root without a skeleton binds nothing (`B18D10` needs the
+    // skeleton), so its set has no compiled program (set 0880).
+    let compiled_root = raw
+        .resolve(root.field("m_D1467FCA")?)?
+        .filter(|compiled| compiled.field("m_818D011C").is_ok_and(|value| !value.is_null()));
     let mut compiler = Compiler {
         raw: &raw,
         programs: Vec::new(),
@@ -1448,16 +1485,21 @@ impl<'a, 'b> Compiler<'a, 'b> {
             .iter()
             .map(|value| {
                 let row = self.raw.required(value)?.require(0x5A41BF8C)?;
+                // An unstored inline DA6FFDEE is all zero (no initializers).
                 let driver = self
                     .raw
-                    .required(row.field("m_0F88291F")?)?
-                    .require(0xDA6FFDEE)?;
+                    .resolve(row.field("m_0F88291F")?)?
+                    .map(|driver| driver.require(0xDA6FFDEE))
+                    .transpose()?;
+                let float = |name| driver.map_or(Ok(0.0), |driver| driver.float(name));
                 Ok(Child {
-                    curve: floats(driver.field("m_E94F89B6")?)?.into_boxed_slice(),
-                    scale: driver.float("m_0DEFD4FE")?,
-                    bias: driver.float("m_BD631144")?,
-                    modifier: driver.uint("m_4CDE1BE7")?,
-                    parameter: driver.byte("m_E90BE025")?,
+                    curve: driver
+                        .map_or(Ok(Vec::new()), |driver| floats(driver.field("m_E94F89B6")?))?
+                        .into_boxed_slice(),
+                    scale: float("m_0DEFD4FE")?,
+                    bias: float("m_BD631144")?,
+                    modifier: driver.map_or(Ok(0), |driver| driver.uint("m_4CDE1BE7"))?,
+                    parameter: driver.map_or(Ok(0), |driver| driver.byte("m_E90BE025"))?,
                     scalar_mask: row.float("m_772299C4")?,
                     node: row.word("m_6FC4EE35")?,
                     mask: row.byte("m_A98213F3")?,

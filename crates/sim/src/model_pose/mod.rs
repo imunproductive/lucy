@@ -16,3 +16,6 @@ pub mod math;
 pub mod requests;
 pub mod source;
 pub mod terrain;
+
+#[cfg(test)]
+mod tests;

@@ -532,8 +532,13 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
 
     /// Record a StateAnim's play for the body's pose requests.
     fn record_animation_play(&mut self, key: StateKey, node: &Node) {
-        if let Some(request) = self.animation_request(key.instance, node) {
-            self.machine.animation_events.push(AnimationEvent::Play {
+        if self.machine.animation_events.is_none() {
+            return;
+        }
+        if let Some(request) = self.animation_request(key.instance, node)
+            && let Some(events) = self.machine.animation_events.as_mut()
+        {
+            events.push(AnimationEvent::Play {
                 instance: key.instance,
                 state: key.raw,
                 at_ms: self.machine.now_ms,

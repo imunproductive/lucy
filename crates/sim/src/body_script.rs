@@ -314,7 +314,18 @@ impl PlayerBodyFactory {
             self.hero,
             u8::try_from(team).ok(),
         ));
-        let mut component = Component::start(
+        let pose = self
+            .combat
+            .pose
+            .as_ref()
+            .and_then(|source| match source.start() {
+                Ok(pose) => Some(pose),
+                Err(reason) => {
+                    tracing::warn!(target: "lucy::model_pose", "{source:?}: no live pose ({reason:?})");
+                    None
+                }
+            });
+        let mut component = Component::start_with(
             Arc::clone(&self.graphs),
             spawn.entity,
             variables,
@@ -322,6 +333,7 @@ impl PlayerBodyFactory {
             spawn.frame,
             &mut world,
             MAX_INIT_WORK,
+            pose.is_some(),
         )
         .map_err(unsupported)?;
         component
@@ -371,10 +383,76 @@ impl PlayerBodyFactory {
             combat: self.combat.clone(),
             respawn_counter,
             counts_respawn: counted.is_some() && respawn_counter,
+            pose,
         };
         runtime.log_assumptions();
         Ok(runtime)
     }
+}
+
+/// The native movement facts the pose updater reads (`B72A50` position,
+/// `B73D60` velocity, `B72760` rotation, `B71F70` pitch), from the mover's
+/// record. Assumptions, all recorded in `docs/notes/behavior.md`: no
+/// movement time scale (1), surface type 0, the rotation the record's yaw
+/// (the heroes' bodies do not pitch or roll), the world velocity for the
+/// animation velocity, no platform composition.
+fn pose_movement(
+    mover: &Mover,
+    frame: u32,
+) -> (
+    crate::model_pose::biped::MovementInput,
+    crate::model_pose::terrain::MovementInput,
+) {
+    let record = mover.record();
+    let pose = mover.pose();
+    let half = (record.yaw as u16 as f64) * std::f64::consts::PI / 65_536.0;
+    let rotation = [0.0, half.sin() as f32, 0.0, half.cos() as f32];
+    let position = [
+        pose.position[0] as f32,
+        pose.position[1] as f32,
+        pose.position[2] as f32,
+        0.0,
+    ];
+    let velocity = [
+        pose.velocity[0] as f32,
+        pose.velocity[1] as f32,
+        pose.velocity[2] as f32,
+        0.0,
+    ];
+    let parent = record.parent.map_or(0, |parent| parent.entity);
+    let frame = record.frame.unwrap_or(frame);
+    let movement = crate::model_pose::biped::MovementInput {
+        frame,
+        flags: record.flags,
+        time_scale: 1.0,
+        encoded_pitch: record.pitch as i16,
+        movement_rotation: rotation,
+        resolved_rotation: rotation,
+        animation_velocity: velocity,
+        world_velocity: velocity,
+        position,
+        input: record.throttles,
+        secondary_input: record.input_throttles,
+        last_input_frame: record.input_frame.unwrap_or(frame),
+        parent_identity: parent,
+        platform_transform: None,
+        field_208: 0,
+        vertical_velocity: record.velocity[1] as f32,
+        gravity_scale: record.gravity as f32,
+        surface_type: 0,
+    };
+    let terrain = crate::model_pose::terrain::MovementInput {
+        quaternion: rotation,
+        position,
+        velocity,
+        flags: record.flags,
+        time_scale: 1.0,
+        parent,
+        stored_vertical_velocity: record.velocity[1] as f32,
+        gravity_scale: record.gravity as f32,
+        surface_type: 0,
+    };
+    (movement, terrain)
 }
 
 /// Every assumption once per server run, as the Python reference warned
@@ -447,9 +525,47 @@ pub struct PlayerBodyRuntime {
     /// `06FD` (`counts_respawn`, from then on).
     respawn_counter: bool,
     counts_respawn: bool,
+    /// The body's live gameplay pose ([`crate::model_pose::body`]).
+    pose: Option<crate::model_pose::body::BodyPose>,
 }
 
 impl PlayerBodyRuntime {
+    /// One command frame of the body's pose: the StateAnim plays and ends
+    /// its graphs just ran, then the native updater and publication.
+    fn tick_pose(&mut self, frame: u32, mover: &Mover) {
+        let events = self.component.take_animation_events();
+        let Some(pose) = self.pose.as_mut() else {
+            return;
+        };
+        let (movement, terrain) = pose_movement(mover, frame);
+        pose.tick(crate::model_pose::body::PoseTick {
+            frame,
+            movement,
+            terrain,
+            scene: Some(mover.contacts()),
+            events: &events,
+        });
+        if tracing::enabled!(target: "lucy::pose", tracing::Level::DEBUG) {
+            let record = mover.record();
+            let yaw = f64::from(record.yaw as u16) * std::f64::consts::TAU / 65_536.0;
+            let (sin, cos) = yaw.sin_cos();
+            let root = lucy_script::expr::EntityTransform {
+                rows: [[cos, 0.0, sin], [0.0, 1.0, 0.0], [-sin, 0.0, cos]],
+                translation: mover.pose().position,
+            };
+            let shield = pose.frames().frame(root, Some(140), None);
+            let cells: Vec<_> = pose.cells().iter().map(|cell| cell.unwrap_or(0)).collect();
+            tracing::debug!(
+                target: "lucy::pose",
+                frame,
+                events = events.len(),
+                node140 = ?shield.map(|frame| (frame.rows, frame.translation)),
+                cells = ?cells,
+                "pose"
+            );
+        }
+    }
+
     fn log_assumptions(&self) {
         for item in self
             .component
@@ -610,8 +726,13 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                 .map_err(unsupported)?;
         }
         self.frame = command.frame;
+        self.tick_pose(command.frame, mover);
         self.log_assumptions();
         Ok(())
+    }
+
+    fn model_frames(&self) -> Option<Arc<lucy_script::expr::ModelFrames>> {
+        self.pose.as_ref().map(|pose| Arc::clone(pose.frames()))
     }
 
     fn frame_ms(&self) -> u32 {
@@ -1238,6 +1359,7 @@ pub fn fixture_body_factory() -> (PlayerBodyFactory, OwnerBodySpawn) {
                 standing: 1.55,
                 crouched: 1.085,
             },
+            pose: None,
         },
         Unknowns::for_build(),
         None,

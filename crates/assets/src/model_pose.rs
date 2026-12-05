@@ -132,11 +132,14 @@ fn body_source(asset: &Asset, hitbox: Option<&Json>) -> Result<Option<(u64, u64)
     let set = match hitbox.and_then(|record| record.get("set")) {
         Some(Json::String(guid)) => parse_guid(guid)?,
         Some(_) => return Err(asset_error("hitbox set is not a GUID string")),
+        // A model component that names no set is a model-rest candidate
+        // (LiveHeroPoseAssets.md §8), recorded with set 0, not an error.
         None => match component.get("m_animBlendTreeSet") {
             Some(Value::Guid(guid)) => *guid,
-            _ => {
+            None | Some(Value::Null) => 0,
+            Some(_) => {
                 return Err(asset_error(
-                    "model component has no decoded blend-tree-set GUID",
+                    "model component's blend-tree set is not a GUID",
                 ));
             }
         },
