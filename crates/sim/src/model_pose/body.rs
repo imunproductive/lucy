@@ -23,7 +23,7 @@ use super::{
         LocomotionCommand, LocomotionEvaluation, MovementInput, NativeAngles, ParameterView,
         SelectedRequest, SelectedRequests, UpdateInput, WorldProduced, WorldProducer,
     },
-    eval::{EvalError, Evaluator, Inputs, NativeSwitches, Op},
+    eval::{EvalError, Evaluator, Inputs, NativeSwitches, Op, RenderRules},
     frames::{FramePool, PoseKey},
     requests::{
         self, AliasKind, RequestBank, RequestInputs, RequestResources, ResolvedAlias,
@@ -464,6 +464,18 @@ fn static_pose(set: &Set, alias: u64) -> bool {
     }
 }
 
+/// The client render path's rules over this frame's native evaluation: while
+/// a channel holds a static-pose request (Reinhardt's raised shield), the
+/// default-mask prefix stays the request's ([`RenderRules`]).
+fn render_rules(set: &Set, rows: &RequestInputs) -> RenderRules {
+    RenderRules {
+        keep_default_mask_prefix: rows
+            .channels
+            .iter()
+            .any(|row| row.alias != 0 && static_pose(set, row.alias)),
+    }
+}
+
 /// Why a body has no live pose runtime.
 #[derive(Clone, Debug)]
 pub enum PoseUnavailable {
@@ -624,10 +636,12 @@ impl BodyPose {
             parameters: &self.cells,
             catalog: &self.catalog.catalog,
         };
-        match self
-            .evaluator
-            .evaluate(&self.pose.set, &inputs, self.switches)
-        {
+        match self.evaluator.evaluate_with(
+            &self.pose.set,
+            &inputs,
+            self.switches,
+            render_rules(&self.pose.set, &rows),
+        ) {
             Ok(composed) => match self.frames.publish(
                 PoseKey {
                     frame: tick.frame,

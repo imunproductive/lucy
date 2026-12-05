@@ -263,6 +263,26 @@ pub struct Inputs<'a> {
 /// Reusable per-body evaluator storage: the stream, the native pose stack
 /// (`instance+2352`) and the base buffer (`instance+2336`). Reused stack
 /// buffers keep their old rows exactly as native `B19350` does.
+/// Rules of the client's render animation laid over the native compiled
+/// path (`LiveHeroPoseIntegration.md`, "Render-path stand-ins"). The native
+/// path is [`RenderRules::NATIVE`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RenderRules {
+    /// Keep the selected child's bones before a default-mask node's `first`
+    /// instead of the native mode-2 prefix copy from its default child
+    /// (`B19C80` pop mode 2 copies them from the pushed child). The client
+    /// draws Reinhardt's held shield (bone 140, in that prefix) on the aim
+    /// frame while the legs lag the aim by more than 45° and in the air,
+    /// where the native copy would put it on the locomotion arm.
+    pub keep_default_mask_prefix: bool,
+}
+
+impl RenderRules {
+    pub const NATIVE: Self = Self {
+        keep_default_mask_prefix: false,
+    };
+}
+
 pub struct Evaluator {
     stream: Stream,
     base: Box<[Sqt]>,
@@ -270,6 +290,9 @@ pub struct Evaluator {
     depth: usize,
     scratch: [Quaternion; 64],
     channel_668: f32,
+    render: RenderRules,
+    /// The prefix [`RenderRules::keep_default_mask_prefix`] keeps.
+    kept: Box<[Sqt]>,
 }
 
 #[derive(Clone, Copy)]
@@ -297,6 +320,8 @@ impl Evaluator {
             depth: 0,
             scratch: [math::IDENTITY_ROTATION; 64],
             channel_668: 1.0,
+            render: RenderRules::NATIVE,
+            kept: vec![Sqt::IDENTITY; bones].into_boxed_slice(),
         }
     }
 
@@ -318,6 +343,18 @@ impl Evaluator {
         inputs: &Inputs<'_>,
         switches: NativeSwitches,
     ) -> Result<&[Sqt], EvalError> {
+        self.evaluate_with(set, inputs, switches, RenderRules::NATIVE)
+    }
+
+    /// [`Self::evaluate`] with the client render path's `rules` over it.
+    pub fn evaluate_with(
+        &mut self,
+        set: &Set,
+        inputs: &Inputs<'_>,
+        switches: NativeSwitches,
+        rules: RenderRules,
+    ) -> Result<&[Sqt], EvalError> {
+        self.render = rules;
         let compiled = set
             .compiled
             .as_ref()
@@ -560,6 +597,15 @@ impl Evaluator {
                 }
             }
             2 => {
+                // Render-path stand-in: the native kernel runs unchanged and
+                // the kept prefix of the selected child is put back after it.
+                let keep = if self.render.keep_default_mask_prefix {
+                    let first = usize::try_from(pop.first).unwrap_or(0).min(dst.len());
+                    self.kept[..first].copy_from_slice(&dst[..first]);
+                    first
+                } else {
+                    0
+                };
                 math::blend_default_mask(
                     dst,
                     src,
@@ -575,6 +621,7 @@ impl Evaluator {
                     },
                     &mut self.scratch,
                 )?;
+                dst[..keep].copy_from_slice(&self.kept[..keep]);
             }
             _ => {}
         }

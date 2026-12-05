@@ -8,6 +8,7 @@ use lucy_script::vm::{AnimationEvent, AnimationRequest};
 use super::{
     biped,
     body::{BodyPose, NATIVE_SWITCHES, PACK, PoseCatalog, PoseTick},
+    eval::{Evaluator, Inputs, RenderRules},
     terrain,
 };
 
@@ -181,5 +182,119 @@ fn the_raise_moves_node_140_in_the_one_shared_store() {
             f64::from(composed.translation[1]),
             f64::from(composed.translation[2]),
         ]
+    );
+}
+
+/// Parameter cells the server published for Reinhardt holding his shield
+/// (release Range run, 2026-12-05, `accept3`/`accept4` play logs), by the
+/// compiled declarations: key 182 (cell 2) is the leg-turn residual; key 71
+/// (cell 6) is 0 in the air.
+const HOLD_LEVEL: [u64; 33] = cells(3176906752, 1116269969, 1116269969, 180143985094819849, 0, 0);
+/// After a 60° left turn: key 182 = 0.2797 (50°, outside ±0.25).
+const HOLD_TURNED: [u64; 33] = cells(1049572352, 1116601319, 1116601319, 180143985094819849, 0, 0);
+/// Mid-jump: key 182 = -0.115, key 71 = 0, air category.
+const HOLD_AIR: [u64; 33] = cells(
+    3186323066,
+    1116930572,
+    0,
+    180143985094819846,
+    1053297871,
+    1050924810,
+);
+
+const fn cells(
+    key182: u64,
+    key11: u64,
+    key71: u64,
+    key24: u64,
+    key43: u64,
+    key163: u64,
+) -> [u64; 33] {
+    let mut cells = [0; 33];
+    cells[2] = key182;
+    cells[3] = key11;
+    cells[5] = 1065353216;
+    cells[6] = key71;
+    cells[7] = key24;
+    cells[10] = SHIELD_UP;
+    cells[14] = 2147483648;
+    cells[15] = key43;
+    cells[16] = 2147483648;
+    cells[18] = 180143985094819944;
+    cells[19] = 1065353216;
+    cells[24] = 1065688760;
+    cells[25] = key163;
+    cells
+}
+
+fn pack() -> PoseCatalog {
+    PoseCatalog::load(lucy_testkit::runtime_dir().join("data").join(PACK)).unwrap()
+}
+
+fn evaluate(
+    catalog: &PoseCatalog,
+    cells: &[u64; 33],
+    rules: RenderRules,
+) -> (Vec<super::eval::Op>, Vec<super::math::Sqt>) {
+    let pose = catalog.body(REINHARDT_BODY).unwrap();
+    let compiled = pose.set.compiled.as_ref().unwrap();
+    let parameters: Vec<_> = cells.iter().map(|&cell| Some(cell)).collect();
+    let mut evaluator = Evaluator::new(compiled.skeleton.bones.len());
+    let inputs = Inputs {
+        parameters: &parameters,
+        catalog: &catalog.catalog,
+    };
+    let composed = evaluator
+        .evaluate_with(&pose.set, &inputs, NATIVE_SWITCHES, rules)
+        .unwrap()
+        .to_vec();
+    (evaluator.stream().ops().to_vec(), composed)
+}
+
+fn prefix_copy(ops: &[super::eval::Op]) -> bool {
+    matches!(
+        ops.last(),
+        Some(super::eval::Op::Pop(pop)) if pop.mode == 2 && pop.first == 3
+    )
+}
+
+/// Native compiled path (`E5DAD0` selected child, push default child 0,
+/// pop mode 2; `B19C80` copies bones [0, 3) from the pushed child): with the
+/// legs 50° behind the aim, or in the air, the shield node 140 (bone index 1)
+/// comes from locomotion; aligned and grounded, from the hold request.
+#[test]
+#[ignore = "requires a derived 104319 pose pack"]
+fn the_native_default_mask_takes_bones_0_to_2_from_locomotion_when_turned_or_airborne() {
+    let catalog = pack();
+    assert!(!prefix_copy(
+        &evaluate(&catalog, &HOLD_LEVEL, RenderRules::NATIVE).0
+    ));
+    assert!(prefix_copy(
+        &evaluate(&catalog, &HOLD_TURNED, RenderRules::NATIVE).0
+    ));
+    assert!(prefix_copy(
+        &evaluate(&catalog, &HOLD_AIR, RenderRules::NATIVE).0
+    ));
+}
+
+/// The render-path rule keeps the request's prefix and nothing else: the
+/// emitted program is the native one, bones 0 to 2 differ, and without a
+/// prefix copy the rule changes nothing.
+#[test]
+#[ignore = "requires a derived 104319 pose pack"]
+fn the_render_rule_keeps_the_held_request_s_prefix() {
+    let catalog = pack();
+    let keep = RenderRules {
+        keep_default_mask_prefix: true,
+    };
+    for cells in [&HOLD_TURNED, &HOLD_AIR] {
+        let (native_ops, native) = evaluate(&catalog, cells, RenderRules::NATIVE);
+        let (render_ops, render) = evaluate(&catalog, cells, keep);
+        assert_eq!(native_ops, render_ops);
+        assert_ne!(native[1], render[1]);
+    }
+    assert_eq!(
+        evaluate(&catalog, &HOLD_LEVEL, RenderRules::NATIVE).1,
+        evaluate(&catalog, &HOLD_LEVEL, keep).1
     );
 }
