@@ -569,6 +569,10 @@ impl RequestRecord {
 
 struct Channel {
     entries: Vec<RequestRecord>,
+    /// The client render path's hold, not a native bank field: the last
+    /// request that ran to its end and left by remove-at-end, until another
+    /// request starts on the channel ([`RequestBank::render_inputs`]).
+    finished: Option<ChannelInput>,
     retained_phase: f32,
     exclusive_priority: i32,
     priority_fence: i32,
@@ -579,6 +583,7 @@ impl Channel {
     fn new() -> Self {
         Self {
             entries: Vec::with_capacity(CHANNEL_CAPACITY),
+            finished: None,
             retained_phase: 0.0,
             exclusive_priority: MIN_PRIORITY,
             priority_fence: MIN_PRIORITY,
@@ -654,6 +659,14 @@ impl Channel {
             let phase = if remove {
                 let removed = self.remove(index, resources);
                 removed_any = true;
+                if removed.alias != 0 && removed.flags & ALTERNATE_RESOURCE == 0 {
+                    self.finished = Some(ChannelInput {
+                        alias: removed.alias,
+                        category: removed.category,
+                        phase: removed.phase,
+                        custom_xyz: removed.custom_xyz,
+                    });
+                }
                 // Native reads the pointer AFTER tail-shifting; for the old
                 // last slot its bytes still contain the removed record.
                 self.entries
@@ -831,6 +844,7 @@ impl RequestBank {
             return Err(RequestError::Capacity);
         }
         let id = channel.next_id();
+        channel.finished = None;
         let index = if let Some(index) = reused {
             index
         } else {
@@ -1024,6 +1038,30 @@ impl RequestBank {
             }
         }
         &self.inputs
+    }
+}
+
+impl RequestBank {
+    /// The rows the client's render animation shows, a stand-in until its
+    /// rule is proved (`LiveHeroPoseIntegration.md`): [`Self::rebuild_inputs`]
+    /// (the native `ACB8F0` rows, which clear a channel whose request ran to
+    /// its end), except that such a channel keeps showing that last request
+    /// at its final phase, until another request starts there, when `holds`
+    /// its alias (a static pose: nothing in it finishes). The client keeps
+    /// Reinhardt's shield up (`01B6`, a static pose) for the whole hold this
+    /// way, while its own bank empties 0.2 s after the raise; after the
+    /// lower (`01B7`, a clip) it shows the idle arm again.
+    pub fn render_inputs(&mut self, holds: impl Fn(u64) -> bool) -> RequestInputs {
+        let mut inputs = *self.rebuild_inputs();
+        for (channel, row) in self.channels.iter().zip(&mut inputs.channels) {
+            if row.alias == 0
+                && let Some(finished) = channel.finished
+                && holds(finished.alias)
+            {
+                *row = finished;
+            }
+        }
+        inputs
     }
 }
 

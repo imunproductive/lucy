@@ -77,7 +77,7 @@ pub struct AnimationRequest {
     pub alias: u64,
     /// node+256 `m_22326315`.
     pub category: u64,
-    /// node+336 `m_BB16810A`: a priority resource (0C4).
+    /// node+336 `m_priority` (`STU_8A491388`): a priority resource (0C4).
     pub priority: u64,
     /// node+444 `m_B2E34614`.
     pub slot: u32,
@@ -499,7 +499,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         let alias = asset(self, alias, "animation alias")?;
         let category = evaluate(self, "m_22326315")?;
         let category = asset(self, category, "animation category")?;
-        let priority = evaluate(self, "m_BB16810A")?;
+        let priority = evaluate(self, "m_priority")?;
         let priority = asset(self, priority, "animation priority")?;
         let custom = match evaluate(self, "m_3D3C13D0")? {
             Value::Null => [0.0; 3],
@@ -515,9 +515,9 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             category,
             priority,
             slot: byte("m_B2E34614") as u32,
-            speed: float(&evaluate(self, "m_E0584DD8")?, 1.0),
-            start: float(&evaluate(self, "m_F81F4386")?, 0.0),
-            end: float(&evaluate(self, "m_FBEBAD6F")?, 0.0),
+            speed: float(&evaluate(self, "m_speedScalar")?, 1.0),
+            start: float(&evaluate(self, "m_startTime")?, 0.0),
+            end: float(&evaluate(self, "m_endTime")?, 0.0),
             duration: float(&evaluate(self, "m_86701C3E")?, 0.0),
             custom,
             no_timer: truthy(&evaluate(self, "m_37EE887D")?),

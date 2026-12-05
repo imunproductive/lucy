@@ -561,6 +561,7 @@ impl PlayerBodyRuntime {
                 events = events.len(),
                 node140 = ?shield.map(|frame| (frame.rows, frame.translation)),
                 cells = ?cells,
+                rows = ?pose.request_rows(),
                 "pose"
             );
         }

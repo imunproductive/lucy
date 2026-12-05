@@ -443,6 +443,25 @@ impl PoseSource {
     }
 }
 
+/// Whether `alias` plays a program that samples no animation (all its
+/// animation rows name no resource): a static pose, which the client's render
+/// path keeps showing after its request ran out ([`RequestBank::render_inputs`]).
+fn static_pose(set: &Set, alias: u64) -> bool {
+    let (Some(compiled), Some(item)) = (
+        set.compiled.as_ref(),
+        set.aliases.iter().find(|item| item.id == alias),
+    ) else {
+        return false;
+    };
+    match item.program {
+        AliasProgram::Program(program) => compiled.programs[program]
+            .animations
+            .iter()
+            .all(|animation| animation.resource == 0),
+        _ => false,
+    }
+}
+
 /// Why a body has no live pose runtime.
 #[derive(Clone, Debug)]
 pub enum PoseUnavailable {
@@ -523,13 +542,16 @@ impl BodyPose {
     /// then evaluation and publication.
     pub fn tick(&mut self, tick: PoseTick<'_>) -> Arc<ModelFrames> {
         for event in tick.events {
-            if let Err(error) = self.apply(event) {
+            let result = self.apply(event);
+            tracing::debug!(target: "lucy::pose", ?event, ?result, "pose request");
+            if let Err(error) = result {
                 self.report(format_args!("pose request: {error}"));
             }
         }
         let dt = 1.0 / (1_000_000.0 / TICK_QUANTUM_US as f32);
         self.requests.tick(dt, false, &mut NoResources);
-        self.rows = *self.requests.rebuild_inputs();
+        let set = &self.pose.set;
+        self.rows = self.requests.render_inputs(|alias| static_pose(set, alias));
         let rows = self.rows;
         let selected = self.selected(&rows);
         let input = UpdateInput {
