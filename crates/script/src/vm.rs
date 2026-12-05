@@ -67,7 +67,6 @@ pub use interception::{
 };
 pub use model::ModelAttachment;
 pub use pickups::Pickup;
-pub use timers::{AnimationEvent, AnimationRequest};
 pub use play::HEALTH_PACK;
 pub use presenter::Presenter;
 pub use scopes::{ParentWrite, ScopeChange, ScopeHit, ScopeLink, ScopeSource};
@@ -78,6 +77,7 @@ pub use statuses::{
     REDUCTION_CAP, Scaled, combat_scale,
 };
 pub(crate) use targets::DEAD as DEAD_FILTER_BIT;
+pub use timers::{AnimationEvent, AnimationRequest};
 pub use workshop::{ACTION_PARAMETERS, ActionOutcome, RuleTest};
 
 use crate::{

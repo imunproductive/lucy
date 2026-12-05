@@ -392,9 +392,7 @@ impl SceneAssets {
             // rest.
             let map_areas = scope.spawn(|| MapAreaData::load(&data));
             let poses = scope.spawn(|| {
-                crate::model_pose::body::PoseCatalog::load(
-                    data.join(crate::model_pose::body::PACK),
-                )
+                crate::model_pose::body::PoseCatalog::load(data.join(crate::model_pose::body::PACK))
             });
             let codecs = Some(Arc::new(CodecTable::client()));
             let heroes = HeroCatalog::load(data.join("game_heroes_174.json"))?;

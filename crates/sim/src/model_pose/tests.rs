@@ -164,7 +164,11 @@ fn the_raise_moves_node_140_in_the_one_shared_store() {
     assert!(!Arc::ptr_eq(&idle, &raised));
     let at = |frames: &lucy_script::expr::ModelFrames| {
         frames
-            .frame(lucy_script::expr::EntityTransform::IDENTITY, Some(140), None)
+            .frame(
+                lucy_script::expr::EntityTransform::IDENTITY,
+                Some(140),
+                None,
+            )
             .unwrap()
     };
     assert_ne!(at(&idle).rows, at(&raised).rows);

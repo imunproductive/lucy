@@ -22,9 +22,19 @@ use super::source::{
 pub const MAX_OPERATIONS: usize = 32;
 const PAYLOAD_BYTES: u16 = 0x800;
 const REFERENCE_DEPTH: u16 = 0x30;
-const BLEND_MIN: f32 = 0.004_000_000_2;
+/// 0.0040000002 (`0x3B83126F`).
+const BLEND_MIN: f32 = f32::from_bits(0x3b83_126f);
 const SCALAR_EPSILON: f32 = 0.000_000_119_209_29;
 const SAMPLE_EPSILON: f32 = 0.000_119_209_29;
+/// 0.000099999997 (`0x38D1B717`).
+const TRIANGLE_EPSILON: f32 = f32::from_bits(0x38d1_b717);
+
+/// MINSS with the upper bound, then MAXSS with the lower bound, as native
+/// code orders them (a NaN becomes the upper bound; `f32::clamp` keeps it).
+fn native_clamp(x: f32, lower: f32, upper: f32) -> f32 {
+    let x = if x < upper { x } else { upper };
+    if x > lower { x } else { lower }
+}
 /// `B19C80` reads this named program channel into instance+2584.
 const CHANNEL_668: u64 = 0x0D80_0000_0000_0668;
 
@@ -627,7 +637,7 @@ impl Emit<'_> {
             driver.scale
         };
         if driver.clamp {
-            x = x.min(1.0).max(-1.0);
+            x = native_clamp(x, -1.0, 1.0);
         } else if driver.wrap {
             while x < -1.0 {
                 x += 2.0;
@@ -638,7 +648,7 @@ impl Emit<'_> {
         }
         match driver.shape {
             2 => x *= x.abs(),
-            3 => x *= x * x,
+            3 => x = x * (x * x),
             _ => {}
         }
         Ok(x)
@@ -839,7 +849,12 @@ impl Emit<'_> {
                     let pitch = self.driver(frame, pitch)?;
                     for item in items.iter() {
                         let op = Op::Direction {
-                            reference: [item.reference[0], item.reference[1], item.reference[2], 0.0],
+                            reference: [
+                                item.reference[0],
+                                item.reference[1],
+                                item.reference[2],
+                                0.0,
+                            ],
                             yaw,
                             pitch,
                             bone: item.bone,
@@ -867,13 +882,8 @@ impl Emit<'_> {
                 let pitch = self.driver(frame, pitch)?;
                 let roll = self.driver(frame, roll)?;
                 for (bone, authored) in bones.iter().zip(rotations.iter()) {
-                    let rotation = math::euler_override(
-                        yaw,
-                        pitch,
-                        roll,
-                        *authored,
-                        NativeTrig::Sse2,
-                    );
+                    let rotation =
+                        math::euler_override(yaw, pitch, roll, *authored, NativeTrig::Sse2);
                     if stream
                         .push(Op::Override {
                             rotation,
@@ -987,11 +997,15 @@ impl Emit<'_> {
         let k = (i + j * w) as u16 as i16;
         let (indices, weights, n): ([i16; 3], [f32; 3], usize) = if a >= BLEND_MIN {
             if b >= BLEND_MIN {
-                if b <= -0.000_099_999_997 || a <= -0.000_099_999_997 || b + a >= 1.0002 {
+                if b <= -TRIANGLE_EPSILON || a <= -TRIANGLE_EPSILON || b + a >= 1.0002 {
                     b = 1.0 - b;
                     a = 1.0 - a;
                     let up = (i + w * (j + 1)) as u16 as i16;
-                    ([up + 1, up, up + 1 - width as i16], [1.0 - (a + b), a, b], 3)
+                    (
+                        [up + 1, up, up + 1 - width as i16],
+                        [1.0 - (a + b), a, b],
+                        3,
+                    )
                 } else {
                     ([k, k + 1, k + width as i16], [1.0 - (a + b), a, b], 3)
                 }
@@ -1059,7 +1073,7 @@ impl Emit<'_> {
         if w < BLEND_MIN {
             return self.child(stream, frame, lower_child, additive);
         }
-        if w > 0.995_999_99 {
+        if w > f32::from_bits(0x3f7e_f9db) {
             return self.child(stream, frame, upper_child, additive);
         }
         if !self.child(stream, frame, lower_child, additive)? {
@@ -1152,7 +1166,9 @@ impl Emit<'_> {
                 let mut r = 1.0 / n2.sqrt();
                 r = (3.0 - n2 * (r * r)) * (r * 0.5);
                 let w = ((r * v[0]) * (d[0] - p[0]) + (r * v[1]) * (d[1] - p[1])) * r;
-                let w = w.max(0.0).min(1.0);
+                // MAXSS with 0, then MINSS with 1.
+                let w = if w > 0.0 { w } else { 0.0 };
+                let w = if w < 1.0 { w } else { 1.0 };
                 if w >= BLEND_MIN {
                     if !self.blend_child(stream, frame, i32::from(children[row]), additive, w)? {
                         return Ok(false);
@@ -1319,7 +1335,11 @@ impl Emit<'_> {
                 parameter,
             } => {
                 let actual = self.cell(frame, *parameter)?;
-                actual != 0 && self.inputs.catalog.category_matches(*category, actual, *exact)
+                actual != 0
+                    && self
+                        .inputs
+                        .catalog
+                        .category_matches(*category, actual, *exact)
             }
             Condition::Composite {
                 children,
@@ -1391,14 +1411,18 @@ impl Emit<'_> {
                         segment -= 1;
                     }
                     let last = count as i32 - 2;
-                    let segment = if segment <= last { segment.max(0) } else { last };
+                    let segment = if segment <= last {
+                        segment.max(0)
+                    } else {
+                        last
+                    };
                     let segment =
                         usize::try_from(segment).map_err(|_| EvalError::Failed("curve width"))?;
                     let f = (u - segment as f32).min(1.0);
                     x = (row.curve[segment + 1] - row.curve[segment]) * f + row.curve[segment];
                 }
                 payload.modifier = row.modifier;
-                payload.alpha = x.min(1.0).max(0.0);
+                payload.alpha = native_clamp(x, 0.0, 1.0);
             }
             if row.mask != 0 {
                 payload.mask = Some(MaskRef::Program {
@@ -1418,7 +1442,7 @@ fn quantized(intervals: &[i8], children: &[u8], value: f32) -> i32 {
     if children.is_empty() {
         return -1;
     }
-    let v = (value * 127.0).min(127.0).max(-127.0) as i32;
+    let v = native_clamp(value * 127.0, -127.0, 127.0) as i32;
     let row = intervals
         .chunks_exact(2)
         .position(|pair| i32::from(pair[0]) <= v && v <= i32::from(pair[1]))
@@ -1464,7 +1488,11 @@ fn sample_command(
     }
     Op::Sample {
         program,
-        animation: if animation >= 0 { animation as u16 + 1 } else { 0 },
+        animation: if animation >= 0 {
+            animation as u16 + 1
+        } else {
+            0
+        },
         pose: pose_row,
         auxiliary: 0,
         weights: out_weights,

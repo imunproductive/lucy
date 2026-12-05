@@ -226,10 +226,12 @@ impl WorldProducer for World<'_> {
                 return Err(BipedError::WorldProducerUnavailable);
             }
         };
-        if let Err(error) =
-            self.ground
-                .update(self.movement, self.translation, ground_config, scene.as_mut())
-        {
+        if let Err(error) = self.ground.update(
+            self.movement,
+            self.translation,
+            ground_config,
+            scene.as_mut(),
+        ) {
             self.failure = Some(error);
             return Err(BipedError::WorldProducerUnavailable);
         }

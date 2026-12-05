@@ -883,9 +883,11 @@ fn compile_set(id: u64, values: &[Option<Value>]) -> Result<Set, SourceError> {
     let root = raw.root()?.require(0xFC47A2ED)?;
     // A compiled root without a skeleton binds nothing (`B18D10` needs the
     // skeleton), so its set has no compiled program (set 0880).
-    let compiled_root = raw
-        .resolve(root.field("m_D1467FCA")?)?
-        .filter(|compiled| compiled.field("m_818D011C").is_ok_and(|value| !value.is_null()));
+    let compiled_root = raw.resolve(root.field("m_D1467FCA")?)?.filter(|compiled| {
+        compiled
+            .field("m_818D011C")
+            .is_ok_and(|value| !value.is_null())
+    });
     let mut compiler = Compiler {
         raw: &raw,
         programs: Vec::new(),
