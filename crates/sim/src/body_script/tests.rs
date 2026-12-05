@@ -2510,6 +2510,58 @@ fn winstons_jump_landing_effect_repeats_without_a_damage_target() {
     );
 }
 
+/// Slam's real search st60 carries slot55's custom seconds. Its empty
+/// output still admits transition st62, aborting the search and beginning
+/// the authored ground shockwave st44 without any invented timeout.
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog"]
+fn doomfists_slam_ground_state_follows_an_empty_supported_search() {
+    const DOOMFIST: u64 = 0x02e0_0000_0000_012f;
+    let (mut runtime, spawn) = hero_body(DOOMFIST, None, None);
+    // No enemy is nearby, but the native relation filter still needs its
+    // searcher's body in the world to determine the owning team.
+    runtime.set_target_candidates(&[standing(
+        spawn.entity,
+        0,
+        spawn.entity & !0xff,
+        spawn.pose.position,
+    )]);
+    runtime.world.take_health_changes();
+    let instance = runtime
+        .snapshot()
+        .unwrap()
+        .instances
+        .iter()
+        .find_map(|(&id, instance)| (instance.graph == 0x0b27).then_some(id))
+        .expect("Doomfist's Slam root");
+    assert!(
+        runtime
+            .component
+            .begin_state(instance, 60, &mut runtime.world)
+            .unwrap()
+    );
+    let targets = runtime.component.resolved_variable(
+        instance,
+        lucy_script::expr::Variable {
+            scope: lucy_script::expr::Scope::Instance,
+            id: 1182,
+        },
+    );
+    assert_eq!(
+        targets,
+        Some(Value::Array(Vec::new())),
+        "{:#?}",
+        runtime.snapshot().unwrap().instances[&instance]
+    );
+    runtime.component.run_now(&mut runtime.world).unwrap();
+    let snapshot = runtime.snapshot().unwrap();
+    let slam = &snapshot.instances[&instance];
+    assert!(!slam.states[&60].active);
+    assert_eq!(slam.states[&62].activation, 1);
+    assert_eq!(slam.states[&44].activation, 1);
+    assert!(runtime.world.take_health_changes().is_empty());
+}
+
 /// Storm Bow `00B9` st7 chases #677 toward 1 at 1.375/s; release captures
 /// it in #18954 before st4 fires at 25 + 85 * charge metres per second.
 #[test]
@@ -2989,11 +3041,12 @@ fn anas_real_rifle_shot_retains_its_live_target_predicate() {
 /// scoring `m_84E5DE4E`: the screen distance to the crosshair, then 1 % of
 /// the distance over 40 m; the limit `m_C39691D9` 1); a third 2 m aside at
 /// 10 m (11°) is out of the 5° half-angle, and an enemy straight ahead never
-/// counts.
+/// counts. The caster criteria `1FDD` must survive the world's admission
+/// gate with the graph's audience, and resolve to Ana's authored line.
 #[test]
 #[ignore = "requires the derived 104319 statescript catalog"]
 fn anas_ultimate_puts_nano_boost_on_the_ally_in_her_sights() {
-    use lucy_content::heroes::ANA;
+    use lucy_content::{heroes::ANA, voice_sets::VoiceCatalog};
     use lucy_script::vm::AuraChange;
 
     const NANO_BOOST: u64 = 0x04a0_0000_0000_0269;
@@ -3022,6 +3075,7 @@ fn anas_ultimate_puts_nano_boost_on_the_ally_in_her_sights() {
     )
     .unwrap();
     let mut auras = Vec::new();
+    let mut criteria = Vec::new();
     // One press at frame 30, then 60 frames (0.96 s) for st11's 0.13 s.
     for frame in spawn.frame + 1..=spawn.frame + 90 {
         let buttons = if frame == spawn.frame + 30 {
@@ -3041,6 +3095,12 @@ fn anas_ultimate_puts_nano_boost_on_the_ally_in_her_sights() {
             )
             .unwrap();
         auras.extend(runtime.take_aura_changes());
+        criteria.extend(
+            runtime
+                .take_criteria()
+                .into_iter()
+                .map(|raised| (frame, raised)),
+        );
     }
     let applied: Vec<_> = auras
         .iter()
@@ -3054,6 +3114,34 @@ fn anas_ultimate_puts_nano_boost_on_the_ally_in_her_sights() {
         [(FAR_ALLY, NANO_BOOST)],
         "assumptions: {:#?}",
         runtime.snapshot().unwrap().assumptions
+    );
+    let [(frame, raised)]: [_; 1] = criteria
+        .into_iter()
+        .filter(|(_, raised)| raised.identifier == 0x0d80_0000_0000_1fdd)
+        .collect::<Vec<_>>()
+        .try_into()
+        .expect("one caster line for one Nano Boost application");
+    assert_eq!(raised.target, spawn.entity);
+    assert_eq!(raised.audience, Some(vec![spawn.entity, FAR_ALLY]));
+    let voices =
+        VoiceCatalog::load(lucy_testkit::runtime_dir().join("data/game_voice_sets_174.json"))
+            .unwrap();
+    let voice = crate::voice_lines::VoiceState::default()
+        .answer(
+            voices.for_body(runtime.world.body.expect("Ana's body definition")),
+            spawn.entity,
+            raised,
+            frame,
+        )
+        .expect("the caster's retail voice set answers the graph's criterion");
+    assert_eq!(
+        (voice.speaker, voice.stimulus, voice.line, voice.audience),
+        (
+            spawn.entity,
+            0x0ee0_0000_0000_0678,
+            0x0760_0000_0000_8596,
+            Some(vec![spawn.entity, FAR_ALLY]),
+        )
     );
 }
 
@@ -3243,6 +3331,93 @@ fn mercys_staff_acquires_and_beams_a_human_players_ally() {
         "beam; assumptions: {:#?}",
         snapshot.assumptions
     );
+}
+
+/// Both authored orb graphs clear #1606 from the foreign kind0 health guard.
+/// Keep the target present (and its dead flag false) to isolate that guard
+/// from destruction, existence and alternate death-status predicates.
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog"]
+fn zenyattas_orbs_clear_a_present_target_when_its_health_reaches_zero() {
+    use lucy_script::vitals::{Death, Vitals};
+
+    const ZENYATTA: u64 = 0x02e0_0000_0000_0020;
+    const TARGET: u32 = 0xa000_0201;
+    for (graph, button, team) in [(0x02f3, 0x08, 0), (0x0176, 0x10, 1)] {
+        let (mut runtime, spawn) = charge_body(ZENYATTA, None);
+        let [x, y, z] = spawn.pose.position;
+        let mut vitals = Vitals::new(200.0, 0.0, 0.0);
+        let target = |health| {
+            let mut target = standing(TARGET, team, 0xa000_0200, [x + 0.3, y, z + 15.0]);
+            target.health = Some(health);
+            target.tags = Some(Arc::new(BTreeSet::new()));
+            target
+        };
+        let owner = standing(spawn.entity, 0, spawn.controller, spawn.pose.position);
+        runtime.set_target_candidates(&[owner.clone(), target(vitals.health_snapshot())]);
+        let mover = Mover::new(
+            MoverSettings::default(),
+            Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+            spawn.pose.position,
+            0,
+            0x18,
+        )
+        .unwrap();
+        for frame in spawn.frame + 1..=spawn.frame + 60 {
+            runtime
+                .advance(
+                    Command {
+                        frame,
+                        buttons: if frame == spawn.frame + 30 { button } else { 0 },
+                        ..Command::default()
+                    },
+                    &mover,
+                    BodyStep::Posed,
+                )
+                .unwrap();
+        }
+        let orb_target = |runtime: &PlayerBodyRuntime| {
+            runtime
+                .snapshot()
+                .unwrap()
+                .instances
+                .values()
+                .find(|instance| instance.graph == graph)
+                .unwrap()
+                .variables
+                .get(&1606)
+                .cloned()
+        };
+        assert_eq!(
+            orb_target(&runtime),
+            Some(Value::Entity(TARGET)),
+            "{graph:04X}"
+        );
+        assert!(
+            vitals
+                .damage(
+                    200.0,
+                    Death {
+                        time: f64::from(spawn.frame + 61) * 0.016,
+                        frame: spawn.frame + 61,
+                        killer: spawn.entity,
+                    },
+                )
+                .killed
+        );
+        runtime.set_target_candidates(&[owner, target(vitals.health_snapshot())]);
+        runtime
+            .advance(
+                Command {
+                    frame: spawn.frame + 61,
+                    ..Command::default()
+                },
+                &mover,
+                BodyStep::Posed,
+            )
+            .unwrap();
+        assert_eq!(orb_target(&runtime), Some(Value::Integer(0)), "{graph:04X}");
+    }
 }
 
 /// Mercy's TOGGLE GUARDIAN ANGEL (`#7780e`, default on) picks her Guardian
