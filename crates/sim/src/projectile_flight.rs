@@ -190,6 +190,15 @@ pub struct FlightContact {
     pub disposition: ContactDisposition,
 }
 
+/// An accepted physical contact bound to its existing canonical actor.
+/// Geometry itself remains identity-free; expiry does not create this record.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ProjectileActorContact {
+    pub key: crate::projectiles::ProjectileActorKey,
+    pub entity: u32,
+    pub contact: FlightContact,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ContactKind {
     Body { entity: u32, critical: bool },
@@ -931,7 +940,9 @@ impl ProjectileFlight {
         let remaining = self.ballistics.lifetime as f32 - self.deadline_age();
         let cap = stick.lifetime_cap as f32;
         if cap == 0.0 {
-            return self.explode(targets, accepts, wall, step);
+            // C88B50 calls C82FD0: mark ended without dispatching an explosion.
+            step.end = Some(self.finish());
+            return Ok(());
         }
         if cap > 0.0 && cap < remaining {
             self.sticky_age_offset = self
@@ -2892,15 +2903,17 @@ mod tests {
         assert!((hits[1].1 - 210.0).abs() < 1e-9);
     }
 
-    /// It sticks to a surface too, damages nothing there, and its explosion
-    /// reaches a body on its side of the wall, not the one behind it; a
-    /// bomb that hits nothing in its lifetime ends without one.
+    /// A zero-cap attachment ends quietly even with a damaging blast.
+    /// Contact geometry, attachment offsets and the held lifetime clock
+    /// remain independent of that terminal policy.
     #[test]
     fn surface_stick_cap_zero_reports_contact_before_immediate_end() {
         let world = floor();
+        // Beside the vertical flight, but within its retained 80-damage blast.
+        let nearby = enemies(&[(1, target(1.0, 0.0))]);
         let mut ballistics = helix();
         ballistics.speed = 125.0;
-        ballistics.blast = None;
+        ballistics.blast.as_mut().unwrap().sight = None;
         ballistics.stick = Some(Stick {
             surfaces: [false, false, true],
             body: false,
@@ -2912,9 +2925,10 @@ mod tests {
             ProjectileFlight::new(ballistics, [0.0, 1.0, 0.0], [0.0, -1.0, 0.0], Some(1000))
                 .unwrap();
         let step = flight
-            .advance(1001, &[], |_, _| true, cast(&world))
+            .advance(1001, &nearby, |_, _| true, cast(&world))
             .unwrap();
         assert!(step.end.is_some() && step.impacts.is_empty());
+        assert!(!step.end.as_ref().unwrap().exploded);
         assert_eq!(step.end.as_ref().unwrap().point, [0.0; 3]);
         let [contact] = step.contacts.as_slice() else {
             panic!("one accepted floor contact");

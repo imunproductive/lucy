@@ -69,7 +69,7 @@ impl RoomState {
             // The mode graph reads its objectives' entity variables (their
             // times, a point's progress and owner) as they stand now.
             if let (Some(mode), Some(world)) = (room.mode.as_mut(), room.world.as_ref()) {
-                mode.set_map_variables(&world.scene.placed_scripts().entity_variables());
+                mode.update_placeable_variables(&world.scene.placed_scripts().entity_variables());
             }
             // The Range (no match flow): its graph advances with the room,
             // and its frame goes to every client each tick, as what changed

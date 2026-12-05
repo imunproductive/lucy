@@ -573,7 +573,12 @@ impl World for EntityWorld<'_, '_> {
                     .iter()
                     .any(|player| player.entity == entity)
                 || self.shared.tagged(entity).is_some()
-                || self.shared.out.made_entity(entity).is_some(),
+                || self.shared.out.made_entity(entity).is_some()
+                || self
+                    .shared
+                    .foreign_variables
+                    .iter()
+                    .any(|(current, _)| *current == entity),
         )
     }
 

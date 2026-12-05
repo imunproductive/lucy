@@ -111,6 +111,14 @@ fn keeps_the_pack(path: &str, equal: &[&str]) -> std::collections::BTreeMap<u64,
             entity.as_object_mut().unwrap().remove("target_tags");
         }
     }
+    // The legacy oracle predates this native capability. Keep every
+    // historical field exact; the three-definition test checks pet values.
+    for table in ["bodies", "entities"] {
+        for definition in derived[table].as_object_mut().unwrap().values_mut() {
+            let pet = definition.as_object_mut().unwrap().remove("pet").unwrap();
+            assert!(pet.is_boolean());
+        }
+    }
     let pack = json(&std::fs::read(lucy_testkit::oracle_pack().join(path)).unwrap());
     let by_index = |bundle: &Value| -> std::collections::BTreeMap<u64, Value> {
         bundle["graphs"]

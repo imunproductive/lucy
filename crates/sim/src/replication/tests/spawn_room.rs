@@ -429,15 +429,29 @@ fn lift(
         ray_profile: None,
     };
     let flight = ProjectileFlight::new(ballistics, [0.0; 3], [0.0, 0.0, 1.0], None).unwrap();
-    world
-        .body_script
-        .as_mut()
-        .unwrap()
-        .flights
-        .push((None, flight));
+    let script = world.body_script.as_mut().unwrap();
+    // This graphless, unleased push fixture has no actor or volley output.
+    script.flights.push(PhysicalProjectile {
+        token: None,
+        shot: lucy_script::vm::ShotEvent {
+            entity: script.id.entity,
+            instance: 0,
+            graph: 0,
+            raw_state: 0,
+            frame: *tick,
+            time_ms: u64::from(*tick) * FRAME_MS,
+            activation: 0,
+            activation_ms: 0,
+            ordinal: 0,
+            spread: None,
+        },
+        index: 0,
+        entity: None,
+        flight,
+    });
     let floor = world.mover.as_ref().unwrap().pose().position[1];
     world
-        .advance_projectiles(*tick, |_, _, _| {
+        .advance_projectiles(*tick, |_, _, _, _| {
             Ok(Some(FlightEnd {
                 point: [0.0; 3],
                 exploded: true,
@@ -557,6 +571,7 @@ fn blasted(
         .step_projectile(
             scene,
             enemy,
+            None,
             &mut flight,
             context,
             &mut Vec::new(),

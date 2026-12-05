@@ -236,8 +236,8 @@ pub struct PlayerWorld {
     plays: Vec<PlayRequest>,
     /// The knockbacks the body's graphs reported (`STU_AFBB59E9`).
     knockbacks: Vec<Knockback>,
-    /// A spawned actor's component-72 owner and optional projectile source.
-    /// None for an ordinary possessed hero body.
+    /// A spawned actor's component-72 owner (0 when it has no native pet
+    /// component) and optional projectile source. None for a possessed body.
     pub actor_owner: Option<u32>,
     pub projectile_shooter: Option<u32>,
     pub projectile_speed: f64,
@@ -803,7 +803,7 @@ impl World for PlayerWorld {
 
     /// The body, its controller, the mode entity (when the mode has one),
     /// the bodies the match lists and the map's tagged placeables exist;
-    /// any other entity is unknown.
+    /// Missing valid handles return false, as the native object lookup does.
     fn entity_exists(&self, site: Site, entity: u32) -> Option<bool> {
         if !self.is_player_site(site) {
             return None;
@@ -817,9 +817,14 @@ impl World for PlayerWorld {
                     .mode_variables(self.mode, self.ruleset)
                     .is_some())
             || self.listed(entity).is_some()
-            || self.created_entities.contains_key(&entity)
+            || self.entity_changes.iter().any(|change| {
+                matches!(change, EntityChange::Create { entity: created, .. } if *created == entity)
+            })
+            || self.map_variables.as_ref().is_some_and(|snapshot| {
+                snapshot.iter().any(|(current, _)| *current == entity)
+            })
             || self.map_entity(entity).is_some();
-        known.then_some(true)
+        Some(known)
     }
 
     /// The body stands where its mover put it; the other bodies where the
@@ -1062,6 +1067,11 @@ impl World for PlayerWorld {
             } else {
                 crate::vm::listed_relation(self.targets.as_deref().unwrap_or(&[]), relation, entity)
             };
+        }
+        // A spawned actor's retained caster controller does not possess
+        // that actor. Foreign relations come from the published bodies.
+        if self.actor_owner.is_some() && entity != self.entity {
+            return crate::vm::listed_relation(self.targets.as_deref()?, relation, entity);
         }
         if entity == self.entity && self.actor_owner.is_some() {
             return match relation {
@@ -1394,6 +1404,23 @@ impl PlayerWorld {
             .find(|body| body.entity == entity)
     }
 
+    /// Install the one shared current-entity snapshot. Creation positions
+    /// are only a same-command bridge until registry admission; an old
+    /// creator cache must not keep a retired or rejected entity alive.
+    pub fn install_foreign_snapshot(
+        &mut self,
+        variables: &Arc<[(u32, Variables)]>,
+    ) -> Option<Arc<[(u32, Variables)]>> {
+        let pending = &self.entity_changes;
+        self.created_entities.retain(|entity, _| {
+            variables.iter().any(|(current, _)| current == entity)
+                || pending.iter().any(|change| {
+                    matches!(change, EntityChange::Create { entity: created, .. } if created == entity)
+                })
+        });
+        self.map_variables.replace(Arc::clone(variables))
+    }
+
     /// A tagged placeable of the map.
     fn map_entity(&self, entity: u32) -> Option<&TaggedEntity> {
         self.map_tags.as_ref()?.get(entity)
@@ -1449,6 +1476,83 @@ mod tests {
             movement_parent: None,
             tags: None,
         }
+    }
+
+    #[test]
+    fn actor_foreign_controllers_resolve_only_their_published_bodies() {
+        const ACTOR: u32 = 0x8f01_2345;
+        const CASTER_CONTROLLER: u32 = 0xa000_fa10;
+        const CASTER_BODY: u32 = 0xa000_1327;
+        const CASTER_PLAYER: u32 = 0xa000_33a8;
+        const SHOOTER: u32 = 0xa000_8185;
+        const UNLISTED: u32 = 0xa000_7790;
+        let graphs =
+            GraphStore::from_json(br#"{"version":1,"graphs":[],"bodies":{},"missing":[]}"#)
+                .unwrap();
+        let mut world = PlayerWorld::new(
+            Arc::new(graphs),
+            CASTER_CONTROLLER,
+            ACTOR,
+            0x0004_0001,
+            0,
+            0,
+        );
+        world.projectile_shooter = Some(SHOOTER);
+        world.targets = Some(vec![TargetCandidate {
+            controller: Some(CASTER_CONTROLLER),
+            player: Some(CASTER_PLAYER),
+            ..body(CASTER_BODY, Some(0), [0.0; 3])
+        }]);
+        let site = Site {
+            entity: ACTOR,
+            instance: 1,
+            graph: 42,
+            node: None,
+        };
+        // Explicit unrelated IDs prohibit a participant-prefix/body+1 shortcut.
+        // A non-pet actor has the same foreign queries and native null Owner.
+        for owner in [CASTER_CONTROLLER, 0] {
+            world.actor_owner = Some(owner);
+            assert_eq!(
+                world.related_entity(site, EntityRelation::Owner, ACTOR),
+                Some(owner)
+            );
+            assert_eq!(
+                world.related_entity(site, EntityRelation::Shooter, ACTOR),
+                Some(SHOOTER)
+            );
+            assert_eq!(
+                world.related_entity(site, EntityRelation::Controller, ACTOR),
+                Some(0)
+            );
+            assert_eq!(
+                world.related_entity(site, EntityRelation::CurrentPossessor, ACTOR),
+                Some(0)
+            );
+            for controller in [CASTER_CONTROLLER, CASTER_PLAYER] {
+                assert_eq!(
+                    world.related_entity(site, EntityRelation::PossessedBody, controller),
+                    Some(CASTER_BODY),
+                );
+            }
+            assert_eq!(
+                world.related_entity(site, EntityRelation::Controller, CASTER_BODY),
+                Some(CASTER_CONTROLLER),
+            );
+            assert_eq!(
+                world.related_entity(site, EntityRelation::CurrentPossessor, CASTER_BODY),
+                Some(CASTER_CONTROLLER),
+            );
+            assert_eq!(
+                world.related_entity(site, EntityRelation::PossessedBody, UNLISTED),
+                None
+            );
+        }
+        world.targets = None;
+        assert_eq!(
+            world.related_entity(site, EntityRelation::PossessedBody, CASTER_CONTROLLER),
+            None,
+        );
     }
 
     /// The body's own facts come from its world; other bodies' from the
@@ -1574,8 +1678,9 @@ mod tests {
         for entity in [BODY, CONTROLLER, 0xa000_0102] {
             assert_eq!(world.entity_exists(site, entity), Some(true));
         }
-        assert_eq!(world.entity_exists(site, 0xa000_0104), None);
-        assert_eq!(world.entity_exists(site, GAME_MODE_ENTITY), None);
+        // BF4B54..BF4B67: a valid handle absent from the native world is false.
+        assert_eq!(world.entity_exists(site, 0xa000_0104), Some(false));
+        assert_eq!(world.entity_exists(site, GAME_MODE_ENTITY), Some(false));
         assert_eq!(world.entity_position(site, BODY), Some([1.0, 2.0, 3.0]));
         assert_eq!(
             world.entity_position(site, 0xa000_0102),
@@ -1716,6 +1821,42 @@ mod tests {
             component.evaluate_state_config(1, 0, &hero(dynamic(901)), &mut world),
             Ok(Value::Null)
         );
+    }
+
+    #[test]
+    fn published_actor_existence_follows_membership_not_health_or_creator_cache() {
+        let graphs =
+            GraphStore::from_json(br#"{"version":1,"graphs":[],"bodies":{},"missing":[]}"#)
+                .unwrap();
+        let mut world = PlayerWorld::new(Arc::new(graphs), CONTROLLER, BODY, 0, 0, 0);
+        let site = Site {
+            entity: BODY,
+            instance: 1,
+            graph: 1,
+            node: None,
+        };
+        let actor = world
+            .create_entity(
+                site,
+                EntityCreation {
+                    definition: 0x0400_0000_0000_1234,
+                    ..EntityCreation::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(world.entity_exists(site, actor), Some(true));
+        world.take_entity_changes();
+        let published: Arc<[(u32, Variables)]> = Arc::from([(actor, Variables::new())]);
+        world.install_foreign_snapshot(&published);
+        assert_eq!(world.entity_exists(site, actor), Some(true));
+        assert!(world.entity_position(site, actor).is_some());
+        world.install_foreign_snapshot(&Arc::from([]));
+        assert_eq!(world.entity_exists(site, actor), Some(false));
+        assert_eq!(world.entity_position(site, actor), None);
+        // A foreign zero-variable actor needs no source body, health pool
+        // or local creation cache to exist in this world.
+        world.install_foreign_snapshot(&published);
+        assert_eq!(world.entity_exists(site, actor), Some(true));
     }
 
     /// An AI hero's body is possessed by its AI entity, which has component

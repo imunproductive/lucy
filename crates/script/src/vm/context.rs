@@ -308,6 +308,9 @@ impl<W: World + ?Sized> Context for InstanceContext<'_, W> {
 
     fn entity_exists(&mut self, entity: u32) -> Option<bool> {
         self.read_native = true;
+        if !self.natives.iter().any(|class| class == "STU_E72F6348") {
+            self.natives.push("STU_E72F6348".to_owned());
+        }
         // The script's own entity exists.
         if entity == self.site.entity {
             return Some(true);

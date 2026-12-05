@@ -165,6 +165,9 @@ pub struct ControllerWorld {
     /// `STU_00707E1E(owner()).#25456`, which its scope 12 on the body
     /// stacks (st17) while the picker is open.
     body_variables: BTreeMap<u32, Value>,
+    /// The same authoritative per-tick entity snapshot all script worlds
+    /// read, including native actors with no scalar variables.
+    map_variables: Option<Arc<[(u32, Variables)]>>,
     /// Whether the player may pick a hero now (`STU_E4C6AAB4`): the
     /// client reads only component 74 field 6 (ControllerWorld.md, "Client
     /// tools pass (2026-11-16)"), which the server writes from
@@ -206,6 +209,7 @@ impl ControllerWorld {
             hero: None,
             body_dead: false,
             body_variables: BTreeMap::new(),
+            map_variables: None,
             may_pick: true,
             players: Vec::new(),
             unknowns,
@@ -284,6 +288,14 @@ impl World for ControllerWorld {
             }
             return self.body_variables.get(&id).cloned().unwrap_or(Value::Null);
         }
+        if let Some(value) = self
+            .map_variables
+            .as_ref()
+            .and_then(|snapshot| snapshot.iter().find(|(current, _)| *current == entity))
+            .and_then(|(_, variables)| variables.get(&id))
+        {
+            return value.clone();
+        }
         if entity != GAME_MODE_ENTITY {
             return Value::Null;
         }
@@ -325,8 +337,12 @@ impl World for ControllerWorld {
         let known = entity == self.entity
             || entity == GAME_MODE_ENTITY
             || self.body == Some(entity)
-            || self.players.iter().any(|&(player, _)| player == entity);
-        known.then_some(true)
+            || self.players.iter().any(|&(player, _)| player == entity)
+            || self
+                .map_variables
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.iter().any(|(current, _)| *current == entity));
+        Some(known)
     }
 
     fn entity_team(&self, _site: Site, entity: u32) -> Option<i64> {
@@ -789,6 +805,28 @@ impl ControllerScript {
         }
     }
 
+    /// Install the same shared current-entity snapshot as the body and
+    /// native actor worlds, then invalidate scalar and existence reads.
+    pub fn set_map_variables(
+        &mut self,
+        variables: &Arc<[(u32, Variables)]>,
+    ) -> Result<(), InitFault> {
+        if self
+            .world
+            .map_variables
+            .as_ref()
+            .is_some_and(|old| Arc::ptr_eq(old, variables))
+        {
+            return Ok(());
+        }
+        let previous = self.world.map_variables.replace(Arc::clone(variables));
+        self.component.foreign_snapshot_changed(
+            previous.as_deref().unwrap_or(&[]),
+            variables,
+            &mut self.world,
+        )
+    }
+
     /// The mode entity played a graph on this controller (a Workshop
     /// Chase Variable's helper `1CCF`, [`World::play_script`]).
     pub fn play_script(&mut self, request: &PlayRequest) -> Result<(), InitFault> {
@@ -972,6 +1010,27 @@ mod tests {
     const RANGE: u64 = 0x0230_0000_0000_005a;
     const SOLDIER: u64 = 0x02e0_0000_0000_006e;
     const CONTROLLER: u32 = 0x10;
+
+    #[test]
+    fn controller_native_actor_membership_includes_empty_snapshots_and_retirement() {
+        let graphs = Arc::new(
+            GraphStore::from_json(br#"{"version":1,"graphs":[],"bodies":{},"missing":[]}"#)
+                .unwrap(),
+        );
+        let mut world = ControllerWorld::new(graphs, 0, CONTROLLER, Unknowns::Refuse);
+        let site = Site {
+            entity: CONTROLLER,
+            instance: 1,
+            graph: 1,
+            node: None,
+        };
+        let actor = 0x8001_0000;
+        assert_eq!(world.entity_exists(site, actor), Some(false));
+        world.map_variables = Some(Arc::from([(actor, Variables::new())]));
+        assert_eq!(world.entity_exists(site, actor), Some(true));
+        world.map_variables = Some(Arc::from([]));
+        assert_eq!(world.entity_exists(site, actor), Some(false));
+    }
 
     /// `0C90` in `mode`, without a ruleset: the mode's own variables.
     fn start(mode: u64) -> ControllerScript {
