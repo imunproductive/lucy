@@ -132,6 +132,9 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             StateKind::Status => {
                 self.world.set_status(self.site(id, node), None);
             }
+            StateKind::Unkillable => {
+                self.world.set_unkillable(self.site(id, node), None);
+            }
             StateKind::ProjectileSpeed => {
                 self.world.set_projectile_speed(self.site(id, node), None);
             }

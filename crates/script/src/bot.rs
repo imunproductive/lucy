@@ -404,6 +404,10 @@ impl World for BotWorld {
         self.effects.set_status(site, status)
     }
 
+    fn set_unkillable(&mut self, site: Site, fraction: Option<Option<f64>>) -> bool {
+        self.effects.set_unkillable(site, fraction)
+    }
+
     fn combat_mod(&mut self, site: Site, modifier: Option<CombatMod>) -> bool {
         self.effects.combat_mod(site, modifier)
     }
@@ -1883,10 +1887,12 @@ mod tests {
                 crate::vm::OwnedEntity {
                     entity: projectile,
                     projectile: true,
+                    health: None,
                 },
                 crate::vm::OwnedEntity {
                     entity: deployable,
                     projectile: false,
+                    health: None,
                 },
             ],
             hardpoints: None,

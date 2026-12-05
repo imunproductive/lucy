@@ -236,7 +236,7 @@ mod tests {
                 assert_eq!(snapshot.variables[&OWNER_HEALTH], Value::Float(current));
                 assert_eq!(snapshot.variables[&HUD_MAX_HEALTH], Value::Float(200.0));
 
-                assert_eq!(world.0.damage_pools(250.0).dealt, current);
+                assert_eq!(world.0.drain_pool(1, 250.0), Some(current));
                 component.advance_frame(1, &mut world).unwrap();
                 let snapshot = component.snapshot().unwrap();
                 assert_eq!(snapshot.variables[&OWNER_HEALTH], Value::Float(0.0));

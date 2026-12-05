@@ -140,7 +140,7 @@ fn apply_actor_health(
     mut tags: DamageTags,
     direction: Option<Vec3>,
 ) {
-    let (invulnerable, scaled) = spawned
+    let (invulnerable, unkillable, scaled) = spawned
         .with_actor(impact.entity, |actor| {
             let invulnerable = actor.world.effects.invulnerable();
             let scaled = actor.combat_scale(
@@ -151,22 +151,24 @@ fn apply_actor_health(
             if heal {
                 actor.world.vitals.heal(scaled.apply(amount));
             }
-            (invulnerable, scaled)
+            (invulnerable, actor.world.effects.unkillable(), scaled)
         })
         .expect("actor health target was resolved before dealt modifiers");
     modified.extend(scaled.notices(amount, source.killer));
     if !heal && !invulnerable {
         let amount = scaled.apply(amount);
-        // Graph-owned actors do not acquire a body's native death latch.
-        // Their own graphs observe pool totals and choose break/regen/removal.
-        // This policy is an explicit inference, not receiver classification.
+        // An actor dies natively at zero, as a body does: Reinhardt's
+        // `0096` rid0, Zarya's `0256` rid2 and Mei's `0636` rid5 retire
+        // theirs on its own #478e. Unless an Unkillable state (`61FE0F01`,
+        // Brigitte's `0EE4` rid34, Sigma's `1A2A` rid36) holds it at its
+        // floor: then its graph breaks and regenerates it.
         spawned.damage_actor(
             impact.entity,
             source,
             tags,
             direction,
             impact.loadout,
-            |vitals| vitals.damage_pools(amount),
+            |vitals| vitals.damage_with_floor(amount, source, unkillable),
         );
     }
 }
@@ -287,13 +289,71 @@ mod tests {
                 "graphs":[{"graph":graph,"m_1EB5A024":null,"m_75408640":0}]
             })
         };
+        // A barrier's graph as Reinhardt's `0096`: the victim's 0011 into
+        // #900e, and rid0's switch on its own #478e whose subgraph removes
+        // it (rid1 `STU_523EE38D`); with `unkillable`, also Brigitte's
+        // `0EE4` rid34 Unkillable state on itself.
+        let barrier = |index: u32, unkillable: bool| {
+            let mut nodes = vec![
+                json!({
+                    "pos":0,"class":"STUStatescriptEntryGameMessage","uid":0,"rid":0,
+                    "remote":-1,"state":null,"client_only":false,"server_only":false,"fields":{
+                        "m_gameMessage":{"m_gameMessage":"0x0240000000000011"},
+                        "m_params":[{"m_B5051BCE":"0x0A40000000000013",
+                            "m_out_Var":{"$":"STUConfigVarDynamic","m_identifier":900,"m_60DB8F99":true}}]
+                    }
+                }),
+                json!({
+                    "pos":1,"class":"STUStatescriptEntry","uid":1,"rid":1,
+                    "remote":-1,"state":null,"client_only":false,"server_only":false,
+                    "fields":{"m_outPlug":{"$":"Plug","links":
+                        if unkillable { json!([[2,"m_beginPlug"],[4,"m_beginPlug"]]) }
+                        else { json!([[2,"m_beginPlug"]]) }}}
+                }),
+                json!({
+                    "pos":2,"class":"STUStatescriptStateBooleanSwitch","uid":2,"rid":2,
+                    "remote":-1,"state":0,"client_only":false,"server_only":false,"fields":{
+                        "m_2BBEEAB8":true,"m_ADEB6E05":false,
+                        "m_condition":{"$":"STUConfigVarDynamic","m_identifier":478,"m_60DB8F99":true},
+                        "m_trueSubgraphPlug":{"$":"Plug","links":[[3,"m_inPlug"]],"m_FF3DAF1E":[]}
+                    }
+                }),
+                json!({
+                    "pos":3,"class":"STU_523EE38D","uid":3,"rid":3,
+                    "remote":-1,"state":null,"client_only":false,"server_only":false,"fields":{
+                        "m_2BBEEAB8":false,"m_ADEB6E05":true,
+                        "m_entity":{"$":"STU_B5A0CAF0"}
+                    }
+                }),
+            ];
+            if unkillable {
+                nodes.push(json!({
+                    "pos":4,"class":"STU_61FE0F01","uid":4,"rid":4,
+                    "remote":-1,"state":1,"client_only":false,"server_only":false,"fields":{
+                        "m_2BBEEAB8":true,"m_ADEB6E05":false,
+                        "m_target":{"$":"STU_B5A0CAF0"},
+                        "m_69603948":{"$":"STUConfigVarBool","m_value":1}
+                    }
+                }));
+            }
+            json!({
+                "index":index,"items":nodes.len(),
+                "states":if unkillable { json!([2, 4]) } else { json!([2]) },
+                "entries":[0, 1],"remote":[],"sync_vars":[],
+                "containers":{},"unknown_nodes":[],"fields":{},"nodes":nodes,
+                "header":{"m_nodesBitCount":3,"m_statesBitCount":1,
+                    "m_remoteSyncNodesBitCount":1,"m_syncVarsBitCount":1}
+            })
+        };
         let graphs = Arc::new(GraphStore::from_json(&serde_json::to_vec(&json!({
             "version":1,"bodies":{},"missing":[],
             "entities":{
                 "0x0400000000000001":body(42),
                 "0x0400000000000002":body(43),
                 "0x0400000000000003":body(42),
-                "0x0400000000000004":body(44)
+                "0x0400000000000004":body(44),
+                "0x0400000000000005":body(45),
+                "0x0400000000000006":body(46)
             },
             "graphs":[{
                 "index":42,"items":1,"states":[],"entries":[0],"remote":[],"sync_vars":[],
@@ -339,7 +399,7 @@ mod tests {
                     "remote":-1,"state":null,"client_only":false,"server_only":false,
                     "fields":{"m_outPlug":{"$":"Plug","links":[[0,"m_beginPlug"]]}}
                 }]
-            }]
+            }, barrier(45, false), barrier(46, true)]
         })).unwrap()).unwrap());
         let geometry = Arc::new(
             SpawnGeometry::from_json(
@@ -700,14 +760,37 @@ mod tests {
         assert_eq!(hit.model.distance.to_bits(), 0x4012_0000_0000_0023);
     }
 
+    fn actor_vitals(spawned: &SpawnedEntities, entity: u32) -> &lucy_script::vitals::Vitals {
+        &spawned
+            .actors()
+            .find(|actor| actor.entity == entity)
+            .unwrap()
+            .world
+            .vitals
+    }
+
+    fn actor_variables(spawned: &SpawnedEntities, entity: u32) -> lucy_script::wire::Variables {
+        spawned
+            .entity_variables()
+            .into_iter()
+            .find(|(id, _)| *id == entity)
+            .unwrap()
+            .1
+    }
+
+    /// An actor's health changes as a body's: its taken modifiers scale
+    /// them, its 0011 carries what its pools lost, a status of type 0 keeps
+    /// it whole, and at zero it dies natively (BarrierHeroes.md §1): #478e
+    /// turns on and its graph's switch removes it, as Reinhardt's `0096`
+    /// rid0 does.
     #[test]
-    fn actor_health_scales_then_reports_actual_pool_loss_without_a_body_death_latch() {
+    fn actor_health_scales_and_the_actor_dies_at_zero_for_its_graph_to_retire() {
         let (mut spawned, _) = fixture();
-        let entity = spawn(&mut spawned, MODEL, OTHER, 1, 8.0);
+        let entity = spawn(&mut spawned, 0x0400_0000_0000_0005, OTHER, 1, 8.0);
         let site = Site {
             entity,
             instance: 1,
-            graph: 42,
+            graph: 45,
             node: None,
         };
         let modifier = |kind, value, owner| CombatMod {
@@ -738,10 +821,10 @@ mod tests {
                 .effects
                 .combat_mod(site, Some(modifier(DAMAGE_TAKEN, 0.5, OTHER)));
         }
-        let impact = Impact {
+        let impact = |damage| Impact {
             entity,
             distance: 7.0,
-            damage: 500.0,
+            damage,
             critical: false,
             loadout: None,
             tags: DamageTags::NONE,
@@ -753,94 +836,123 @@ mod tests {
             killer: OWNER,
         };
         let mut notices = Vec::new();
-        let mut tags = impact.tags;
         let dealt = modifier(DAMAGE_DEALT, 2.0, OWNER);
-        let amount = combat_scale([&dealt], DAMAGE_DEALT, &mut tags, &[]).apply(impact.damage);
-        apply_actor_health(
-            &mut spawned,
-            &mut notices,
-            source,
-            &impact,
-            false,
-            amount,
-            tags,
-            None,
-        );
-        let actor = spawned
-            .actors()
-            .find(|actor| actor.entity == entity)
-            .unwrap();
-        assert_eq!(actor.world.vitals.total(), 0.0);
-        assert_eq!(actor.world.vitals.death(), None);
-        let variables = spawned
-            .entity_variables()
-            .into_iter()
-            .find(|(id, _)| *id == entity)
-            .unwrap()
-            .1;
-        assert_eq!(variables[&253], Value::Float(0.0));
-        assert_eq!(variables[&1732], Value::Float(0.0));
+        let hit = |spawned: &mut SpawnedEntities, notices: &mut Vec<_>, damage| {
+            let mut tags = DamageTags::NONE;
+            let amount = combat_scale([&dealt], DAMAGE_DEALT, &mut tags, &[]).apply(damage);
+            apply_actor_health(
+                spawned,
+                notices,
+                source,
+                &impact(damage),
+                false,
+                amount,
+                tags,
+                None,
+            );
+        };
+        // 50 dealt ×2, taken ×0.5: 50 of the 100.
+        hit(&mut spawned, &mut notices, 50.0);
+        assert_eq!(actor_vitals(&spawned, entity).total(), 50.0);
+        assert_eq!(actor_vitals(&spawned, entity).death(), None);
+        let variables = actor_variables(&spawned, entity);
+        assert_eq!(variables[&253], Value::Float(50.0));
+        assert_eq!(variables[&1732], Value::Float(50.0));
         assert_eq!(variables[&1737], Value::Float(100.0));
         assert_eq!(variables[&478], Value::Bool(false));
-        // Victim0011 carries health actually lost, not the nominal attack
-        // or its pre-pool reduction event. Graph resource conversion sees100.
-        assert_eq!(variables[&900], Value::Float(100.0));
+        assert_eq!(variables[&900], Value::Float(50.0));
+        // The taken modifier's part of the change: 100 → 50.
         assert_eq!(notices[0].target, OTHER);
-        assert_eq!(notices[0].parameters[&0x74d], Value::Float(-500.0));
+        assert_eq!(notices[0].parameters[&0x74d], Value::Float(-50.0));
         apply_actor_health(
             &mut spawned,
             &mut notices,
             source,
-            &impact,
+            &impact(0.0),
             true,
             10.0,
-            tags,
+            DamageTags::NONE,
             None,
         );
-        assert_eq!(
+        assert_eq!(actor_vitals(&spawned, entity).total(), 60.0);
+        let set_status = |spawned: &mut SpawnedEntities, status| {
             spawned
-                .actors()
+                .actors_mut()
                 .find(|actor| actor.entity == entity)
                 .unwrap()
                 .world
-                .vitals
-                .total(),
-            10.0
-        );
-        spawned
-            .actors_mut()
-            .find(|actor| actor.entity == entity)
-            .unwrap()
-            .world
-            .effects
-            .set_status(site, Some(0));
-        apply_actor_health(
-            &mut spawned,
-            &mut notices,
-            source,
-            &impact,
-            false,
-            20.0,
-            tags,
-            None,
-        );
-        assert_eq!(
-            spawned
-                .actors()
+                .effects
+                .set_status(site, status);
+        };
+        set_status(&mut spawned, Some(0));
+        hit(&mut spawned, &mut notices, 20.0);
+        assert_eq!(actor_vitals(&spawned, entity).total(), 60.0);
+        assert_eq!(actor_variables(&spawned, entity)[&900], Value::Float(50.0));
+        set_status(&mut spawned, None);
+        // 500 ×2 ×0.5 takes the last 60: the actor dies, and its graph's
+        // switch on #478e removes it at once.
+        hit(&mut spawned, &mut notices, 500.0);
+        assert!(!spawned.entities().contains(&entity));
+        assert!(spawned.actors().all(|actor| actor.entity != entity));
+    }
+
+    /// An Unkillable state (`61FE0F01`, Brigitte's `0EE4` rid34) holds the
+    /// actor at a total of 1: no death, #478e stays off, the actor stays
+    /// for its graph, which tests `health == 1.0` (rid0) and regenerates it.
+    #[test]
+    fn an_unkillable_actor_stops_at_one_without_dying() {
+        let (mut spawned, _) = fixture();
+        let entity = spawn(&mut spawned, 0x0400_0000_0000_0006, OTHER, 1, 8.0);
+        {
+            let actor = spawned
+                .actors_mut()
                 .find(|actor| actor.entity == entity)
-                .unwrap()
+                .unwrap();
+            assert_eq!(actor.world.effects.unkillable(), Some(0.0));
+            actor
                 .world
                 .vitals
-                .total(),
-            10.0
-        );
-        let variables = spawned
-            .entity_variables()
-            .into_iter()
-            .find(|(id, _)| *id == entity)
-            .unwrap()
-            .1;
-        assert_eq!(variables[&900], Value::Float(100.0));
+                .add_pool(lucy_script::vitals::PoolKind::Health, 100.0, 100.0)
+                .unwrap();
+        }
+        let source = Death {
+            time: 0.0,
+            frame: 1,
+            killer: OWNER,
+        };
+        let hit = |spawned: &mut SpawnedEntities, heal: bool, amount| {
+            apply_actor_health(
+                spawned,
+                &mut Vec::new(),
+                source,
+                &Impact {
+                    entity,
+                    distance: 7.0,
+                    damage: amount,
+                    critical: false,
+                    loadout: None,
+                    tags: DamageTags::NONE,
+                    heal: amount,
+                },
+                heal,
+                amount,
+                DamageTags::NONE,
+                None,
+            );
+        };
+        hit(&mut spawned, false, 500.0);
+        assert_eq!(actor_vitals(&spawned, entity).total(), 1.0);
+        assert_eq!(actor_vitals(&spawned, entity).death(), None);
+        let variables = actor_variables(&spawned, entity);
+        assert_eq!(variables[&253], Value::Float(1.0));
+        assert_eq!(variables[&478], Value::Bool(false));
+        assert_eq!(variables[&900], Value::Float(99.0));
+        // At the floor a hit takes nothing and sends no 0011.
+        hit(&mut spawned, false, 10.0);
+        assert_eq!(actor_vitals(&spawned, entity).total(), 1.0);
+        assert_eq!(actor_variables(&spawned, entity)[&900], Value::Float(99.0));
+        hit(&mut spawned, true, 40.0);
+        assert_eq!(actor_vitals(&spawned, entity).total(), 41.0);
     }
 
     #[test]
