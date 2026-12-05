@@ -3099,7 +3099,10 @@ fn state_payload(
             | StateKind::CreateEntity { .. }
             // The pickup pair (server-only, the base state's reader).
             | StateKind::Pickup
-            | StateKind::PickupSearch { .. },
+            | StateKind::PickupSearch { .. }
+            // The Workshop's Unkillable (server-only, the base state's
+            // reader).
+            | StateKind::Unkillable,
             Some("none"),
         ) if codec.empty() => StatePayload::new(),
         // A presenter's bit (`+0x470`, `vm/presenter.rs`): fading out.

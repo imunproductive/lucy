@@ -314,10 +314,57 @@ impl AiSeat {
             sight: &sight,
             walkable: &walkable,
         };
+        let before = controller.target();
         let command = controller.command(&senses);
+        if controller.target() != before
+            && tracing::enabled!(target: "lucy::ai", tracing::Level::DEBUG)
+        {
+            trace_target(slot, &senses, controller.target());
+        }
         delivery.queue_commands(tick, &[command]);
         Ok(())
     }
+}
+
+/// `lucy::ai`: an AI's choice of whom to shoot changed. Every other body it
+/// saw this tick, with its slot, team, distance from the AI's eye and
+/// whether the map hides it, so a body it never picks shows why.
+fn trace_target(slot: usize, senses: &Senses<'_>, target: Option<usize>) {
+    let Some(feet) = senses.feet else {
+        tracing::debug!(target: "lucy::ai", "AI slot {slot} has no body: target {target:?}");
+        return;
+    };
+    let eye = [feet[0], feet[1] + senses.eye, feet[2]];
+    let seen: Vec<String> = senses
+        .others
+        .iter()
+        .map(|other| {
+            let chest = other.chest();
+            let distance = (0..3)
+                .map(|axis| (chest[axis] - eye[axis]).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            format!(
+                "{}/t{} {distance:.1} m{}",
+                other.slot,
+                other.team,
+                if (senses.sight)(eye, chest) {
+                    ""
+                } else {
+                    " hidden"
+                }
+            )
+        })
+        .collect();
+    tracing::debug!(
+        target: "lucy::ai",
+        "AI slot {slot} (team {}) at ({:.2}, {:.2}, {:.2}) targets {target:?}; seen: {}",
+        senses.team,
+        feet[0],
+        feet[1],
+        feet[2],
+        seen.join(", ")
+    );
 }
 
 impl RoomState {

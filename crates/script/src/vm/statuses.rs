@@ -101,6 +101,25 @@
 //! from the targets' sides, `refs/reports/StatCredit.md`). The server
 //! evaluates the assisters and targets when the state begins (assumption)
 //! and the match credits the assist at a death ([`AssistLink`]).
+//!
+//! `STU_61FE0F01` (8 nodes in 7 graphs, server-only: no registration of
+//! its own, codec `none`) is the Workshop's Unkillable: Set Status `1C4B`
+//! begins it for its Unkillable case (`4C39`, rid63), "health stays ≥1"
+//! (`refs/reports/BarrierHeroes.md` §1). While one holds an entity
+//! ([`BodyEffects::unkillable`]), damage, a graph's included, doesn't
+//! take its pools' total below 1 and sets no death: Brigitte's barrier
+//! `0EE4` rid0 tests its total `== 1.0`, Sigma's `1A2A` rid49/rid61 `> 1`,
+//! and their own 999 and 999999 damage (rid42) empties them without
+//! retiring them. `m_9516110B` (only Baptiste's Immortality Field `1763`
+//! rid1, 0.1) makes the floor that fraction of the maximum when it is more
+//! than 1: the April 2021 patch note's "minimum health threshold of 10%
+//! maximum health". Which maximum is open; the server takes the normal one
+//! (`STU_7D7D2470`), which the same graph's rid6 tops a body up to
+//! (assumption). `m_target` names the entity it holds (always the owner
+//! where set; the owner when unset, an assumption: Echo's `1544` rid9).
+//! `m_source` (Baptiste: the field's maker), `m_9E6692C4` (Echo `1544`
+//! rid25) and `m_69603948` (the barriers, Echo) are not known and not
+//! applied.
 
 use super::*;
 use crate::weapons::DamageTags;
@@ -285,6 +304,54 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
         }
     }
 
+    /// An Unkillable state began (`STU_61FE0F01`, see the module notes):
+    /// its floor goes to the world ([`World::set_unkillable`]).
+    pub(super) fn begin_unkillable(&mut self, key: StateKey, node: &Node) {
+        let id = key.instance;
+        let site = self.site(id, node);
+        let fields = &node.fields;
+        let held = match field(fields, "m_target") {
+            Json::Null => {
+                self.assume(site, &node.class, "the owner, for an unset m_target");
+                Some(site.entity)
+            }
+            target => self
+                .evaluate(id, node, target, Some(key))
+                .and_then(|target| expr::to_entity(&target)),
+        };
+        if held != Some(site.entity) {
+            self.assume(
+                site,
+                &node.class,
+                "no effect (a target other than its own entity)",
+            );
+            return;
+        }
+        let fraction = match field(fields, "m_9516110B") {
+            Json::Null => None,
+            fraction => match self.evaluate(id, node, fraction, Some(key)) {
+                Some(fraction) => Some(expr::to_float(&fraction)),
+                None => {
+                    self.assume(site, &node.class, "no effect (an unevaluated m_9516110B)");
+                    return;
+                }
+            },
+        };
+        if ["m_source", "m_9E6692C4", "m_69603948"]
+            .iter()
+            .any(|name| !field(fields, name).is_null())
+        {
+            self.assume(
+                site,
+                &node.class,
+                "m_source, m_9E6692C4 and m_69603948 not applied (meaning unknown)",
+            );
+        }
+        if !self.world.set_unkillable(site, Some(fraction)) {
+            self.assume(site, &node.class, "no effect (the world keeps no floor)");
+        }
+    }
+
     /// An assist state began: its credit goes to the world
     /// ([`World::assist`]) with the assisters and targets as they are now.
     pub(super) fn begin_assist(&mut self, key: StateKey, node: &Node) {
@@ -402,6 +469,9 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
 #[derive(Debug, Default)]
 pub struct BodyEffects {
     statuses: Vec<(Site, i64)>,
+    /// The Unkillable states (`STU_61FE0F01`) on it, each with its floor's
+    /// fraction of the maximum (`m_9516110B`), if set.
+    unkillable: Vec<(Site, Option<f64>)>,
     /// The modifiers its states hold.
     modifiers: Vec<(Site, CombatMod)>,
     /// The assist credits and, for one whose state ended, when its linger
@@ -422,6 +492,27 @@ impl BodyEffects {
             Some(_) => false,
             None => true,
         }
+    }
+
+    /// [`World::set_unkillable`]: an Unkillable state's floor fraction
+    /// (Some, itself `None` when unset) or its end (None).
+    pub fn set_unkillable(&mut self, site: Site, fraction: Option<Option<f64>>) -> bool {
+        self.unkillable.retain(|(held, _)| *held != site);
+        if let Some(fraction) = fraction {
+            self.unkillable.push((site, fraction));
+        }
+        true
+    }
+
+    /// While an Unkillable state holds it, the fraction of its normal
+    /// maximum its pools can't fall below (the floor is at least 1, see
+    /// the module notes): the highest of its states', 0 for one without
+    /// ([`crate::vitals::Vitals::damage_with_floor`]).
+    pub fn unkillable(&self) -> Option<f64> {
+        self.unkillable
+            .iter()
+            .map(|(_, fraction)| fraction.unwrap_or(0.0))
+            .reduce(f64::max)
     }
 
     /// [`World::combat_mod`]: the modifiers of the four kinds are kept.

@@ -344,11 +344,9 @@ impl Vitals {
         self.death
     }
 
-    /// Damage the pools without declaring the entity dead. Persistent barriers
-    /// can reach zero and later regenerate on their graph; their world decides
-    /// whether exhaustion should instead produce a native death transition.
-    /// The returned `killed` flag is always false.
-    pub fn damage_pools(&mut self, amount: f64) -> Damage {
+    /// Damage the pools, taking at most `most` in all, without declaring
+    /// the entity dead.
+    fn take(&mut self, amount: f64, most: f64) -> Damage {
         if self.death.is_some() || !amount.is_finite() || amount <= 0.0 {
             return Damage::default();
         }
@@ -361,7 +359,7 @@ impl Vitals {
                 for pool in self.pools.iter_mut().filter(|pool| {
                     pool.kind() == kind as usize && pool.flags.temporary == temporary
                 }) {
-                    if left <= 0.0 {
+                    if left <= 0.0 || dealt >= most {
                         break 'damage;
                     }
                     if pool.current == 0.0 {
@@ -371,7 +369,7 @@ impl Vitals {
                         left = (left - ARMOUR_BLOCK).max(left / 2.0);
                         reduce_armour = false;
                     }
-                    let taken = left.min(pool.current);
+                    let taken = left.min(pool.current).min(most - dealt);
                     if taken > 0.0 {
                         pool.current -= taken;
                         self.changed |= 1 << pool.field;
@@ -391,8 +389,15 @@ impl Vitals {
         }
     }
 
+    /// The floor an Unkillable state with `fraction` of the normal maximum
+    /// holds the pools' total at: 1, or the fraction's share when more
+    /// (`crate::vm` statuses notes).
+    fn floor(&self, fraction: f64) -> f64 {
+        (fraction * self.scoped_amount(HealthScope::Normal, None, true)).max(1.0)
+    }
+
     pub fn damage(&mut self, amount: f64, source: Death) -> Damage {
-        let mut damage = self.damage_pools(amount);
+        let mut damage = self.take(amount, f64::INFINITY);
         if damage.dealt > 0.0 && self.amount(Some(PoolKind::Health), false) <= DEATH_EPSILON {
             for pool in self
                 .pools
@@ -408,6 +413,26 @@ impl Vitals {
             damage.killed = true;
         }
         damage
+    }
+
+    /// [`Self::damage`], or while an Unkillable state (`STU_61FE0F01`,
+    /// [`crate::vm::BodyEffects::unkillable`]) holds the entity with
+    /// `unkillable` its fraction, damage that can't take the pools' total
+    /// below [`Self::floor`]: no death latches, and a total already at or
+    /// below the floor takes nothing (the floor raises no health).
+    pub fn damage_with_floor(
+        &mut self,
+        amount: f64,
+        source: Death,
+        unkillable: Option<f64>,
+    ) -> Damage {
+        match unkillable {
+            Some(fraction) => {
+                let most = (self.total() - self.floor(fraction)).max(0.0);
+                self.take(amount, most)
+            }
+            None => self.damage(amount, source),
+        }
     }
 
     /// The native revive restores the body's permanent pools without replacing
@@ -835,25 +860,37 @@ mod tests {
         assert_eq!(vitals.pool_current(3), Some(0.0));
     }
 
+    /// An Unkillable state's floor (`STU_61FE0F01`): Brigitte's barrier
+    /// `0EE4` rid0 tests its total `== 1.0` once emptied, and regenerates
+    /// from there (rid38); without the state the same pool dies at zero.
     #[test]
-    fn outputless_barrier_pools_can_empty_and_regenerate_without_body_death() {
+    fn a_floor_stops_damage_without_a_death_and_the_pool_regenerates() {
         let mut vitals = Vitals::empty();
         let id = vitals.add_pool(PoolKind::Health, 200.0, 175.0).unwrap();
         assert_eq!(id, 1);
-        let damage = vitals.damage_pools(250.0);
-        assert_eq!(damage.dealt, 175.0);
+        // No fraction (Brigitte's, Sigma's): the floor is 1.
+        let damage = vitals.damage_with_floor(250.0, HIT, Some(0.0));
+        assert_eq!(damage.dealt, 174.0);
         assert!(!damage.killed);
         assert_eq!(vitals.death(), None);
-        assert_eq!(vitals.pool_current(id), Some(0.0));
+        assert_eq!(vitals.pool_current(id), Some(1.0));
+        // At the floor nothing more is taken.
+        assert_eq!(
+            vitals.damage_with_floor(10.0, HIT, Some(0.0)),
+            Damage::default()
+        );
         assert_eq!(vitals.heal(40.0), 40.0);
-        assert_eq!(vitals.pool_current(id), Some(40.0));
+        assert_eq!(vitals.pool_current(id), Some(41.0));
         assert_eq!(
             vitals.changed_component().unwrap().fields[0],
-            Some(ComponentValue::Blob20(pool(id, 0, 200.0, 40.0)))
+            Some(ComponentValue::Blob20(pool(id, 0, 200.0, 41.0)))
         );
-        // A world that declares this entity killable still uses the same
-        // damage path with a native death transition and attribution.
-        assert!(vitals.damage(40.0, HIT).killed);
+        // Baptiste's fraction 0.1 of the normal maximum 200: the floor is
+        // 20, so 30 takes 41 - 20.
+        assert_eq!(vitals.damage_with_floor(30.0, HIT, Some(0.1)).dealt, 21.0);
+        assert_eq!(vitals.pool_current(id), Some(20.0));
+        // Without the state: the native death and its attribution.
+        assert!(vitals.damage_with_floor(40.0, HIT, None).killed);
         assert_eq!(vitals.death(), Some(HIT));
         assert_eq!(vitals.heal(40.0), 0.0);
     }

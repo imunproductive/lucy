@@ -2049,10 +2049,9 @@ impl Combat {
             impact.tags,
             launched,
         );
-        let invulnerable = scene
-            .bot_scripts()
-            .effects(impact.entity)
-            .is_some_and(|effects| effects.invulnerable());
+        let effects = scene.bot_scripts().effects(impact.entity);
+        let invulnerable = effects.is_some_and(|effects| effects.invulnerable());
+        let unkillable = effects.and_then(BodyEffects::unkillable);
         let taken = if heal { HEALING_TAKEN } else { DAMAGE_TAKEN };
         let scaled =
             scene
@@ -2083,13 +2082,14 @@ impl Combat {
         }
         let death_tick = world_tick.unwrap_or(context.tick);
         let mut vitals = target.vitals.lock().expect("bot vitals poisoned");
-        let result = vitals.damage(
+        let result = vitals.damage_with_floor(
             amount,
             Death {
                 time: context.now.as_secs_f64(),
                 frame: death_tick,
                 killer: shooter.source,
             },
+            unkillable,
         );
         if result.dealt == 0.0 {
             return None;

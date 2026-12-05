@@ -5169,6 +5169,8 @@ impl WorldDelivery {
             frame: death_tick,
             killer: hit.shooter.source,
         };
+        // Workshop Unkillable (`STU_61FE0F01`) holds the body at its floor.
+        let unkillable = self.body_effects().and_then(BodyEffects::unkillable);
         let mut failure = None;
         let result = match self
             .body_script
@@ -5176,7 +5178,10 @@ impl WorldDelivery {
             .filter(|script| script.id == body.id)
         {
             Some(script) => {
-                let result = script.runtime.vitals_mut()?.damage(amount, source);
+                let result = script
+                    .runtime
+                    .vitals_mut()?
+                    .damage_with_floor(amount, source, unkillable);
                 if result.dealt > 0.0 {
                     failure = script.runtime.health_changed().err();
                 }
@@ -5185,7 +5190,7 @@ impl WorldDelivery {
             None => self
                 .plain_vitals
                 .get_or_insert_with(|| hero_vitals(scene, body.hero))
-                .damage(amount, source),
+                .damage_with_floor(amount, source, unkillable),
         };
         if result.dealt <= 0.0 {
             return None;

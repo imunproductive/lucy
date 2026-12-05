@@ -569,6 +569,10 @@ impl World for PlayerWorld {
         self.is_player_site(site) && self.effects.set_status(site, status)
     }
 
+    fn set_unkillable(&mut self, site: Site, fraction: Option<Option<f64>>) -> bool {
+        self.is_player_site(site) && self.effects.set_unkillable(site, fraction)
+    }
+
     fn combat_mod(&mut self, site: Site, modifier: Option<CombatMod>) -> bool {
         self.is_player_site(site) && self.effects.combat_mod(site, modifier)
     }

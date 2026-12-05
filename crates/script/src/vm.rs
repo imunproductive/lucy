@@ -397,12 +397,17 @@ pub const fn body_category_bits(role: BodyRole) -> u64 {
 
 /// A spawned entity a listed body's controller owns
 /// ([`TargetCandidate::spawned`]).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OwnedEntity {
     pub entity: u32,
     /// A projectile the body shot (component 50, whose `+0x18` names the
     /// body); else an entity it left (the Biotic Field).
     pub projectile: bool,
+    /// Its pools (component 51), for the natives that read them from
+    /// another entity's graph ([`World::listed_health`]): Reinhardt's
+    /// `0095` pos21 keeps its barrier's health in #586 from
+    /// `STU_783B4CF0(#38)`, the actor its Pet state made.
+    pub health: Option<HealthSnapshot>,
 }
 
 /// Where a listed body was as the searcher's player saw it, rewound to his
@@ -795,12 +800,17 @@ pub trait World {
         kind: Option<PoolKind>,
         maximum: bool,
     ) -> Option<f64> {
-        let health = self
-            .target_candidates(site)?
-            .iter()
-            .find(|body| body.entity == entity)?
-            .health
-            .as_ref()?;
+        let candidates = self.target_candidates(site)?;
+        let health = match candidates.iter().find(|body| body.entity == entity) {
+            Some(body) => body.health?,
+            None => {
+                candidates
+                    .iter()
+                    .flat_map(|body| &body.spawned)
+                    .find(|owned| owned.entity == entity)?
+                    .health?
+            }
+        };
         Some(health.amount(scope, kind, maximum))
     }
 
@@ -1391,6 +1401,13 @@ pub trait World {
         false
     }
 
+    /// An Unkillable state (`STU_61FE0F01`, `vm/statuses.rs`) began with
+    /// its floor's fraction of the maximum (Some, itself None when unset)
+    /// or ended (None). False: this world keeps none.
+    fn set_unkillable(&mut self, _site: Site, _fraction: Option<Option<f64>>) -> bool {
+        false
+    }
+
     /// A projectile's speed scale state (`STU_D3F71FCF`) began with its
     /// scale (Some) or ended (None, back to 1). False: this entity is no
     /// projectile the world flies.
@@ -1862,6 +1879,9 @@ pub enum StateKind {
     },
     /// A status on the body while active (`STU_9028E035`, `vm/statuses.rs`).
     Status,
+    /// A health floor on the entity while active (`STU_61FE0F01`, the
+    /// Workshop's Unkillable, `vm/statuses.rs`).
+    Unkillable,
     /// A projectile's speed scale while active (`STU_D3F71FCF`,
     /// `vm/statuses.rs`).
     ProjectileSpeed,
