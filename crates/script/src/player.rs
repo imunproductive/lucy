@@ -1653,23 +1653,23 @@ mod tests {
             };
             let listed = &mut world.targets.as_mut().unwrap()[1];
             listed.transform = Some(root);
-            listed.model_frames = Some(Arc::new(ModelFrames {
-                root: 7,
-                bones: BTreeMap::from([(
+            listed.model_frames = Some(Arc::new(ModelFrames::from_bones(
+                7,
+                BTreeMap::from([(
                     7,
                     EntityTransform {
                         translation: [1.0, 2.0, 3.0],
                         ..EntityTransform::IDENTITY
                     },
                 )]),
-                hardpoints: BTreeMap::from([(
+                BTreeMap::from([(
                     42,
                     ModelAttachmentPoint {
                         bone: 7,
                         translation: [0.0, 1.0, 0.0],
                     },
                 )]),
-            }));
+            )));
             assert_eq!(
                 world.entity_transform(site, 0xa000_0102, Some(0), None),
                 Some(root)

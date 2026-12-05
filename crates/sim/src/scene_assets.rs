@@ -201,6 +201,8 @@ pub struct SceneAssets {
     hitboxes: Arc<HitboxCatalog>,
     /// The bot bodies' rigs (`game_bot_animation_174.json`).
     bot_rigs: BotRigCatalog,
+    /// The compiled gameplay-pose sets (`game_model_pose_174.json.gz`).
+    poses: Arc<crate::model_pose::body::PoseCatalog>,
     respawns: RespawnTimes,
     spawn_geometry: Arc<crate::spawn_geometry::SpawnGeometry>,
     stats: Arc<StatsCatalog>,
@@ -386,8 +388,12 @@ impl SceneAssets {
         let runtime = runtime.as_ref();
         let data = runtime.join("data");
         std::thread::scope(|scope| {
-            // The map areas (11 MB of JSON) load beside the rest.
+            // The map areas (11 MB of JSON) and the pose sets load beside the
+            // rest.
             let map_areas = scope.spawn(|| MapAreaData::load(&data));
+            let poses = scope.spawn(|| {
+                crate::model_pose::body::PoseCatalog::load(data.join(crate::model_pose::body::PACK))
+            });
             let codecs = Some(Arc::new(CodecTable::client()));
             let heroes = HeroCatalog::load(data.join("game_heroes_174.json"))?;
             // A body the movers or eyes don't list is the server's fallback
@@ -426,6 +432,7 @@ impl SceneAssets {
                 voice_sets: Arc::new(VoiceCatalog::load(data.join("game_voice_sets_174.json"))?),
                 hitboxes: Arc::new(HitboxCatalog::load(data.join("game_hitboxes_174.json"))?),
                 bot_rigs: BotRigCatalog::load(data.join("game_bot_animation_174.json"))?,
+                poses: Arc::new(joined(poses)?),
                 respawns: RespawnTimes::load(data.join("game_respawns_174.json"))?,
                 stats,
                 board,
@@ -894,6 +901,16 @@ impl SceneAssets {
         let eyes = Arc::clone(&self.eyes);
         let player_unknowns = self.player_unknowns;
         let ult_generation = self.ult_generation.clone();
+        let poses = Arc::clone(&self.poses);
+        let hitboxes = Arc::clone(&self.hitboxes);
+        let pose_source = move |body: u64| {
+            Some(Arc::new(crate::model_pose::body::PoseSource {
+                pose: poses.body(body)?,
+                rest: hitboxes.model_frames(body)?,
+                catalog: Arc::clone(&poses),
+                switches: crate::model_pose::body::NATIVE_SWITCHES,
+            }))
+        };
         let mode = scene.map.mode_guid;
         let ruleset = scene.map.ruleset;
         let mode_body = ModeBody {
@@ -946,6 +963,7 @@ impl SceneAssets {
                         on_fire,
                         BodyCombat {
                             eyes: eyes.for_body(hero.body),
+                            pose: pose_source(hero.body),
                         },
                         player_unknowns,
                         ult_generation.clone(),

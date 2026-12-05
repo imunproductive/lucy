@@ -1,0 +1,185 @@
+//! Game-install fixtures of Reinhardt's live pose on the derived pose pack,
+//! against the 104319 client (`LiveHeroPoseIntegration.md`).
+
+use std::sync::Arc;
+
+use lucy_script::vm::{AnimationEvent, AnimationRequest};
+
+use super::{
+    biped,
+    body::{BodyPose, NATIVE_SWITCHES, PACK, PoseCatalog, PoseTick},
+    terrain,
+};
+
+const REINHARDT_BODY: u64 = 0x0400_0000_0000_0024;
+/// Graph `0095` st26's StateAnim: shield up (`0C8:01B6`, program 383).
+const SHIELD_UP: u64 = 0x0C80_0000_0000_01B6;
+const SHIELD_PRIORITY: u64 = 0x0C40_0000_0000_008F;
+
+fn reinhardt() -> BodyPose {
+    let data = lucy_testkit::runtime_dir().join("data");
+    let catalog = Arc::new(PoseCatalog::load(data.join(PACK)).unwrap());
+    let pose = catalog.body(REINHARDT_BODY).unwrap();
+    let rest = crate::hitboxes::HitboxCatalog::load(data.join("game_hitboxes_174.json"))
+        .unwrap()
+        .model_frames(REINHARDT_BODY)
+        .unwrap();
+    BodyPose::new(catalog, pose, &rest, 4, NATIVE_SWITCHES).unwrap()
+}
+
+/// Standing still at the origin facing +Z, as the Range spawn stands.
+fn standing(frame: u32) -> (biped::MovementInput, terrain::MovementInput) {
+    let rotation = [0.0, 0.0, 0.0, 1.0];
+    let zero = [0.0; 4];
+    (
+        biped::MovementInput {
+            frame,
+            flags: 0,
+            time_scale: 1.0,
+            encoded_pitch: 0,
+            movement_rotation: rotation,
+            resolved_rotation: rotation,
+            animation_velocity: zero,
+            world_velocity: zero,
+            position: zero,
+            input: [0, 0],
+            secondary_input: [0, 0],
+            last_input_frame: frame,
+            parent_identity: 0,
+            platform_transform: None,
+            field_208: 0,
+            vertical_velocity: 0.0,
+            gravity_scale: 1.0,
+            surface_type: 0,
+        },
+        terrain::MovementInput {
+            quaternion: rotation,
+            position: zero,
+            velocity: zero,
+            flags: 0,
+            time_scale: 1.0,
+            parent: 0,
+            stored_vertical_velocity: 0.0,
+            gravity_scale: 1.0,
+            surface_type: 0,
+        },
+    )
+}
+
+fn tick(pose: &mut BodyPose, frame: u32, events: &[AnimationEvent]) {
+    let (movement, terrain) = standing(frame);
+    pose.tick(PoseTick {
+        frame,
+        movement,
+        terrain,
+        scene: None,
+        events,
+    });
+}
+
+/// The raise as graph `0095` st26 authors it: 0.2 s, priority `0C4:008F`.
+fn raise(at_ms: u64) -> AnimationEvent {
+    AnimationEvent::Play {
+        instance: 4,
+        state: 26,
+        at_ms,
+        request: AnimationRequest {
+            alias: SHIELD_UP,
+            category: 0,
+            priority: SHIELD_PRIORITY,
+            slot: 0,
+            speed: 1.0,
+            start: 0.0,
+            end: 0.0,
+            duration: 0.2,
+            custom: [0.0; 3],
+            no_timer: false,
+            start_normalized: false,
+            end_normalized: false,
+            flag_6eccc859: false,
+            stop: false,
+            play_mode: 0,
+            holds: false,
+        },
+    }
+}
+
+/// The client's own request bank 50 ms into the raise (bank1.json): one
+/// request on channel 1 with flags 0x1016 (remove-at-end, timed, 0x10 from
+/// the alias metadata, 0x1000), rate 5 (1 / 0.2 s); 300 ms in the channel is
+/// empty again. The rows that run the gameplay programs carry it as key 32.
+#[test]
+#[ignore = "requires the derived 104319 pose pack"]
+fn the_shield_raise_runs_on_channel_one_for_its_0_2_seconds() {
+    let mut pose = reinhardt();
+    tick(&mut pose, 1, &[raise(0)]);
+    let rows = pose.request_rows();
+    assert_eq!(rows.channels[1].alias, SHIELD_UP);
+    assert_eq!(rows.flags, 0x1016);
+    for frame in 2..=12 {
+        tick(&mut pose, frame, &[]);
+    }
+    assert_eq!(pose.request_rows().flags, 0x1016);
+    tick(&mut pose, 13, &[]);
+    assert_eq!(pose.request_rows().flags, 0);
+}
+
+/// The client draws the shield up for the whole hold although its bank is
+/// empty after 0.2 s: the render rows keep the finished raise at its end
+/// until the lower starts on the channel.
+#[test]
+#[ignore = "requires the derived 104319 pose pack"]
+fn the_finished_raise_holds_the_shield_until_another_request() {
+    let mut pose = reinhardt();
+    tick(&mut pose, 1, &[raise(0)]);
+    for frame in 2..=200 {
+        tick(&mut pose, frame, &[]);
+    }
+    let held = pose.request_rows().channels[1];
+    assert_eq!(held.alias, SHIELD_UP);
+    // Its last phase: it left at its end.
+    assert!(held.phase >= 1.0);
+    tick(
+        &mut pose,
+        201,
+        &[AnimationEvent::Stop {
+            instance: 4,
+            state: 26,
+            at_ms: 200,
+        }],
+    );
+    assert_eq!(pose.request_rows().channels[1].alias, SHIELD_UP);
+}
+
+/// The body's store publishes the composed shield node as the attachment
+/// and hardpoint source: the raise moves node 140 off the idle arm.
+#[test]
+#[ignore = "requires the derived 104319 pose pack"]
+fn the_raise_moves_node_140_in_the_one_shared_store() {
+    let mut pose = reinhardt();
+    tick(&mut pose, 1, &[]);
+    let idle = Arc::clone(pose.frames());
+    tick(&mut pose, 2, &[raise(16)]);
+    let raised = Arc::clone(pose.frames());
+    assert!(!Arc::ptr_eq(&idle, &raised));
+    let at = |frames: &lucy_script::expr::ModelFrames| {
+        frames
+            .frame(
+                lucy_script::expr::EntityTransform::IDENTITY,
+                Some(140),
+                None,
+            )
+            .unwrap()
+    };
+    assert_ne!(at(&idle).rows, at(&raised).rows);
+    let composed = pose.composed()[1];
+    let published = at(&raised);
+    assert_eq!(
+        published.translation,
+        [
+            f64::from(composed.translation[0]),
+            f64::from(composed.translation[1]),
+            f64::from(composed.translation[2]),
+        ]
+    );
+}

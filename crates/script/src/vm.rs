@@ -77,6 +77,7 @@ pub use statuses::{
     REDUCTION_CAP, Scaled, combat_scale,
 };
 pub(crate) use targets::DEAD as DEAD_FILTER_BIT;
+pub use timers::{AnimationEvent, AnimationRequest};
 pub use workshop::{ACTION_PARAMETERS, ActionOutcome, RuleTest};
 
 use crate::{
@@ -442,9 +443,22 @@ impl TargetCandidate {
     }
 
     /// Where its model hardpoint `hardpoint` is in the world, with its feet
-    /// at `feet` facing `yaw` (radians): the point turned by the yaw about
-    /// the feet. None: no such hardpoint known.
+    /// at `feet` facing `yaw` (radians): on its model store's bone this
+    /// command frame (`A9F6120` through the one shared store, the body's
+    /// live pose), or, for a body without a model store, its point in the
+    /// body's frame turned by the yaw about the feet. None: no such
+    /// hardpoint known.
     pub fn hardpoint_at(&self, hardpoint: u64, feet: [f64; 3], yaw: f64) -> Option<[f64; 3]> {
+        if let Some(frames) = self.model_frames.as_deref() {
+            let (sin, cos) = yaw.sin_cos();
+            let root = expr::EntityTransform {
+                rows: [[cos, 0.0, sin], [0.0, 1.0, 0.0], [-sin, 0.0, cos]],
+                translation: feet,
+            };
+            return frames
+                .frame(root, None, Some(hardpoint))
+                .map(|frame| frame.translation);
+        }
         let [x, y, z] = *self.hardpoints.as_deref()?.get(&hardpoint)?;
         let (sin, cos) = yaw.sin_cos();
         let [fx, fy, fz] = feet;
@@ -2685,8 +2699,36 @@ impl Component {
         world: &mut impl World,
         max_work: usize,
     ) -> Result<Self, InitFault> {
+        Self::start_with(
+            graphs,
+            entity,
+            entity_variables,
+            roots,
+            frame,
+            world,
+            max_work,
+            false,
+        )
+    }
+
+    /// [`Self::start`], keeping the StateAnim plays and ends from its first
+    /// states on when `record_animations` ([`Self::take_animation_events`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_with(
+        graphs: Arc<GraphStore>,
+        entity: u32,
+        entity_variables: Variables,
+        roots: Vec<Root>,
+        frame: u32,
+        world: &mut impl World,
+        max_work: usize,
+        record_animations: bool,
+    ) -> Result<Self, InitFault> {
         let world = erase(world);
         let mut machine = Machine::new(entity, entity_variables, frame, max_work)?;
+        if record_animations {
+            machine.animation_events = Some(Vec::new());
+        }
         Vm::new(&graphs, world, &mut machine).start(roots)?;
         machine.capture_outputs();
         Ok(Self {
@@ -2702,6 +2744,15 @@ impl Component {
 
     pub fn now_ms(&self) -> u64 {
         self.machine.now_ms
+    }
+
+    /// The StateAnim plays and ends since the last call, in run order.
+    pub fn take_animation_events(&mut self) -> Vec<timers::AnimationEvent> {
+        self.machine
+            .animation_events
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
     }
 
     /// Consume reports only after the body graph path is ready for authority.
@@ -3770,6 +3821,9 @@ struct Machine {
     links: BTreeMap<VarKey, Vec<VariableLink>>,
     volleys: BTreeMap<StateKey, Volley>,
     animations: BTreeMap<StateKey, timers::AnimationPlayback>,
+    /// StateAnim plays and ends since the host last took them, kept only
+    /// once a host asked for them ([`Component::record_animation_events`]).
+    animation_events: Option<Vec<timers::AnimationEvent>>,
     shots: Vec<ShotEvent>,
     ability_presses: BTreeMap<StateKey, Vec<AbilityPress>>,
     /// Each instance's pending join inputs, in arrival order.

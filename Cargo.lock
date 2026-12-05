@@ -792,12 +792,14 @@ dependencies = [
 name = "lucy-sim"
 version = "0.0.0"
 dependencies = [
+ "flate2",
  "indexmap",
  "lucy-assets",
  "lucy-content",
  "lucy-core",
  "lucy-physics",
  "lucy-script",
+ "lucy-simd",
  "lucy-stu",
  "lucy-testkit",
  "lucy-wire",

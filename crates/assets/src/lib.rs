@@ -33,6 +33,7 @@ mod lists;
 mod map_areas;
 mod map_chunk;
 mod mode_props;
+pub mod model_pose;
 mod navigation;
 mod objectives;
 mod preload;
@@ -171,6 +172,11 @@ pub const DERIVATIONS: &[Derivation] = &[
     Derivation {
         name: "hitboxes",
         derive: hitboxes::derive,
+    },
+    // Reads the hitbox catalog's body/model bindings.
+    Derivation {
+        name: "game_model_pose",
+        derive: model_pose::derive,
     },
     Derivation {
         name: "game_movers",

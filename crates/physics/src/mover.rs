@@ -338,6 +338,12 @@ impl Mover {
         }
     }
 
+    /// The canonical query world its body moves in, which the pose's
+    /// terrain casts share.
+    pub fn contacts(&self) -> &crate::contact::world::ContactWorld {
+        self.body.world()
+    }
+
     /// The move-speed scale (mod 0) its last move used, as the client's
     /// mover keeps it at `+0x4D8` (`STU_ED807E07`); 1 before the first.
     pub fn speed_scale(&self) -> f64 {

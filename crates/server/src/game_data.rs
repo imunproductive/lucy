@@ -36,6 +36,7 @@ pub const FILES: &[&str] = &[
     "game_eyes_174.json",
     "game_hitboxes_174.json",
     "game_bot_animation_174.json",
+    "game_model_pose_174.json.gz",
     "game_anim_lengths_174.json",
     "ai_spawners_174.json",
     "collision_props_174.json",

@@ -384,6 +384,12 @@ pub trait OwnerBodyRuntime: Send {
         None
     }
 
+    /// The body's live model store for this command frame; None: the
+    /// definition's rest store.
+    fn model_frames(&self) -> Option<Arc<lucy_script::expr::ModelFrames>> {
+        None
+    }
+
     /// The native component26 word when this runtime owns one.
     fn filter_word(&self) -> Option<u64> {
         None
@@ -5067,7 +5073,12 @@ impl WorldDelivery {
             health: vitals.map(Vitals::health_snapshot),
             tags: scene.body_tags(hero.body),
             hardpoints: scene.body_hardpoints(hero.body),
-            model_frames: scene.body_model_frames(hero.body),
+            model_frames: self
+                .body_script
+                .as_ref()
+                .filter(|script| script.id == body.id)
+                .and_then(|script| script.runtime.model_frames())
+                .or_else(|| scene.body_model_frames(hero.body)),
             ai: self.ai_control(scene.graphs(), body.hero),
             dealt: self.body_effects().map_or_else(Vec::new, |effects| {
                 effects

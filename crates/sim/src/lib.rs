@@ -24,6 +24,7 @@ pub mod mode_graph_values;
 pub mod mode_rules_data;
 pub mod mode_script;
 pub mod mode_view;
+pub mod model_pose;
 pub mod navigate;
 pub mod notices;
 pub mod objective_data;

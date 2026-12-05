@@ -191,21 +191,60 @@ pub struct ModelAttachmentPoint {
     pub translation: [f64; 3],
 }
 
-/// A definition's posed skeleton. Runtime candidates share this immutable
-/// source; they do not copy a bone table on every frame or native query.
-#[derive(Debug, PartialEq)]
+/// One immutable posed row set. Frame pools clone the rows once per slot;
+/// candidates, history and queries retain an `Arc<ModelFrames>`. Bone ids and
+/// hardpoint bindings are shared across every slot of the same model.
+#[derive(Clone, Debug, PartialEq)]
 pub struct ModelFrames {
     pub root: u32,
-    pub bones: std::collections::BTreeMap<u32, EntityTransform>,
-    pub hardpoints: std::collections::BTreeMap<u64, ModelAttachmentPoint>,
+    layout: std::sync::Arc<ModelFrameLayout>,
+    frames: Box<[EntityTransform]>,
+}
+
+#[derive(Debug, PartialEq)]
+struct ModelFrameLayout {
+    bones: Box<[u32]>,
+    hardpoints: std::collections::BTreeMap<u64, ModelAttachmentPoint>,
 }
 
 impl ModelFrames {
+    /// Construct the initialized native model store from unique sorted ids.
+    pub fn from_bones(
+        root: u32,
+        bones: std::collections::BTreeMap<u32, EntityTransform>,
+        hardpoints: std::collections::BTreeMap<u64, ModelAttachmentPoint>,
+    ) -> Self {
+        let (bones, frames): (Vec<_>, Vec<_>) = bones.into_iter().unzip();
+        Self {
+            root,
+            layout: std::sync::Arc::new(ModelFrameLayout {
+                bones: bones.into_boxed_slice(),
+                hardpoints,
+            }),
+            frames: frames.into_boxed_slice(),
+        }
+    }
+
+    /// Resolve a model-store row once while binding a compiled query skeleton.
+    pub fn bone_index(&self, bone: u32) -> Option<usize> {
+        self.layout.bones.binary_search(&bone).ok()
+    }
+
+    /// Mutable rows are available only to the uniquely owned pool slot.
+    /// Consumers hold immutable Arcs, so retained history cannot be overwritten.
+    pub fn bone_frames_mut(&mut self) -> &mut [EntityTransform] {
+        &mut self.frames
+    }
+
+    pub fn bone_count(&self) -> usize {
+        self.frames.len()
+    }
+
     /// Native parent-node and local offset without composing a world frame.
     pub fn attachment(&self, bone: u32, hardpoint: Option<u64>) -> Option<ModelAttachmentPoint> {
         match hardpoint {
-            Some(id) => self.hardpoints.get(&id).copied(),
-            None if bone == 0 || self.bones.contains_key(&bone) => Some(ModelAttachmentPoint {
+            Some(id) => self.layout.hardpoints.get(&id).copied(),
+            None if bone == 0 || self.bone_index(bone).is_some() => Some(ModelAttachmentPoint {
                 bone,
                 translation: [0.0; 3],
             }),
@@ -223,7 +262,7 @@ impl ModelFrames {
         hardpoint: Option<u64>,
     ) -> Option<EntityTransform> {
         let (bone, offset) = if let Some(hardpoint) = hardpoint {
-            let point = self.hardpoints.get(&hardpoint)?;
+            let point = self.layout.hardpoints.get(&hardpoint)?;
             (point.bone, point.translation)
         } else if let Some(bone) = bone {
             (bone, [0.0; 3])
@@ -233,7 +272,7 @@ impl ModelFrames {
         let mut frame = if bone == 0 {
             root
         } else {
-            root.then(self.bones.get(&bone)?)
+            root.then(&self.frames[self.bone_index(bone)?])
         };
         frame.translation = frame.place(offset);
         Some(frame)
@@ -252,17 +291,17 @@ mod model_frame_tests {
         };
         let bone =
             EntityTransform::from_srt([0.0, 0.0, 0.0, 1.0], [2.0, 3.0, 4.0], [1.0, 2.0, 3.0]);
-        let frames = ModelFrames {
-            root: 7,
-            bones: std::collections::BTreeMap::from([(7, bone)]),
-            hardpoints: std::collections::BTreeMap::from([(
+        let frames = ModelFrames::from_bones(
+            7,
+            std::collections::BTreeMap::from([(7, bone)]),
+            std::collections::BTreeMap::from([(
                 42,
                 ModelAttachmentPoint {
                     bone: 7,
                     translation: [0.5, 1.0, 1.5],
                 },
             )]),
-        };
+        );
         assert_eq!(frames.frame(root, None, None), Some(root));
         // B71FD0 resolves zero as component1, not the first skeleton bone.
         assert_eq!(frames.frame(root, Some(0), None), Some(root));
@@ -273,5 +312,29 @@ mod model_frame_tests {
         );
         assert_eq!(frames.frame(root, Some(99), None), None);
         assert_eq!(frames.frame(root, None, Some(99)), None);
+    }
+
+    #[test]
+    fn posed_pool_slots_share_bindings_but_preserve_retained_rows() {
+        let initialized = ModelFrames::from_bones(
+            7,
+            std::collections::BTreeMap::from([(7, EntityTransform::IDENTITY)]),
+            std::collections::BTreeMap::new(),
+        );
+        let retained = std::sync::Arc::new(initialized.clone());
+        let mut next = initialized.clone();
+        let row = next.bone_index(7).unwrap();
+        next.bone_frames_mut()[row].translation = [1.0, 2.0, 3.0];
+        assert!(std::sync::Arc::ptr_eq(&retained.layout, &next.layout));
+        assert_eq!(
+            retained.frame(EntityTransform::IDENTITY, Some(7), None),
+            Some(EntityTransform::IDENTITY)
+        );
+        assert_eq!(
+            next.frame(EntityTransform::IDENTITY, Some(7), None)
+                .unwrap()
+                .translation,
+            [1.0, 2.0, 3.0]
+        );
     }
 }

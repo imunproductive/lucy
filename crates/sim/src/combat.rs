@@ -187,6 +187,8 @@ impl RespawnTimes {
 #[derive(Clone, Debug)]
 pub struct BodyCombat {
     pub eyes: Eyes,
+    /// The body's live gameplay pose source; None: the rest store.
+    pub pose: Option<Arc<crate::model_pose::body::PoseSource>>,
 }
 
 fn invalid(error: impl std::fmt::Display) -> io::Error {
