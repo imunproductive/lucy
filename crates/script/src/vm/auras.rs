@@ -133,27 +133,33 @@ impl Component {
         else {
             return Ok(None);
         };
-        let existing = found.reapply.then(|| {
-            self.machine.aura_instances.get(&aura).copied().filter(|id| {
-                self.machine.snapshot.instances.contains_key(id)
+        let existing = found
+            .reapply
+            .then(|| {
+                self.machine
+                    .aura_instances
+                    .get(&aura)
+                    .copied()
+                    .filter(|id| self.machine.snapshot.instances.contains_key(id))
             })
-        }).flatten();
+            .flatten();
         let id = match existing {
             Some(id) => id,
-            None => u16::try_from(self.machine.next_id)
-                .map_err(|_| InitFault::InstanceIdExhausted)?,
+            None => {
+                u16::try_from(self.machine.next_id).map_err(|_| InitFault::InstanceIdExhausted)?
+            }
         };
         let mut applied = false;
         self.run(erase(world), |vm| {
-            if existing.is_none()
-                && !vm.create(id, graph, None, Variables::new(), instigator)?
-            {
+            if existing.is_none() && !vm.create(id, graph, None, Variables::new(), instigator)? {
                 return Ok(());
             }
             applied = true;
             if found.reapply {
                 vm.machine.aura_instances.insert(aura, id);
-                vm.machine.queues.retain(id, |_, event| !matches!(event, Event::ExitInstance));
+                vm.machine
+                    .queues
+                    .retain(id, |_, event| !matches!(event, Event::ExitInstance));
             }
             if found.seconds > 0.0 {
                 let delay = (found.seconds * 1000.0).round() as u64;

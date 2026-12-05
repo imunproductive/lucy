@@ -10,7 +10,7 @@
 //! `_project_bot_snapshot`, `_flush_bot_nameplates`, `_queue_bot_snapshot`).
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     sync::Arc,
 };
 
@@ -32,7 +32,7 @@ use lucy_content::{
     maps::{GameMap, PRACTICE_RANGE_MAP, PRACTICE_RANGE_MODE},
     voice_sets::VoiceCatalog,
 };
-use lucy_physics::mover::modifiers::{Modifier, ModifierKey};
+use lucy_physics::mover::modifiers::MovementModifiers;
 use lucy_script::{
     bot::{BotBody, BotSpawn as ScriptSpawn, RANGE_BOT, practice_nameplate},
     codecs::CodecTable,
@@ -955,7 +955,7 @@ impl BotScripts {
         &mut self,
         slot: usize,
         entity: u32,
-    ) -> Option<(u32, BTreeMap<ModifierKey, Modifier>)> {
+    ) -> Option<(u32, MovementModifiers)> {
         let script = self.slots.get_mut(slot)?.as_mut()?;
         if script.entity != entity {
             return None;

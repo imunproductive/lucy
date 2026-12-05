@@ -59,7 +59,7 @@
 //! module notes).
 
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{HashMap, VecDeque},
     f64::consts,
     fmt, fs, io,
     path::Path,
@@ -75,7 +75,10 @@ use lucy_physics::contact::cache::CapsulePose;
 use lucy_physics::contact::math::{add, sub};
 use lucy_physics::contact::world::ContactWorld;
 use lucy_physics::mover::ground::{pogo, standing_body, standing_capsule, standing_origin};
-use lucy_physics::mover::modifiers::{ActiveModifiers, Modifier, ModifierKey, ModifierTimeline};
+use lucy_physics::mover::modifiers::{
+    ActiveModifiers, ActiveVectorModifiers, ModifierTimeline, MovementModifiers,
+    VectorModifierTimeline,
+};
 use lucy_physics::mover::settings::MoverSettings;
 use lucy_physics::nav::Navigation;
 use lucy_physics::{
@@ -377,6 +380,7 @@ pub struct Bot {
     walk: BotWalk,
     base_mover: MoverSettings,
     modifiers: ModifierTimeline,
+    vector_modifiers: VectorModifierTimeline,
     pace: f64,
     direction: [f64; 2],
     /// The point its script asked for when it last set off ([`Self::step`]).
@@ -441,6 +445,7 @@ impl Bot {
             walk: BotWalk::from_mover(&mover),
             base_mover: mover,
             modifiers: ModifierTimeline::default(),
+            vector_modifiers: VectorModifierTimeline::default(),
             pace: 0.0,
             direction: [0.0, 1.0],
             goal: None,
@@ -552,14 +557,12 @@ impl Bot {
 
     /// Apply the body's graph states on their next frame, including any
     /// native mover it already flies on.
-    pub(crate) fn track_modifiers(
-        &mut self,
-        frame: u32,
-        modifiers: &BTreeMap<ModifierKey, Modifier>,
-    ) {
-        self.modifiers.track(frame, modifiers);
+    pub(crate) fn track_modifiers(&mut self, frame: u32, modifiers: &MovementModifiers) {
+        self.modifiers.track(frame, &modifiers.scalars);
+        self.vector_modifiers.track(frame, &modifiers.vectors);
         if let Some(flight) = &mut self.flight {
-            flight.mover.track_modifiers(frame, modifiers);
+            flight.mover.track_modifiers(frame, &modifiers.scalars);
+            flight.mover.track_vectors(frame, &modifiers.vectors);
         }
     }
 
@@ -700,6 +703,7 @@ impl Bot {
     ) -> bool {
         self.held = [0; 2];
         let active = self.modifiers.at(tick);
+        let active_vectors = self.vector_modifiers.at(tick);
         let settings = active.settings(&self.base_mover);
         self.walk = BotWalk::from_mover(&settings);
         if goal != self.goal {
@@ -728,7 +732,13 @@ impl Bot {
         }
         let walking = self.target.is_some();
         if self.keys {
-            self.walk(tick, dt, ground, &active, settings.jump_speed);
+            self.walk(
+                tick,
+                dt,
+                ground,
+                (&active, &active_vectors),
+                settings.jump_speed,
+            );
         } else {
             if self.target.is_some() {
                 self.slide(dt, ground);
@@ -781,7 +791,7 @@ impl Bot {
         tick: u32,
         dt: f64,
         ground: &impl Fn(f64, f64, f64, f64) -> Option<f64>,
-        modifiers: &ActiveModifiers,
+        (modifiers, vectors): (&ActiveModifiers, &ActiveVectorModifiers),
         jump_speed: f64,
     ) {
         let mut offset = self.to_target();
@@ -807,7 +817,7 @@ impl Bot {
         let [dx, dz] = requested_direction;
         let raw = (-dx * cos + dz * sin, dx * sin + dz * cos);
         let (right, forward) = modifiers.throttles(raw.0, raw.1);
-        let input = modifiers.directed(right, forward, self.facing() as f32);
+        let input = vectors.directed(right, forward, self.facing() as f32);
         let scale = if input == raw {
             self.held = throttles(self.yaw, requested_direction);
             1.0

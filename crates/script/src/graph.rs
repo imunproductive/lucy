@@ -739,7 +739,14 @@ impl GraphStore {
                     .and_then(Value::as_f64)
                     .unwrap_or(0.0);
                 let reapply = fields.get("m_CBBA4249").and_then(Value::as_i64) == Some(2);
-                (guid, Aura { graph, seconds, reapply })
+                (
+                    guid,
+                    Aura {
+                        graph,
+                        seconds,
+                        reapply,
+                    },
+                )
             })
             .collect();
         let mode_variables: BTreeMap<u64, Arc<BTreeMap<u32, ModeValue>>> =

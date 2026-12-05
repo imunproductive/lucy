@@ -6,7 +6,7 @@
 //! [`BotBody`] mirrors `BotScript`; the match owns the observer streams and
 //! projects [`BotBody::snapshot`] with [`BotBody::encoder`].
 
-use std::{collections::BTreeMap, error::Error, fmt, ops::Range, sync::Arc};
+use std::{error::Error, fmt, ops::Range, sync::Arc};
 
 use serde_json::Value as Json;
 
@@ -27,7 +27,7 @@ use crate::{
     wire::{Value, Variables},
 };
 use lucy_content::maps::{PRACTICE_RANGE_MODE, TUTORIAL_MODE};
-use lucy_physics::mover::modifiers::{Modifier, ModifierKey};
+use lucy_physics::mover::modifiers::MovementModifiers;
 use lucy_wire::entity::GAME_MODE_ENTITY;
 
 /// `003E.025`: the body's authoritative death message.
@@ -951,9 +951,7 @@ impl BotBody {
     }
 
     /// Authoritative movement states for this body's mover, as on players.
-    pub fn movement_modifiers(
-        &mut self,
-    ) -> Result<Option<BTreeMap<ModifierKey, Modifier>>, BotError> {
+    pub fn movement_modifiers(&mut self) -> Result<Option<MovementModifiers>, BotError> {
         self.component
             .movement_modifiers(&mut self.world)
             .map_err(Into::into)
@@ -2795,6 +2793,9 @@ mod tests {
             hardpoints: None,
             spawned: Vec::new(),
             movement_parent: None,
+            transform: None,
+            model_frames: None,
+            published_hero: None,
         });
         (graphs, targets)
     }
@@ -2828,13 +2829,20 @@ mod tests {
                 Some(false)
             );
             let change = AuraChange::Apply {
-                source:None,target:ENTITY,aura:0x04a0_0000_0000_0000 | aura,
-                instigator:APPLIER,creator:APPLIER,parameters:Vec::new()
+                source: None,
+                target: ENTITY,
+                aura: 0x04a0_0000_0000_0000 | aura,
+                instigator: APPLIER,
+                creator: APPLIER,
+                parameters: Vec::new(),
             };
             assert!(bot.change_aura(130, &change).unwrap());
             bot.advance_live(130, None).unwrap();
             let snapshot = bot.snapshot().unwrap();
-            let reaction = snapshot.instances.values().find(|instance| instance.graph==0x224e)
+            let reaction = snapshot
+                .instances
+                .values()
+                .find(|instance| instance.graph == 0x224e)
                 .expect("the aura must start common CC graph224E");
             assert_eq!(
                 reaction.variables[&27606],
@@ -2861,6 +2869,7 @@ mod tests {
             for index in [17, 18, 19] {
                 assert!(
                     modifiers
+                        .scalars
                         .values()
                         .any(|modifier| modifier.index == index && modifier.value == 0.0),
                     "CC must export native throttle restriction {index}"

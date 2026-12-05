@@ -1,7 +1,7 @@
 use super::*;
 use lucy_content::maps::PRACTICE_RANGE_MAP;
 use sha2::{Digest, Sha256};
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
 /// Path work without a limit: these bots have no navigation.
 static PATHS: PathBudget = PathBudget::unlimited();
@@ -708,9 +708,22 @@ fn practice_range_patrols_walk_around_what_blocks_the_straight_way() {
     }
 }
 
+/// A graph's scalar movement states without vector channels.
+fn scalars(
+    scalars: BTreeMap<
+        lucy_physics::mover::modifiers::ModifierKey,
+        lucy_physics::mover::modifiers::Modifier,
+    >,
+) -> lucy_physics::mover::modifiers::MovementModifiers {
+    lucy_physics::mover::modifiers::MovementModifiers {
+        scalars,
+        ..Default::default()
+    }
+}
+
 #[test]
 fn graph_throttle_blocks_pause_without_finishing_the_patrol_then_resume() {
-    use lucy_physics::mover::modifiers::Operation;
+    use lucy_physics::mover::modifiers::{Modifier, ModifierKey, MovementModifiers, Operation};
     let goal = [0.0, 0.0, 100.0];
     let mut bot = walker(goal);
     for frame in 1..=8 {
@@ -720,7 +733,7 @@ fn graph_throttle_blocks_pause_without_finishing_the_patrol_then_resume() {
         );
     }
     let held = bot.last_held;
-    let active = [17, 18, 19]
+    let active: BTreeMap<_, _> = [17, 18, 19]
         .map(|index| {
             (
                 ModifierKey {
@@ -737,7 +750,7 @@ fn graph_throttle_blocks_pause_without_finishing_the_patrol_then_resume() {
             )
         })
         .into();
-    bot.track_modifiers(8, &active);
+    bot.track_modifiers(8, &scalars(active));
     for frame in 9..=16 {
         assert_eq!(
             bot.step(frame, Some(goal), |_, _, _, _| Some(0.0), &PATHS),
@@ -751,7 +764,7 @@ fn graph_throttle_blocks_pause_without_finishing_the_patrol_then_resume() {
     assert_eq!(bot.goal, Some(goal));
     assert_eq!(bot.target, Some(goal));
     let stopped = bot.position;
-    bot.track_modifiers(16, &BTreeMap::new());
+    bot.track_modifiers(16, &MovementModifiers::default());
     assert_eq!(
         bot.step(17, Some(goal), |_, _, _, _| Some(0.0), &PATHS),
         None
@@ -762,11 +775,11 @@ fn graph_throttle_blocks_pause_without_finishing_the_patrol_then_resume() {
 
 #[test]
 fn graph_speed_and_gravity_use_the_retained_profile_and_restore_when_retired() {
-    use lucy_physics::mover::modifiers::Operation;
+    use lucy_physics::mover::modifiers::{Modifier, ModifierKey, MovementModifiers, Operation};
     let goal = [0.0, 0.0, 100.0];
     let mut bot = walker(goal);
     let base = bot.base_mover;
-    let active = [0, 11]
+    let active: BTreeMap<_, _> = [0, 11]
         .map(|index| {
             (
                 ModifierKey {
@@ -783,7 +796,7 @@ fn graph_speed_and_gravity_use_the_retained_profile_and_restore_when_retired() {
             )
         })
         .into();
-    bot.track_modifiers(0, &active);
+    bot.track_modifiers(0, &scalars(active));
     bot.step(1, Some(goal), |_, _, _, _| Some(0.0), &PATHS);
     assert_eq!(bot.walk.speed, base.run_forward * 0.5);
     assert_eq!(
@@ -792,14 +805,14 @@ fn graph_speed_and_gravity_use_the_retained_profile_and_restore_when_retired() {
     );
     assert_eq!(bot.walk.gravity, base.gravity_scale * 0.5);
     assert_eq!(bot.base_mover, base);
-    bot.track_modifiers(1, &BTreeMap::new());
+    bot.track_modifiers(1, &MovementModifiers::default());
     bot.step(2, Some(goal), |_, _, _, _| Some(0.0), &PATHS);
     assert_eq!(bot.walk, BotWalk::from_mover(&base));
 }
 
 #[test]
 fn graph_modifiers_reach_a_new_flying_mover_and_retire_on_its_next_frame() {
-    use lucy_physics::mover::modifiers::Operation;
+    use lucy_physics::mover::modifiers::{Modifier, ModifierKey, MovementModifiers, Operation};
     let (rays, world) = flat_floor();
     let mut bot = walker([0.0, 0.0, 100.0]);
     let settings = bot.base_mover;
@@ -821,11 +834,11 @@ fn graph_modifiers_reach_a_new_flying_mover_and_retire_on_its_next_frame() {
             value: 0.0,
         },
     )]);
-    bot.track_modifiers(0, &active);
+    bot.track_modifiers(0, &scalars(active));
     bot.fly(1, &rays);
     assert_eq!(bot.movement(1).gravity, 0.0);
     assert!(bot.position[1] > from[1]);
-    bot.track_modifiers(1, &BTreeMap::new());
+    bot.track_modifiers(1, &MovementModifiers::default());
     bot.fly(2, &rays);
     assert_eq!(bot.movement(2).gravity, settings.gravity_scale);
 }

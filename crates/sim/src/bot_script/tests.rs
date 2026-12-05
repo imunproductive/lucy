@@ -926,6 +926,9 @@ fn sleep_aura_stops_and_releases_a_real_patrol_through_the_scene_bridge() {
             hardpoints: None,
             spawned: Vec::new(),
             movement_parent: None,
+            transform: None,
+            model_frames: None,
+            published_hero: None,
         }
     });
     scene.set_bot_target_candidates(&candidates);
