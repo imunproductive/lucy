@@ -126,6 +126,7 @@ impl SpawnedEntities {
             .map(|item| OwnedEntity {
                 entity: item.actor.entity,
                 projectile: matches!(item.origin, ActorOrigin::Projectile(_)),
+                health: Some(item.actor.world.vitals.health_snapshot()),
             })
             .collect()
     }
@@ -233,9 +234,11 @@ impl SpawnedEntities {
         Some(self.spawned.remove(index).actor)
     }
 
-    /// Apply native damage using the caller's pool policy, then deliver
-    /// the ordinary graph damage/death messages on this exact component.
-    /// Graph-owned actors drain pools without inventing a native death rule.
+    /// Apply native damage (the caller's: with its death, or held at an
+    /// Unkillable floor), then deliver the ordinary graph damage/death
+    /// messages on this exact component. What its graph removes or makes
+    /// in answer (`0096` rid0 removes a dead barrier) happens at once, so
+    /// no later shot of the tick meets a retired actor.
     pub fn damage_actor(
         &mut self,
         entity: u32,
@@ -284,6 +287,7 @@ impl SpawnedEntities {
         if let Err(error) = result {
             eprintln!("spawned actor {entity:08X} damage message failed: {error}");
         }
+        self.settle(self.frame);
         Some(damage)
     }
 
@@ -1351,7 +1355,9 @@ mod tests {
             spawned.owned_by(MOIRA),
             [OwnedEntity {
                 entity: ORB,
-                projectile: true
+                projectile: true,
+                // The orb has no pools.
+                health: Some(lucy_script::vitals::HealthSnapshot::default()),
             }]
         );
         let auras = spawned.take_auras();

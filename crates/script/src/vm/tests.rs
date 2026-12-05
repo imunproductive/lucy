@@ -5691,6 +5691,35 @@ fn foreign_health_reads_keep_pool_kinds_and_a_known_zero_pool_set() {
         world.listed_health(site, ENEMY, HealthScope::All, None, false),
         None
     );
+    // An actor the listed body owns answers from its own pools: Reinhardt's
+    // `0095` pos21 reads his barrier's (#38, 1600 at most) into #586.
+    const BARRIER: u32 = 0x8f00_0001;
+    let mut barrier = Vitals::empty();
+    barrier.add_pool(PoolKind::Health, 1600.0, 1577.5).unwrap();
+    world.0[0].spawned = vec![OwnedEntity {
+        entity: BARRIER,
+        projectile: false,
+        health: Some(barrier.health_snapshot()),
+    }];
+    assert_eq!(
+        world.listed_health(site, BARRIER, HealthScope::All, None, false),
+        Some(1577.5)
+    );
+    assert_eq!(
+        world.listed_health(
+            site,
+            BARRIER,
+            HealthScope::All,
+            Some(PoolKind::Health),
+            true
+        ),
+        Some(1600.0)
+    );
+    world.0[0].spawned[0].health = None;
+    assert_eq!(
+        world.listed_health(site, BARRIER, HealthScope::All, None, false),
+        None
+    );
 
     // Keep the same listed body, but publish its now-empty authoritative
     // pools. A foreign death criterion needs zero, not missing metadata.
@@ -7259,6 +7288,10 @@ impl World for Aurad {
         self.effects.set_status(site, status)
     }
 
+    fn set_unkillable(&mut self, site: Site, fraction: Option<Option<f64>>) -> bool {
+        self.effects.set_unkillable(site, fraction)
+    }
+
     fn combat_mod(&mut self, site: Site, modifier: Option<CombatMod>) -> bool {
         self.effects.combat_mod(site, modifier)
     }
@@ -7280,9 +7313,10 @@ impl World for Aurad {
 }
 
 /// An aura (`053:0001`, 0.1 s) whose graph 50 takes the instigator into
-/// #40 at its "aura applied" entry, then holds a status of type 0 and a
-/// healing modifier ×0 (Biotic Grenade's `0C72` st8) and deals 60 to its
-/// body from #40, until a 4 s wait ends the instance.
+/// #40 at its "aura applied" entry, then holds a status of type 0, a
+/// healing modifier ×0 (Biotic Grenade's `0C72` st8) and an Unkillable
+/// state at 0.1 of the maximum (Baptiste's Immortality Field `1763` rid1)
+/// and deals 60 to its body from #40, until a 4 s wait ends the instance.
 #[test]
 fn an_aura_runs_its_graph_on_the_body_until_its_instance_ends() {
     const AURA: u64 = 0x0530_0000_0000_0001;
@@ -7302,7 +7336,7 @@ fn an_aura_runs_its_graph_on_the_body_until_its_instance_ends() {
                 "STUStatescriptStateWait",
                 Some(0),
                 json!({"m_timeout":{"$":"STUConfigVarInt","m_value":4},
-                    "m_subgraphPlug":plug(&[(2, "m_beginPlug"), (3, "m_beginPlug"), (4, "m_beginPlug")], &[1, 2, 3]),
+                    "m_subgraphPlug":plug(&[(2, "m_beginPlug"), (3, "m_beginPlug"), (4, "m_beginPlug"), (6, "m_beginPlug")], &[1, 2, 3, 4]),
                     "m_onEndPlug":plug(&[(5, "m_inPlug")], &[])}),
             ),
             node(2, "STU_9028E035", Some(1), json!({"m_type":0})),
@@ -7323,8 +7357,15 @@ fn an_aura_runs_its_graph_on_the_body_until_its_instance_ends() {
                         "m_instigator":var(40, false), "m_93CDFD2F":1}}),
             ),
             node(5, "STU_22926252", None, json!({})),
+            node(
+                6,
+                "STU_61FE0F01",
+                Some(4),
+                json!({"m_target":{"$":"STU_B5A0CAF0"},
+                    "m_9516110B":{"$":"STUConfigVarFloat","m_value":0.1}}),
+            ),
         ],
-        json!([1, 2, 3, 4]),
+        json!([1, 2, 3, 4, 6]),
         json!([0]),
     );
     let idle = graph(
@@ -7378,6 +7419,8 @@ fn an_aura_runs_its_graph_on_the_body_until_its_instance_ends() {
             .factor
     };
     assert_eq!(healing(&world.effects), 0.0);
+    // The config's float is the authored f32 0.1.
+    assert_eq!(world.effects.unkillable(), Some(f64::from(0.1_f32)));
     // 4 s (250 frames of 16 ms) later the wait ends, the instance exits
     // and its states let go.
     for frame in 1..=251 {
@@ -7386,6 +7429,7 @@ fn an_aura_runs_its_graph_on_the_body_until_its_instance_ends() {
     assert!(!component.snapshot().unwrap().instances.contains_key(&id));
     assert!(!world.effects.invulnerable());
     assert_eq!(healing(&world.effects), 1.0);
+    assert_eq!(world.effects.unkillable(), None);
     assert!(component.snapshot().unwrap().initialization_complete());
 }
 

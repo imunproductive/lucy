@@ -1379,6 +1379,8 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             }
             "STUStatescriptStateModifyHealth" => StateKind::ModifyHealth { last_ms: 0 },
             "STU_9028E035" => StateKind::Status,
+            // The Workshop's Unkillable (`vm/statuses.rs`).
+            "STU_61FE0F01" => StateKind::Unkillable,
             "STUStatescriptStateCombatModFilter" => StateKind::CombatMod,
             "STU_431F3FCC" => StateKind::ApplyAura,
             // The assist credit (`vm/statuses.rs`): Biotic Grenade's
@@ -1584,6 +1586,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             StateKind::Shockwave => self.begin_shockwave(key, node)?,
             StateKind::ModifyHealth { .. } => self.begin_modify_health(key, node)?,
             StateKind::Status => self.begin_status(key, node),
+            StateKind::Unkillable => self.begin_unkillable(key, node),
             StateKind::ProjectileSpeed => self.begin_projectile_speed(key, node),
             StateKind::CombatMod => self.begin_combat_mod(key, node),
             StateKind::Assist => self.begin_assist(key, node),

@@ -1167,6 +1167,7 @@ fn the_damaging_orbs_aura_hurts_a_bot_for_its_thrower() {
     moira.spawned = vec![OwnedEntity {
         entity: ORB,
         projectile: true,
+        health: None,
     }];
     scene.set_bot_target_candidates(&[body(target, 1, bot.position), moira]);
     let source = AuraSource {
