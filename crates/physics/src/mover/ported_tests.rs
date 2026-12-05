@@ -196,12 +196,15 @@ fn world(triangles: &[Corners], surfaces: &[u16]) -> (TriangleIndex, Arc<Contact
             }),
             mask: MOVER,
             surface: surface(number),
+            material: 0,
         })
         .collect();
     let mesh = ContactMesh::new(
         Mesh {
             vertices,
             triangles: records,
+            nodes: Vec::new(),
+            body: 1,
         },
         [1.0; 3],
         u16::MAX,
@@ -1099,6 +1102,8 @@ fn hull_box(x: [f32; 2], y: [f32; 2], z: [f32; 2], mask: u16) -> Hull {
         planes.push(plane);
     }
     Hull {
+        body: 1,
+        material: 0,
         mask,
         surface_flags: 0,
         centroid: [0, 1, 2].map(|axis| {

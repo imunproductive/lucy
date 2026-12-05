@@ -7,7 +7,7 @@ use super::{
     mesh::ContactBounds,
     round::{Capsule, RoundShape, capsule_capsule, capsule_sphere},
     triangle::SKIN,
-    world::{ContactWorld, SceneCast, StaticGeometry, cast::cast_shape},
+    world::{ContactWorld, SceneCast, SceneFilter, StaticGeometry, cast::cast_shape},
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -52,22 +52,29 @@ impl ContactWorld {
                 start,
                 end,
                 radius,
-                category: mask,
+                // The caller admitted this proxy; the kernel reads only the
+                // categories its triangles must share.
+                filter: SceneFilter {
+                    mask,
+                    bodies: u16::MAX,
+                    group: 0,
+                    skip_mask: false,
+                },
                 hit_initial_overlap: false,
             };
             if let Some((hit, triangle)) =
                 cast_shape(shape.geometry(), shape.frame(), query, limit)?
             {
-                let highword = match (shape.geometry(), triangle) {
+                let properties = match (shape.geometry(), triangle) {
                     (StaticGeometry::Mesh(mesh), Some(number)) => {
-                        mesh.surface_flags(number).expect("cast triangle")
+                        mesh.properties(number).expect("cast triangle")
                     }
-                    _ => shape.surface_flags(),
+                    _ => shape.properties(),
                 };
                 best = Some(PlacementQueryHit {
                     hit,
                     shape: id,
-                    surface: u32::from(highword) << 16,
+                    surface: properties,
                 });
             }
         }

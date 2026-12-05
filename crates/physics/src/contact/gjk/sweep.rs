@@ -597,12 +597,15 @@ mod tests {
                     wings: [-1; 3],
                     mask: 1,
                     surface: 0,
+                    material: 0,
                 })
                 .into();
             ContactMesh::new(
                 Mesh {
                     vertices,
                     triangles,
+                    nodes: Vec::new(),
+                    body: 1,
                 },
                 mesh_scale,
                 1,

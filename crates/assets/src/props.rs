@@ -109,6 +109,8 @@ const CAPSULE: u32 = 0x4C8D_9F5E;
 const SPHERE: u32 = 0x4614_D0E5;
 const VERTICES: u32 = 0x88FC_ECD7;
 const TRIANGLES: u32 = 0x0D50_490E;
+/// `STU_537E56E4`'s native BVH nodes (`m_nodes`).
+const NODES: u32 = 0x9B21_11C5;
 const HALF_EDGES: u32 = 0x036F_F5AD;
 const FACES: u32 = 0xDEBE_73A9;
 const POINT_A: u32 = 0x10EF_DE90;
@@ -169,14 +171,18 @@ pub(crate) fn pack_client_flags(flag: impl Fn(u32) -> bool) -> u16 {
 
 /// A triangle record of chunk 0x11 and of model meshes: corners, wing
 /// vertices (the far corner of the neighbour across each edge, -1 none),
-/// mask, surface.
-pub(crate) type Record = ([i32; 6], u16, u16);
+/// mask, the native high (surface, `+26`) and low (material, `+24`)
+/// property words, already resolved through the model look when the
+/// record's material slot is negative (see [`QueryMaterials`]).
+pub(crate) type Record = ([i32; 6], u16, u16, u16);
 
-/// A convex polytope: mask, centroid, vertices, planes, faces (each its
-/// first half edge), half edges {s8 twin, u8 origin, u8 face, u8 next}.
+/// A convex polytope: mask, native low material and high surface words,
+/// centroid, vertices, planes, faces (each its first half edge), half edges
+/// {s8 twin, u8 origin, u8 face, u8 next}.
 #[derive(Clone, Debug)]
 pub(crate) struct Hull {
     pub mask: u16,
+    pub material: u16,
     pub surface_flags: u16,
     pub centroid: [f32; 3],
     pub points: Vec<[f32; 3]>,
@@ -189,32 +195,45 @@ pub(crate) struct Hull {
 #[derive(Clone, Debug)]
 pub(crate) enum Shape {
     /// A triangle mesh: the holder's mask, every vertex, the triangles that
-    /// stop the category (each with its own mask).
-    Mesh(u16, Vec<[f32; 3]>, Vec<Record>),
+    /// stop the category (each with its own mask) and, when every triangle
+    /// is kept, its native BVH nodes (32 bytes each, verbatim).
+    Mesh(u16, Vec<[f32; 3]>, Vec<Record>, Vec<u8>),
     Hull(Hull),
-    Capsule(u16, u16, [f32; 3], [f32; 3], f32),
-    Sphere(u16, u16, [f32; 3], f32),
+    /// Mask, material, surface flags, the two ends, radius.
+    Capsule(u16, u16, u16, [f32; 3], [f32; 3], f32),
+    /// Mask, material, surface flags, centre, radius.
+    Sphere(u16, u16, u16, [f32; 3], f32),
 }
 
 /// A placed prop: its model's number, its identifier (0 or the one the
 /// game mode must list), translation, scale, rotation.
 pub(crate) type Placed = (usize, u64, [f32; 3], [f32; 3], [f32; 4]);
 
-/// A map's props: (models: each model's shapes that stop `category`,
-/// placements in placeable order). A placement is kept only when its model
-/// has shapes; every model a prop names is listed, with or without shapes.
-/// Which models are props doesn't depend on the category (Python's
-/// `map_shapes` takes them from one catalogue for the movement and the ray
-/// caches); `category` must hold the mover's bits ([`MOVER`]).
+/// A model's shapes, each with its native body category.
+pub(crate) type ModelShapes = Vec<(u16, Shape)>;
+
+/// A mesh's vertices, triangle records and raw BVH nodes.
+type MeshRecords = (Vec<[f32; 3]>, Vec<Record>, Vec<u8>);
+
+/// A map's props: (models: each model's shapes that stop `category`, with
+/// their native body categories, placements in placeable order). A
+/// placement is kept only when its model has shapes; every model a prop
+/// names is listed, with or without shapes. Which models are props doesn't
+/// depend on the category (Python's `map_shapes` takes them from one
+/// catalogue for the movement and the ray caches); `category` must hold the
+/// mover's bits ([`MOVER`]). `native_flags` packs holder masks as the
+/// client does (`0x7FF78A6B8FC0`), else in the movement cache's historical
+/// packing.
 pub(crate) fn map_shapes(
     install: &Install,
     map: u64,
     category: u16,
-) -> Result<(Vec<Vec<Shape>>, Vec<Placed>)> {
+    native_flags: bool,
+) -> Result<(Vec<ModelShapes>, Vec<Placed>)> {
     let Some(data) = read_chunk(install, map, ENTITY)? else {
         return Ok((Vec::new(), Vec::new()));
     };
-    let mut models: Vec<Vec<Shape>> = Vec::new();
+    let mut models: Vec<ModelShapes> = Vec::new();
     // Geometry is shared only by an identical model and effective look.
     let mut index: HashMap<(u64, u64), Option<usize>> = HashMap::new();
     let mut roots: HashMap<u64, Option<(u64, u64)>> = HashMap::new();
@@ -236,10 +255,10 @@ pub(crate) fn map_shapes(
         let number = match index.get(&(model, look)) {
             Some(number) => *number,
             None => {
-                let read = read_model(install, &install.raw(model)?, category, look)
+                let read = read_model(install, &install.raw(model)?, category, look, native_flags)
                     .map_err(|reason| asset_error(format!("{}: {reason}", guid_name(model))))?;
                 let number = read.catalogued.then(|| {
-                    models.push(read.shapes);
+                    models.push(read.categories.into_iter().zip(read.shapes).collect());
                     models.len() - 1
                 });
                 index.insert((model, look), number);
@@ -332,7 +351,10 @@ pub(crate) struct ModelPart {
 
 /// A definition's model ([`root_model`]) and its static physics shapes that
 /// stop `category`, in model space, as a prop's ([`map_shapes`]); none when
-/// it has no model. The server-owned placeables use it (`crate::map_areas`).
+/// it has no model. The server-owned placeables use it (`crate::map_areas`),
+/// with holder masks packed as the client packs them, as their query parts'
+/// ([`definition_query_shapes`]) are: the server matches each part with its
+/// query source.
 pub(crate) fn definition_shapes(
     install: &Install,
     definition: u64,
@@ -347,6 +369,7 @@ pub(crate) fn definition_shapes(
         &install.raw(model)?,
         category,
         look_override.unwrap_or(look),
+        true,
     )
     .map_err(|reason| asset_error(format!("{}: {reason}", guid_name(model))))?;
     let parts = read
@@ -384,6 +407,7 @@ pub(crate) fn definition_query_shapes(
         mask,
         look_override.unwrap_or(look),
         false,
+        true,
     )
     .map_err(|reason| asset_error(format!("{}: {reason}", guid_name(model))))?;
     let parts = read
@@ -821,10 +845,11 @@ fn moved(point: [f32; 3], frame: ([f32; 3], [f32; 4])) -> [f32; 3] {
 /// A model shape moved to its node's place in the model (float32).
 fn at_node(shape: Shape, frame: ([f32; 3], [f32; 4])) -> Shape {
     match shape {
-        Shape::Mesh(mask, points, records) => Shape::Mesh(
+        Shape::Mesh(mask, points, records, nodes) => Shape::Mesh(
             mask,
             points.into_iter().map(|p| moved(p, frame)).collect(),
             records,
+            nodes,
         ),
         Shape::Hull(hull) => {
             let (t, q) = frame;
@@ -840,6 +865,7 @@ fn at_node(shape: Shape, frame: ([f32; 3], [f32; 4])) -> Shape {
                 .collect();
             Shape::Hull(Hull {
                 mask: hull.mask,
+                material: hull.material,
                 surface_flags: hull.surface_flags,
                 centroid: moved(hull.centroid, frame),
                 points: hull.points.into_iter().map(|p| moved(p, frame)).collect(),
@@ -848,11 +874,16 @@ fn at_node(shape: Shape, frame: ([f32; 3], [f32; 4])) -> Shape {
                 half: hull.half,
             })
         }
-        Shape::Capsule(mask, flags, a, b, radius) => {
-            Shape::Capsule(mask, flags, moved(a, frame), moved(b, frame), radius)
-        }
-        Shape::Sphere(mask, flags, centre, radius) => {
-            Shape::Sphere(mask, flags, moved(centre, frame), radius)
+        Shape::Capsule(mask, material, flags, a, b, radius) => Shape::Capsule(
+            mask,
+            material,
+            flags,
+            moved(a, frame),
+            moved(b, frame),
+            radius,
+        ),
+        Shape::Sphere(mask, material, flags, centre, radius) => {
+            Shape::Sphere(mask, material, flags, moved(centre, frame), radius)
         }
     }
 }
@@ -917,33 +948,50 @@ fn look_material(look: &Asset, identifier: u64) -> Result<Option<u64>, String> {
     Ok(None)
 }
 
-fn material_surface_flags(raw: &[u8]) -> Result<u16, String> {
+/// A6BD4B0's default result: physical surface `0x09C0000000000001`.
+const DEFAULT_PHYSICAL_SURFACE: u64 = 0x09C0_0000_0000_0001;
+
+/// A compiled material's (low, high) property words as A6BD4B0 returns
+/// them: the physical-surface GUID at +16 (zero means the default), whose
+/// low word its callers keep `& 0x7FFF` (`0x7FF78AA60950`,
+/// `0x7FF78A9FD400`), and the query flags at +56.
+fn material_properties(raw: &[u8]) -> Result<(u16, u16), String> {
     if raw.len() < 64 {
         return Err("truncated compiled material header".into());
     }
-    Ok(u16::from_le_bytes(read(raw, 56)?))
+    let surface = match u64::from_le_bytes(read(raw, 16)?) {
+        0 => DEFAULT_PHYSICAL_SURFACE,
+        surface => surface,
+    };
+    Ok((surface as u16 & 0x7FFF, u16::from_le_bytes(read(raw, 56)?)))
 }
 
 /// A6BD4B0 maps MDLC's slot identifiers through the effective model look,
-/// then reads the bound compiled .008 material's native query word at +56.
+/// then reads the bound compiled .008 material's property words.
 struct QueryMaterials<'a> {
     install: &'a Install,
     model: &'a [u8],
     look_guid: u64,
     look: Option<Asset>,
-    flags: HashMap<u64, u16>,
-    slots: HashMap<u16, u16>,
+    properties: HashMap<u64, (u16, u16)>,
+    slots: HashMap<u16, (u16, u16)>,
 }
 
 impl QueryMaterials<'_> {
-    fn surface_flags(&mut self, material: u16) -> Result<u16, String> {
-        // A9FD400/A9CC460: a direct physical-surface index has zero flags.
-        if material & 0x8000 == 0 || self.look_guid == 0 {
-            return Ok(0);
+    /// The (low, high) words a negative material slot resolves to; `None`
+    /// for a direct physical-surface index, which keeps its own words.
+    fn resolve(&mut self, material: u16) -> Result<Option<(u16, u16)>, String> {
+        if material & 0x8000 == 0 {
+            return Ok(None);
+        }
+        // Native default: no bound material, not an unreadable source.
+        let unbound = (DEFAULT_PHYSICAL_SURFACE as u16 & 0x7FFF, 0);
+        if self.look_guid == 0 {
+            return Ok(Some(unbound));
         }
         let slot = material & 0x7FFF;
-        if let Some(flags) = self.slots.get(&slot) {
-            return Ok(*flags);
+        if let Some(pair) = self.slots.get(&slot) {
+            return Ok(Some(*pair));
         }
         let identifier = model_material_slot(self.model, usize::from(slot))?;
         if self.look.is_none() {
@@ -954,38 +1002,53 @@ impl QueryMaterials<'_> {
             );
         }
         let look = self.look.as_ref().expect("loaded effective look");
-        let Some(material) = look_material(look, identifier)? else {
-            // Native default: no bound material, not an unreadable source.
-            self.slots.insert(slot, 0);
-            return Ok(0);
+        let pair = match look_material(look, identifier)? {
+            None => unbound,
+            Some(material) => match self.properties.get(&material) {
+                Some(pair) => *pair,
+                None => {
+                    let raw = self
+                        .install
+                        .raw(material)
+                        .map_err(|error| error.to_string())?;
+                    let pair = material_properties(&raw)?;
+                    self.properties.insert(material, pair);
+                    pair
+                }
+            },
         };
-        let flags = match self.flags.get(&material) {
-            Some(flags) => *flags,
-            None => {
-                let raw = self
-                    .install
-                    .raw(material)
-                    .map_err(|error| error.to_string())?;
-                let flags = material_surface_flags(&raw)?;
-                self.flags.insert(material, flags);
-                flags
-            }
-        };
-        self.slots.insert(slot, flags);
-        Ok(flags)
+        self.slots.insert(slot, pair);
+        Ok(Some(pair))
+    }
+
+    /// A solid's words from its wrapper's material token
+    /// (`0x7FF78A9FD400`, `0x7FF78A9CC460`): the token with high word 0,
+    /// or what its negative slot resolves to.
+    fn solid(&mut self, material: u16) -> Result<(u16, u16), String> {
+        Ok(self.resolve(material)?.unwrap_or((material, 0)))
     }
 }
 
-fn read_model(install: &Install, data: &[u8], category: u16, look: u64) -> Result<Model, String> {
-    read_model_parts(install, data, category, look, true)
+fn read_model(
+    install: &Install,
+    data: &[u8],
+    category: u16,
+    look: u64,
+    native_flags: bool,
+) -> Result<Model, String> {
+    read_model_parts(install, data, category, look, true, native_flags)
 }
 
+/// `static_only` keeps only the shapes the static world files (body
+/// category `& 0x1081`); `native_flags` packs holder masks as the client
+/// does, else in the movement cache's historical packing.
 fn read_model_parts(
     install: &Install,
     data: &[u8],
     category: u16,
     look: u64,
     static_only: bool,
+    native_flags: bool,
 ) -> Result<Model, String> {
     let mut model = Model {
         shapes: Vec::new(),
@@ -1014,7 +1077,7 @@ fn read_model_parts(
         model: data,
         look_guid: look,
         look: None,
-        flags: HashMap::new(),
+        properties: HashMap::new(),
         slots: HashMap::new(),
     };
     for item in stu.array(0, SHAPES, 8)? {
@@ -1051,7 +1114,7 @@ fn read_model_parts(
             .filter(|node| node.len() >= 4)
             .map(|node| u32_at(node, 0).expect("4 bytes"));
         let frame = node.and_then(|node| node_frame(&table, Some(node)));
-        let mask = if static_only {
+        let mask = if static_only && !native_flags {
             stu.mask(holder)?
         } else {
             stu.query_mask(holder)?
@@ -1064,8 +1127,14 @@ fn read_model_parts(
             .unwrap_or(0);
         let made = match kind {
             MESH => {
-                let (points, records) = mesh_records(&stu, shape, category, Some(&mut materials))?;
-                (!records.is_empty()).then_some(Shape::Mesh(mask, points, records))
+                let (points, records, mut nodes) =
+                    mesh_records(&stu, shape, category, Some(&mut materials))?;
+                // The native BVH bounds the mesh in its own space; a shape
+                // moved to its node's place keeps no BVH that would name it.
+                if frame.is_some() {
+                    nodes.clear();
+                }
+                (!records.is_empty()).then_some(Shape::Mesh(mask, points, records, nodes))
             }
             _ if mask & category == 0 => None,
             // Faces as loops of half edges {s8 twin, u8 origin, u8 face, u8 next}.
@@ -1093,10 +1162,11 @@ fn read_model_parts(
                     .map(|edge| edge.try_into().unwrap())
                     .collect();
                 let faces: Vec<u8> = stu.array(shape, FACES, 1)?.concat();
-                let surface_flags = materials.surface_flags(material)?;
+                let (material, surface_flags) = materials.solid(material)?;
                 (!points.is_empty() && planes.len() == faces.len()).then(|| {
                     Shape::Hull(Hull {
                         mask,
+                        material,
                         surface_flags,
                         centroid: vector(stu.raw(fields, CENTROID)),
                         points,
@@ -1106,24 +1176,32 @@ fn read_model_parts(
                     })
                 })
             }
-            CAPSULE => Some(Shape::Capsule(
-                mask,
-                materials.surface_flags(material)?,
-                vector(stu.raw(fields, POINT_A)),
-                vector(stu.raw(fields, POINT_B)),
-                float(stu.raw(fields, RADIUS)),
-            )),
-            SPHERE => Some(Shape::Sphere(
-                mask,
-                materials.surface_flags(material)?,
-                vector(stu.raw(fields, CENTRE)),
-                float(stu.raw(fields, RADIUS)),
-            )),
+            CAPSULE => {
+                let (material, flags) = materials.solid(material)?;
+                Some(Shape::Capsule(
+                    mask,
+                    material,
+                    flags,
+                    vector(stu.raw(fields, POINT_A)),
+                    vector(stu.raw(fields, POINT_B)),
+                    float(stu.raw(fields, RADIUS)),
+                ))
+            }
+            SPHERE => {
+                let (material, flags) = materials.solid(material)?;
+                Some(Shape::Sphere(
+                    mask,
+                    material,
+                    flags,
+                    vector(stu.raw(fields, CENTRE)),
+                    float(stu.raw(fields, RADIUS)),
+                ))
+            }
             _ => None,
         };
         if let Some(made) = made {
             model.catalogued |= match &made {
-                Shape::Mesh(_, _, records) => records.iter().any(|record| record.1 & MOVER != 0),
+                Shape::Mesh(_, _, records, _) => records.iter().any(|record| record.1 & MOVER != 0),
                 _ => mask & MOVER != 0,
             };
             model.categories.push(shape_category);
@@ -1138,39 +1216,41 @@ fn read_model_parts(
     Ok(model)
 }
 
-/// A mesh's vertices and its triangles that stop the category with all
-/// three corners in the mesh (the 32-byte records of chunk 0x11; a wing out
-/// of the mesh becomes -1).
+/// A mesh's vertices, its triangles that stop the category with all three
+/// corners in the mesh (the 32-byte records of chunk 0x11; a wing out of the
+/// mesh becomes -1) and, for every category ([`u16::MAX`]), all its
+/// triangles in record order with its native BVH nodes (`m_nodes`, 32 bytes
+/// each), whose leaves name them by that order.
 fn mesh_records(
     stu: &Structured<'_>,
     shape: usize,
     category: u16,
     mut materials: Option<&mut QueryMaterials<'_>>,
-) -> Result<(Vec<[f32; 3]>, Vec<Record>), String> {
+) -> Result<MeshRecords, String> {
     let points: Vec<[f32; 3]> = stu
         .array(shape, VERTICES, 16)?
         .into_iter()
         .map(|raw| vector(Some(raw)))
         .collect();
     let raw: Vec<u8> = stu.array(shape, TRIANGLES, 1)?.concat();
+    let every = category == u16::MAX;
     let mut records = Vec::new();
     for record in raw.chunks_exact(32) {
         let word = |k: usize| u32_at(record, 4 * k).expect("32 bytes");
         let half = |k: usize| u16::from_le_bytes([record[2 * k], record[2 * k + 1]]);
         let corners = [word(0), word(1), word(2)];
-        let (surface, own) = (half(13), half(14));
-        if own & category != 0
-            && corners
-                .iter()
-                .all(|corner| (*corner as usize) < points.len())
-        {
-            let surface = if half(12) & 0x8000 != 0 {
-                match materials.as_mut() {
-                    Some(materials) => materials.surface_flags(half(12))?,
-                    None => surface,
-                }
-            } else {
-                surface
+        let (material, surface, own) = (half(12), half(13), half(14));
+        let inside = corners
+            .iter()
+            .all(|corner| (*corner as usize) < points.len());
+        if every && !inside {
+            return Err("BVH-indexed triangle corner out of the mesh".into());
+        }
+        if every || own & category != 0 && inside {
+            // AA60950 replaces both words of a negative slot.
+            let (material, surface) = match materials.as_mut() {
+                Some(materials) => materials.resolve(material)?.unwrap_or((material, surface)),
+                None => (material, surface),
             };
             let wing = |k: usize| {
                 let w = word(k) as i32;
@@ -1181,10 +1261,15 @@ fn mesh_records(
                 }
             };
             let [a, b, c] = corners.map(|corner| corner as i32);
-            records.push(([a, b, c, wing(3), wing(4), wing(5)], own, surface));
+            records.push(([a, b, c, wing(3), wing(4), wing(5)], own, surface, material));
         }
     }
-    Ok((points, records))
+    let nodes = if every {
+        stu.array(shape, NODES, 1)?.concat()
+    } else {
+        Vec::new()
+    };
+    Ok((points, records, nodes))
 }
 
 #[cfg(test)]
@@ -1193,13 +1278,18 @@ mod tests {
     use lucy_stu::Object;
 
     #[test]
-    fn material_flags_read_the_query_word_not_render_flags_or_shader_type() {
+    fn material_words_read_the_physical_surface_and_query_word_not_render_flags() {
         let mut raw = [0u8; 64];
+        raw[16..24].copy_from_slice(&0x09C0_0000_0000_8023u64.to_le_bytes());
         raw[52..56].copy_from_slice(&0xBEEF_8802u32.to_le_bytes());
         raw[56..58].copy_from_slice(&0xA105u16.to_le_bytes());
         raw[58..60].copy_from_slice(&0x0200u16.to_le_bytes());
-        assert_eq!(material_surface_flags(&raw).unwrap(), 0xA105);
-        assert!(material_surface_flags(&raw[..57]).is_err());
+        // AA60950 / A9FD400 keep the physical surface's low word & 0x7FFF.
+        assert_eq!(material_properties(&raw).unwrap(), (0x0023, 0xA105));
+        raw[16..24].fill(0);
+        // A6BD4B0 replaces a zero physical surface with 0x09C0000000000001.
+        assert_eq!(material_properties(&raw).unwrap(), (1, 0xA105));
+        assert!(material_properties(&raw[..57]).is_err());
     }
 
     #[test]

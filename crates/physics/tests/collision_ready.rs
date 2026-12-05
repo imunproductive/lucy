@@ -74,11 +74,14 @@ fn soup_mesh(triangles: &[[f32; 9]]) -> Mesh {
             }),
             mask: MOVER,
             surface: 0,
+            material: 0,
         })
         .collect();
     Mesh {
         vertices,
         triangles,
+        nodes: Vec::new(),
+        body: 1,
     }
 }
 

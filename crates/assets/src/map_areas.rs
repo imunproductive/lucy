@@ -979,32 +979,35 @@ fn idle_animation(
 }
 
 /// One model-space physics shape (`crate::props`), as the server reads it
-/// (`lucy_sim` `map_areas`): a mesh's holder mask, vertices and
-/// triangles `[corners, wings, mask, surface]`; a polytope's mask,
-/// centroid, vertices, planes, faces and half edges `[twin, origin, face,
-/// next]`; a capsule's and a sphere's mask and geometry. The caller adds
-/// the shape's category.
+/// (`lucy_sim` `map_areas`): a mesh's holder mask, vertices, triangles
+/// `[corners, wings, mask, surface, material]` and native BVH nodes (hex of
+/// their 32-byte records, empty when not kept); a polytope's mask, material,
+/// surface flags, centroid, vertices, planes, faces and half edges `[twin,
+/// origin, face, next]`; a capsule's and a sphere's mask, material, surface
+/// flags and geometry. The caller adds the shape's category.
 pub(crate) fn shape_json(shape: &Shape) -> Json {
     let points = |points: &[[f32; 3]]| -> Vec<[f64; 3]> {
         points.iter().map(|point| point.map(short)).collect()
     };
     match shape {
-        Shape::Mesh(mask, vertices, records) => json!({
+        Shape::Mesh(mask, vertices, records, nodes) => json!({
             "kind": "mesh",
             "mask": mask,
             "vertices": points(vertices),
             "triangles": records
                 .iter()
-                .map(|(corners, mask, surface)| {
+                .map(|(corners, mask, surface, material)| {
                     let mut row = corners.map(i64::from).to_vec();
-                    row.extend([i64::from(*mask), i64::from(*surface)]);
+                    row.extend([i64::from(*mask), i64::from(*surface), i64::from(*material)]);
                     row
                 })
                 .collect::<Vec<_>>(),
+            "nodes": nodes.iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
         }),
         Shape::Hull(hull) => json!({
             "kind": "hull",
             "mask": hull.mask,
+            "material": hull.material,
             "surface_flags": hull.surface_flags,
             "centroid": hull.centroid.map(short),
             "vertices": points(&hull.points),
@@ -1016,17 +1019,19 @@ pub(crate) fn shape_json(shape: &Shape) -> Json {
                 .map(|[twin, origin, face, next]| [i64::from(*twin as i8), i64::from(*origin), i64::from(*face), i64::from(*next)])
                 .collect::<Vec<_>>(),
         }),
-        Shape::Capsule(mask, surface_flags, a, b, radius) => json!({
+        Shape::Capsule(mask, material, surface_flags, a, b, radius) => json!({
             "kind": "capsule",
             "mask": mask,
+            "material": material,
             "surface_flags": surface_flags,
             "a": a.map(short),
             "b": b.map(short),
             "radius": short(*radius),
         }),
-        Shape::Sphere(mask, surface_flags, center, radius) => json!({
+        Shape::Sphere(mask, material, surface_flags, center, radius) => json!({
             "kind": "sphere",
             "mask": mask,
+            "material": material,
             "surface_flags": surface_flags,
             "center": center.map(short),
             "radius": short(*radius),

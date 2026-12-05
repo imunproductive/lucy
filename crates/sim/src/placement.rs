@@ -14,17 +14,17 @@ fn part(map: &SceneRays, shape: u32) -> Option<(u32, u16)> {
         .map(|index| (parts[index].1, parts[index].2))
 }
 
-fn category(map: &SceneRays, shape: u32, profile: Option<u64>, ignore: &[u32]) -> u16 {
-    let geometry = map
+fn category(map: &SceneRays, id: u32, profile: Option<u64>, ignore: &[u32]) -> u16 {
+    let shape = &map
         .placeables
         .contacts
         .as_ref()
         .expect("query has contact world")
-        .shapes()[shape as usize]
-        .geometry();
-    match part(map, shape) {
+        .shapes()[id as usize];
+    let bodies = map.profiles.body_mask(profile);
+    match part(map, id) {
         Some((entity, category)) => {
-            if ignore.contains(&entity) || category & map.profiles.body_mask(profile) == 0 {
+            if ignore.contains(&entity) || category & bodies == 0 {
                 0
             } else {
                 // Body-category admission already happened. A placed model's
@@ -32,7 +32,10 @@ fn category(map: &SceneRays, shape: u32, profile: Option<u64>, ignore: &[u32]) -
                 u16::MAX
             }
         }
-        None => geometry.mask() & map.profiles.map_mask(profile),
+        // The static world's proxies: `0x7FF789D077A0` with the profile's
+        // body word (a chunk sensor's 0x800 is outside every profile's).
+        None if shape.body_category() & bodies == 0 => 0,
+        None => shape.filter().mask & map.profiles.map_mask(profile),
     }
 }
 

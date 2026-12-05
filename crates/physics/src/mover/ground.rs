@@ -546,7 +546,10 @@ mod tests {
                     wings: [-1; 3],
                     mask: MOVER,
                     surface,
+                    material: 0,
                 }],
+                nodes: Vec::new(),
+                body: 1,
             };
             let mesh = Arc::new(ContactMesh::new(mesh, [1.0; 3], MOVER).unwrap());
             let world = ContactWorld::new(vec![

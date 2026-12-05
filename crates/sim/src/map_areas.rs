@@ -194,7 +194,7 @@ use std::{
 use lucy_content::maps::{GameMap, SpawnChoice};
 use lucy_physics::{
     collision::{
-        cache::{HalfEdge, Hull, Mesh, Placement as CachePlacement, Shape, Triangle},
+        cache::{HalfEdge, Hull, Mesh, Placement as CachePlacement, Shape, Triangle, bvh_nodes},
         index::SceneTriangle,
         scene::{CollisionScene, SceneError, probe_triangles},
     },
@@ -966,6 +966,19 @@ impl PlaceableBody {
         self.placed().map(|(shape, _)| shape.category)
     }
 
+    /// Authored query ordinals of exactly the placed mover subset. The two
+    /// catalogs retain the same source order, but movement meshes have filtered
+    /// and renumbered records, so identity compares their native source records.
+    pub(crate) fn shape_query_ordinals(&self) -> impl Iterator<Item = u32> + '_ {
+        let mut queries = self.queries.iter().enumerate();
+        self.placed().map(move |(shape, _)| {
+            let (part, _) = queries
+                .find(|(_, query)| shape.same_mover_source(query))
+                .expect("a placed mover part retains its authored query source");
+            part as u32
+        })
+    }
+
     /// Each of its shapes the client places, with where.
     fn placed(&self) -> impl Iterator<Item = (&ModelShape, ShapePlace)> + '_ {
         self.model.iter().filter_map(|shape| {
@@ -994,18 +1007,51 @@ impl PlaceableBody {
     /// ([`Platform`]: the entity, the shape's node, that node's place
     /// scaled as the shape).
     pub fn shapes(&self) -> Result<Vec<StaticShape>, ContactWorldError> {
+        self.build_shapes(|shape, scale, index| Ok((shape.native(scale)?, index)))
+    }
+
+    /// Build existing mover slots directly from the registry's full native
+    /// geometry. Ground/platform data still comes from the old mover source.
+    pub(crate) fn shapes_with_queries(
+        &self,
+        queries: &[crate::hitscan::ModelQueryPart],
+    ) -> Result<Vec<StaticShape>, ContactWorldError> {
+        if self.team_wall {
+            return self.shapes();
+        }
+        let mut ordinals = self.shape_query_ordinals();
+        self.build_shapes(|_, _, _| {
+            let part = ordinals
+                .next()
+                .expect("one source ordinal per placed mover");
+            let query = &queries[part as usize];
+            Ok((query.native.as_ref().clone(), part))
+        })
+    }
+
+    fn build_shapes(
+        &self,
+        mut native: impl FnMut(
+            &ModelShape,
+            [f32; 3],
+            u32,
+        ) -> Result<(StaticGeometry, u32), ContactWorldError>,
+    ) -> Result<Vec<StaticShape>, ContactWorldError> {
         self.placed()
-            .map(|(shape, place)| {
+            .enumerate()
+            .map(|(index, (shape, place))| {
                 let (frame, scale) = match place {
                     ShapePlace::Fixed(frame, scale) => (frame, scale),
                     ShapePlace::Moving(_) | ShapePlace::Door(_) => (self.frame, self.scale),
                 };
-                let geometry = shape.native(scale)?;
-                let surface_flags = shape.surface_flags().unwrap_or(0);
+                let (geometry, part) = native(shape, scale, index as u32)?;
                 let ground = probe_triangles(&shape.cache_shape(), scale)
                     .map_err(|_| ContactWorldError::InvalidGeometry)?;
-                let placed =
-                    StaticShape::new(geometry, Some(frame), surface_flags)?.with_ground(ground)?;
+                let placed = StaticShape::new(geometry, Some(frame), 0)?
+                    .with_properties(shape.properties().unwrap_or(0))
+                    .with_body_category(shape.category)
+                    .with_scene_order(part)
+                    .with_ground(ground)?;
                 let placed = match self.platform {
                     Some(factor) => placed.on_platform(Platform {
                         entity: self.entity(),
@@ -1193,7 +1239,7 @@ impl PlaceableBody {
                     frame: self.frame,
                     scene,
                     native,
-                    surface_flags: shape.surface_flags(),
+                    properties: shape.properties(),
                 })
             })
             .collect()
@@ -1216,6 +1262,48 @@ impl PlaceableBody {
 }
 
 impl ModelShape {
+    fn same_mover_source(&self, other: &Self) -> bool {
+        if self.category != other.category
+            || self.bone != other.bone
+            || self.node != other.node
+            || self.node_place != other.node_place
+        {
+            return false;
+        }
+        match (&self.geometry, &other.geometry) {
+            (ModelGeometry::Solid(a), ModelGeometry::Solid(b)) => a == b,
+            (ModelGeometry::Mesh(mask_a, a), ModelGeometry::Mesh(mask_b, b)) => {
+                if mask_a != mask_b {
+                    return false;
+                }
+                let mut actual = b.triangles.iter().filter(|face| face.mask & 0x18 != 0);
+                for expected in &a.triangles {
+                    let Some(face) = actual.next() else {
+                        return false;
+                    };
+                    if expected.mask != face.mask || expected.surface != face.surface {
+                        return false;
+                    }
+                    for (left, right) in expected
+                        .corners
+                        .into_iter()
+                        .zip(face.corners)
+                        .chain(expected.wings.into_iter().zip(face.wings))
+                    {
+                        let point = |mesh: &Mesh, index: i32| {
+                            (index >= 0).then(|| mesh.vertices[index as usize].map(f32::to_bits))
+                        };
+                        if point(a, left) != point(b, right) {
+                            return false;
+                        }
+                    }
+                }
+                actual.next().is_none()
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) fn from_native(
         category: u16,
         node: u32,
@@ -1231,10 +1319,12 @@ impl ModelShape {
         })
     }
 
-    pub(crate) fn surface_flags(&self) -> Option<u16> {
+    /// A solid's native property dword (low material, high surface flags);
+    /// a mesh keeps its words per triangle.
+    pub(crate) fn properties(&self) -> Option<u32> {
         match &self.geometry {
             ModelGeometry::Mesh(..) => None,
-            ModelGeometry::Solid(solid) => solid.surface_flags(),
+            ModelGeometry::Solid(solid) => solid.properties(),
         }
     }
 
@@ -1491,20 +1581,24 @@ struct RawNodePlace {
     rotation: [f32; 4],
 }
 
-/// A model's physics shape: a mesh's holder mask, vertices and triangles
-/// (corners, wings, mask, surface); a polytope's mask, centroid, vertices,
-/// planes, faces and half edges (twin, origin, face, next); a capsule's or
-/// a sphere's mask and geometry.
+/// A model's physics shape: a mesh's holder mask, vertices, triangles
+/// (corners, wings, mask, surface, material) and native BVH (hex of its
+/// 32-byte nodes; empty for the movement parts, whose triangles are
+/// filtered); a polytope's mask, material, surface flags, centroid,
+/// vertices, planes, faces and half edges (twin, origin, face, next); a
+/// capsule's or a sphere's mask, material, surface flags and geometry.
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub(crate) enum RawShape {
     Mesh {
         mask: u16,
         vertices: Vec<[f32; 3]>,
-        triangles: Vec<[i32; 8]>,
+        triangles: Vec<[i32; 9]>,
+        nodes: String,
     },
     Hull {
         mask: u16,
+        material: u16,
         surface_flags: u16,
         centroid: [f32; 3],
         vertices: Vec<[f32; 3]>,
@@ -1514,6 +1608,7 @@ pub(crate) enum RawShape {
     },
     Capsule {
         mask: u16,
+        material: u16,
         surface_flags: u16,
         a: [f32; 3],
         b: [f32; 3],
@@ -1521,6 +1616,7 @@ pub(crate) enum RawShape {
     },
     Sphere {
         mask: u16,
+        material: u16,
         surface_flags: u16,
         center: [f32; 3],
         radius: f32,
@@ -1541,12 +1637,14 @@ impl RawShape {
                 mask,
                 vertices,
                 triangles,
+                nodes,
             } => {
                 let count = vertices.len();
                 let vertex = |index: i32| usize::try_from(index).is_ok_and(|index| index < count);
+                let word = |value: i32, what| u16::try_from(value).map_err(|_| what);
                 let triangles = triangles
                     .into_iter()
-                    .map(|[a, b, c, wa, wb, wc, mask, surface]| {
+                    .map(|[a, b, c, wa, wb, wc, mask, surface, material]| {
                         let (corners, wings) = ([a, b, c], [wa, wb, wc]);
                         if !corners.into_iter().all(vertex)
                             || !wings.into_iter().all(|wing| wing == -1 || vertex(wing))
@@ -1556,21 +1654,34 @@ impl RawShape {
                         Ok(Triangle {
                             corners,
                             wings,
-                            mask: u16::try_from(mask).map_err(|_| "a triangle's mask")?,
-                            surface: u16::try_from(surface).map_err(|_| "a triangle's surface")?,
+                            mask: word(mask, "a triangle's mask")?,
+                            surface: word(surface, "a triangle's surface")?,
+                            material: word(material, "a triangle's material")?,
                         })
                     })
-                    .collect::<Result<_, _>>()?;
+                    .collect::<Result<Vec<_>, _>>()?;
+                let nodes = (0..nodes.len() / 2)
+                    .map(|at| u8::from_str_radix(nodes.get(2 * at..2 * at + 2)?, 16).ok())
+                    .collect::<Option<Vec<u8>>>()
+                    .filter(|_| nodes.len() % 2 == 0)
+                    .ok_or("a mesh's BVH is not hex")?;
+                let nodes = bvh_nodes(&nodes, triangles.len())
+                    .map_err(|_| "a mesh's BVH is out of range")?;
                 Shape::Mesh {
                     mask,
+                    // A model part's body category is its placeable's
+                    // ([`ModelShape`]), not the raw mesh's.
                     mesh: Mesh {
                         vertices,
                         triangles,
+                        nodes,
+                        body: 1,
                     },
                 }
             }
             Self::Hull {
                 mask,
+                material,
                 surface_flags,
                 centroid,
                 vertices,
@@ -1611,7 +1722,9 @@ impl RawShape {
                     return Err("a polytope's face or edge is out of range");
                 }
                 Shape::Hull(Hull {
+                    body: 1,
                     mask,
+                    material,
                     surface_flags,
                     centroid,
                     vertices,
@@ -1622,12 +1735,15 @@ impl RawShape {
             }
             Self::Capsule {
                 mask,
+                material,
                 surface_flags,
                 a,
                 b,
                 radius,
             } => Shape::Capsule {
+                body: 1,
                 mask,
+                material,
                 surface_flags,
                 a,
                 b,
@@ -1635,11 +1751,14 @@ impl RawShape {
             },
             Self::Sphere {
                 mask,
+                material,
                 surface_flags,
                 center,
                 radius,
             } => Shape::Sphere {
+                body: 1,
                 mask,
+                material,
                 surface_flags,
                 center,
                 radius,

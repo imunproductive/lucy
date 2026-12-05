@@ -1,9 +1,14 @@
 //! Prepared static collision geometry for retail build 104319.
 //!
-//! Version 7 stores native solid query surface flags alongside the mask,
-//! with a JSON header and zlib-packed shapes. Versions 5/6 omitted these
-//! flags and are rejected rather than silently turning unknown flags into
-//! zero. Construction of contact worlds and spatial queries follows loading.
+//! Version 8 keeps every native shape descriptor word a scene query reads
+//! (`0x7FF789D044F0`): the body category (proxy `+144`), the admission mask
+//! (`+146`), the low material and high surface words of solids and of every
+//! triangle (`0x7FF789CF3B20` copies triangle `+24/+26`), the chunk's
+//! sphere and capsule tables, and each mesh's native BVH nodes (32 bytes:
+//! bounds, child offset or first triangle, mask, split axis, leaf count),
+//! with a JSON header and zlib-packed shapes. Earlier versions dropped them
+//! and are rejected rather than read with invented zeros. Construction of
+//! contact worlds and spatial queries follows loading.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -17,8 +22,8 @@ use serde::{Deserialize, Deserializer, de};
 use serde_json::Value;
 
 pub const MAGIC: &[u8; 8] = b"OW174COL";
-/// Native solid query flags and zlib-packed shapes.
-pub const VERSION: u32 = 7;
+/// Native descriptor words, chunk round tables and mesh BVHs.
+pub const VERSION: u32 = 8;
 pub const RAY_GEOMETRY: &str = "expanded-static-rays";
 pub const RAY_PROP_SCOPE: &str = "indexed-static-models";
 pub const RAY_ROOT_PROP_SCOPE: &str = "indexed-and-authenticated-roots";
@@ -96,9 +101,12 @@ impl From<io::Error> for CacheError {
 pub struct CacheHeader {
     #[serde(default)]
     pub name: String,
-    /// Ordered pairs of vertex and triangle counts for each core mesh.
-    pub meshes: Vec<[usize; 2]>,
+    /// Vertex, triangle and BVH node counts of each core mesh.
+    pub meshes: Vec<[usize; 3]>,
     pub hulls: usize,
+    /// The chunk's sphere and capsule tables (`0x7FF78AA51DA0` slots 0/1).
+    pub spheres: usize,
+    pub capsules: usize,
     pub models: usize,
     pub placements: usize,
     #[serde(deserialize_with = "hex_identifiers")]
@@ -226,6 +234,8 @@ fn read_versioned_header(input: &mut impl Read) -> Result<(u32, CacheHeader), Ca
     if [
         header.meshes.len(),
         header.hulls,
+        header.spheres,
+        header.capsules,
         header.models,
         header.placements,
     ]
@@ -244,13 +254,43 @@ pub struct Triangle {
     /// Additional vertices for the adjacent faces. -1 means no wing.
     pub wings: [i32; 3],
     pub mask: u16,
+    /// The native high property word (triangle `+26`).
     pub surface: u16,
+    /// The native low property word (triangle `+24`), resolved through the
+    /// owner's material look when the source slot was negative.
+    pub material: u16,
+}
+
+impl Triangle {
+    /// A scene hit's property dword (`0x7FF78AA60950` result `+60/+62`).
+    pub fn properties(&self) -> u32 {
+        u32::from(self.material) | u32::from(self.surface) << 16
+    }
+}
+
+/// A native mesh BVH node (32 bytes, `0x7FF789CF3B20`): bounds, then for a
+/// leaf (`count > 0`) its first triangle, else the offset in nodes from
+/// this node to its second child (the first child is the next node).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BvhNode {
+    pub low: [f32; 3],
+    pub high: [f32; 3],
+    pub index: i32,
+    pub mask: u16,
+    pub axis: u8,
+    pub count: u8,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mesh {
     pub vertices: Vec<[f32; 3]>,
     pub triangles: Vec<Triangle>,
+    /// The native BVH in node order; empty when the triangles were filtered
+    /// (the movement cache), so leaf ranges no longer name them.
+    pub nodes: Vec<BvhNode>,
+    /// The native body category (proxy `+144`): 1, or 0x800 for a chunk
+    /// sensor mesh; a model mesh's from its holder.
+    pub body: u16,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -263,7 +303,10 @@ pub struct HalfEdge {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hull {
+    /// The native body category (proxy `+144`).
+    pub body: u16,
     pub mask: u16,
+    pub material: u16,
     pub surface_flags: u16,
     pub centroid: [f32; 3],
     pub vertices: Vec<[f32; 3]>,
@@ -275,13 +318,17 @@ pub struct Hull {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Shape {
     Sphere {
+        body: u16,
         mask: u16,
+        material: u16,
         surface_flags: u16,
         center: [f32; 3],
         radius: f32,
     },
     Capsule {
+        body: u16,
         mask: u16,
+        material: u16,
         surface_flags: u16,
         a: [f32; 3],
         b: [f32; 3],
@@ -297,13 +344,56 @@ pub enum Shape {
 impl Shape {
     /// Native query highword for solids. Meshes retain it per triangle.
     pub fn surface_flags(&self) -> Option<u16> {
+        self.properties()
+            .map(|properties| (properties >> 16) as u16)
+    }
+
+    /// A solid's scene-hit property dword (proxy `+162/+164`, which
+    /// `0x7FF789D22360` copies over a nonmesh hit). Meshes keep theirs per
+    /// triangle.
+    pub fn properties(&self) -> Option<u32> {
+        let pair = |material: u16, flags: u16| Some(u32::from(material) | u32::from(flags) << 16);
         match self {
-            Self::Sphere { surface_flags, .. } | Self::Capsule { surface_flags, .. } => {
-                Some(*surface_flags)
+            Self::Sphere {
+                material,
+                surface_flags,
+                ..
             }
-            Self::Hull(hull) => Some(hull.surface_flags),
+            | Self::Capsule {
+                material,
+                surface_flags,
+                ..
+            } => pair(*material, *surface_flags),
+            Self::Hull(hull) => pair(hull.material, hull.surface_flags),
             Self::Mesh { .. } => None,
         }
+    }
+
+    /// The native body category (proxy `+144`).
+    pub fn body(&self) -> u16 {
+        match self {
+            Self::Sphere { body, .. } | Self::Capsule { body, .. } => *body,
+            Self::Hull(hull) => hull.body,
+            Self::Mesh { mesh, .. } => mesh.body,
+        }
+    }
+
+    /// The native admission mask (proxy `+146`): `0x7FF789D044F0` replaces
+    /// a mesh's with its BVH root's mask (none without a root).
+    pub fn admission(&self) -> u16 {
+        match self {
+            Self::Sphere { mask, .. } | Self::Capsule { mask, .. } => *mask,
+            Self::Hull(hull) => hull.mask,
+            Self::Mesh { mask, mesh } => mesh.admission(*mask),
+        }
+    }
+}
+
+impl Mesh {
+    /// The admission mask of a mesh whose holder says `holder`: its BVH
+    /// root's when the BVH is retained.
+    pub fn admission(&self, holder: u16) -> u16 {
+        self.nodes.first().map_or(holder, |root| root.mask)
     }
 }
 
@@ -321,6 +411,8 @@ pub struct CollisionCache {
     pub header: CacheHeader,
     pub meshes: Vec<Mesh>,
     pub hulls: Vec<Hull>,
+    /// The chunk's spheres, then its capsules.
+    pub rounds: Vec<Shape>,
     pub models: Vec<Vec<Shape>>,
     pub placements: Vec<Placement>,
 }
@@ -415,8 +507,13 @@ impl<'a> Geometry<'a> {
         Ok([self.f32()?, self.f32()?, self.f32()?, self.f32()?])
     }
 
-    fn mesh(&mut self, vertex_count: usize, triangle_count: usize) -> Result<Mesh, CacheError> {
-        self.require(mesh_bytes(vertex_count, triangle_count))?;
+    fn mesh(
+        &mut self,
+        vertex_count: usize,
+        triangle_count: usize,
+        node_count: usize,
+    ) -> Result<Mesh, CacheError> {
+        self.require(mesh_bytes(vertex_count, triangle_count, node_count))?;
         // The check above covers every field: the mesh is read in slices.
         let vertices = self
             .take(12 * vertex_count)?
@@ -426,13 +523,13 @@ impl<'a> Geometry<'a> {
         let records = self.take(24 * triangle_count)?;
         let masks = self.take(2 * triangle_count)?;
         let surfaces = self.take(2 * triangle_count)?;
+        let materials = self.take(2 * triangle_count)?;
+        let half = |bytes: &[u8], index: usize| {
+            u16::from_le_bytes([bytes[2 * index], bytes[2 * index + 1]])
+        };
         let valid = |index| usize::try_from(index).is_ok_and(|index| index < vertex_count);
         let mut triangles = Vec::with_capacity(triangle_count);
-        for ((record, mask), surface) in records
-            .chunks_exact(24)
-            .zip(masks.chunks_exact(2))
-            .zip(surfaces.chunks_exact(2))
-        {
+        for (number, record) in records.chunks_exact(24).enumerate() {
             let corners: [i32; 3] = std::array::from_fn(|n| i32::from_le_bytes(word(record, n)));
             let wings: [i32; 3] = std::array::from_fn(|n| i32::from_le_bytes(word(record, 3 + n)));
             if !corners.into_iter().all(valid)
@@ -445,21 +542,27 @@ impl<'a> Geometry<'a> {
             triangles.push(Triangle {
                 corners,
                 wings,
-                mask: u16::from_le_bytes([mask[0], mask[1]]),
-                surface: u16::from_le_bytes([surface[0], surface[1]]),
+                mask: half(masks, number),
+                surface: half(surfaces, number),
+                material: half(materials, number),
             });
         }
+        let nodes = bvh_nodes(self.take(32 * node_count)?, triangle_count)?;
         Ok(Mesh {
             vertices,
             triangles,
+            nodes,
+            body: self.u16()?,
         })
     }
 
     fn hull(&mut self) -> Result<Hull, CacheError> {
+        let body = self.u16()?;
         let mask = self.u16()?;
         let vertex_count = usize::from(self.u16()?);
         let face_count = usize::from(self.u16()?);
         let edge_count = usize::from(self.u16()?);
+        let material = self.u16()?;
         let surface_flags = self.u16()?;
         self.require(12 + 12 * vertex_count + 17 * face_count + 4 * edge_count)?;
         let centroid = self.point()?;
@@ -492,7 +595,9 @@ impl<'a> Geometry<'a> {
             });
         }
         Ok(Hull {
+            body,
             mask,
+            material,
             surface_flags,
             centroid,
             vertices,
@@ -505,13 +610,17 @@ impl<'a> Geometry<'a> {
     fn shape(&mut self) -> Result<Shape, CacheError> {
         Ok(match self.u8()? {
             0 => Shape::Sphere {
+                body: self.u16()?,
                 mask: self.u16()?,
+                material: self.u16()?,
                 surface_flags: self.u16()?,
                 center: self.point()?,
                 radius: self.f32()?,
             },
             1 => Shape::Capsule {
+                body: self.u16()?,
                 mask: self.u16()?,
+                material: self.u16()?,
                 surface_flags: self.u16()?,
                 a: self.point()?,
                 b: self.point()?,
@@ -522,9 +631,10 @@ impl<'a> Geometry<'a> {
                 let mask = self.u16()?;
                 let vertex_count = self.u32()? as usize;
                 let triangle_count = self.u32()? as usize;
+                let node_count = self.u32()? as usize;
                 Shape::Mesh {
                     mask,
-                    mesh: self.mesh(vertex_count, triangle_count)?,
+                    mesh: self.mesh(vertex_count, triangle_count, node_count)?,
                 }
             }
             _ => return Err(CacheError::InvalidGeometry("unknown model shape kind")),
@@ -536,7 +646,7 @@ impl<'a> Geometry<'a> {
         if count > *remaining_shapes {
             return Err(CacheError::CountLimit);
         }
-        self.require(11 * count)?; // A mesh header is the smallest shape.
+        self.require(MIN_SHAPE_BYTES * count)?;
         let model = (0..count).map(|_| self.shape()).collect::<Result<_, _>>()?;
         *remaining_shapes -= count;
         Ok(model)
@@ -564,32 +674,97 @@ impl<'a> Geometry<'a> {
     }
 }
 
+/// A mesh's native BVH from its 32-byte node records (`STU_537E56E4`
+/// `m_nodes`, as `0x7FF789CF3B20` reads them: bounds, child offset or
+/// first triangle, mask, split axis, leaf count), checked against the
+/// mesh's `triangle_count` and the node count so that a walk stays inside.
+pub fn bvh_nodes(raw: &[u8], triangle_count: usize) -> Result<Vec<BvhNode>, CacheError> {
+    if raw.len() % 32 != 0 {
+        return Err(CacheError::InvalidGeometry("BVH nodes are 32 bytes"));
+    }
+    let node_count = raw.len() / 32;
+    let mut nodes = Vec::with_capacity(node_count);
+    for (number, node) in raw.chunks_exact(32).enumerate() {
+        let float = |index| f32::from_le_bytes(word(node, index));
+        let node = BvhNode {
+            low: [float(0), float(1), float(2)],
+            high: [float(3), float(4), float(5)],
+            index: i32::from_le_bytes(word(node, 6)),
+            mask: u16::from_le_bytes([node[28], node[29]]),
+            axis: node[30],
+            count: node[31],
+        };
+        let in_range = if node.count > 0 {
+            usize::try_from(node.index)
+                .is_ok_and(|first| first + usize::from(node.count) <= triangle_count)
+        } else {
+            // Children follow their parent: the first is the next node.
+            node.axis < 3
+                && number + 1 < node_count
+                && usize::try_from(node.index)
+                    .is_ok_and(|offset| offset > 1 && number + offset < node_count)
+        };
+        if !in_range {
+            return Err(CacheError::InvalidGeometry("BVH node out of range"));
+        }
+        nodes.push(node);
+    }
+    Ok(nodes)
+}
+
 /// The `index`-th four bytes of `bytes`.
 fn word(bytes: &[u8], index: usize) -> [u8; 4] {
     let at = 4 * index;
     [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]
 }
 
-fn mesh_bytes(vertices: usize, triangles: usize) -> usize {
+/// A mesh shape's kind, holder mask, three counts and body: the smallest
+/// shape record.
+const MIN_SHAPE_BYTES: usize = 17;
+/// A hull record without vertices, faces or edges.
+const MIN_HULL_BYTES: usize = 26;
+/// A sphere record.
+const SPHERE_BYTES: usize = 25;
+
+fn mesh_bytes(vertices: usize, triangles: usize, nodes: usize) -> usize {
     vertices
         .saturating_mul(12)
-        .saturating_add(triangles.saturating_mul(28))
+        .saturating_add(triangles.saturating_mul(30))
+        .saturating_add(nodes.saturating_mul(32))
+        .saturating_add(2)
 }
 
 fn geometry(header: CacheHeader, payload: &[u8]) -> Result<CollisionCache, CacheError> {
     let mut raw = Geometry(payload);
+    let rounds = header.spheres + header.capsules;
     let minimum = header.meshes.iter().fold(
-        22 * header.hulls + 2 * header.models + 46 * header.placements,
-        |sum, &[vertices, triangles]| sum.saturating_add(mesh_bytes(vertices, triangles)),
+        MIN_HULL_BYTES * header.hulls
+            + SPHERE_BYTES * rounds
+            + 2 * header.models
+            + 46 * header.placements,
+        |sum, &[vertices, triangles, nodes]| {
+            sum.saturating_add(mesh_bytes(vertices, triangles, nodes))
+        },
     );
     raw.require(minimum)?;
     let meshes = header
         .meshes
         .iter()
-        .map(|&[v, t]| raw.mesh(v, t))
+        .map(|&[v, t, n]| raw.mesh(v, t, n))
         .collect::<Result<_, _>>()?;
     let hulls = (0..header.hulls)
         .map(|_| raw.hull())
+        .collect::<Result<_, _>>()?;
+    let rounds = (0..rounds)
+        .map(|number| {
+            let shape = raw.shape()?;
+            match (&shape, number < header.spheres) {
+                (Shape::Sphere { .. }, true) | (Shape::Capsule { .. }, false) => Ok(shape),
+                _ => Err(CacheError::InvalidGeometry(
+                    "chunk rounds are its spheres, then its capsules",
+                )),
+            }
+        })
         .collect::<Result<_, _>>()?;
     let mut remaining_shapes = MAX_MODEL_SHAPES;
     let models = (0..header.models)
@@ -607,6 +782,7 @@ fn geometry(header: CacheHeader, payload: &[u8]) -> Result<CollisionCache, Cache
         header,
         meshes,
         hulls,
+        rounds,
         models,
         placements,
     })
@@ -631,8 +807,10 @@ mod tests {
     fn header() -> Value {
         json!({
             "name": "synthetic",
-            "meshes": [[3, 1]],
+            "meshes": [[3, 1, 1]],
             "hulls": 1,
+            "spheres": 1,
+            "capsules": 1,
             "models": 1,
             "placements": 2,
             "identifiers": ["0x0000000000001234"],
@@ -640,23 +818,90 @@ mod tests {
         })
     }
 
-    fn fixture() -> Vec<u8> {
-        // The original Python fixture's geometry/float bits/order, upgraded
-        // to v7 by inserting flags 3456/4567/5678 in hull/sphere/capsule.
-        from_hex(concat!(
-            "7801b550bb11c3200c7d800b97be54293d84eb584d56f00a5921a546c9288ce24df0",
-            "93488ec3452e4d74882709fd78808b02bad2121eaa525f19c8c45d22804035312c6f",
-            "19e7e532213196b02d7c90564d8f6dbe75f58c3ad5cc8cc2ee252016ce1b80118f7",
-            "b5f8f354c786e3598cfeb0ae3b7f8a77dd2957f6c2cd0d47e37e5f8df1863ad4bc7",
-            "373f63bec73e09c4ea1be72276b59966bb125ad501cd7546e3",
-        ))
+    fn floats(out: &mut Vec<u8>, values: &[f32]) {
+        values
+            .iter()
+            .for_each(|value| out.extend(value.to_le_bytes()));
     }
 
-    fn from_hex(hex: &str) -> Vec<u8> {
-        hex.as_bytes()
-            .chunks_exact(2)
-            .map(|bytes| u8::from_str_radix(std::str::from_utf8(bytes).unwrap(), 16).unwrap())
-            .collect()
+    fn halves(out: &mut Vec<u8>, values: &[u16]) {
+        values
+            .iter()
+            .for_each(|value| out.extend(value.to_le_bytes()));
+    }
+
+    fn words(out: &mut Vec<u8>, values: &[i32]) {
+        values
+            .iter()
+            .for_each(|value| out.extend(value.to_le_bytes()));
+    }
+
+    fn put_mesh(out: &mut Vec<u8>) {
+        floats(out, &[0.0, -0.0, 1.0, 2.0, 3.0, 4.0, -5.0, 6.0, 7.0]);
+        words(out, &[2, 1, 0, 1, -1, -1]);
+        // Mask, surface and material word of the one triangle.
+        halves(out, &[0x2008, 0x1234, 0x0005]);
+        // One leaf BVH node: bounds, first triangle, mask, axis, count.
+        floats(out, &[-5.0, -0.0, 1.0, 2.0, 6.0, 7.0]);
+        words(out, &[0]);
+        halves(out, &[0x2008]);
+        out.extend([0, 1]);
+        halves(out, &[1]);
+    }
+
+    fn put_hull(out: &mut Vec<u8>) {
+        // Body, mask, vertex/face/edge counts, material, surface flags.
+        halves(out, &[1, 0x10, 3, 1, 3, 0x0011, 0x3456]);
+        floats(out, &[2.0, 3.0, 4.0]);
+        floats(out, &[0.0, -0.0, 1.0, 2.0, 3.0, 4.0, -5.0, 6.0, 7.0]);
+        floats(out, &[0.0, 1.0, 0.0, -2.0]);
+        out.push(0);
+        out.extend([0xff, 0, 0, 1, 0xff, 1, 0, 2, 0xff, 2, 0, 0]);
+    }
+
+    /// The v8 payload written field by field: the original Python
+    /// fixture's geometry, float bits and order, with the native words v8
+    /// adds (bodies, materials, a BVH node, the chunk's round tables).
+    fn fixture() -> Vec<u8> {
+        use std::io::Write;
+        let mut out = Vec::new();
+        put_mesh(&mut out);
+        put_hull(&mut out);
+        // The chunk's sensor sphere, then its capsule.
+        out.push(0);
+        halves(&mut out, &[0x800, 0x18, 0x0007, 0x0021]);
+        floats(&mut out, &[4.0, 5.0, 6.0, 1.5]);
+        out.push(1);
+        halves(&mut out, &[1, 0x1fdf, 0x0009, 0x0040]);
+        floats(&mut out, &[0.0, 1.0, 0.0, 0.0, 3.0, 0.0, 0.75]);
+        // One model of four shapes.
+        halves(&mut out, &[4]);
+        out.push(0);
+        halves(&mut out, &[1, 8, 0x0102, 0x4567]);
+        floats(&mut out, &[1.0, 2.0, 3.0, 0.5]);
+        out.push(1);
+        halves(&mut out, &[1, 16, 0x0203, 0x5678]);
+        floats(&mut out, &[1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 0.25]);
+        out.push(2);
+        put_hull(&mut out);
+        out.push(3);
+        halves(&mut out, &[0x18]);
+        words(&mut out, &[3, 1, 1]);
+        put_mesh(&mut out);
+        for (group, translation, scale, rotation) in [
+            (0, [1.0, 2.0, 3.0], 1.0, [0.0, 0.0, 0.0, 1.0]),
+            (1, [3.0, 2.0, 1.0], 2.0, [0.0, 1.0, 0.0, 0.0]),
+        ] {
+            words(&mut out, &[0]);
+            halves(&mut out, &[group]);
+            floats(&mut out, &translation);
+            floats(&mut out, &[scale; 3]);
+            floats(&mut out, &rotation);
+        }
+        let mut packed =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        packed.write_all(&out).unwrap();
+        packed.finish().unwrap()
     }
 
     #[test]
@@ -685,10 +930,26 @@ mod tests {
                 wings: [1, -1, -1],
                 mask: 0x2008,
                 surface: 0x1234,
+                material: 0x0005,
             }]
         );
+        assert_eq!(mesh.triangles[0].properties(), 0x1234_0005);
+        assert_eq!(
+            mesh.nodes,
+            [BvhNode {
+                low: [-5.0, -0.0, 1.0],
+                high: [2.0, 6.0, 7.0],
+                index: 0,
+                mask: 0x2008,
+                axis: 0,
+                count: 1,
+            }]
+        );
+        assert_eq!(mesh.body, 1);
+        // The BVH root's mask replaces the holder's (`0x7FF789D044F0`).
+        assert_eq!(mesh.admission(0x18), 0x2008);
         let hull = &cache.hulls[0];
-        assert_eq!(hull.mask, 0x10);
+        assert_eq!((hull.body, hull.mask, hull.material), (1, 0x10, 0x0011));
         assert_eq!(hull.surface_flags, 0x3456);
         assert_eq!(hull.centroid, [2.0, 3.0, 4.0]);
         assert_eq!(hull.planes, [[0.0, 1.0, 0.0, -2.0]]);
@@ -703,16 +964,42 @@ mod tests {
             }
         );
         assert_eq!(
+            cache.rounds,
+            [
+                Shape::Sphere {
+                    body: 0x800,
+                    mask: 0x18,
+                    material: 0x0007,
+                    surface_flags: 0x0021,
+                    center: [4.0, 5.0, 6.0],
+                    radius: 1.5
+                },
+                Shape::Capsule {
+                    body: 1,
+                    mask: 0x1fdf,
+                    material: 0x0009,
+                    surface_flags: 0x0040,
+                    a: [0.0, 1.0, 0.0],
+                    b: [0.0, 3.0, 0.0],
+                    radius: 0.75
+                },
+            ]
+        );
+        assert_eq!(
             cache.models[0],
             [
                 Shape::Sphere {
+                    body: 1,
                     mask: 8,
+                    material: 0x0102,
                     surface_flags: 0x4567,
                     center: [1.0, 2.0, 3.0],
                     radius: 0.5
                 },
                 Shape::Capsule {
+                    body: 1,
                     mask: 16,
+                    material: 0x0203,
                     surface_flags: 0x5678,
                     a: [1.0, 1.5, 2.0],
                     b: [3.0, 4.0, 5.0],
@@ -725,6 +1012,19 @@ mod tests {
                 },
             ]
         );
+        assert_eq!(
+            cache.models[0]
+                .iter()
+                .map(Shape::properties)
+                .collect::<Vec<_>>(),
+            [
+                Some(0x4567_0102),
+                Some(0x5678_0203),
+                Some(0x3456_0011),
+                None
+            ]
+        );
+        assert_eq!(cache.models[0][3].admission(), 0x2008);
         assert_eq!(
             cache.placements[0],
             Placement {
@@ -749,7 +1049,7 @@ mod tests {
 
     #[test]
     fn rejects_other_versions_oversize_headers_and_truncated_compression() {
-        for version in [2, 3, 4, 5, 6, 8] {
+        for version in [2, 3, 4, 5, 6, 7, 9] {
             let blob = encode_header(version, &header());
             assert!(
                 matches!(read_cache(blob.as_slice()), Err(CacheError::Version(found)) if found == version)
@@ -781,15 +1081,25 @@ mod tests {
     fn geometry_checks_references_and_lengths_before_allocating() {
         let mut raw = Geometry(&[0; 64]);
         assert!(matches!(
-            raw.mesh(usize::MAX, 1),
+            raw.mesh(usize::MAX, 1, 0),
             Err(CacheError::TruncatedGeometry)
         ));
-        let mut raw = [0; 40];
+        let mut raw = [0; 44];
         raw[12] = 2; // First corner of the mesh with just one vertex.
         assert!(matches!(
-            Geometry(&raw).mesh(1, 1),
+            Geometry(&raw).mesh(1, 1, 0),
             Err(CacheError::InvalidGeometry(_))
         ));
+        // A leaf naming triangle 5 of a one-triangle mesh.
+        let mut raw = [0; 76];
+        raw[66] = 5;
+        raw[73] = 1;
+        assert!(matches!(
+            Geometry(&raw).mesh(1, 1, 1),
+            Err(CacheError::InvalidGeometry("BVH node out of range"))
+        ));
+        raw[66] = 0;
+        assert_eq!(Geometry(&raw).mesh(1, 1, 1).unwrap().nodes.len(), 1);
         assert!(matches!(
             Geometry(&[9; 12]).shape(),
             Err(CacheError::InvalidGeometry(_))
