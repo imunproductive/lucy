@@ -275,13 +275,14 @@ pub struct ModifierKey {
     pub slot: usize,
 }
 
+#[derive(Debug)]
 struct Interval {
     modifier: Modifier,
     start: u32,
     end: Option<u32>,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct ModifierTimeline {
     intervals: BTreeMap<ModifierKey, Interval>,
 }

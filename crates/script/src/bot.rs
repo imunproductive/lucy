@@ -27,6 +27,7 @@ use crate::{
     wire::{Value, Variables},
 };
 use lucy_content::maps::{PRACTICE_RANGE_MODE, TUTORIAL_MODE};
+use lucy_physics::mover::modifiers::MovementModifiers;
 use lucy_wire::entity::GAME_MODE_ENTITY;
 
 /// `003E.025`: the body's authoritative death message.
@@ -376,12 +377,27 @@ impl World for BotWorld {
         effect.entity == site.entity && self.target_tags.set(effect, active)
     }
 
-    /// Its own tags as its states hold them; the authored ones aren't
-    /// known here.
+    /// Live owner effects override its authored tags; foreign actors use
+    /// their published tags, as PlayerWorld's queries do.
     fn has_target_tag(&self, site: Site, entity: u32, tag: u64) -> Option<bool> {
-        (entity == site.entity)
-            .then(|| self.target_tags.has(tag))
-            .flatten()
+        if entity == site.entity {
+            if let Some(held) = self.target_tags.has(tag) {
+                return Some(held);
+            }
+            return self
+                .graphs
+                .entity_body(self.body)?
+                .target_tags
+                .as_ref()
+                .map(|tags| tags.contains(&tag));
+        }
+        self.targets
+            .as_deref()?
+            .iter()
+            .find(|target| target.entity == entity)?
+            .tags
+            .as_ref()
+            .map(|tags| tags.contains(&tag))
     }
 
     fn set_status(&mut self, site: Site, status: Option<i64>) -> bool {
@@ -932,6 +948,13 @@ impl BotBody {
     /// last call, for its mover ([`Component::take_motions`]).
     pub fn take_motions(&mut self) -> Vec<Motion> {
         self.component.take_motions()
+    }
+
+    /// Authoritative movement states for this body's mover, as on players.
+    pub fn movement_modifiers(&mut self) -> Result<Option<MovementModifiers>, BotError> {
+        self.component
+            .movement_modifiers(&mut self.world)
+            .map_err(Into::into)
     }
 
     /// Its movement bits from now on (the body's sampler reads them as its
@@ -2729,6 +2752,182 @@ mod tests {
         };
         assert_eq!(changes(0), [(130, ENTITY, ANA, 60.0, false)]);
         assert_eq!(changes(1), [(130, ENTITY, ANA, 100.0, true)]);
+    }
+
+    fn status_fixture() -> (Arc<GraphStore>, [TargetCandidate; 2]) {
+        const APPLIER: u32 = 0xa000_0101;
+        let graphs = Arc::new(
+            GraphStore::load_runtime(
+                lucy_testkit::runtime_dir().join("data"),
+                "game_graphs_bots_174.json.gz",
+            )
+            .unwrap(),
+        );
+        // The room supplies these before a real recipient runs.
+        // 224E pos9 tests the owner against that actor/tag registry.
+        let targets = [(ENTITY, 1), (APPLIER, 0)].map(|(entity, team)| TargetCandidate {
+            entity,
+            team: Some(team),
+            dead: false,
+            filter: (0x80_0000 << team) | 0x1_0041,
+            controller: Some(entity & !0xff),
+            player: Some(entity & !0xff),
+            ai: false,
+            ai_control: None,
+            feet: [0.0; 3],
+            eye_position: None,
+            height: 1.8,
+            radius: 0.4,
+            yaw: 0.0,
+            tags: if entity == ENTITY {
+                graphs
+                    .entity_body(BODY)
+                    .unwrap()
+                    .target_tags
+                    .clone()
+                    .map(Arc::new)
+            } else {
+                None
+            },
+            health: None,
+            hardpoints: None,
+            spawned: Vec::new(),
+            movement_parent: None,
+            transform: None,
+            model_frames: None,
+            published_hero: None,
+        });
+        (graphs, targets)
+    }
+
+    #[test]
+    #[ignore = "requires the derived game data's bot graph bundle"]
+    fn flashbang_and_sleep_start_the_authored_control_state() {
+        const APPLIER: u32 = 0xa000_0101;
+        let (graphs, targets) = status_fixture();
+        for (aura, kind) in [(0x79, 0x4eb6), (0x26f, 0x676b)] {
+            let mut bot = BotBody::start(graphs.clone(), spawn(None), Unknowns::Tolerate).unwrap();
+            bot.set_target_candidates(&targets);
+            let site = Site {
+                entity: ENTITY,
+                instance: 1,
+                graph: 0x224e,
+                node: Some(9),
+            };
+            assert_eq!(
+                bot.world().entity_filter_flags(site, ENTITY),
+                Some(targets[0].filter_word())
+            );
+            assert_eq!(
+                bot.world()
+                    .has_target_tag(site, ENTITY, 0x0d60_0000_0000_02ed),
+                Some(true)
+            );
+            assert_eq!(
+                bot.world()
+                    .has_target_tag(site, ENTITY, 0x0d60_0000_0000_02cb),
+                Some(false)
+            );
+            let change = AuraChange::Apply {
+                source: None,
+                target: ENTITY,
+                aura: 0x04a0_0000_0000_0000 | aura,
+                instigator: APPLIER,
+                creator: APPLIER,
+                parameters: Vec::new(),
+            };
+            assert!(bot.change_aura(130, &change).unwrap());
+            bot.advance_live(130, None).unwrap();
+            let snapshot = bot.snapshot().unwrap();
+            let reaction = snapshot
+                .instances
+                .values()
+                .find(|instance| instance.graph == 0x224e)
+                .expect("the aura must start common CC graph224E");
+            assert_eq!(
+                reaction.variables[&27606],
+                Value::Asset(0x0d80_0000_0000_0000 | kind)
+            );
+            assert_eq!(reaction.source, APPLIER);
+            assert!(
+                reaction.states.get(&11).is_some_and(|state| state.active),
+                "224E must run its control stack, not only share variables; vars={:?}; active={:?}; diagnostics={:?}; immune={:?}; camera_binding={:?}",
+                reaction.variables,
+                reaction
+                    .states
+                    .iter()
+                    .filter(|(_, state)| state.active)
+                    .collect::<Vec<_>>(),
+                snapshot.diagnostics,
+                snapshot.entity_variables().get(&2547),
+                snapshot.bindings.get(&(0, 888))
+            );
+            let modifiers = bot
+                .movement_modifiers()
+                .unwrap()
+                .expect("authoritative CC modifiers");
+            for index in [17, 18, 19] {
+                assert!(
+                    modifiers
+                        .scalars
+                        .values()
+                        .any(|modifier| modifier.index == index && modifier.value == 0.0),
+                    "CC must export native throttle restriction {index}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the derived game data's bot graph bundle"]
+    fn hack_and_emp_start_the_authored_hacked_body_flag() {
+        const APPLIER: u32 = 0xa000_0101;
+        let (graphs, targets) = status_fixture();
+        for (emp, graph, node) in [(false, 0x0b1b, 141), (true, 0x0b32, 6)] {
+            let mut bot = BotBody::start(graphs.clone(), spawn(None), Unknowns::Tolerate).unwrap();
+            bot.set_target_candidates(&targets);
+            // 0B1B pos141 and 0B32 pos6 play the same target graph with
+            // 000A=attacker and 006D=false/true for Hack/EMP respectively.
+            let request = PlayRequest {
+                target: ENTITY,
+                graph: 0x0b1f,
+                variables: Default::default(),
+                creator: APPLIER,
+                parameters: vec![
+                    (0x0a40_0000_0000_000a, Value::Entity(APPLIER)),
+                    (0x0a40_0000_0000_006d, Value::Bool(emp)),
+                ],
+                policy: 1,
+                caller: APPLIER,
+                site: Site {
+                    entity: APPLIER,
+                    instance: 1,
+                    graph,
+                    node: Some(node),
+                },
+            };
+            assert!(bot.play_script(130, &request).unwrap());
+            bot.advance_live(130, None).unwrap();
+            let snapshot = bot.snapshot().unwrap();
+            assert!(
+                snapshot.diagnostics.is_empty(),
+                "{:?}",
+                snapshot.diagnostics
+            );
+            let hacked = snapshot
+                .instances
+                .values()
+                .find(|instance| instance.graph == 0x0b1f)
+                .expect("the authored hacked-body graph must run on the recipient");
+            assert_eq!(hacked.variables.get(&41), Some(&Value::Entity(APPLIER)));
+            assert_eq!(hacked.variables.get(&10409), Some(&Value::Bool(emp)));
+            // 0B1F pos121/st61 stacks entity #8912=true for this body.
+            assert!(hacked.states.get(&61).is_some_and(|state| state.active));
+            assert_eq!(
+                snapshot.entity_variables().get(&8912),
+                Some(&Value::Bool(true))
+            );
+        }
     }
 
     fn encoder_full(graphs: &GraphStore, codecs: &CodecTable, bot: &BotBody) {

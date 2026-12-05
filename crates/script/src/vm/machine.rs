@@ -67,6 +67,7 @@ impl Machine {
             hero_selects: BTreeMap::new(),
             motions: Vec::new(),
             applied_auras: BTreeMap::new(),
+            aura_instances: BTreeMap::new(),
             scopes: BTreeMap::new(),
             outcomes: BTreeMap::new(),
             sent: BTreeMap::new(),

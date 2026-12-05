@@ -646,6 +646,10 @@ pub struct Aura {
     /// in seconds; 0 until its graph exits (`0267` 0.1, the Biotic Field's
     /// `025F` 0). Assumption: read from these two uses.
     pub seconds: f64,
+    /// Data-supported inference: `m_CBBA4249 == 2` reapplies to the same
+    /// target instance. Mei's 0169 accumulates hits in that instance;
+    /// Flashbang/Helix must still receive 000F for every application.
+    pub reapply: bool,
 }
 
 #[derive(Debug)]
@@ -734,7 +738,15 @@ impl GraphStore {
                     .get("m_7DAE8F10")
                     .and_then(Value::as_f64)
                     .unwrap_or(0.0);
-                (guid, Aura { graph, seconds })
+                let reapply = fields.get("m_CBBA4249").and_then(Value::as_i64) == Some(2);
+                (
+                    guid,
+                    Aura {
+                        graph,
+                        seconds,
+                        reapply,
+                    },
+                )
             })
             .collect();
         let mode_variables: BTreeMap<u64, Arc<BTreeMap<u32, ModeValue>>> =

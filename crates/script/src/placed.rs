@@ -635,6 +635,10 @@ impl World for EntityWorld<'_, '_> {
         Some([units(x.atan2(z)), units((-y).clamp(-1.0, 1.0).asin())])
     }
 
+    fn entity_up(&self, _site: Site, entity: u32) -> Option<[f64; 3]> {
+        Some(self.shared.tagged(entity)?.up())
+    }
+
     fn send_message(
         &mut self,
         _source: Site,

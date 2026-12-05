@@ -1014,6 +1014,12 @@ pub trait World {
         ))
     }
 
+    /// The up row of a body's upright model matrix. A world that exposes
+    /// placed transforms overrides this with their actual rotation.
+    fn entity_up(&self, site: Site, entity: u32) -> Option<[f64; 3]> {
+        self.entity_yaw(site, entity).map(|_| [0.0, 1.0, 0.0])
+    }
+
     /// The move-speed scale `entity`'s mover keeps (component 31 `+0x4D8`,
     /// the result of mover mod 0 its last move used; `STU_ED807E07`): 1.0
     /// for an entity without a mover. None: unknown here.
@@ -3786,6 +3792,8 @@ struct Machine {
     /// The auras ApplyAura states elsewhere put on this body, by who put
     /// them there: their instances (`vm/auras.rs`).
     applied_auras: BTreeMap<AuraSource, u16>,
+    /// Mode-2 auras' reusable root instances, keyed by aura asset.
+    aura_instances: BTreeMap<u64, u16>,
     /// The scope instances scope states elsewhere opened here, by who
     /// opened them: the instance and whether its state keeps it
     /// (`vm/scopes.rs`).
@@ -4314,20 +4322,15 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         if !self.write_message_parameters(id, node, key)? {
             return Ok(false);
         }
-        if self.sender.is_some() || node.is_state() {
-            match expr::lvalue(field(&node.fields, "m_B60ABDA4")) {
-                Ok(Some(target)) => {
-                    self.write(
-                        source_key(id, target),
-                        Value::Entity(self.sender.unwrap_or(0)),
-                    )?;
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    self.report(self.site(id, node), Issue::Expression(error));
-                    return Ok(false);
-                }
-            }
+        if (self.sender.is_some() || node.is_state())
+            && !self.write_output(
+                id,
+                node,
+                field(&node.fields, "m_B60ABDA4"),
+                Value::Entity(self.sender.unwrap_or(0)),
+            )?
+        {
+            return Ok(false);
         }
         Ok(true)
     }
@@ -4383,7 +4386,6 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         node: &Node,
         key: Option<StateKey>,
     ) -> Result<bool, InitFault> {
-        let site = self.site(id, node);
         let collected = key
             .filter(|_| collects(node))
             .and_then(|key| self.machine.received.get(&key))
@@ -4392,14 +4394,10 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             if !field.is_object() {
                 continue;
             }
-            let target = match expr::lvalue(field.get("m_out_Var").unwrap_or(&Json::Null)) {
-                Ok(Some(target)) => source_key(id, target),
-                Ok(None) => continue,
-                Err(error) => {
-                    self.report(site, Issue::Expression(error));
-                    return Ok(false);
-                }
-            };
+            let target = field.get("m_out_Var").unwrap_or(&Json::Null);
+            if target.is_null() {
+                continue;
+            }
             let parameter = parameter_id(field);
             let value = match &collected {
                 Some(rows) => Value::Array(
@@ -4412,7 +4410,9 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 ),
                 None => self.message_parameter(parameter),
             };
-            self.write(target, value)?;
+            if !self.write_output(id, node, target, value)? {
+                return Ok(false);
+            }
         }
         Ok(true)
     }

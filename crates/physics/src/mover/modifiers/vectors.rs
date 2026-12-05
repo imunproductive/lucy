@@ -17,13 +17,14 @@ pub struct VectorModifier {
     pub priority: f64,
 }
 
+#[derive(Debug)]
 struct Interval {
     modifier: VectorModifier,
     start: u32,
     end: Option<u32>,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct VectorModifierTimeline {
     intervals: BTreeMap<ModifierKey, Interval>,
 }

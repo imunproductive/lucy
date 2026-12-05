@@ -2,6 +2,7 @@
 //! leafall903/ORPHEUS (MIT), commit c239a84, has them
 //! (`docs/ARRAY_ACTIONS.txt`, `docs/VARIABLE_ASSIGNMENTS.txt`).
 
+use super::tests::{graph, node, plug, store};
 use super::*;
 use serde_json::json;
 
@@ -311,5 +312,214 @@ fn assignments_collect_config_lists_and_handle_missing_values() {
     assert!(!snapshot.variables.contains_key(&101));
     assert_eq!(snapshot.variables[&102], Value::Integer(0));
     assert_eq!(snapshot.variables[&103], Value::Array(Vec::new()));
+    assert_eq!(snapshot.variables[&MARK], Value::Bool(true));
+}
+
+fn reference(root: u32, index: Option<Json>, member: Option<u32>) -> Json {
+    let mut code = vec![8, 0];
+    let mut dynamics = vec![var(root)];
+    let configs = index.into_iter().collect::<Vec<_>>();
+    if !configs.is_empty() {
+        code.extend([14, 0, 17]);
+    }
+    if let Some(member) = member {
+        code.extend([7, 1, 15]);
+        dynamics.push(var(member));
+    }
+    code.push(0);
+    json!({
+        "$":"STU_919FD47C",
+        "m_expression":{"$":"STUConfigVarExpressionData",
+            "m_opcodes":code,"m_dynamicVars":dynamics},
+        "m_configVars":configs
+    })
+}
+
+#[test]
+fn reference_assignments_store_variables_array_items_and_typed_members() {
+    let assign = |output: Json, value: i64| {
+        (
+            "STUStatescriptActionSetVar",
+            json!({"m_out_Var":output,"m_value":int(value)}),
+        )
+    };
+    let snapshot = run(
+        vec![
+            assign(reference(100, None, None), 2),
+            assign(reference(101, Some(int(2)), None), 7),
+            assign(reference(102, None, Some(42)), 3),
+            assign(reference(102, None, Some(43)), 4),
+            (
+                "STU_12F5D52D",
+                json!({"m_143D4C5B":[
+                    {"m_out_Var":reference(103,Some(var(104)),Some(42)),"m_value":int(1)},
+                    {"m_out_Var":reference(103,Some(var(104)),Some(43)),"m_value":int(2)}
+                ]}),
+            ),
+            assign(reference(103, Some(var(104)), Some(42)), 9),
+            (
+                "STUStatescriptActionSetVar",
+                json!({
+                    "m_out_Var":var(110),
+                    "m_value":reference(103,Some(var(104)),Some(42))
+                }),
+            ),
+        ],
+        Variables::from([
+            (101, Value::Integer(99)),
+            (102, ints(&[1, 2])),
+            (103, Value::Integer(99)),
+            (104, Value::Integer(1)),
+        ]),
+    );
+    assert!(
+        snapshot.initialization_complete(),
+        "{:?}",
+        snapshot.diagnostics
+    );
+    assert_eq!(snapshot.variables[&100], Value::Integer(2));
+    // E75340 discards the scalar when creating an indexed reference.
+    assert_eq!(
+        snapshot.variables[&101],
+        Value::Array(vec![Value::Null, Value::Null, Value::Integer(7)])
+    );
+    assert_eq!(
+        snapshot.variables[&102],
+        Value::Map(vec![
+            (Value::Integer(42), Value::Integer(3)),
+            (Value::Integer(43), Value::Integer(4))
+        ])
+    );
+    assert_eq!(
+        snapshot.variables[&103],
+        Value::Array(vec![
+            Value::Null,
+            Value::Map(vec![
+                (Value::Integer(42), Value::Integer(9)),
+                (Value::Integer(43), Value::Integer(2))
+            ])
+        ])
+    );
+    assert_eq!(snapshot.variables[&110], Value::Integer(9));
+    assert_eq!(snapshot.variables[&MARK], Value::Bool(true));
+}
+
+#[test]
+fn reference_assignments_refuse_unknown_shapes_and_native_out_of_range_indices() {
+    let mut unknown = reference(100, None, Some(42));
+    unknown["m_expression"]["m_opcodes"] = json!([8, 0, 6, 0, 23, 7, 1, 15, 0]);
+    unknown["m_expression"]["m_D99EF254"] = json!([1.0]);
+    for (output, issue) in [
+        (int(2), "assignment output"),
+        (unknown, "assignment output"),
+        (
+            reference(100, Some(int(1000)), Some(42)),
+            "assignment array index outside native limit",
+        ),
+    ] {
+        let snapshot = run(
+            vec![(
+                "STUStatescriptActionSetVar",
+                json!({"m_out_Var":output,"m_value":int(1)}),
+            )],
+            Variables::new(),
+        );
+        assert_eq!(
+            snapshot
+                .diagnostics
+                .iter()
+                .map(|d| &d.issue)
+                .collect::<Vec<_>>(),
+            [&Issue::UnsupportedField(issue)]
+        );
+        assert!(!snapshot.variables.contains_key(&100));
+        assert!(!snapshot.variables.contains_key(&MARK));
+    }
+    let snapshot = run(
+        vec![(
+            "STUStatescriptActionSetVar",
+            json!({"m_out_Var":reference(100,Some(int(999)),Some(42)),"m_value":int(1)}),
+        )],
+        Variables::new(),
+    );
+    assert!(
+        snapshot.initialization_complete(),
+        "{:?}",
+        snapshot.diagnostics
+    );
+    let Value::Array(rows) = &snapshot.variables[&100] else {
+        panic!("reference must create an array")
+    };
+    assert_eq!(rows.len(), 1000);
+    assert_eq!(rows[998], Value::Null);
+    assert_eq!(
+        rows[999],
+        Value::Map(vec![(Value::Integer(42), Value::Integer(1))])
+    );
+}
+
+#[test]
+fn message_parameters_write_nested_member_outputs() {
+    let output = reference(100, Some(int(1)), Some(42));
+    let graphs = store(vec![graph(
+        42,
+        vec![
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({"m_outPlug":plug(&[(1,"m_inPlug")],&[])}),
+            ),
+            node(
+                1,
+                "STUStatescriptActionSendGameMessage",
+                None,
+                json!({
+                    "m_targets":{"$":"STU_B5A0CAF0"},
+                    "m_gameMessage":{"$":"STUConfigVarGameMessage","m_gameMessage":"0x0240000000000123"},
+                    "m_params":[{"m_B5051BCE":"0x0A40000000000001","m_value":int(17)}]
+                }),
+            ),
+            node(
+                2,
+                "STUStatescriptEntryGameMessage",
+                None,
+                json!({
+                    "m_gameMessage":{"$":"STUConfigVarGameMessage","m_gameMessage":"0x0240000000000123"},
+                    "m_params":[{"m_B5051BCE":"0x0A40000000000001","m_out_Var":output}],
+                    "m_outPlug":plug(&[(3,"m_inPlug")],&[])
+                }),
+            ),
+            node(
+                3,
+                "STUStatescriptActionSetVar",
+                None,
+                json!({"m_out_Var":var(MARK),"m_value":true}),
+            ),
+        ],
+        json!([]),
+        json!([0, 2]),
+    )]);
+    let snapshot = initialize(
+        &graphs,
+        0xa000_0101,
+        Variables::new(),
+        vec![Root::new(1, 42)],
+        &mut EmptyWorld,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    assert!(
+        snapshot.initialization_complete(),
+        "{:?}",
+        snapshot.diagnostics
+    );
+    assert_eq!(
+        snapshot.variables[&100],
+        Value::Array(vec![
+            Value::Null,
+            Value::Map(vec![(Value::Integer(42), Value::Integer(17))])
+        ])
+    );
     assert_eq!(snapshot.variables[&MARK], Value::Bool(true));
 }

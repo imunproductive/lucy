@@ -32,6 +32,7 @@ use lucy_content::{
     maps::{GameMap, PRACTICE_RANGE_MAP, PRACTICE_RANGE_MODE},
     voice_sets::VoiceCatalog,
 };
+use lucy_physics::mover::modifiers::MovementModifiers;
 use lucy_script::{
     bot::{BotBody, BotSpawn as ScriptSpawn, RANGE_BOT, practice_nameplate},
     codecs::CodecTable,
@@ -946,6 +947,28 @@ impl BotScripts {
             .filter(|script| script.entity == entity)
             .map(|script| script.body.take_motions())
             .unwrap_or_default()
+    }
+
+    /// Current authoritative movement states and their script frame. Unknown
+    /// modifiers are not an empty map: keep the last known mover state.
+    pub(crate) fn movement_modifiers(
+        &mut self,
+        slot: usize,
+        entity: u32,
+    ) -> Option<(u32, MovementModifiers)> {
+        let script = self.slots.get_mut(slot)?.as_mut()?;
+        if script.entity != entity {
+            return None;
+        }
+        match script.body.movement_modifiers() {
+            Ok(Some(modifiers)) => Some((script.body.frame(), modifiers)),
+            Ok(None) => None,
+            Err(error) => {
+                eprintln!("bot {entity:08X}'s body script failed on movement modifiers ({error})");
+                self.slots[slot] = None;
+                None
+            }
+        }
     }
 
     /// The point the bot in `slot` (while its script is `entity`'s) is

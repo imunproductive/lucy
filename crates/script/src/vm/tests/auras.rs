@@ -223,3 +223,105 @@ fn a_body_runs_an_applied_aura_until_its_applier_takes_it_off() {
     assert!(!component.change_aura(&remove, &mut world).unwrap());
     assert!(world.changes.is_empty());
 }
+
+#[test]
+fn reapplying_an_aura_keeps_its_meter_and_refreshes_expiry_but_repeats_its_entry() {
+    for mode in [1, 2] {
+        let aura_graph = graph(
+            50,
+            vec![
+                node(
+                    0,
+                    "STUStatescriptEntry",
+                    None,
+                    json!({
+                        "m_outPlug":plug(&[(1,"m_beginPlug")],&[])
+                    }),
+                ),
+                node(1, "STUStatescriptState", Some(0), json!({})),
+                node(
+                    2,
+                    "STUStatescriptEntryGameMessage",
+                    None,
+                    json!({
+                        "m_gameMessage":{"m_gameMessage":"0x024000000000000F"},
+                        "m_outPlug":plug(&[(3,"m_inPlug")],&[])
+                    }),
+                ),
+                node(
+                    3,
+                    "STUStatescriptActionSetVar",
+                    None,
+                    json!({
+                        "m_out_Var":var(100,false),
+                        "m_value":{"$":"STU_919FD47C","m_expression":{
+                            "m_opcodes":[8,0,6,0,23,0],
+                            "m_dynamicVars":[var(100,false)],"m_D99EF254":[1.0]
+                        }},
+                        "m_outPlug":plug(&[(4,"m_inPlug")],&[])
+                    }),
+                ),
+                node(
+                    4,
+                    "STUStatescriptActionSetVar",
+                    None,
+                    json!({
+                        "m_out_Var":var(200,true),"m_value":var(100,false)
+                    }),
+                ),
+            ],
+            json!([1]),
+            json!([0, 2]),
+        );
+        let graphs = Arc::new(
+            GraphStore::from_json(
+                &serde_json::to_vec(&json!({
+                    "version":1,"graphs":[aura_graph],"bodies":{},"missing":[],
+                    "auras":{"0x04A0000000000001":{
+                        "m_5A4051BC":"0x0580000000000032",
+                        "m_7DAE8F10":0.1,"m_CBBA4249":mode
+                    }}
+                }))
+                .unwrap(),
+            )
+            .unwrap(),
+        );
+        let mut component = Component::start(
+            graphs,
+            ENEMY,
+            Variables::new(),
+            Vec::new(),
+            0,
+            &mut EmptyWorld,
+            MAX_INIT_WORK,
+        )
+        .unwrap();
+        let first = component
+            .apply_aura(AURA, SEARCHER, SEARCHER, &[], &mut EmptyWorld)
+            .unwrap()
+            .unwrap();
+        for frame in 0..=4 {
+            component.advance_frame(frame, &mut EmptyWorld).unwrap();
+        }
+        let second = component
+            .apply_aura(AURA, SEARCHER, SEARCHER, &[], &mut EmptyWorld)
+            .unwrap()
+            .unwrap();
+        assert_eq!(first == second, mode == 2);
+        assert_eq!(
+            component.entity_value(200),
+            Value::Float(if mode == 2 { 2.0 } else { 1.0 })
+        );
+        for frame in 5..=6 {
+            component.advance_frame(frame, &mut EmptyWorld).unwrap();
+        }
+        // First expiry is100ms. Reapply at79ms must survive through111ms.
+        let snapshot = component.snapshot().unwrap();
+        assert_eq!(snapshot.instances.len(), 1);
+        assert!(snapshot.instances.contains_key(&second));
+        for frame in 7..=12 {
+            component.advance_frame(frame, &mut EmptyWorld).unwrap();
+        }
+        assert!(component.snapshot().unwrap().instances.is_empty());
+    }
+}

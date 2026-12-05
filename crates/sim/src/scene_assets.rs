@@ -23,7 +23,7 @@ use crate::{
     body_script::{BodyMap, ModeBody, OwnerBodySpawn, PlayerBodyFactory},
     bot_animation::{BotRigCatalog, ScriptAnims},
     bot_script::{BotEvent, BotScripts, BotShot},
-    bots::{Bot, BotCatalog, BotWalk},
+    bots::{Bot, BotCatalog},
     combat::{BodyCombat, BotDeath, RespawnTimes},
     controller::Controller,
     hitboxes::HitboxCatalog,
@@ -641,9 +641,9 @@ impl SceneAssets {
         }
         let contacts = Some(contacts);
         let rays = Arc::new(rays);
-        let mut bots = self.bots.make(map.map_guid, |body| {
-            BotWalk::from_mover(self.movers.for_body(Some(body)))
-        });
+        let mut bots = self
+            .bots
+            .make(map.map_guid, |body| *self.movers.for_body(Some(body)));
         for bot in bots.iter_mut().filter(|bot| !bot.spawn.route.is_empty()) {
             if let Some(world) = &contacts {
                 let category = mover_category(&map, bot.spawn.team);
@@ -1801,10 +1801,14 @@ impl PreparedScene {
                     .filter(|&&(player, _)| crate::replication::blocks(free_for_all, team, player))
                     .map(|&(_, capsule)| capsule),
             );
+            let modifiers = self.bot_scripts.movement_modifiers(slot, bot.entity);
             let motions = self.bot_scripts.take_motions(slot, bot.entity);
             if !motions.is_empty() {
                 let mover = bot_mover(self.contacts.as_ref(), &self.movers, &self.map, bot, tick);
                 bot.start_motions(motions, tick.saturating_sub(1), mover);
+            }
+            if let Some((frame, modifiers)) = modifiers {
+                bot.track_modifiers(frame, &modifiers);
             }
             bot.fly(tick, floor);
             let goal = self.bot_scripts.move_goal(slot, bot.entity);
