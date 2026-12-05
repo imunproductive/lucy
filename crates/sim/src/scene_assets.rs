@@ -1804,10 +1804,11 @@ impl PreparedScene {
     /// (the patrol `0B8E`; a walk that ended goes back to the script, which
     /// takes it when it next runs), and the live ones are posed
     /// ([`crate::bot_animation`]), by what their scripts asked as of their
-    /// last run. The living players' bodies (`players`: each one's team
-    /// and capsule, where his commands so far left it) block the bots of
-    /// the other teams ([`crate::replication::blocks`], [`Bot::set_peers`]).
-    pub fn step_bots(&mut self, tick: u32, players: &[(u8, CapsulePose)]) {
+    /// last run. The living players' bodies (`players`: each one's team,
+    /// capsule, where his commands so far left it, and whether it is in
+    /// both team categories) block the bots of the other teams
+    /// ([`crate::replication::blocks`], [`Bot::set_peers`]).
+    pub fn step_bots(&mut self, tick: u32, players: &[(u8, CapsulePose, bool)]) {
         self.bot_scripts.prepare_next(&self.bots, tick);
         let floor = self.ground.triangles();
         let free_for_all = self.map.free_for_all;
@@ -1816,8 +1817,10 @@ impl PreparedScene {
             bot.set_peers(
                 players
                     .iter()
-                    .filter(|&&(player, _)| crate::replication::blocks(free_for_all, team, player))
-                    .map(|&(_, capsule)| capsule),
+                    .filter(|&&(player, _, both_teams)| {
+                        crate::replication::blocks(free_for_all, team, player, both_teams)
+                    })
+                    .map(|&(_, capsule, _)| capsule),
             );
             let modifiers = self.bot_scripts.movement_modifiers(slot, bot.entity);
             let motions = self.bot_scripts.take_motions(slot, bot.entity);
