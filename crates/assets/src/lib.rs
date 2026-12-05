@@ -173,6 +173,11 @@ pub const DERIVATIONS: &[Derivation] = &[
         name: "hitboxes",
         derive: hitboxes::derive,
     },
+    // Reads the hitbox catalog's body/model bindings.
+    Derivation {
+        name: "game_model_pose",
+        derive: model_pose::derive,
+    },
     Derivation {
         name: "game_movers",
         derive: heroes::movers::derive,

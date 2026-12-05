@@ -247,6 +247,119 @@ pub struct Set {
     /// Missing/other updater classes are not silently made into Biped3P.
     pub updater: Option<Value>,
 }
+
+impl Set {
+    /// `B21E40`'s authored inputs from the set's `9260236F` updater. None:
+    /// the set names no updater; another class is an explicit error.
+    pub fn biped(&self) -> Result<Option<super::biped::BipedConfig>, SourceError> {
+        use super::biped::{
+            AirParameters, BipedConfig, GroundParameters, LocomotionParameters, ScriptedAlias,
+            TurnParameters,
+        };
+        let Some(updater) = self.updater.as_ref().filter(|value| !value.is_null()) else {
+            return Ok(None);
+        };
+        let root = Object::from_value(updater)?.require(0x9260_236F)?;
+        let turn = Object::from_value(root.field("m_D5AF8608")?)?.require(0x9288_D2C6)?;
+        let category = turn.field("m_8F5C8462")?;
+        // An unstored inline 1AC9AD09 carries its declared initializers
+        // (types.txt: 125, 25, 125, 25, 0), as the native constructor does.
+        let locomotion = match root.field("m_AFA9EED7")? {
+            Value::Null => LocomotionParameters {
+                max_percent: 125.0,
+                min_percent: 25.0,
+                alternate_max_percent: 125.0,
+                alternate_min_percent: 25.0,
+                evaluate_each_update: false,
+            },
+            value => {
+                let row = Object::from_value(value)?.require(0x1AC9_AD09)?;
+                LocomotionParameters {
+                    max_percent: row.float("m_F59C2982")?,
+                    min_percent: row.float("m_FDE9FD5F")?,
+                    alternate_max_percent: row.float("m_B93FC63C")?,
+                    alternate_min_percent: row.float("m_1C8AB680")?,
+                    evaluate_each_update: row.boolean("m_D5BD125F")?,
+                }
+            }
+        };
+        // B23CE0: alias 0 and phase > 0.99988079 are not admitted; the first
+        // admitted duplicate wins.
+        let mut scripted_aliases: Vec<ScriptedAlias> = Vec::new();
+        for value in root.array("m_49E4067A")? {
+            let row = Object::from_value(value)?.require(0x8C8C_0627)?;
+            let alias = row.number("m_B4FF0E2F")?;
+            let [residual_min, residual_max] = vector(row.field("m_3AE19A5A")?)?;
+            let minimum_phase = row.float("m_ECF77C3E")?;
+            if alias == 0
+                || minimum_phase > 0.999_880_8
+                || scripted_aliases.iter().any(|row| row.alias == alias)
+            {
+                continue;
+            }
+            scripted_aliases.push(ScriptedAlias {
+                alias,
+                residual_min,
+                residual_max,
+                minimum_phase,
+                reset_latch: row.boolean("m_1D4B8A76")?,
+            });
+        }
+        let air = match root.field("m_A6400617")? {
+            Value::Null => None,
+            value => {
+                let row = Object::from_value(value)?.require(0x90A7_ED45)?;
+                Some(AirParameters {
+                    velocity_error: row.float("m_49E588F9")?,
+                    position_error: row.float("m_DFB938B5")?,
+                    vertical_error: row.float("m_19200BF3")?,
+                    planar_error: row.float("m_497FCCBA")?,
+                    reset_on_category: row.boolean("m_045DF1C0")?,
+                    reset_on_flag: row.boolean("m_F95CD266")?,
+                })
+            }
+        };
+        let ground = match root.field("m_045D3D91")? {
+            Value::Null => None,
+            value => {
+                let row = Object::from_value(value)?.require(0xE0AB_3A20)?;
+                Some(GroundParameters {
+                    blend: row.float("m_905D7AF5")?,
+                    rate: row.float("m_C4CF79DF")?,
+                    radius: row.float("m_AF53E766")?,
+                    lower: row.float("m_8B7B8174")?,
+                    upper: row.float("m_C006DE45")?,
+                    add_request_translation: row.boolean("m_8A322195")?,
+                    retain_on_miss: row.boolean("m_A454E722")?,
+                })
+            }
+        };
+        Ok(Some(BipedConfig {
+            turn: TurnParameters {
+                category_disabling_turn: if category.is_null() {
+                    0
+                } else {
+                    number(category)?
+                },
+                segment_degrees: turn.float("m_946D26E1")?,
+                residual_limit_degrees: turn.float("m_1E8E92CC")?,
+                rate_a_degrees: turn.float("m_54A12FD0")?,
+                rate_b_degrees: turn.float("m_1E2C4675")?,
+                profile_a: turn.float("m_20FDCFD4")?,
+                profile_b: turn.float("m_FDE68C76")?,
+                speed_to_threshold: turn.float("m_46715402")?,
+                disable_record_yaw_correction: turn.boolean("m_AAA3BF24")?,
+            },
+            locomotion,
+            scripted_aliases: scripted_aliases.into_boxed_slice(),
+            air,
+            ground,
+            impact_decay: root.float("m_37258175")?,
+            impact_scale: root.float("m_8F2AC198")?,
+            stop_duration: root.float("m_5F21028B")?,
+        }))
+    }
+}
 #[derive(Debug)]
 pub struct Alias {
     pub id: u64,

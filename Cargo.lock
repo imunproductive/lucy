@@ -792,6 +792,7 @@ dependencies = [
 name = "lucy-sim"
 version = "0.0.0"
 dependencies = [
+ "flate2",
  "indexmap",
  "lucy-assets",
  "lucy-content",

@@ -76,6 +76,11 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             StateKind::CosmeticEntity => self.unlink_single_output(key, depth + 1)?,
             StateKind::Anim => {
                 self.machine.animations.remove(&key);
+                self.machine.animation_events.push(timers::AnimationEvent::Stop {
+                    instance: key.instance,
+                    state: key.raw,
+                    at_ms: self.machine.now_ms,
+                });
                 self.unlink_outputs(key, depth + 1)?;
             }
             StateKind::ChaseVar => self.finish_chase(key, depth + 1)?,

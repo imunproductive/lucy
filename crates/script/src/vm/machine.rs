@@ -44,6 +44,7 @@ impl Machine {
             links: BTreeMap::new(),
             volleys: BTreeMap::new(),
             animations: BTreeMap::new(),
+            animation_events: Vec::new(),
             shots: Vec::new(),
             ability_presses: BTreeMap::new(),
             joins: BTreeMap::new(),

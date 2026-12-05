@@ -67,6 +67,7 @@ pub use interception::{
 };
 pub use model::ModelAttachment;
 pub use pickups::Pickup;
+pub use timers::{AnimationEvent, AnimationRequest};
 pub use play::HEALTH_PACK;
 pub use presenter::Presenter;
 pub use scopes::{ParentWrite, ScopeChange, ScopeHit, ScopeLink, ScopeSource};
@@ -2684,6 +2685,11 @@ impl Component {
         self.machine.now_ms
     }
 
+    /// The StateAnim plays and ends since the last call, in run order.
+    pub fn take_animation_events(&mut self) -> Vec<timers::AnimationEvent> {
+        std::mem::take(&mut self.machine.animation_events)
+    }
+
     /// Consume reports only after the body graph path is ready for authority.
     pub fn take_shots(&mut self) -> Option<Vec<ShotEvent>> {
         let shots = std::mem::take(&mut self.machine.shots);
@@ -3750,6 +3756,8 @@ struct Machine {
     links: BTreeMap<VarKey, Vec<VariableLink>>,
     volleys: BTreeMap<StateKey, Volley>,
     animations: BTreeMap<StateKey, timers::AnimationPlayback>,
+    /// StateAnim plays and ends since the host last took them.
+    animation_events: Vec<timers::AnimationEvent>,
     shots: Vec<ShotEvent>,
     ability_presses: BTreeMap<StateKey, Vec<AbilityPress>>,
     /// Each instance's pending join inputs, in arrival order.

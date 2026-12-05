@@ -8,6 +8,8 @@
 
 pub mod angles;
 pub mod biped;
+pub mod body;
+pub mod eval;
 pub mod frames;
 pub mod input;
 pub mod math;

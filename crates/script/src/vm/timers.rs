@@ -68,6 +68,60 @@ pub(super) struct AnimationPlayback {
     outputs: [Option<AnimationBinding>; 13],
 }
 
+/// A StateAnim's evaluated request inputs (`BD19A0`; field offsets in the
+/// refs report `LiveHeroPoseIntegration.md`): what the body's native pose
+/// request bank admits when the state plays. Absent configs are zero.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AnimationRequest {
+    /// node+248 `m_11E0A658`.
+    pub alias: u64,
+    /// node+256 `m_22326315`.
+    pub category: u64,
+    /// node+336 `m_BB16810A`: a priority resource (0C4).
+    pub priority: u64,
+    /// node+444 `m_B2E34614`.
+    pub slot: u32,
+    /// node+272 `m_speedScalar` (1 when absent).
+    pub speed: f32,
+    /// node+312 `m_startTime`, node+320 `m_endTime`.
+    pub start: f32,
+    pub end: f32,
+    /// node+280 `m_86701C3E`, seconds.
+    pub duration: f32,
+    /// node+328 `m_3D3C13D0`.
+    pub custom: [f32; 3],
+    /// node+264 `m_37EE887D`.
+    pub no_timer: bool,
+    /// node+448 `m_0637108B`, node+449 `m_CD097FFA`.
+    pub start_normalized: bool,
+    pub end_normalized: bool,
+    /// node+344 `m_6ECCC859` (BD19A0 inverts it into params+52).
+    pub flag_6eccc859: bool,
+    /// node+288 `m_154DBA91`; node+440 `m_C4FAB48B`.
+    pub stop: bool,
+    pub play_mode: u32,
+    /// node+296 `m_2DEAE6A9`.
+    pub holds: bool,
+}
+
+/// A StateAnim's play or end, in the order the graphs ran them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AnimationEvent {
+    /// The state began, or a restart replayed it (`BD5810`).
+    Play {
+        instance: u16,
+        state: u16,
+        at_ms: u64,
+        request: AnimationRequest,
+    },
+    /// The state ended (`BD6BB0`).
+    Stop {
+        instance: u16,
+        state: u16,
+        at_ms: u64,
+    },
+}
+
 impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W> {
     pub(super) fn register_tick(&mut self, key: StateKey, start_ms: u64) {
         self.machine
@@ -412,6 +466,82 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         layers.into_iter().map(|(_, _, tree)| tree).collect()
     }
 
+    /// `BD19A0`'s evaluated request inputs; None (reported) when a config
+    /// evaluates to something the request cannot hold.
+    fn animation_request(&mut self, id: u16, node: &Node) -> Option<AnimationRequest> {
+        let site = self.site(id, node);
+        let evaluate = |vm: &mut Self, name: &str| -> Option<Value> {
+            let config = field(&node.fields, name);
+            if config.is_null() {
+                Some(Value::Null)
+            } else {
+                vm.evaluate(id, node, config, None)
+            }
+        };
+        let asset = |vm: &mut Self, value: Value, what: &'static str| -> Option<u64> {
+            match value {
+                Value::Null => Some(0),
+                Value::Asset(asset) => Some(asset),
+                _ => {
+                    vm.report(site, Issue::UnsupportedField(what));
+                    None
+                }
+            }
+        };
+        let float = |value: &Value, absent: f32| -> f32 {
+            if matches!(value, Value::Null) {
+                absent
+            } else {
+                expr::to_float(value) as f32
+            }
+        };
+        let alias = evaluate(self, "m_11E0A658")?;
+        let alias = asset(self, alias, "animation alias")?;
+        let category = evaluate(self, "m_22326315")?;
+        let category = asset(self, category, "animation category")?;
+        let priority = evaluate(self, "m_BB16810A")?;
+        let priority = asset(self, priority, "animation priority")?;
+        let custom = match evaluate(self, "m_3D3C13D0")? {
+            Value::Null => [0.0; 3],
+            Value::Vector(parts) => parts.map(|part| part as f32),
+            _ => {
+                self.report(site, Issue::UnsupportedField("animation custom vector"));
+                return None;
+            }
+        };
+        let byte = |name: &str| field(&node.fields, name).as_u64().unwrap_or(0);
+        Some(AnimationRequest {
+            alias,
+            category,
+            priority,
+            slot: byte("m_B2E34614") as u32,
+            speed: float(&evaluate(self, "m_E0584DD8")?, 1.0),
+            start: float(&evaluate(self, "m_F81F4386")?, 0.0),
+            end: float(&evaluate(self, "m_FBEBAD6F")?, 0.0),
+            duration: float(&evaluate(self, "m_86701C3E")?, 0.0),
+            custom,
+            no_timer: truthy(&evaluate(self, "m_37EE887D")?),
+            start_normalized: byte("m_0637108B") != 0,
+            end_normalized: byte("m_CD097FFA") != 0,
+            flag_6eccc859: truthy(&evaluate(self, "m_6ECCC859")?),
+            stop: truthy(&evaluate(self, "m_154DBA91")?),
+            play_mode: byte("m_C4FAB48B") as u32,
+            holds: truthy(&evaluate(self, "m_2DEAE6A9")?),
+        })
+    }
+
+    /// Record a StateAnim's play for the body's pose requests.
+    fn record_animation_play(&mut self, key: StateKey, node: &Node) {
+        if let Some(request) = self.animation_request(key.instance, node) {
+            self.machine.animation_events.push(AnimationEvent::Play {
+                instance: key.instance,
+                state: key.raw,
+                at_ms: self.machine.now_ms,
+                request,
+            });
+        }
+    }
+
     /// Native Anim outputs: BCD510 binds slots0..4 and up to eight named
     /// channels. BD5D70 refreshes the compiled game-data sample each host
     /// frame. These are vectors/scalars/identifiers, not a fixed scalar.
@@ -423,6 +553,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
     ) -> Result<(), InitFault> {
         let id = key.instance;
         let site = self.site(id, node);
+        self.record_animation_play(key, node);
         let played = self.animation_alias(id, node);
         let Some(run) = self.animation_run(id, node, played) else {
             return Ok(());
@@ -791,6 +922,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             animation.start_ms = now;
             animation.seconds = seconds;
         }
+        self.record_animation_play(key, node);
         self.arm_animation_timer(key, run)
     }
 
