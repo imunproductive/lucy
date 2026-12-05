@@ -42,7 +42,6 @@ use crate::{
     projectile_flight::{MapShape, WallHit},
     replication::OwnerBodyRuntime,
     scene::{PlayerAppearance, initial_world, mode_ui, placeable_components, placeable_movement},
-    spawned::SpawnGraphs,
 };
 use lucy_content::{
     heroes::{EyeCatalog, Hero, HeroCatalog, SOLDIER},
@@ -203,9 +202,6 @@ pub struct SceneAssets {
     /// The bot bodies' rigs (`game_bot_animation_174.json`).
     bot_rigs: BotRigCatalog,
     respawns: RespawnTimes,
-    /// The initial graphs of the entities the game spawns during the match
-    /// (`crate::spawned`); an entity without any doesn't run.
-    spawn_graphs: Arc<SpawnGraphs>,
     stats: Arc<StatsCatalog>,
     /// The stats the server counts (the Tab board's player list).
     board: BoardStats,
@@ -304,9 +300,6 @@ pub struct PreparedScene {
     stats: Arc<StatsCatalog>,
     board: BoardStats,
     pub owner_body_factory: Option<Arc<OwnerBodyFactory>>,
-    /// The spawned entities' initial graphs (`03DC.003`, the Biotic Field,
-    /// starts `0258`; `1E60.003`, the healing Biotic Orb, `10FF`).
-    spawn_graphs: Arc<SpawnGraphs>,
     /// The mode posts hero switches in the chat (notices.py).
     switch_notices: bool,
     /// The map's AI navigation, when the data has it (Practice vs AI).
@@ -401,11 +394,6 @@ impl SceneAssets {
                 .get(SOLDIER)
                 .ok_or_else(|| invalid("the hero catalog has no Soldier: 76"))?
                 .body;
-            let spawn_graphs =
-                spawn_graphs(&data.join("game_spawns_174.json")).unwrap_or_else(|error| {
-                    eprintln!("the spawned entities' graphs are unavailable ({error})");
-                    SpawnGraphs::new()
-                });
             let stats = Arc::new(
                 StatsCatalog::load(data.join("game_stats_174.json"))?
                     .with_rules(StatRules::load(data.join("game_stat_rules_174.json"))?),
@@ -418,7 +406,6 @@ impl SceneAssets {
                 build_collision: None,
                 mode_props: read_mode_props(&data.join("collision_props_174.json"))?,
                 scripts: OnceLock::new(),
-                spawn_graphs: Arc::new(spawn_graphs),
                 codecs,
                 owner_bodies: Mutex::default(),
                 bot_unknowns: Unknowns::for_build(),
@@ -785,7 +772,6 @@ impl SceneAssets {
             stats: Arc::clone(&self.stats),
             board: self.board,
             owner_body_factory: None,
-            spawn_graphs: Arc::clone(&self.spawn_graphs),
             switch_notices: switch_notices(self.modes.get(map_mode)),
             navigation,
             paths: PathBudget::default(),
@@ -1543,12 +1529,6 @@ impl PreparedScene {
         &self.board
     }
 
-    /// The initial graphs of the entities the game spawns during the match
-    /// (`crate::spawned`).
-    pub(crate) fn spawn_graphs(&self) -> &Arc<SpawnGraphs> {
-        &self.spawn_graphs
-    }
-
     /// A player's body as a target (combat.py `_targets`): standing, the
     /// hero's own hit shapes (`game_hitboxes_174.json`, the model's rest
     /// pose: the arms down and out, the head where the client's is) turned
@@ -1989,27 +1969,6 @@ impl PreparedScene {
 #[derive(Deserialize)]
 struct PropCatalog {
     modes: BTreeMap<String, Vec<String>>,
-}
-
-/// The spawned entities' initial graphs: `game_spawns_174.json`, each
-/// entity that starts any (the Biotic Field `03DC` `0258`, the Biotic Orbs
-/// `1E60` `10FF` and `1E61` `1100`). Assumption: they bind no values, as
-/// the file lists none.
-fn spawn_graphs(path: &Path) -> io::Result<SpawnGraphs> {
-    #[derive(Deserialize)]
-    struct Spawn {
-        graphs: Vec<u32>,
-    }
-    let spawns: HashMap<String, Spawn> =
-        serde_json::from_str(&fs::read_to_string(path)?).map_err(invalid)?;
-    spawns
-        .into_iter()
-        .filter(|(_, spawn)| !spawn.graphs.is_empty())
-        .map(|(entity, spawn)| {
-            let entity = parse_guid(&entity).ok_or_else(|| invalid("invalid spawn GUID"))?;
-            Ok((entity, spawn.graphs))
-        })
-        .collect()
 }
 
 fn read_mode_props(path: &Path) -> io::Result<BTreeMap<u64, BTreeSet<u64>>> {

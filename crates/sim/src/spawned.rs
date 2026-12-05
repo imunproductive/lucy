@@ -3,7 +3,7 @@
 //! cleanup; the match supplies native transform/ownership and routes the
 //! graphs' outputs, rather than implementing each hero's ability again.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 use lucy_script::{
     codecs::CodecTable,
@@ -13,34 +13,46 @@ use lucy_script::{
     snapshot::SnapshotEncoder,
     vm::{
         AuraChange, EntityCreation, GameMessage, HealthChange, MapRays, MessageEnd, OwnedEntity,
-        Site, TargetCandidate, TrackedStat, Unknowns,
+        PlayRequest, Site, TargetCandidate, TrackedStat, Unknowns,
     },
+    wire::{Value, Variables},
 };
 
 use crate::{
     placed_script::PlacedFrame,
-    projectiles::{FIELD_ENTITY, ShotKey},
+    projectile_flight::{ContactDisposition, ContactKind, ProjectileActorContact},
+    projectiles::{FIELD_ENTITY, ProjectileActorKey, ShotKey},
 };
 
 mod actor;
 pub use actor::Actor;
 
-/// Initial graph indexes retained for projectile admission. Runtime roots
-/// and bindings come from the complete definition in GraphStore.
-pub type SpawnGraphs = BTreeMap<u64, Vec<u32>>;
-
+/// One physical projectile's canonical identity and immutable birth
+/// provenance, independent of which viewer has ACKed its create.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct ServerFlight {
-    pub shot: ShotKey,
-    pub hero: u64,
+pub(crate) struct ProjectileActorFlight {
+    pub key: ProjectileActorKey,
+    pub entity: u32,
     pub definition: u64,
     pub position: [f64; 3],
+    pub hero: u64,
+    pub owner: u32,
+    pub team: i64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ActorOrigin {
+    Created,
+    Field(ShotKey),
+    Projectile(ProjectileActorKey),
 }
 
 struct Spawned {
-    shot: Option<ShotKey>,
-    projectile: bool,
+    origin: ActorOrigin,
     actor: Actor,
+    /// Contact handed a scripted actor's lifetime to its own graph.
+    contact_lifetime: bool,
+    contact_dirty: bool,
 }
 
 /// One match's native actor registry. Candidate data is shared by moving
@@ -48,29 +60,32 @@ struct Spawned {
 pub struct SpawnedEntities {
     graphs: Arc<GraphStore>,
     codecs: CodecTable,
-    spawn_graphs: Arc<SpawnGraphs>,
     mode: u64,
     ruleset: u64,
     mode_random: f32,
+    /// The room frame of the last advance or start: message handlers
+    /// settle their outputs at it.
     frame: u32,
     map_rays: Option<Arc<dyn MapRays>>,
     candidates: Vec<TargetCandidate>,
     spawned: Vec<Spawned>,
-    /// Failed or retired scripts stay ineligible until their flight goes.
-    inactive: Vec<ShotKey>,
+    retired: Vec<ProjectileActorKey>,
     ended: Vec<ShotKey>,
-    ended_flights: Vec<ShotKey>,
+    ended_flights: Vec<ProjectileActorKey>,
+    projectile_births: Vec<(ProjectileActorKey, u32)>,
     auras: Vec<AuraChange>,
     messages: Vec<GameMessage>,
     message_ends: Vec<MessageEnd>,
     stats: Vec<TrackedStat>,
     health_changes: Vec<HealthChange>,
+    plays: Vec<PlayRequest>,
+    foreign_variables: Arc<[(u32, lucy_script::wire::Variables)]>,
+    health_updates: Vec<lucy_wire::entity::EntityUpdate>,
 }
 
 impl SpawnedEntities {
     pub fn new(
         graphs: Arc<GraphStore>,
-        spawn_graphs: Arc<SpawnGraphs>,
         mode: u64,
         ruleset: u64,
         mode_random: f32,
@@ -79,7 +94,6 @@ impl SpawnedEntities {
         Self {
             graphs,
             codecs: CodecTable::client(),
-            spawn_graphs,
             mode,
             ruleset,
             mode_random,
@@ -87,14 +101,18 @@ impl SpawnedEntities {
             map_rays,
             candidates: Vec::new(),
             spawned: Vec::new(),
-            inactive: Vec::new(),
+            retired: Vec::new(),
             ended: Vec::new(),
             ended_flights: Vec::new(),
             auras: Vec::new(),
+            projectile_births: Vec::new(),
             messages: Vec::new(),
             message_ends: Vec::new(),
             stats: Vec::new(),
             health_changes: Vec::new(),
+            plays: Vec::new(),
+            foreign_variables: Arc::from([]),
+            health_updates: Vec::new(),
         }
     }
 
@@ -104,7 +122,7 @@ impl SpawnedEntities {
             .filter(|item| item.actor.source.entity == body)
             .map(|item| OwnedEntity {
                 entity: item.actor.entity,
-                projectile: item.projectile,
+                projectile: matches!(item.origin, ActorOrigin::Projectile(_)),
             })
             .collect()
     }
@@ -125,23 +143,28 @@ impl SpawnedEntities {
         &mut self,
         variables: &Arc<[(u32, lucy_script::wire::Variables)]>,
     ) {
+        self.foreign_variables = Arc::clone(variables);
         for item in &mut self.spawned {
-            let previous = item
-                .actor
+            let actor = &mut item.actor;
+            if actor
                 .world
                 .map_variables
-                .replace(Arc::clone(variables));
-            let result = item.actor.run(&mut self.candidates, |component, world| {
+                .as_ref()
+                .is_some_and(|old| Arc::ptr_eq(old, variables))
+            {
+                continue;
+            }
+            let previous = actor.world.install_foreign_snapshot(variables);
+            if let Err(error) = actor.run(&mut self.candidates, |component, world| {
                 component.foreign_snapshot_changed(
                     previous.as_deref().unwrap_or(&[]),
                     variables,
                     world,
                 )
-            });
-            if let Err(error) = result {
+            }) {
                 eprintln!(
-                    "spawned actor {:08X} couldn't refresh foreign variables: {error}",
-                    item.actor.entity
+                    "spawned actor {:08X} foreign snapshot failed: {error}",
+                    actor.entity
                 );
             }
         }
@@ -151,13 +174,19 @@ impl SpawnedEntities {
         self.spawned.iter().map(|item| &item.actor)
     }
 
+    /// Native services mutate the existing actor world; no second runtime
+    /// is constructed for damage, healing or physics.
+    pub fn actors_mut(&mut self) -> impl Iterator<Item = &mut Actor> {
+        self.spawned.iter_mut().map(|item| &mut item.actor)
+    }
+
     /// Transfer a live native component to possession without ending or
     /// restarting any of its instances.
     pub fn take_actor(&mut self, entity: u32) -> Option<Actor> {
         let index = self
             .spawned
             .iter()
-            .position(|item| item.actor.entity == entity && item.shot.is_none())?;
+            .position(|item| item.actor.entity == entity && item.origin == ActorOrigin::Created)?;
         Some(self.spawned.remove(index).actor)
     }
 
@@ -219,7 +248,7 @@ impl SpawnedEntities {
     pub(crate) fn replicated_actors(&self) -> impl Iterator<Item = &Actor> {
         self.spawned
             .iter()
-            .filter(|item| item.shot.is_none())
+            .filter(|item| item.origin == ActorOrigin::Created)
             .map(|item| &item.actor)
     }
 
@@ -237,7 +266,14 @@ impl SpawnedEntities {
     ) -> Option<u32> {
         let entity = lucy_script::player::allocate_entity()?;
         self.start(
-            entity, source, creation, hero, team, owner, tick, None, false,
+            entity,
+            source,
+            creation,
+            hero,
+            team,
+            owner,
+            tick,
+            ActorOrigin::Created,
         )
         .then_some(entity)
     }
@@ -245,6 +281,11 @@ impl SpawnedEntities {
     /// Consume requests in graph order: a create followed by its removal
     /// never escapes as an immortal orphan.
     pub fn change_entities(&mut self, tick: u32, changes: impl IntoIterator<Item = EntityChange>) {
+        self.apply_entity_changes(tick, changes);
+        self.settle(tick);
+    }
+
+    fn apply_entity_changes(&mut self, tick: u32, changes: impl IntoIterator<Item = EntityChange>) {
         for change in changes {
             match change {
                 EntityChange::Create {
@@ -259,7 +300,14 @@ impl SpawnedEntities {
                         continue;
                     }
                     self.start(
-                        entity, source, creation, hero, team, owner, tick, None, false,
+                        entity,
+                        source,
+                        creation,
+                        hero,
+                        team,
+                        owner,
+                        tick,
+                        ActorOrigin::Created,
                     );
                 }
                 EntityChange::Destroy(entity) => {
@@ -285,8 +333,7 @@ impl SpawnedEntities {
         team: i64,
         owner: u32,
         tick: u32,
-        shot: Option<ShotKey>,
-        projectile: bool,
+        origin: ActorOrigin,
     ) -> bool {
         self.frame = tick;
         match Actor::start(
@@ -302,15 +349,20 @@ impl SpawnedEntities {
             tick,
             self.mode_random,
             self.map_rays.clone(),
-            projectile,
+            &self.foreign_variables,
+            matches!(origin, ActorOrigin::Projectile(_)),
             &mut self.candidates,
         ) {
             Ok(actor) => {
                 self.spawned.push(Spawned {
-                    shot,
-                    projectile,
+                    origin,
                     actor,
+                    contact_lifetime: false,
+                    contact_dirty: false,
                 });
+                if let ActorOrigin::Projectile(key) = origin {
+                    self.projectile_births.push((key, entity));
+                }
                 true
             }
             Err(error) => {
@@ -318,8 +370,8 @@ impl SpawnedEntities {
                     "spawned entity {entity:08X} of {:08X} did not start: {error}",
                     source.entity
                 );
-                if let Some(shot) = shot {
-                    self.inactive.push(shot);
+                if let ActorOrigin::Projectile(key) = origin {
+                    self.retired.push(key);
                 }
                 false
             }
@@ -331,25 +383,22 @@ impl SpawnedEntities {
         tick: u32,
         candidates: Vec<TargetCandidate>,
         opened: impl IntoIterator<Item = (ShotKey, u32, [f64; 3])>,
-        flights: &[ServerFlight],
-        mut next_id: impl FnMut() -> u32,
+        flights: &[ProjectileActorFlight],
     ) {
         self.frame = tick;
         self.candidates = candidates;
         let mut index = 0;
         while index < self.spawned.len() {
             let item = &mut self.spawned[index];
-            if item.projectile {
-                let flight = flights.iter().find(|flight| Some(flight.shot) == item.shot);
-                let Some(flight) = flight else {
+            if let ActorOrigin::Projectile(key) = item.origin {
+                if let Some(flight) = flights.iter().find(|flight| flight.key == key) {
+                    item.actor.world.position = flight.position;
+                } else if !item.contact_lifetime {
                     self.remove(index);
                     continue;
-                };
-                item.actor.world.position = flight.position;
+                }
             }
-            let result = item.actor.run(&mut self.candidates, |component, world| {
-                component.advance_frame(tick, world)
-            });
+            let result = item.actor.advance_frame(tick, &mut self.candidates);
             if let Err(error) = result {
                 eprintln!("spawned actor {:08X} stopped: {error}", item.actor.entity);
                 self.remove(index);
@@ -357,30 +406,50 @@ impl SpawnedEntities {
                 index += 1;
             }
         }
-        self.inactive
-            .retain(|shot| flights.iter().any(|flight| flight.shot == *shot));
+        self.retired
+            .retain(|key| flights.iter().any(|flight| flight.key == *key));
         for (shot, entity, position) in opened {
-            self.start_shot(shot, entity, FIELD_ENTITY, position, 0, tick, false);
+            self.start_field(shot, entity, position, tick);
         }
         for flight in flights {
-            if self
-                .spawned
-                .iter()
-                .any(|item| item.shot == Some(flight.shot))
-                || self.inactive.contains(&flight.shot)
-                || !self.spawn_graphs.contains_key(&flight.definition)
+            let origin = ActorOrigin::Projectile(flight.key);
+            // Canonical physical existence does not require an initial graph:
+            // the production spawn index omits empty-root definitions.
+            if self.spawned.iter().any(|item| item.origin == origin)
+                || self.retired.contains(&flight.key)
             {
                 continue;
             }
-            self.start_shot(
-                flight.shot,
-                next_id(),
-                flight.definition,
-                flight.position,
+            let source = Site {
+                entity: flight.key.shot.0.entity,
+                instance: 0,
+                graph: 0,
+                node: None,
+            };
+            self.start(
+                flight.entity,
+                source,
+                EntityCreation {
+                    definition: flight.definition,
+                    position: Some(flight.position),
+                    ..EntityCreation::default()
+                },
                 flight.hero,
+                flight.team,
+                flight.owner,
                 tick,
-                true,
+                origin,
             );
+        }
+        for item in &mut self.spawned {
+            match item.actor.refresh_health(&mut self.candidates) {
+                Ok(Some(update)) => self.health_updates.push(update),
+                Ok(None) => {}
+                Err(error) => eprintln!(
+                    "spawned actor {:08X} health update failed: {error}",
+                    item.actor.entity,
+                ),
+            }
         }
         self.settle(tick);
         let encoder =
@@ -396,16 +465,7 @@ impl SpawnedEntities {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn start_shot(
-        &mut self,
-        shot: ShotKey,
-        entity: u32,
-        definition: u64,
-        position: [f64; 3],
-        hero: u64,
-        tick: u32,
-        projectile: bool,
-    ) {
+    fn start_field(&mut self, shot: ShotKey, entity: u32, position: [f64; 3], tick: u32) {
         let source = Site {
             entity: shot.0.entity,
             instance: 0,
@@ -424,16 +484,15 @@ impl SpawnedEntities {
             entity,
             source,
             EntityCreation {
-                definition,
+                definition: FIELD_ENTITY,
                 position: Some(position),
                 ..EntityCreation::default()
             },
-            hero,
+            0,
             team,
             owner,
             tick,
-            Some(shot),
-            projectile,
+            ActorOrigin::Field(shot),
         );
     }
 
@@ -444,6 +503,7 @@ impl SpawnedEntities {
         self.stats.extend(actor.world.take_tracked_stats());
         self.health_changes
             .extend(actor.world.take_health_changes());
+        self.plays.extend(actor.world.take_play_requests());
     }
 
     fn remove(&mut self, index: usize) {
@@ -455,13 +515,13 @@ impl SpawnedEntities {
             );
         }
         self.drain(&mut item.actor);
-        if let Some(shot) = item.shot {
-            if item.projectile {
-                self.inactive.push(shot);
-                self.ended_flights.push(shot);
-            } else {
-                self.ended.push(shot);
+        match item.origin {
+            ActorOrigin::Created => {}
+            ActorOrigin::Projectile(key) => {
+                self.retired.push(key);
+                self.ended_flights.push(key);
             }
+            ActorOrigin::Field(shot) => self.ended.push(shot),
         }
     }
 
@@ -477,11 +537,12 @@ impl SpawnedEntities {
                 self.stats.extend(item.actor.world.take_tracked_stats());
                 self.health_changes
                     .extend(item.actor.world.take_health_changes());
+                self.plays.extend(item.actor.world.take_play_requests());
             }
             if changes.is_empty() {
                 break;
             }
-            self.change_entities(tick, changes);
+            self.apply_entity_changes(tick, changes);
         }
     }
 
@@ -489,7 +550,7 @@ impl SpawnedEntities {
         let mut index = 0;
         while index < self.spawned.len() {
             let item = &self.spawned[index];
-            if !item.projectile && item.shot.is_some_and(|shot| !live.contains(&shot)) {
+            if matches!(item.origin, ActorOrigin::Field(shot) if !live.contains(&shot)) {
                 self.remove(index);
             } else {
                 index += 1;
@@ -500,8 +561,14 @@ impl SpawnedEntities {
     pub(crate) fn take_ended(&mut self) -> Vec<ShotKey> {
         std::mem::take(&mut self.ended)
     }
-    pub(crate) fn take_ended_flights(&mut self) -> Vec<ShotKey> {
+    pub(crate) fn take_ended_flights(&mut self) -> Vec<ProjectileActorKey> {
         std::mem::take(&mut self.ended_flights)
+    }
+    /// Successful physical births, once each, even if already retired.
+    pub fn take_projectile_births(
+        &mut self,
+    ) -> impl Iterator<Item = (ProjectileActorKey, u32)> + '_ {
+        self.projectile_births.drain(..)
     }
     pub fn take_auras(&mut self) -> Vec<AuraChange> {
         std::mem::take(&mut self.auras)
@@ -518,11 +585,133 @@ impl SpawnedEntities {
     pub fn take_health_changes(&mut self) -> Vec<HealthChange> {
         std::mem::take(&mut self.health_changes)
     }
+    pub fn take_health_updates(&mut self) -> Vec<lucy_wire::entity::EntityUpdate> {
+        std::mem::take(&mut self.health_updates)
+    }
+    pub fn take_play_requests(&mut self) -> Vec<PlayRequest> {
+        for item in &mut self.spawned {
+            self.plays.extend(item.actor.world.take_play_requests());
+        }
+        std::mem::take(&mut self.plays)
+    }
+
+    /// Dispatch onto the existing target component, including actors
+    /// whose definition starts no graph until its creator plays one.
+    pub fn play_script(&mut self, request: &PlayRequest, tick: u32) -> bool {
+        let Some(item) = self
+            .spawned
+            .iter_mut()
+            .find(|item| item.actor.entity == request.target)
+        else {
+            return false;
+        };
+        if let Err(error) = item.actor.run(&mut self.candidates, |component, world| {
+            component.play_script(request, world)?;
+            Ok(())
+        }) {
+            eprintln!("spawned actor {:08X} play failed: {error}", request.target);
+        }
+        self.settle(tick);
+        true
+    }
     pub fn runs(&self, entity: u32) -> bool {
         self.spawned.iter().any(|item| item.actor.entity == entity)
     }
     pub fn entities(&self) -> Vec<u32> {
         self.actors().map(|actor| actor.entity).collect()
+    }
+
+    /// Generic server reconstruction policy; see Deployables.md. Only real
+    /// accepted contacts enter here, after admission. Expiry emits nothing.
+    pub(crate) fn receive_projectile_contacts(
+        &mut self,
+        tick: u32,
+        contacts: impl IntoIterator<Item = ProjectileActorContact>,
+    ) {
+        let mut changed = false;
+        for ProjectileActorContact {
+            key,
+            entity,
+            contact,
+        } in contacts
+        {
+            if !matches!(
+                contact.disposition,
+                ContactDisposition::End | ContactDisposition::Stick
+            ) {
+                continue;
+            }
+            let Some(item) = self.spawned.iter_mut().find(|item| {
+                item.origin == ActorOrigin::Projectile(key) && item.actor.entity == entity
+            }) else {
+                continue;
+            };
+            // An empty native projectile has no graph to own a new lifetime.
+            if !item
+                .actor
+                .component
+                .snapshot()
+                .is_some_and(|snapshot| !snapshot.instances.is_empty())
+            {
+                continue;
+            }
+            item.contact_lifetime = true;
+            item.actor.world.position = contact.centre;
+            let mut parameters = Variables::new();
+            match contact.kind {
+                ContactKind::Body { entity, .. } => {
+                    parameters.insert(0x03e3, Value::Entity(entity));
+                }
+                ContactKind::Map { normal, .. } => {
+                    parameters.insert(0x03e3, Value::Null);
+                    parameters.insert(0x0411, Value::Vector(normal));
+                }
+            }
+            let sender = item.actor.source.entity;
+            if let Err(error) = item.actor.run(&mut self.candidates, |component, world| {
+                component.receive_message(sender, 0x0240_0000_0000_05d4, parameters, world)?;
+                if contact.disposition == ContactDisposition::End {
+                    component.receive_message(
+                        sender,
+                        0x0240_0000_0000_059d,
+                        Variables::new(),
+                        world,
+                    )?;
+                }
+                Ok(())
+            }) {
+                eprintln!("spawned actor {entity:08X} contact message failed: {error}");
+            }
+            item.contact_dirty = true;
+            changed = true;
+        }
+        if !changed {
+            return;
+        }
+        self.settle(tick);
+        for item in self.spawned.iter_mut().filter(|item| item.contact_dirty) {
+            match item.actor.refresh_health(&mut self.candidates) {
+                Ok(Some(update)) => self.health_updates.push(update),
+                Ok(None) => {}
+                Err(error) => eprintln!(
+                    "spawned actor {:08X} contact health update failed: {error}",
+                    item.actor.entity,
+                ),
+            }
+        }
+        self.settle(tick);
+        let encoder =
+            SnapshotEncoder::new(&self.graphs, &self.codecs).with_unknowns(Unknowns::for_build());
+        for item in &mut self.spawned {
+            if std::mem::take(&mut item.contact_dirty)
+                && let Err(error) = item.actor.project(&encoder)
+            {
+                eprintln!(
+                    "spawned actor {:08X} contact cannot project: {error}",
+                    item.actor.entity
+                );
+            }
+        }
     }
 
     pub fn receive_message(&mut self, message: &GameMessage) {
@@ -561,21 +750,21 @@ impl SpawnedEntities {
     pub(crate) fn frame(&self, shot: ShotKey) -> Option<&PlacedFrame> {
         self.spawned
             .iter()
-            .find(|item| item.shot == Some(shot) && !item.projectile)?
+            .find(|item| item.origin == ActorOrigin::Field(shot))?
             .actor
             .frame()
     }
-    pub(crate) fn flight_frames(&self) -> impl Iterator<Item = (ShotKey, &PlacedFrame)> {
-        self.spawned
-            .iter()
-            .filter(|item| item.projectile)
-            .filter_map(|item| Some((item.shot?, item.actor.frame()?)))
+    pub(crate) fn flight_frames(&self) -> impl Iterator<Item = (ProjectileActorKey, &PlacedFrame)> {
+        self.spawned.iter().filter_map(|item| match item.origin {
+            ActorOrigin::Projectile(key) => Some((key, item.actor.frame()?)),
+            _ => None,
+        })
     }
-    pub(crate) fn flight_speeds(&self) -> impl Iterator<Item = (ShotKey, f64)> + '_ {
-        self.spawned
-            .iter()
-            .filter(|item| item.projectile)
-            .filter_map(|item| Some((item.shot?, item.actor.world.projectile_speed)))
+    pub(crate) fn flight_speeds(&self) -> impl Iterator<Item = (ProjectileActorKey, f64)> + '_ {
+        self.spawned.iter().filter_map(|item| match item.origin {
+            ActorOrigin::Projectile(key) => Some((key, item.actor.world.projectile_speed)),
+            _ => None,
+        })
     }
 }
 
@@ -613,6 +802,309 @@ mod tests {
         }
     }
 
+    fn contact_actor(definition: u64) -> (SpawnedEntities, ProjectileActorFlight) {
+        const SOURCE: u32 = 0xa000_0101;
+        let data = lucy_testkit::runtime_dir().join("data");
+        let graphs = Arc::new(GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap());
+        let mut spawned = SpawnedEntities::new(graphs, 0, 0, 0.0, None);
+        let foreign: Arc<[(u32, Variables)]> =
+            Arc::from([(SOURCE, Variables::from([(253, Value::Float(200.0))]))]);
+        spawned.set_foreign_variables(&foreign);
+        let flight = ProjectileActorFlight {
+            key: ProjectileActorKey {
+                shot: (
+                    BodyId {
+                        entity: SOURCE,
+                        generation: 1,
+                    },
+                    ProjectileToken::server(1),
+                ),
+                index: 0,
+            },
+            entity: 0x8001_0000,
+            definition,
+            position: [1.0, 2.0, 3.0],
+            hero: 0,
+            owner: 0xa000_0100,
+            team: 0,
+        };
+        spawned.advance(0, vec![body(SOURCE, 0, [0.0; 3])], [], &[flight]);
+        assert_eq!(spawned.entities(), [flight.entity]);
+        (spawned, flight)
+    }
+
+    fn terminal_contact(flight: ProjectileActorFlight) -> ProjectileActorContact {
+        ProjectileActorContact {
+            key: flight.key,
+            entity: flight.entity,
+            contact: crate::projectile_flight::FlightContact {
+                frame: 0,
+                centre: flight.position,
+                kind: ContactKind::Map {
+                    witness: [1.0, 1.9, 3.0],
+                    normal: [0.0, 1.0, 0.0],
+                },
+                disposition: ContactDisposition::End,
+            },
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the derived 104319 data"]
+    fn translocator_contact_records_the_real_body_and_keeps_the_landed_actor() {
+        const HIT: u32 = 0xa000_0101;
+        let (mut spawned, flight) = contact_actor(0x0400_0000_0000_1575);
+        let mut contact = terminal_contact(flight);
+        contact.contact.kind = ContactKind::Body {
+            entity: HIT,
+            critical: false,
+        };
+        spawned.receive_projectile_contacts(0, [contact]);
+        let snapshot = spawned
+            .actors()
+            .next()
+            .unwrap()
+            .component
+            .snapshot()
+            .unwrap();
+        let script = snapshot
+            .instances
+            .values()
+            .find(|instance| instance.graph == 0x0c1a)
+            .unwrap();
+        // 0C1A rid12 maps the actual 05D4 parameter03E3 to local536.
+        assert_eq!(script.variables[&536], Value::Entity(HIT));
+        spawned.advance(1, vec![], [], &[]);
+        assert_eq!(spawned.entities(), [flight.entity]);
+        assert!(spawned.take_ended_flights().is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires the derived 104319 data"]
+    fn blizzard_terminal_contact_waits_then_requests_its_authored_move() {
+        use lucy_physics::mover::{Behaviour, MoveTo, Speed};
+
+        let (mut spawned, flight) = contact_actor(0x0400_0000_0000_0946);
+        let state_active = |spawned: &SpawnedEntities, raw| {
+            spawned
+                .actors()
+                .next()
+                .unwrap()
+                .component
+                .snapshot()
+                .unwrap()
+                .instances
+                .values()
+                .find(|instance| instance.graph == 0x065e)
+                .unwrap()
+                .states
+                .get(&raw)
+                .is_some_and(|state| state.active)
+        };
+        assert_eq!(spawned.actors().next().unwrap().component.now_ms(), 15);
+        assert!(!state_active(&spawned, 8));
+        assert!(!state_active(&spawned, 13));
+        spawned.receive_projectile_contacts(0, [terminal_contact(flight)]);
+        // 065E's 059D starts Wait/st8 at 15 ms; its 0.2 s is due at215.
+        // MoveTo/st0 starts next. Its real MoveEnd, not contact itself,
+        // must eventually start ChaseVar/st13 and TrackTargets/st1.
+        assert!(state_active(&spawned, 8));
+        assert!(!state_active(&spawned, 13));
+        assert!(!state_active(&spawned, 1));
+        for tick in 1..=12 {
+            spawned.advance(tick, vec![], [], &[]);
+        }
+        assert_eq!(spawned.actors().next().unwrap().component.now_ms(), 207);
+        assert!(state_active(&spawned, 8));
+        assert!(
+            spawned
+                .actors_mut()
+                .next()
+                .unwrap()
+                .component
+                .take_move_requests(12)
+                .is_empty()
+        );
+        spawned.advance(13, vec![], [], &[]);
+        assert!(!state_active(&spawned, 8));
+        assert!(state_active(&spawned, 0));
+        assert!(!state_active(&spawned, 13));
+        assert!(!state_active(&spawned, 1));
+        let requests = spawned
+            .actors_mut()
+            .next()
+            .unwrap()
+            .component
+            .take_move_requests(13);
+        let actor = spawned.actors().next().unwrap();
+        assert_eq!(actor.component.now_ms(), 223);
+        let snapshot = actor.component.snapshot().unwrap();
+        let (&instance, script) = snapshot
+            .instances
+            .iter()
+            .find(|(_, instance)| instance.graph == 0x065e)
+            .unwrap();
+        assert_eq!(script.states[&0].start_ms, 215);
+        let [request] = requests.as_slice() else {
+            panic!("one authored MoveTo request: {requests:?}");
+        };
+        assert_eq!(request.instance, instance);
+        assert_eq!(request.raw_state, 0);
+        assert_eq!(request.activation, script.states[&0].activation);
+        // Native STUConfigVarFloat values are f32, widened by the VM.
+        assert_eq!(
+            request.params,
+            Behaviour::MoveTo(MoveTo {
+                destination: [1.0, 4.0, 3.0],
+                surface: [0.0; 3],
+                free_spot: false,
+                speed: Speed::Seconds(f64::from(0.2_f32)),
+                acceleration: 999.0,
+                slow_radius: 0.0,
+                lateral_seconds: 0.0,
+                stuck_distance: f64::from(0.2_f32),
+                stuck_seconds: f64::from(0.05_f32),
+                exit_horizontal: 0.0,
+                exit_vertical: 0.0,
+                exit_total: 0.0,
+                exit_on_end: true,
+                abort_past: false,
+            })
+        );
+        // Actor MoveTo/MoveEnd is the HeroForms-owned movement loose end;
+        // do not fabricate a completion to activate the later states.
+        assert_eq!(spawned.entities(), [flight.entity]);
+    }
+
+    #[test]
+    #[ignore = "requires the derived 104319 data"]
+    fn dynamite_terminal_contact_runs_the_graphs_zero_speed_state() {
+        let (mut spawned, flight) = contact_actor(0x0400_0000_0000_2533);
+        assert_eq!(spawned.actors().next().unwrap().world.projectile_speed, 1.0);
+        spawned.receive_projectile_contacts(0, [terminal_contact(flight)]);
+        // 1502's 059D branch owns rid62's authored scale0.
+        assert_eq!(spawned.actors().next().unwrap().world.projectile_speed, 0.0);
+        spawned.advance(1, vec![], [], &[]);
+        assert_eq!(spawned.entities(), [flight.entity]);
+    }
+
+    #[test]
+    #[ignore = "requires the derived 104319 data"]
+    fn expiry_does_not_fabricate_a_contact_or_an_immortal_landed_actor() {
+        let (mut spawned, flight) = contact_actor(0x0400_0000_0000_1575);
+        spawned.receive_projectile_contacts(0, []);
+        spawned.advance(1, vec![], [], &[]);
+        assert!(spawned.entities().is_empty());
+        assert_eq!(spawned.take_ended_flights(), [flight.key]);
+    }
+
+    #[test]
+    #[ignore = "requires the derived 104319 data"]
+    fn removed_successful_projectile_cannot_readmit_from_same_tick_terminal_metadata() {
+        let (mut spawned, flight) = contact_actor(0x0400_0000_0000_1575);
+        spawned.change_entities(0, [EntityChange::Destroy(flight.entity)]);
+        spawned.advance(0, vec![], [], &[flight]);
+        assert!(spawned.entities().is_empty());
+        assert_eq!(
+            spawned.take_projectile_births().collect::<Vec<_>>(),
+            [(flight.key, flight.entity)]
+        );
+        assert!(spawned.take_projectile_births().next().is_none());
+    }
+
+    /// Winston00FA creates01C3, then plays00FC with parameter0044=700
+    /// and0494=8. The pool belongs to that same created component, not
+    /// to a replacement body or a hero-specific Rust barrier object.
+    #[test]
+    #[ignore = "requires the derived 104319 data"]
+    fn a_native_actor_accepts_its_creators_pool_graph_on_the_existing_component() {
+        const SOURCE: u32 = 0xa000_0101;
+        const ACTOR: u32 = 0x8f00_0042;
+        let data = lucy_testkit::runtime_dir().join("data");
+        let graphs = Arc::new(GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap());
+        let mut spawned = SpawnedEntities::new(graphs, 0, 0, 0.0, None);
+        let foreign: Arc<[(u32, lucy_script::wire::Variables)]> = Arc::from([(
+            SOURCE,
+            lucy_script::wire::Variables::from([(253, Value::Float(100.0))]),
+        )]);
+        spawned.set_foreign_variables(&foreign);
+        let site = Site {
+            entity: SOURCE,
+            instance: 1,
+            graph: 0x00fa,
+            node: Some(22),
+        };
+        spawned.change_entities(
+            0,
+            [EntityChange::Create {
+                entity: ACTOR,
+                source: site,
+                creation: EntityCreation {
+                    definition: 0x0400_0000_0000_01c3,
+                    position: Some([1.0, 2.1, 3.0]),
+                    ..EntityCreation::default()
+                },
+                hero: 0x02e0_0000_0000_0009,
+                team: 0,
+                owner: SOURCE & !0xff,
+            }],
+        );
+        assert_eq!(spawned.entities(), [ACTOR]);
+        assert!(Arc::ptr_eq(
+            spawned
+                .actors()
+                .next()
+                .unwrap()
+                .world
+                .map_variables
+                .as_ref()
+                .unwrap(),
+            &foreign,
+        ));
+        // 00FC's typed entry binds parameter0044 to local587 and0494 to
+        // local567; resource IDs are not instance-variable override keys.
+        assert!(spawned.play_script(
+            &PlayRequest {
+                target: ACTOR,
+                graph: 0x00fc,
+                variables: Variables::new(),
+                parameters: vec![
+                    (0x0a40_0000_0000_0044, Value::Integer(700)),
+                    (0x0a40_0000_0000_0494, Value::Float(8.0)),
+                ],
+                creator: SOURCE,
+                caller: SOURCE,
+                policy: 0,
+                site,
+            },
+            0
+        ));
+        spawned.advance(0, vec![body(SOURCE, 0, [1.0, 2.0, 3.0])], [], &[]);
+        let actor = spawned.actors().next().unwrap();
+        assert_eq!(actor.entity, ACTOR);
+        assert_eq!(actor.world.vitals.total(), 700.0);
+        assert_eq!(actor.world.vitals.maximum(), 700.0);
+        assert!(
+            actor
+                .component
+                .snapshot()
+                .unwrap()
+                .instances
+                .values()
+                .any(|instance| instance.graph == 0x00fc)
+        );
+        assert!(
+            actor
+                .create
+                .components
+                .iter()
+                .any(|component| component.index == 51)
+        );
+        let health = spawned.take_health_updates();
+        assert_eq!(health.len(), 1);
+        assert_eq!(health[0].entity, ACTOR);
+    }
+
     /// Soldier: 76's Biotic Field on its graph `0258`: at its opening it
     /// puts `025F` on himself and his ally within 5 m of the point 1 m
     /// above it (TrackTargets `#422`, `m_05BE62DD`), not on the enemy 2 m
@@ -637,7 +1129,7 @@ mod tests {
         const OPEN: u32 = 100;
         let data = lucy_testkit::runtime_dir().join("data");
         let graphs = Arc::new(GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap());
-        let mut fields = SpawnedEntities::new(Arc::clone(&graphs), Arc::default(), 0, 0, 0.0, None);
+        let mut fields = SpawnedEntities::new(Arc::clone(&graphs), 0, 0, 0.0, None);
         let shot = (
             BodyId {
                 entity: SOLDIER,
@@ -660,7 +1152,6 @@ mod tests {
             candidates(&fields),
             [(shot, FIELD_FIRST, [0.0; 3])],
             &[],
-            || unreachable!("no flight"),
         );
         let source = AuraSource {
             entity: FIELD_FIRST,
@@ -712,9 +1203,7 @@ mod tests {
         let mut changed = Vec::new();
         let mut ended = None;
         for tick in OPEN + 1..OPEN + 400 {
-            fields.advance(tick, candidates(&fields), [], &[], || {
-                unreachable!("no flight")
-            });
+            fields.advance(tick, candidates(&fields), [], &[]);
             let serial = fields.frame(shot).map(|frame| frame.serial);
             if serial.is_some_and(|serial| serial > 1 + changed.len() as u64) {
                 assert_eq!(states(&fields), [2, 3, 8], "{tick}");
@@ -741,7 +1230,6 @@ mod tests {
     /// One of Moira's Biotic Orbs, for [`orb_spends_its_pool`].
     struct Orb {
         definition: u64,
-        graph: u32,
         /// The other body's team: Moira's (1) for the healing orb.
         team: u8,
         aura: u64,
@@ -775,10 +1263,8 @@ mod tests {
         const ORB_DONE: u64 = 0x0240_0000_0000_060e;
         let data = lucy_testkit::runtime_dir().join("data");
         let graphs = Arc::new(GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap());
-        let spawn_graphs = Arc::new(SpawnGraphs::from([(orb.definition, vec![orb.graph])]));
         let mut spawned = SpawnedEntities::new(
             Arc::clone(&graphs),
-            spawn_graphs,
             PRACTICE_RANGE_MODE,
             PRACTICE_RANGE_RULESET,
             0.0,
@@ -803,13 +1289,17 @@ mod tests {
             other.health = Some(hurt_health);
             vec![moira, other]
         };
-        let flight = [ServerFlight {
-            shot,
+        let key = ProjectileActorKey { shot, index: 0 };
+        let flight = [ProjectileActorFlight {
+            key,
+            entity: ORB,
+            owner: MOIRA & !0xff,
+            team: 1,
             hero: MOIRA_HERO,
             definition: orb.definition,
             position: [0.0, 1.0, 0.0],
         }];
-        spawned.advance(100, candidates(&spawned), [], &flight, || ORB);
+        spawned.advance(100, candidates(&spawned), [], &flight);
         assert_eq!(
             spawned.owned_by(MOIRA),
             [OwnedEntity {
@@ -836,7 +1326,7 @@ mod tests {
         assert!(frame.state(1, orb.slow).is_some());
         assert_eq!(
             spawned.flight_speeds().collect::<Vec<_>>(),
-            [(shot, f64::from(0.275_f32))]
+            [(key, f64::from(0.275_f32))]
         );
         let last = 100 + orb.pool as u32;
         for tick in 101..=last {
@@ -859,20 +1349,126 @@ mod tests {
                 parameters,
             });
             assert_eq!(spawned.runs(ORB), tick < last);
-            spawned.advance(tick, candidates(&spawned), [], &flight, || ORB);
+            spawned.advance(tick, candidates(&spawned), [], &flight);
             let (messages, _) = spawned.take_messages();
             let ended = spawned.take_ended_flights();
             if tick < last {
                 assert!(messages.is_empty() && ended.is_empty(), "{tick}");
                 continue;
             }
-            assert_eq!(ended, [shot]);
+            assert_eq!(ended, [key]);
             let [done] = messages.as_slice() else {
                 panic!("{messages:?}");
             };
             assert_eq!((done.message, done.target), (ORB_DONE, MOIRA));
         }
         assert!(spawned.owned_by(MOIRA).is_empty());
+    }
+
+    #[test]
+    fn physical_projectiles_of_one_shot_keep_distinct_ids_and_lifetimes() {
+        let definition = 0x0400_0000_0000_1234;
+        let graphs = Arc::new(
+            GraphStore::from_json(
+                &serde_json::to_vec(&serde_json::json!({
+                    "version": 1, "graphs": [], "bodies": {}, "missing": [],
+                    "entities": { "0x0400000000001234": {
+                        "hero": null, "name": "physical", "graphs": [], "pet": true,
+                        "manager": null, "weapons": [], "target_tags": []
+                    }}
+                }))
+                .unwrap(),
+            )
+            .unwrap(),
+        );
+        // Real derivation omits this empty-root definition from the legacy
+        // graph index. Metadata alone must admit both physical identities.
+        let mut spawned = SpawnedEntities::new(graphs, 0, 0, 0.0, None);
+        let shot = (
+            BodyId {
+                entity: 0xa000_0101,
+                generation: 7,
+            },
+            ProjectileToken::server(17),
+        );
+        let first = ProjectileActorFlight {
+            key: ProjectileActorKey { shot, index: 0 },
+            entity: 0x8001_0000,
+            definition,
+            position: [1.0, 2.0, 3.0],
+            hero: 0,
+            owner: 0xa000_0100,
+            team: 2,
+        };
+        let second = ProjectileActorFlight {
+            key: ProjectileActorKey { shot, index: 1 },
+            entity: 0x8001_0001,
+            position: [4.0, 5.0, 6.0],
+            ..first
+        };
+        // No live source body exists: ownership must come from birth
+        // provenance, never a participant-prefix reconstruction.
+        spawned.advance(10, vec![], [], &[first, second]);
+        assert_eq!(spawned.entities(), [first.entity, second.entity]);
+        assert_eq!(
+            spawned.take_projectile_births().collect::<Vec<_>>(),
+            [(first.key, first.entity), (second.key, second.entity)]
+        );
+        assert!(spawned.take_projectile_births().next().is_none());
+        assert_eq!(
+            spawned
+                .actors()
+                .map(|actor| actor.world.position)
+                .collect::<Vec<_>>(),
+            [first.position, second.position],
+        );
+        assert!(
+            spawned
+                .actors()
+                .all(|actor| actor.world.actor_owner == Some(first.owner))
+        );
+        // Empty roots still produce a live snapshot: membership is physical,
+        // not a consequence of having an active graph instance.
+        for actor in spawned.actors() {
+            let snapshot = actor.component.snapshot().expect("a live empty-root actor");
+            assert!(snapshot.instances.is_empty());
+        }
+        assert_eq!(
+            spawned
+                .entity_variables()
+                .into_iter()
+                .map(|(entity, _)| entity)
+                .collect::<Vec<_>>(),
+            [first.entity, second.entity],
+        );
+        let moved = ProjectileActorFlight {
+            position: [8.0, 9.0, 10.0],
+            ..second
+        };
+        spawned.advance(11, vec![], [], &[moved]);
+        assert!(spawned.take_projectile_births().next().is_none());
+        assert_eq!(spawned.entities(), [second.entity]);
+        assert_eq!(
+            spawned.actors().next().unwrap().world.position,
+            moved.position
+        );
+        assert_eq!(spawned.take_ended_flights(), [first.key]);
+        assert_eq!(
+            spawned.flight_speeds().collect::<Vec<_>>(),
+            [(second.key, 1.0)]
+        );
+        assert_eq!(
+            spawned
+                .entity_variables()
+                .into_iter()
+                .map(|(entity, _)| entity)
+                .collect::<Vec<_>>(),
+            [second.entity],
+        );
+        spawned.advance(12, vec![], [], &[]);
+        assert!(spawned.entities().is_empty());
+        assert!(spawned.entity_variables().is_empty());
+        assert_eq!(spawned.take_ended_flights(), [second.key]);
     }
 
     /// The damaging orb (`1E61.003`, graph `1100`): `02D5` (50 a second)
@@ -883,7 +1479,6 @@ mod tests {
     fn the_damaging_orb_hurts_the_enemy_near_it_until_its_pool_is_spent() {
         orb_spends_its_pool(Orb {
             definition: 0x0400_0000_0000_1e61,
-            graph: 0x1100,
             team: 2,
             aura: 0x04a0_0000_0000_02d5,
             rate: Value::Integer(50),
@@ -901,7 +1496,6 @@ mod tests {
     fn the_healing_orb_heals_the_hurt_ally_near_it_until_its_pool_is_spent() {
         orb_spends_its_pool(Orb {
             definition: 0x0400_0000_0000_1e60,
-            graph: 0x10ff,
             team: 1,
             aura: 0x04a0_0000_0000_02a1,
             rate: Value::Integer(65),

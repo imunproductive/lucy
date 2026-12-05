@@ -296,6 +296,8 @@ struct WorldRecord {
     /// The channel-2 shot records' projectile ids (projectiles.py
     /// `shot_events`): a launch the other clients see.
     launches: Vec<u32>,
+    /// Each channel-2 volley retains its original frame and ordered physical ids.
+    volleys: Vec<(u32, Vec<u32>)>,
     base_health: Option<f32>,
     /// The first component of an update with one component.
     updated: Option<u8>,
@@ -320,13 +322,13 @@ enum DecodedField {
     Bytes(Vec<u8>),
     /// A list of u32 (a target tag list of 76).
     U32s(Vec<u32>),
+    Leases(Vec<lucy_wire::entity::LeaseBlock>),
 }
 
 /// The components of a create or update (`lucy_wire::entity`
 /// `write_components`) when each is a 26, 29 (id and BattleTag), 44, 51
-/// (the pools), 75, 76 or 123, the components of an observed or a bot's
-/// body; `None` for any other (a player's or a bot's stand-in controller,
-/// with its 74).
+/// (the pools), 75, 76, 90 (owner projectile leases) or 123; `None` for
+/// any other (a player's or a bot's stand-in controller, with its 74).
 fn decode_components(mut reader: BitReader<'_>) -> Option<Vec<DecodedComponent>> {
     #[derive(Clone, Copy)]
     enum Kind {
@@ -336,6 +338,7 @@ fn decode_components(mut reader: BitReader<'_>) -> Option<Vec<DecodedComponent>>
         Text,
         Bytes(usize),
         U32s,
+        Leases,
     }
     /// `lucy_wire::entity` HEALTH: 48 pools, then two u32, the killer
     /// and two u8.
@@ -369,6 +372,7 @@ fn decode_components(mut reader: BitReader<'_>) -> Option<Vec<DecodedComponent>>
             51 => &HEALTH,
             75 => &[Kind::Id; 6],
             76 => &[Kind::U32s; 2],
+            90 => &[Kind::Leases],
             _ => return None,
         };
         reader.align();
@@ -417,6 +421,21 @@ fn decode_components(mut reader: BitReader<'_>) -> Option<Vec<DecodedComponent>>
                             .collect::<Result<_, _>>()
                             .ok()?,
                     )
+                }
+                Kind::Leases => {
+                    reader.align();
+                    let count = reader.bits(32).ok()? as usize;
+                    let mut blocks = Vec::with_capacity(count);
+                    for _ in 0..count {
+                        blocks.push(lucy_wire::entity::LeaseBlock {
+                            definition: reader.bits(64).ok()?,
+                            start: reader.bits(32).ok()? as u32,
+                            stop: reader.bits(32).ok()? as u32,
+                            first_id: reader.bits(32).ok()? as u32,
+                            per_frame: reader.bits(8).ok()? as u8,
+                        });
+                    }
+                    DecodedField::Leases(blocks)
                 }
             };
             fields.push(Some(value));
@@ -753,6 +772,7 @@ fn world_records(schemas: &Schemas, packet: &Packet) -> Vec<WorldRecord> {
                 release_impacts: None,
                 release_position: None,
                 launches: Vec::new(),
+                volleys: Vec::new(),
                 base_health: None,
                 updated: None,
                 components: None,
@@ -783,7 +803,12 @@ fn world_records(schemas: &Schemas, packet: &Packet) -> Vec<WorldRecord> {
                 return record;
             }
             if reader.bit().unwrap() {
-                record.launches = shot_events(&mut reader);
+                record.volleys = shot_events(&mut reader);
+                record.launches = record
+                    .volleys
+                    .iter()
+                    .flat_map(|(_, entities)| entities.iter().copied())
+                    .collect();
             }
             if reader.bit().unwrap() {
                 assert_eq!(reader.var_b().unwrap(), u32::MAX);
@@ -942,8 +967,8 @@ fn movement_state(reader: &mut BitReader<'_>) -> u32 {
 }
 
 /// The shot records after channel 2's events bit (projectiles.py
-/// `shot_events`, `write_shot`): the projectile ids they start.
-fn shot_events(reader: &mut BitReader<'_>) -> Vec<u32> {
+/// `shot_events`, `write_shot`): original frames and ordered projectile ids.
+fn shot_events(reader: &mut BitReader<'_>) -> Vec<(u32, Vec<u32>)> {
     // 0 + `small` bits, else 1 + `middle` bits, escaped to 32 bits.
     fn escaped(reader: &mut BitReader<'_>, small: usize, middle: usize) -> u32 {
         if !reader.bit().unwrap() {
@@ -956,18 +981,21 @@ fn shot_events(reader: &mut BitReader<'_>) -> Vec<u32> {
             value
         }
     }
-    let mut ids = Vec::new();
-    let mut first = true;
+    let mut volleys = Vec::new();
+    let mut frame = None;
     while reader.bit().unwrap() {
-        if first {
-            reader.var_b().unwrap();
-            first = false;
-        } else if !reader.bit().unwrap() {
-            reader.bits(4).unwrap();
-        } else {
-            let wide = reader.bit().unwrap();
-            reader.bits(if wide { 32 } else { 8 }).unwrap();
-        }
+        frame = Some(match frame {
+            None => reader.var_b().unwrap(),
+            Some(previous) => {
+                let step = if !reader.bit().unwrap() {
+                    reader.bits(4).unwrap()
+                } else {
+                    let wide = reader.bit().unwrap();
+                    reader.bits(if wide { 32 } else { 8 }).unwrap()
+                } as u32;
+                previous + step
+            }
+        });
         escaped(reader, 4, 8); // the shot counter
         assert!(!reader.bit().unwrap(), "no spread");
         assert!(!reader.bit().unwrap(), "the volley form");
@@ -980,9 +1008,12 @@ fn shot_events(reader: &mut BitReader<'_>) -> Vec<u32> {
         assert_eq!(reader.w_u16().unwrap(), 0);
         reader.advance(3 * 32 + 2 * 16).unwrap(); // origin, yaw and pitch
         if !reader.bit().unwrap() {
+            volleys.push((frame.unwrap(), Vec::new()));
             continue;
         }
         let count = reader.w_u16().unwrap();
+        assert!(count > 0, "a present physical entity list is nonempty");
+        let mut ids = Vec::with_capacity(count as usize);
         let kind = reader.bits(2).unwrap() as u32;
         let mut id = 0x8000_0000 | kind << 29 | escaped(reader, 8, 16);
         ids.push(id);
@@ -996,8 +1027,9 @@ fn shot_events(reader: &mut BitReader<'_>) -> Vec<u32> {
             }
             ids.push(id);
         }
+        volleys.push((frame.unwrap(), ids));
     }
-    ids
+    volleys
 }
 
 fn input_batch(first: u32, count: u8, yaw: i16) -> Vec<u8> {
@@ -2021,6 +2053,39 @@ impl Watcher {
     /// The first datagram from `from` with a record that passes `test`.
     fn find(&self, from: usize, test: impl Fn(&WorldRecord) -> bool) -> Option<usize> {
         (from..self.datagrams.len()).find(|&index| self.datagrams[index].1.iter().any(&test))
+    }
+
+    /// The client's native component-90 allocator, at the original shot frame f.
+    /// Owner-delivery frame K aliases must never become physical actor ids.
+    fn lease_entities(&self, definition: u32, frame: u32, count: u8) -> Vec<u32> {
+        let block = self
+            .datagrams
+            .iter()
+            .flat_map(|(_, records)| records)
+            .filter(|record| record.entity == (self.owner | 1) && record.is_create())
+            .filter_map(|record| record.components.as_ref())
+            .flatten()
+            .filter(|(index, _)| *index == 90)
+            .flat_map(|(_, fields)| fields)
+            .find_map(|field| {
+                let Some(DecodedField::Leases(blocks)) = field else {
+                    return None;
+                };
+                blocks.iter().find(|block| {
+                    block.definition as u32 == definition
+                        && (block.start..block.stop).contains(&frame)
+                })
+            })
+            .expect("the owner's native projectile lease covers the shot frame");
+        assert!(count <= block.per_frame);
+        (0..count)
+            .map(|index| {
+                0xa000_0000
+                    | (block.first_id
+                        + (frame - block.start) * u32::from(block.per_frame)
+                        + u32::from(index))
+            })
+            .collect()
     }
 
     fn controller_shows(
@@ -3910,12 +3975,10 @@ fn a_need_healing_callout_reaches_a_teammate() {
     server.stop().unwrap();
 }
 
-/// projectiles.py `_show_others`, `_ObservedProjectile`: another client
-/// sees a player's Helix Rocket as a server entity of its definition under
-/// the map (the room's first SEEN id), which a shot record in the shooter
-/// body's channel 2 starts once its create arrived and the client has the
-/// volley; it goes with the explosion's release when the rocket ends. The
-/// shooter's own client gets none of it.
+/// Another client sees the player's canonical physical Helix entity under
+/// its original native lease id, not a per-viewer synthetic SEEN id. Its
+/// shot record starts it only after the create arrived; explosion releases
+/// that same id. The shooter receives owner confirmations, not shot records.
 #[test]
 #[ignore = "requires a prepared 104319 Practice Range scene without bot VM graphs"]
 fn another_client_sees_a_players_helix_rocket() {
@@ -3938,7 +4001,8 @@ fn another_client_sees_a_players_helix_rocket() {
         .client
         .send(ACK, command_batch(next, 1, away, SECONDARY, false));
     next += 1;
-    let seen = |entity: u32| (SEEN_FIRST..SEEN_FIRST + SEEN_SPAN).contains(&entity);
+    let original = shooter.lease_entities(HELIX, next - 1, 1)[0];
+    let seen = |entity: u32| entity == original;
     pump_commanding(
         &mut [&mut shooter, &mut viewer],
         &schemas,
@@ -3961,11 +4025,11 @@ fn another_client_sees_a_players_helix_rocket() {
         .iter()
         .find(|record| seen(record.entity) && record.is_create())
         .unwrap();
-    assert_eq!(create.entity, SEEN_FIRST);
+    assert_eq!(create.entity, original);
     assert_eq!(create.definition, Some(HELIX));
     let launched = viewer
         .find(fired, |record| {
-            record.entity == shooter_body && record.launches == [SEEN_FIRST]
+            record.entity == shooter_body && record.launches == [original]
         })
         .expect("the shot record");
     assert!(
@@ -3974,14 +4038,14 @@ fn another_client_sees_a_players_helix_rocket() {
     );
     let destroyed = viewer
         .find(fired, |record| {
-            record.entity == SEEN_FIRST && record.operation == Some(3)
+            record.entity == original && record.operation == Some(3)
         })
         .unwrap();
     assert!(destroyed >= launched);
     let (_, records) = &viewer.datagrams[destroyed];
     let destroy = records
         .iter()
-        .find(|record| record.entity == SEEN_FIRST && record.operation == Some(3))
+        .find(|record| record.entity == original && record.operation == Some(3))
         .unwrap();
     assert!(
         destroy.projectile_release.is_some(),
@@ -3998,8 +4062,10 @@ fn another_client_sees_a_players_helix_rocket() {
     }
     assert!(
         shooter
-            .find(0, |record| seen(record.entity)
-                || !record.launches.is_empty())
+            .find(0, |record| {
+                (SEEN_FIRST..SEEN_FIRST + SEEN_SPAN).contains(&record.entity)
+                    || !record.launches.is_empty()
+            })
             .is_none()
     );
     server.stop().unwrap();
@@ -4074,13 +4140,12 @@ fn a_helix_at_soldiers_feet_hurts_him_and_lifts_him() {
 /// Tracer's Pulse Bomb (graph `0034` state 0; no Python reference): thrown
 /// level at a training bot 3.3 m ahead, it falls on its arc onto the bot
 /// and sticks (5 damage), and a second later explodes and kills it. The
-/// other client sees the bomb as the room's first SEEN entity of definition
-/// 0045, started by the shot record in Tracer's channel 2 and destroyed
-/// with the explosion's release once it went off; Tracer's own client gets
-/// the confirmation of the bomb she shot under her lease and its release
-/// after the explosion, and none of the other client's copy. Her graphs
-/// still reach content the debug VM refuses, so her body tolerates it as
-/// release builds do, and her ultimate fills in a second.
+/// other client sees the same physical 0045 entity under its original
+/// native lease id, started by Tracer's channel-2 shot record and released
+/// with one explosive impact. Tracer receives the original confirmation
+/// and release (plus any owner-delivery aliases), never a synthetic copy.
+/// Her graphs still reach content the debug VM refuses, so her body
+/// tolerates it as release builds do, and her ultimate fills in a second.
 #[test]
 #[ignore = "requires a prepared 104319 Practice Range scene"]
 fn a_pulse_bomb_sticks_to_a_bot_kills_it_after_its_fuse_and_another_client_sees_it() {
@@ -4171,7 +4236,7 @@ fn a_pulse_bomb_sticks_to_a_bot_kills_it_after_its_fuse_and_another_client_sees_
     let bomb = |entity: u32| entity & 0xf000_0000 == 0xa000_0000 && !seen(entity);
     let deadline = server.now() + Duration::from_secs(10);
     while messages_of(&tracer, 25005).is_empty()
-        || !released(&viewer, &seen)
+        || !released(&viewer, &bomb)
         || !released(&tracer, &bomb)
     {
         assert!(
@@ -4220,33 +4285,44 @@ fn a_pulse_bomb_sticks_to_a_bot_kills_it_after_its_fuse_and_another_client_sees_
     assert_eq!(notice[&0x84], Value::Struct(Fields::from([(0, target)])));
     let exploded = hits[1].0 as u32;
 
-    // The other client's copy.
+    // The observer's launch frame is the original physical shot frame f.
+    let (frame, entities) = viewer.datagrams[thrown.1..]
+        .iter()
+        .flat_map(|(_, records)| records)
+        .filter(|record| record.entity == tracer_body)
+        .flat_map(|record| &record.volleys)
+        .next()
+        .expect("the bomb's volley");
+    let original = tracer.lease_entities(PULSE_BOMB, *frame, 1)[0];
+    assert_eq!(entities, &[original]);
     let created = viewer
-        .find(thrown.1, |record| seen(record.entity) && record.is_create())
+        .find(thrown.1, |record| {
+            record.entity == original && record.is_create()
+        })
         .expect("the bomb's create");
     let create = viewer.datagrams[created]
         .1
         .iter()
-        .find(|record| seen(record.entity) && record.is_create())
+        .find(|record| record.entity == original && record.is_create())
         .unwrap();
     assert_eq!(
         (create.entity, create.definition),
-        (SEEN_FIRST, Some(PULSE_BOMB))
+        (original, Some(PULSE_BOMB))
     );
     let launched = viewer
         .find(created, |record| {
-            record.entity == tracer_body && record.launches == [SEEN_FIRST]
+            record.entity == tracer_body && record.launches == [original]
         })
         .expect("the shot record");
     let destroyed = viewer
         .find(launched, |record| {
-            record.entity == SEEN_FIRST && record.operation == Some(3)
+            record.entity == original && record.operation == Some(3)
         })
         .unwrap();
     assert!(viewer.ticks[destroyed] >= exploded);
     assert!(
         viewer.datagrams[destroyed].1.iter().any(|record| {
-            record.entity == SEEN_FIRST
+            record.entity == original
                 && record.projectile_release.is_some()
                 && record.release_impacts == Some(1)
         }),
@@ -4256,12 +4332,12 @@ fn a_pulse_bomb_sticks_to_a_bot_kills_it_after_its_fuse_and_another_client_sees_
     // Her own bomb: confirmed, then released after the explosion.
     let confirmed = tracer
         .find(thrown.0, |record| {
-            bomb(record.entity) && record.definition == Some(PULSE_BOMB)
+            record.entity == original && record.definition == Some(PULSE_BOMB)
         })
         .expect("the bomb's confirmation");
     let release = tracer
         .find(confirmed, |record| {
-            bomb(record.entity)
+            record.entity == original
                 && record.projectile_release.is_some()
                 && record.release_impacts == Some(1)
         })
@@ -4739,14 +4815,12 @@ fn every_pellet_hits(hero: &str, pellets: usize, damage: u64) {
 
 /// Echo's Tri-Shot (graph `19E5` state 3, her primary fire: three bolts a
 /// shot, predicted): her body's lease gives definition `2CBF` three ids a
-/// frame, so the three bolts she shot under the frame's consecutive ids
-/// are each confirmed, and each released once the server's tracking bolt
-/// (along the aim) has reached the training bot ahead of her; the other
-/// client sees that one bolt as the room's first SEEN entity, started by
-/// one shot record. Each of the three bolts of the volley's ring
-/// (`STU_613BDDB0`, leafall903/ORPHEUS 7cb4018) flies for its damage and
-/// hits the bot: three hits, where the one bolt along the aim hit once
-/// before the ring layout.
+/// frame, so every physical bolt is confirmed and independently released
+/// under its original native lease id. The observer receives all three
+/// canonical ids in one ordered volley, never an aim proxy or per-viewer
+/// synthetic ids. Every bolt of the ring (`STU_613BDDB0`,
+/// leafall903/ORPHEUS 7cb4018) hits the bot: three hits, where the one bolt
+/// along the aim hit once before the ring layout.
 #[test]
 #[ignore = "requires a prepared 104319 Practice Range scene"]
 fn echos_tri_shot_confirms_and_releases_each_bolt_under_the_lease() {
@@ -4812,7 +4886,9 @@ fn echos_tri_shot_confirms_and_releases_each_bolt_under_the_lease() {
     };
     let released = |echo: &Watcher| {
         records(echo, fired.0, &|record| {
-            bolt(record.entity) && record.projectile_release.is_some()
+            bolt(record.entity)
+                && record.projectile_release.is_some()
+                && record.release_impacts == Some(0)
         })
     };
     let deadline = server.now() + Duration::from_secs(5);
@@ -4835,9 +4911,20 @@ fn echos_tri_shot_confirms_and_releases_each_bolt_under_the_lease() {
         || hits_of(&echo).len() < 3
         || viewer
             .find(fired.1, |record| {
-                seen(record.entity) && record.operation == Some(3)
+                bolt(record.entity)
+                    && record.operation == Some(3)
+                    && record.projectile_release.is_some()
+                    && record.release_impacts == Some(0)
             })
             .is_none()
+        || records(&viewer, fired.1, &|record| {
+            bolt(record.entity)
+                && record.operation == Some(3)
+                && record.projectile_release.is_some()
+                && record.release_impacts == Some(0)
+        })
+        .len()
+            < 3
     {
         assert!(
             server.now() < deadline,
@@ -4850,22 +4937,61 @@ fn echos_tri_shot_confirms_and_releases_each_bolt_under_the_lease() {
         viewer.pump(&schemas);
     }
 
-    // Three consecutive ids of one lease frame, each confirmed once and
-    // released once.
+    // Compare with the native f/index allocator, not merely adjacent ids:
+    // a delivery-frame K alias can also happen to be consecutive.
+    let volleys: Vec<_> = viewer.datagrams[fired.1..]
+        .iter()
+        .flat_map(|(_, records)| records)
+        .filter(|record| record.entity == echo_body)
+        .flat_map(|record| &record.volleys)
+        .collect();
+    assert_eq!(volleys.len(), 1, "one complete Tri-Shot volley");
+    let (frame, entities) = volleys[0];
+    let expected = echo.lease_entities(BOLT, *frame, 3);
+    assert_eq!(entities, &expected);
     let mut ids = confirmed(&echo);
     ids.sort_unstable();
-    assert_eq!(ids.len(), 3, "{ids:x?}");
-    assert_eq!([ids[1] - ids[0], ids[2] - ids[1]], [1, 1], "{ids:x?}");
+    assert_eq!(ids, expected);
     let mut releases = released(&echo);
     releases.sort_unstable();
     assert_eq!(releases, ids);
     // Each bolt of the ring hit the bot.
     assert_eq!(hits_of(&echo), vec![Value::Unsigned(u64::from(bot)); 3]);
-    // The other client's one copy.
+    // Every observer create and independent quiet release uses that exact
+    // ordered canonical list; no fourth aim-only proxy is admitted.
     assert_eq!(
-        records(&viewer, fired.1, &|record| seen(record.entity)
+        records(&viewer, fired.1, &|record| record.definition == Some(BOLT)
             && record.is_create()),
-        [SEEN_FIRST]
+        expected
+    );
+    let mut observer_releases = records(&viewer, fired.1, &|record| {
+        bolt(record.entity)
+            && record.operation == Some(3)
+            && record.projectile_release.is_some()
+            && record.release_impacts == Some(0)
+    });
+    observer_releases.sort_unstable();
+    assert_eq!(observer_releases, expected);
+    for entity in &expected {
+        let created = viewer.created(*entity).unwrap();
+        let launched = viewer
+            .find(created, |record| {
+                record.entity == echo_body && record.launches == expected
+            })
+            .expect("the complete ordered volley");
+        let released = viewer
+            .find(launched, |record| {
+                record.entity == *entity
+                    && record.operation == Some(3)
+                    && record.projectile_release.is_some()
+                    && record.release_impacts == Some(0)
+            })
+            .expect("each physical bolt's independent quiet release");
+        assert!(created < launched && launched <= released);
+    }
+    assert!(
+        viewer.find(fired.1, |record| seen(record.entity)).is_none(),
+        "no per-viewer synthetic projectile or aim proxy"
     );
     assert_eq!(
         records(&viewer, fired.1, &|record| !record.launches.is_empty()),
@@ -5173,6 +5299,30 @@ fn anas_biotic_grenade_shows_to_her_own_client_and_its_aura_hurts_an_enemy_and_h
         })
         .unwrap();
     assert!(created < launched && launched <= destroyed);
+    // A native/server projectile allocates once at room fan-out, not once
+    // per viewer: the enemy sees the exact same physical id and full list.
+    assert_eq!(grenade(&soldier, thrown[1]), Some(copy));
+    for (watcher, from) in [(&ana, thrown[0]), (&soldier, thrown[1])] {
+        let created = watcher
+            .find(from, |record| record.entity == copy && record.is_create())
+            .unwrap();
+        let launched = watcher
+            .find(created, |record| {
+                record.entity == ana_body && record.launches == [copy]
+            })
+            .expect("the same complete native projectile volley");
+        let destroyed = watcher
+            .find(launched, |record| {
+                record.entity == copy && record.operation == Some(3)
+            })
+            .unwrap();
+        assert!(created < launched && launched <= destroyed);
+        assert!(watcher.datagrams[destroyed].1.iter().any(|record| {
+            record.entity == copy
+                && record.projectile_release.is_some()
+                && record.release_impacts == Some(1)
+        }));
+    }
     // The aura on both bodies' graphs.
     assert_eq!(health(&soldier, soldier_body), Some(unhurt - 60.0));
     assert_eq!(health(&ana, ana_body), Some((wounded + 100.0).min(FULL)));
@@ -7333,6 +7483,11 @@ fn a_firing_practice_bot_shoots_the_player() {
         })
         .expect("the rocket's destroy");
     assert!(destroyed >= launched);
+    assert!(watcher.datagrams[destroyed].1.iter().any(|record| {
+        record.entity == rocket
+            && record.projectile_release.is_some()
+            && record.release_impacts == Some(1)
+    }));
     server.stop().unwrap();
 }
 

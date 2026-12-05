@@ -621,7 +621,6 @@ fn shooters_hit_other_teams_and_everyone_in_a_free_for_all() {
                 )
                 .unwrap(),
             ),
-            Arc::default(),
             0,
             0,
             0.0,
@@ -629,6 +628,7 @@ fn shooters_hit_other_teams_and_everyone_in_a_free_for_all() {
         ),
         next_rocket: 0,
         landed: Vec::new(),
+        projectile_contacts: Vec::new(),
         auras: Vec::new(),
         counted: Vec::new(),
         modified: Vec::new(),
@@ -1070,6 +1070,7 @@ fn the_biotic_rifle_heals_hurt_allies_and_damages_enemies() {
             .step_projectile(
                 &mut scene,
                 SHOOTER,
+                None,
                 &mut flight,
                 context,
                 &mut hits,
@@ -1100,6 +1101,7 @@ fn the_biotic_rifle_heals_hurt_allies_and_damages_enemies() {
             .step_projectile(
                 &mut scene,
                 SHOOTER,
+                None,
                 &mut flight,
                 context,
                 &mut hits,
@@ -1235,6 +1237,7 @@ fn a_projectile_deals_with_the_modifiers_of_its_launch() {
                 .step_projectile(
                     &mut scene,
                     SHOOTER,
+                    None,
                     &mut flight,
                     context,
                     &mut hits,
@@ -1503,6 +1506,7 @@ fn zero_amount_healing_hits_deliver_aura_without_enemy_damage_or_combat_credit()
             .step_projectile(
                 &mut scene,
                 SHOOTER,
+                None,
                 &mut flight,
                 ShotContext { tick, ..context },
                 &mut hits,
