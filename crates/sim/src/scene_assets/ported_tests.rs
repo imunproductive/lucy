@@ -331,6 +331,35 @@ fn ana_and_widowmaker_walk_at_35_percent_once_fully_zoomed() {
     }
 }
 
+/// Reinhardt's barrier pitch limit (`0095` rid57, `STU_6EDA44A7` into
+/// #502, scalar 31) casts down from points ahead of him, and before the
+/// Range's spawn it meets a slope and a step on the canonical query world
+/// with its native packet ([`lucy_script::expr::DROP_QUERY`]). The cases
+/// are the client's own casts (ReinhardtMove, Range, barrier raised while
+/// walking from the spawn (54.5654296875, 1, 42.1474609375) along +z; a hook
+/// at `0x7FF789C34676` read start, end and hit): the floor 1.5 m ahead at
+/// rest, then the slope and the step's top, to the float32 bit. (The
+/// scripts' f64 ray view met the step's top at 2.160738, a millimetre low.)
+#[test]
+#[ignore = "requires a prepared 104319 Practice Range scene"]
+fn the_barriers_ground_drop_meets_the_step_before_the_range_spawn_as_the_client() {
+    let scene = practice_range(Unknowns::for_build());
+    let rays = scene.map_rays();
+    let x = 54.565_43_f32;
+    for (start_y, z, hit_y) in [
+        (2.0, 43.647_46_f32, 0.999_998_8_f32),
+        (3.0, 44.290_04, 1.964_918_6),
+        (3.0, 44.413_086, 2.161_778_5),
+        (3.0, 44.474_61, 2.168_827_5),
+    ] {
+        assert_eq!(
+            rays.scene_point([x, start_y, z], [x, 0.0, z], lucy_script::expr::DROP_QUERY),
+            Some(Some([x, hit_y, z])),
+            "{z}"
+        );
+    }
+}
+
 #[test]
 fn query_only_native_parts_follow_original_groups_and_model_lifecycle() {
     use lucy_physics::{

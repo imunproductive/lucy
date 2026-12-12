@@ -148,6 +148,13 @@ impl Posture {
         self.spring.primary
     }
 
+    /// The model's lift above the feet: the first spring offset less the
+    /// second (state +44 − +48, 0x7FF789B6E17A), which leaves the step
+    /// smoothing and not a stance change's part.
+    pub fn model_lift(&self) -> f32 {
+        self.spring.primary - self.spring.secondary
+    }
+
     pub fn spring_speed(&self) -> f32 {
         self.spring.speed
     }

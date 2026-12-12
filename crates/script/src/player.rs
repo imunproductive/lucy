@@ -113,6 +113,10 @@ pub struct PlayerWorld {
     pub ai: Option<AiControl>,
     pub body_filter: u64,
     pub position: [f64; 3],
+    /// How far the body's model stands above its feet along its up, the
+    /// step-smoothing spring (`lucy_physics::mover::Mover::model_lift`).
+    /// Its position as the scripts read it is the model's.
+    pub model_lift: f32,
     /// A native actor's authoritative component-1 pose, when its producer supplies it.
     pub model_transform: Option<crate::expr::EntityTransform>,
     /// The body's base eye height above its feet (crouched or not), before
@@ -868,16 +872,13 @@ impl World for PlayerWorld {
         }
         let listed = self.listed(entity);
         let root = if entity == self.entity {
-            self.model_transform
-                .or_else(|| {
-                    listed.and_then(|body| body.transform).map(|mut frame| {
-                        frame.translation = self.position;
-                        frame
-                    })
-                })
-                .unwrap_or_else(|| {
+            self.model_transform.unwrap_or_else(|| {
+                let mut frame = listed.and_then(|body| body.transform).unwrap_or_else(|| {
                     EntityTransform::from_position_yaw(self.position, self.movement.yaw)
-                })
+                });
+                frame.translation = self.model_position(&frame);
+                frame
+            })
         } else if let Some(body) = listed {
             body.transform
                 .unwrap_or_else(|| EntityTransform::from_position_yaw(body.feet, body.yaw_units()))
@@ -1298,6 +1299,7 @@ impl PlayerWorld {
             ai: None,
             body_filter,
             position: [0.0; 3],
+            model_lift: 0.0,
             model_transform: None,
             eye_height: None,
             movement: Movement::default(),
@@ -1476,6 +1478,17 @@ impl PlayerWorld {
             .iter()
             .flatten()
             .find(|body| body.entity == entity)
+    }
+
+    /// Its own model's position: the feet plus `frame`'s up times the
+    /// model lift, in f32 as 0x7FF789B6E110 adds them.
+    fn model_position(&self, frame: &crate::expr::EntityTransform) -> [f64; 3] {
+        if self.model_lift == 0.0 {
+            return self.position;
+        }
+        std::array::from_fn(|axis| {
+            f64::from(self.position[axis] as f32 + frame.rows[axis][1] as f32 * self.model_lift)
+        })
     }
 
     /// Install the one shared current-entity snapshot. Creation positions
@@ -1743,6 +1756,19 @@ mod tests {
             world.model_transform = Some(own);
             assert_eq!(world.entity_transform(site, BODY, None, None), Some(own));
             world.model_transform = None;
+            // Reinhardt settling onto the Practice Range's step: springs
+            // at steps 24379 and 24145 of [-2.8, 1] above feet 1.013671875.
+            // The client cast his barrier's ground drop from 3.0408080
+            // (two metres above his model).
+            let position = world.position;
+            world.position = [54.594_726_562_5, 1.013_671_875, 43.641_601_562_5];
+            let decode = |steps: f32| (1.0_f32 + 2.8) * (steps / 32_768.0) - 2.8;
+            world.model_lift = decode(24_379.0) - decode(24_145.0);
+            let lifted = world.entity_transform(site, BODY, None, None).unwrap();
+            assert_eq!(lifted.translation[1] as f32 + 2.0, 3.040_808);
+            assert_eq!(lifted.translation[0], 54.594_726_562_5);
+            world.model_lift = 0.0;
+            world.position = position;
             let listed = &mut world.targets.as_mut().unwrap()[1];
             listed.transform = None;
             listed.model_frames = None;

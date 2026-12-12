@@ -40,12 +40,15 @@
 //!   [`ActiveModifiers::limit_velocity`]).
 //! - 20 jump, 21 crouch, 36 landing limit: intents.
 //! - 26 scales queued knockback (mover +0x4DC, `0x7FF789B42420`).
+//! - 25 above 1.1920929e-5 puts the body in both team categories (byte
+//!   +0x14DB, read by the category/mask word `0x7FF789B463F0`;
+//!   [`super::Mover::blocks_both_teams`]).
 //! - 27 scales displacement time, clamped to 0..100 (mover +0x4E0,
 //!   `0x7FF789B4DFF6`); it leaves the velocity and spring updates alone.
 //! - Not traced to a field, applied as the Python reference has them or not
 //!   at all: 4, 5, 6 and 8 (the decel_ground_* and decel_air_base scales
 //!   below), 12 (a runtime value at +0x4D4), 23 (runtime bytes +0x4D0 and
-//!   +0x4D1), 24, 25 (byte +0x14DB) and 37.
+//!   +0x4D1), 24 and 37.
 //! - Vector channels retain their full values in [`VectorModifierTimeline`].
 
 use std::{cmp::Ordering, collections::BTreeMap};
@@ -54,13 +57,15 @@ mod vectors;
 pub use vectors::{ActiveVectorModifiers, VectorModifier, VectorModifierTimeline};
 
 use crate::mover::settings::MoverSettings;
-use lucy_wire::commands::{FRAME_HALF, frame_distance};
+use lucy_wire::commands::{Command, FRAME_HALF, frame_distance};
 
 pub const JUMP_INTENT: u8 = 20;
 pub const CROUCH_INTENT: u8 = 21;
 pub const LAND_LIMIT: u8 = 36;
 /// The knockback scale ([`super::Mover::knockback_scale`]).
 pub const KNOCKBACK_SCALE: u8 = 26;
+/// Both team categories ([`super::Mover::blocks_both_teams`]).
+pub const BOTH_TEAMS: u8 = 25;
 /// Factor on the normal move's displacement time, not its velocity tick.
 pub const MOVE_TIME_SCALE: u8 = 27;
 pub(crate) const CAP_TINY: f64 = 1.1920929e-5;
@@ -249,16 +254,173 @@ pub struct Modifier {
     pub priority: f64,
 }
 
-/// The scalar and vector lists projected together from active graph states.
+/// The scalar and vector lists projected together from active graph states,
+/// with the view limits of the active `STU_9935FBC8` states.
 #[derive(Debug, Default)]
 pub struct MovementModifiers {
     pub scalars: BTreeMap<ModifierKey, Modifier>,
     pub vectors: BTreeMap<ModifierKey, VectorModifier>,
+    /// The merged block of the active view limits, none while no view
+    /// limits state is on.
+    pub view_limits: Option<ViewLimits>,
 }
 
 impl MovementModifiers {
     pub fn is_empty(&self) -> bool {
-        self.scalars.is_empty() && self.vectors.is_empty()
+        self.scalars.is_empty() && self.vectors.is_empty() && self.view_limits.is_none()
+    }
+}
+
+/// The mover's view limits block (`+0x48`), radians: the facing's yaw and
+/// pitch, then the least yaw and pitch and the greatest yaw and pitch. The
+/// command path `0x7FF789B7EA20` holds each command's view in it
+/// (`0x7FF789ACD370`) before the mover ticks and records it.
+pub type ViewLimits = [f32; 6];
+
+/// A new mover's block, before any view limits state began (read in the
+/// original client).
+pub const VIEW_UNLIMITED: ViewLimits = [0.0, 0.0, -1.0e10, -1.0e10, 1.0e10, 1.0e10];
+
+/// The pitch the merge keeps the block within (`0x7FF789BBD040`).
+const VIEW_PITCH_LIMIT: f32 = 1.553_343;
+
+/// The least and greatest offset of a merge without states
+/// (`0x7FF789BBCB0D`).
+const VIEW_NO_RANGE: f32 = 174_532.9;
+
+/// One view limits state's evaluated values, radians: facing yaw and
+/// pitch, least yaw and pitch, greatest yaw and pitch (the state's
+/// `+0x1EC`..`+0x200`).
+pub type ViewLimitState = [f32; 6];
+
+/// Merge the states that are on into the block, as `0x7FF789BBC810` does
+/// at every begin, update and end: the last state's facing (plus the yaw
+/// of the entity the body stands on, none for the server's bodies), the
+/// greatest least offsets and the least greatest offsets around it, the
+/// pitches kept within ±89°. No states leave offsets of ±174532.91.
+pub fn merge_view_limits(states: impl IntoIterator<Item = ViewLimitState>) -> ViewLimits {
+    let [mut yaw, mut pitch] = [0.0_f32; 2];
+    let (mut yaw_min, mut yaw_max) = (-VIEW_NO_RANGE, VIEW_NO_RANGE);
+    let (mut pitch_min, mut pitch_max) = (-VIEW_NO_RANGE, VIEW_NO_RANGE);
+    for [
+        facing_yaw,
+        facing_pitch,
+        least_yaw,
+        least_pitch,
+        most_yaw,
+        most_pitch,
+    ] in states
+    {
+        yaw = facing_yaw;
+        pitch = facing_pitch;
+        yaw_min = yaw_min.max(least_yaw);
+        pitch_min = pitch_min.max(least_pitch);
+        yaw_max = yaw_max.min(most_yaw);
+        pitch_max = pitch_max.min(most_pitch);
+    }
+    let pitch_bound = |offset: f32| (offset + pitch).clamp(-VIEW_PITCH_LIMIT, VIEW_PITCH_LIMIT);
+    [
+        yaw,
+        pitch,
+        yaw_min + yaw,
+        pitch_bound(pitch_min),
+        yaw_max + yaw,
+        pitch_bound(pitch_max),
+    ]
+}
+
+/// Hold a command's view within `block` (`0x7FF789ACD370`): the yaw
+/// turned by a whole turn to within half a turn of the facing, each part
+/// clamped to its range; when either was out of range, both are written
+/// back in turn units rounded half away from zero.
+pub fn hold_view(block: &ViewLimits, command: &mut Command) {
+    use std::f32::consts::{PI, TAU};
+    const UNIT_RADIANS: f32 = 0.000_095_873_8;
+    const RADIAN_UNITS: f32 = 10_430.378;
+    let [facing, _, yaw_min, pitch_min, yaw_max, pitch_max] = *block;
+    let mut yaw = f32::from(command.yaw as i16) * UNIT_RADIANS;
+    let mut pitch = f32::from(command.pitch as i16) * UNIT_RADIANS;
+    if yaw + PI < facing {
+        yaw += TAU;
+    } else if yaw - PI > facing {
+        yaw -= TAU;
+    }
+    let mut held = false;
+    if yaw < yaw_min {
+        yaw = yaw_min;
+        held = true;
+    } else if yaw > yaw_max {
+        yaw = yaw_max;
+        held = true;
+    }
+    if pitch < pitch_min {
+        pitch = pitch_min;
+    } else if pitch > pitch_max {
+        pitch = pitch_max;
+    } else if !held {
+        return;
+    }
+    let units = |radians: f32| {
+        let scaled = radians * RADIAN_UNITS;
+        let rounded = if scaled >= 0.0 {
+            scaled + 0.5
+        } else {
+            scaled - 0.5
+        };
+        i32::from(rounded as i32 as i16)
+    };
+    command.yaw = units(yaw);
+    command.pitch = units(pitch);
+}
+
+/// The blocks the graphs set, each from the frame after the command that
+/// set it, as [`ModifierTimeline`] takes modifiers.
+#[derive(Debug)]
+pub struct ViewLimitTimeline {
+    /// The block before the oldest kept change.
+    before: ViewLimits,
+    changes: Vec<(u32, ViewLimits)>,
+}
+
+impl Default for ViewLimitTimeline {
+    fn default() -> Self {
+        Self {
+            before: VIEW_UNLIMITED,
+            changes: Vec::new(),
+        }
+    }
+}
+
+impl ViewLimitTimeline {
+    /// After a simulated command: the states' merged block, or none while
+    /// no view limits state is on. An ended block stays as the merge of no
+    /// states; a new mover's stays unlimited until a state begins.
+    pub fn track(&mut self, frame: u32, merged: Option<ViewLimits>) {
+        let latest = self.changes.last().map_or(self.before, |(_, block)| *block);
+        let block = match merged {
+            Some(block) => block,
+            None if latest == VIEW_UNLIMITED => return,
+            None => merge_view_limits([]),
+        };
+        if block == latest {
+            return;
+        }
+        let next = frame.wrapping_add(1);
+        while let Some(&(start, old)) = self.changes.first()
+            && frame_distance(next, start) >= FRAME_HALF / 2
+        {
+            self.before = old;
+            self.changes.remove(0);
+        }
+        self.changes.push((next, block));
+    }
+
+    pub fn at(&self, frame: u32) -> ViewLimits {
+        self.changes
+            .iter()
+            .rev()
+            .find(|(start, _)| reached(frame, *start))
+            .map_or(self.before, |(_, block)| *block)
     }
 }
 
@@ -845,5 +1007,60 @@ mod tests {
         };
         let active = state.with_once(&[once]);
         assert_eq!(active.limit_velocity([0.0, 5.0, 0.0], 6.0), [0.0, 0.0, 0.0]);
+    }
+
+    /// Reinhardt holding FIRE behind his barrier (`0095` st43): the view
+    /// limits face his yaw at the begin, 180°, with ranges of 0. The
+    /// original client's mover read the block [π, 0, π, 0, π, 0] and held a
+    /// command turned to 240° (−21845) at 32768, which its records showed.
+    #[test]
+    fn the_view_limits_hold_a_turned_command_at_the_facing() {
+        let facing = 180.0_f32 * 0.017_453_292;
+        let block = merge_view_limits([[facing, 0.0, 0.0, 0.0, 0.0, 0.0]]);
+        assert_eq!(block, [facing, 0.0, facing, 0.0, facing, 0.0]);
+        let mut command = Command {
+            yaw: -21_845,
+            pitch: 300,
+            ..Command::default()
+        };
+        hold_view(&block, &mut command);
+        assert_eq!((command.yaw, command.pitch), (-32_768, 0));
+        // Within range nothing is written back.
+        let free = merge_view_limits([[0.0, 0.0, -1.0, -0.5, 1.0, 0.5]]);
+        let mut inside = Command {
+            yaw: 5_000,
+            pitch: -3_000,
+            ..Command::default()
+        };
+        hold_view(&free, &mut inside);
+        assert_eq!((inside.yaw, inside.pitch), (5_000, -3_000));
+        // A held pitch rounds half away from zero: 0.5 rad is 5215.189.
+        inside.pitch = 9_000;
+        hold_view(&free, &mut inside);
+        assert_eq!((inside.yaw, inside.pitch), (5_000, 5_215));
+    }
+
+    #[test]
+    fn view_limits_hold_from_the_next_frame_and_leave_the_pitch_within_89_degrees() {
+        let mut timeline = ViewLimitTimeline::default();
+        timeline.track(9, None);
+        assert_eq!(timeline.at(10), VIEW_UNLIMITED);
+        let block = merge_view_limits([[1.0, 0.0, 0.0, 0.0, 0.0, 0.0]]);
+        timeline.track(10, Some(block));
+        assert_eq!(timeline.at(10), VIEW_UNLIMITED);
+        assert_eq!(timeline.at(11), block);
+        timeline.track(20, None);
+        assert_eq!(timeline.at(20), block);
+        let released = timeline.at(21);
+        assert_eq!(
+            released,
+            [0.0, 0.0, -174_532.9, -1.553_343, 174_532.9, 1.553_343]
+        );
+        let mut down = Command {
+            pitch: 16_384,
+            ..Command::default()
+        };
+        hold_view(&released, &mut down);
+        assert_eq!(down.pitch, 16_202);
     }
 }

@@ -951,6 +951,29 @@ impl MapRays for SceneRays {
     fn map_mask(&self, profile: Option<u64>) -> u16 {
         self.profiles.map_mask(profile)
     }
+
+    /// Entity-owned proxies are admitted as the static world is, as the
+    /// terrain cast does (loose end: their owners' include words).
+    fn scene_point(
+        &self,
+        start: [f32; 3],
+        end: [f32; 3],
+        filter: lucy_physics::contact::world::SceneFilter,
+    ) -> Option<Option<[f32; 3]>> {
+        let hit = self
+            .placeables
+            .contacts
+            .as_ref()?
+            .scene_cast(lucy_physics::contact::world::SceneCast {
+                start,
+                end,
+                radius: 0.0,
+                filter,
+                hit_initial_overlap: false,
+            })
+            .ok()?;
+        Some(hit.map(|hit| hit.point))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -696,6 +696,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
             ));
         }
         self.positioned(mover.pose(), mover.record().parent, step == BodyStep::Posed);
+        self.world.model_lift = mover.model_lift();
         let speed_scale = Some(mover.speed_scale());
         let speed_changed = self.world.speed_scale != speed_scale;
         self.world.speed_scale = speed_scale;

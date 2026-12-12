@@ -31,7 +31,8 @@ use crate::{
         world::{ContactWorld, StaticGeometry, StaticShape},
     },
     mover::modifiers::{
-        ActiveModifiers, CROUCH_INTENT, Modifier, ModifierKey, ModifierTimeline, Operation,
+        ActiveModifiers, BOTH_TEAMS, CROUCH_INTENT, KNOCKBACK_SCALE, Modifier, ModifierKey,
+        ModifierTimeline, Operation,
     },
 };
 
@@ -964,6 +965,60 @@ fn a_queued_push_uses_the_late_velocity_stage_at_its_due_frame() {
     assert!(!slid.airborne());
     assert_eq!(slid.velocity(), [4.0, 0.0, 0.0]);
     assert_eq!(slid.position(), [0.064453125, 1.0, 0.0]);
+}
+
+/// The queue `0x7FF789B42420` scales a push by the knockback scale of the
+/// last move (mod 26, mover `+0x4DC`, a float32 product) and drops it at 0;
+/// mod 25 puts the body in both team categories from the frame after it
+/// turned on. Reinhardt's passive `00A4` st4 multiplies mod 26 by 0.7; his
+/// Charge holds mod 25 at 1 while it carries a pin (`007D` st34).
+#[test]
+fn the_knockback_scale_takes_a_push_down_and_mod_25_takes_both_teams() {
+    let key = ModifierKey {
+        instance: 1,
+        state: 4,
+        slot: 0,
+    };
+    let run = |modifiers: &[Modifier], push: f64| {
+        let mut body = Body::soldier([0.0, 1.0, 0.0], None);
+        body.walk(5, stand(0));
+        body.mover.track_modifiers(
+            4,
+            &modifiers
+                .iter()
+                .enumerate()
+                .map(|(slot, &modifier)| (ModifierKey { slot, ..key }, modifier))
+                .collect(),
+        );
+        let before = body.mover.blocks_both_teams();
+        body.walk(1, stand(5));
+        body.mover.push([push, 0.0, 0.0]);
+        body.walk(1, stand(6));
+        (
+            before,
+            body.mover.blocks_both_teams(),
+            body.velocity(),
+            body.position(),
+        )
+    };
+    let scalar = |index, operation, value| Modifier {
+        index,
+        operation,
+        value,
+        priority: 0.0,
+    };
+    let passive = scalar(KNOCKBACK_SCALE, Operation::Multiply, 0.7);
+    let scaled = f64::from(0.7_f32 * 4.0_f32);
+    let (_, _, velocity, position) = run(&[passive], 4.0);
+    assert_eq!((velocity, position), {
+        let (_, _, velocity, position) = run(&[], scaled);
+        (velocity, position)
+    });
+    let held = scalar(KNOCKBACK_SCALE, Operation::Set, 0.0);
+    assert_eq!(run(&[held], 4.0).2, [0.0; 3]);
+    let (before, after, _, _) = run(&[scalar(BOTH_TEAMS, Operation::Set, 1.0)], 0.0);
+    assert!(!before && after);
+    assert!(!run(&[], 0.0).1);
 }
 
 fn speed_mod(operation: Operation, value: f64) -> Modifier {

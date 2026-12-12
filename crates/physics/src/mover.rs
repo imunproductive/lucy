@@ -100,8 +100,9 @@ use crate::{
     mover::ground::{GroundProbe, ProbePose, pogo, standing_body},
     mover::kinematics::{Ground, MotionInput, Poses, VelocityStep, poses},
     mover::modifiers::{
-        KNOCKBACK_SCALE, MOVE_TIME_SCALE, Modifier, ModifierKey, ModifierTimeline, TAKE_OFF,
-        VectorModifier, VectorModifierTimeline, VelocityChange, VelocityElement, narrow,
+        BOTH_TEAMS, CAP_TINY, KNOCKBACK_SCALE, MOVE_TIME_SCALE, Modifier, ModifierKey,
+        ModifierTimeline, TAKE_OFF, VectorModifier, VectorModifierTimeline, VelocityChange,
+        VelocityElement, ViewLimitTimeline, ViewLimits, hold_view, narrow,
     },
     mover::posture::{
         CROUCHED, IN_AIR, JUMPED, NOT_GROUND_UNDER, Posture, PostureStep, TOUCHING, snap,
@@ -213,6 +214,7 @@ pub struct Mover {
     posture: Posture,
     modifiers: ModifierTimeline,
     vector_modifiers: VectorModifierTimeline,
+    view_limits: ViewLimitTimeline,
     last_command: Option<Command>,
     last_input: Option<u32>,
     pose: Movement,
@@ -238,6 +240,9 @@ pub struct Mover {
     speed_scale: f64,
     /// The knockback scale of the last move (mod 26, mover `+0x4DC`).
     knockback_scale: f64,
+    /// Whether the last move's mod 25 put the body in both team categories
+    /// (mover byte `+0x14DB`, [`Mover::blocks_both_teams`]).
+    both_teams: bool,
     /// The platform it stands on, with its pose in the platform's frame
     /// ([`platform`]).
     riding: Option<platform::Riding>,
@@ -261,6 +266,7 @@ impl Mover {
             category,
             probe: GroundProbe::new(&base)?,
             vector_modifiers: VectorModifierTimeline::default(),
+            view_limits: ViewLimitTimeline::default(),
             body: standing_body(&base, world, position, category),
             posture,
             modifiers: ModifierTimeline::default(),
@@ -284,6 +290,7 @@ impl Mover {
             velocity_changes: Vec::new(),
             speed_scale: 1.0,
             knockback_scale: 1.0,
+            both_teams: false,
             riding: None,
             platforms: None,
         })
@@ -360,6 +367,16 @@ impl Mover {
         self.knockback_scale
     }
 
+    /// Whether the body's mover category is both teams' (8 | 16) since its
+    /// last move: mod 25 above 1.1920929e-5 sets byte `+0x14DB`
+    /// (`0x7FF789B4CBA0` @`0x7FF789B4D895`), which the category/mask word
+    /// `0x7FF789B463F0` turns into category 24, so the movers of both teams
+    /// meet it. Reinhardt's Charge holds mod 25 at 1 while it carries a
+    /// pinned enemy (`007D` st34 under st11, `count(#562) > 0`).
+    pub fn blocks_both_teams(&self) -> bool {
+        self.both_teams
+    }
+
     pub fn crouched(&self) -> bool {
         self.posture.crouched()
     }
@@ -422,22 +439,41 @@ impl Mover {
         self.vector_modifiers.track(frame, active);
     }
 
+    /// The view limits block the graphs' states merge to after `frame`, or
+    /// none while no view limits state is on ([`ViewLimitTimeline::track`]).
+    pub fn track_view_limits(&mut self, frame: u32, merged: Option<ViewLimits>) {
+        self.view_limits.track(frame, merged);
+    }
+
     /// Queue native knockback for the next posed frame's late velocity
     /// stage, after ordinary friction/gravity and velocity modifiers.
     /// An eligible upward delta takes off then, with air ticks from zero.
-    /// Pushes before that frame add up.
+    /// Pushes before that frame add up. The queue `0x7FF789B42420` scales
+    /// the push by the knockback scale of the last move (mod 26, mover
+    /// `+0x4DC`, float32) and drops it when that is 0.
     pub fn push(&mut self, velocity: [f64; 3]) {
-        if !velocity.iter().all(|part| part.is_finite()) {
+        if !velocity.iter().all(|part| part.is_finite()) || self.knockback_scale <= 0.0 {
             return;
         }
+        let scale = self.knockback_scale as f32;
+        self.queue_push(velocity.map(|part| f64::from(scale * part as f32)));
+    }
+
+    fn queue_push(&mut self, velocity: [f64; 3]) {
         let pending = self.push.get_or_insert([0.0; 3]);
         for (pending, part) in pending.iter_mut().zip(velocity) {
             *pending += part;
         }
     }
 
-    /// Add an impulse when `frame` is posed, without advancing it on room time.
+    /// Add an impulse when `frame` is posed, without advancing it on room
+    /// time, scaled now as [`Mover::push`] scales.
     pub fn push_at(&mut self, frame: u32, velocity: [f64; 3]) {
+        if !velocity.iter().all(|part| part.is_finite()) || self.knockback_scale <= 0.0 {
+            return;
+        }
+        let scale = self.knockback_scale as f32;
+        let velocity = velocity.map(|part| f64::from(scale * part as f32));
         let index = self
             .scheduled_pushes
             .partition_point(|(at, _)| *at <= frame);
@@ -451,7 +487,7 @@ impl Mover {
             .is_some_and(|(at, _)| *at <= frame)
         {
             let (_, impulse) = self.scheduled_pushes.pop_front().unwrap();
-            self.push(impulse);
+            self.queue_push(impulse);
         }
         let Some(push) = self.push.take() else {
             return velocity;
@@ -602,6 +638,15 @@ impl Mover {
     /// offset (`Mover._lift` in `ow174/game/mover.py`).
     fn lift(&self) -> f32 {
         pogo(&self.base, self.posture.crouched()) as f32 + self.posture.spring_offset()
+    }
+
+    /// How far its model (component 1) stands above the feet along its up:
+    /// the step-smoothing spring (0x7FF789B6E110 places the entity at the
+    /// feet plus the rotated up times state +44 − +48). Statescript reads
+    /// the body's position from there, so a body settling onto a step
+    /// casts its rays from above its feet.
+    pub fn model_lift(&self) -> f32 {
+        self.posture.model_lift()
     }
 
     /// Move the capsule by the velocity (along the ground when grounded)
@@ -1167,6 +1212,7 @@ mod tests {
         let settings = active.settings(&mover.base);
         mover.speed_scale = active.speed_scale();
         mover.knockback_scale = active.intent(KNOCKBACK_SCALE, 1.0).max(0.0);
+        mover.both_teams = active.intent(BOTH_TEAMS, 0.0) > CAP_TINY;
         let input = MotionInput::new(&command, &active, &active_vectors);
         let start = mover.ride_in_world(dt as f32);
         let [sx, sy, sz] = start.shift.map(f64::from);
