@@ -442,9 +442,21 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         Ok(())
     }
 
+    /// A chase's frame (`0x7FF78AAB1050`): the destination evaluated again,
+    /// then the step toward it. One that keeps running (`m_CB671004`) goes
+    /// on after it arrives, as the client's update does (it has no arrival
+    /// gate): it follows a destination that moves on and arrives again
+    /// (`0x7FF78AAB0960` posts the arrival only when the value changes);
+    /// Reinhardt's barrier pitch limit `0095` st21 follows the ground
+    /// ahead of him so (#502). Others finish at the arrival.
     pub(super) fn tick_chase(&mut self, key: StateKey) -> Result<(), InitFault> {
         let id = key.instance;
         let now = self.machine.now_ms;
+        let node = self
+            .graph(id)
+            .state(usize::from(key.raw))
+            .expect("chase state");
+        let keep_running = configured(node, "m_CB671004");
         let Some(state) = self.state_mut(key) else {
             return Ok(());
         };
@@ -454,21 +466,18 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         };
         let elapsed = (now - chase.last_ms) as i64;
         chase.last_ms = now;
-        if elapsed == 0 || chase.reached {
+        if elapsed == 0 || chase.reached && !keep_running {
             return Ok(());
         }
         let mut next = chase.clone();
         let before = target.map(|target| self.machine.value(target, None));
-        let node = self
-            .graph(id)
-            .state(usize::from(key.raw))
-            .expect("chase state");
         let Some(destination) =
             self.evaluate(id, node, field(&node.fields, "m_destination"), Some(key))
         else {
             return Ok(());
         };
         let destination = chase_value(&destination);
+        let (was_reached, was) = (next.reached, next.current.clone());
         if let Some(remaining) = next.remaining_ms {
             if remaining <= elapsed {
                 next.current = destination;
@@ -504,14 +513,14 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                     };
             }
         }
-        let reached = next.reached;
+        let arrived = next.reached && !(was_reached && next.current == was);
         self.state_mut(key).expect("active chase").chase = Some(next);
         if let (Some(target), Some(before)) = (target, before) {
             self.notify_value(target, &before, None)?
         }
-        if reached {
+        if arrived {
             self.post(id, Event::ChaseReached(key.raw))?;
-            if !configured(node, "m_CB671004") {
+            if !keep_running {
                 self.post(id, Event::Finish(key.raw))?
             }
         }

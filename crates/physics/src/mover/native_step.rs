@@ -4,14 +4,18 @@ use super::*;
 
 impl Mover {
     /// All native requests remain installed. A hook's handled bit is ORed
-    /// across rows; individual handlers decide whether to honor it.
+    /// across rows; individual handlers decide whether to honor it. The
+    /// command's view is held within the view limits first, as the
+    /// client's command path does before the mover ticks
+    /// ([`hold_view`]).
     pub fn step_pose_requests<'a>(
         &mut self,
         rays: &TriangleIndex,
-        command: Command,
+        mut command: Command,
         dt: f64,
         requests: impl Iterator<Item = Request<'a>> + Clone,
     ) -> Result<(), HullContactError> {
+        hold_view(&self.view_limits.at(command.frame), &mut command);
         let mut rows = std::mem::take(&mut self.native);
         let result = rows
             .sync(self, requests, command.frame)
@@ -42,6 +46,7 @@ impl Mover {
             .set_character_collision(f64::from(settings.character_collision) > 0.000_011_920_929);
         self.speed_scale = active.speed_scale();
         self.knockback_scale = active.intent(KNOCKBACK_SCALE, 1.0).max(0.0);
+        self.both_teams = active.intent(BOTH_TEAMS, 0.0) > CAP_TINY;
         let mut input = MotionInput::new(&command, &active, &active_vectors);
         // Slot7: Turn does not consult the prior handled flag.
         let mut turn_yaw = self.pose.yaw;

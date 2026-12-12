@@ -49,7 +49,7 @@ use crate::{
 };
 use lucy_content::{
     hero_settings::{HeroSetting, HeroSettings, SENT_SETTINGS, SettingDefault, script_settings},
-    heroes::{ANA, DOOMFIST, GENJI, Hero, SOLDIER, WIDOWMAKER},
+    heroes::{ANA, DOOMFIST, GENJI, Hero, REINHARDT, SOLDIER, WIDOWMAKER},
     parameters::{ClientGameMessage, HeroSelectRequest, OPEN_OR_CLOSE, PICK_HERO, ParameterValue},
 };
 use lucy_core::tick::{MAX_LEASE_FRAME, TICK_PERIOD};
@@ -219,11 +219,18 @@ fn clock_flags(lead: i32) -> u8 {
 /// corrected. His Rocket Punch's dash is server-only (`0D06` st42), so his
 /// client follows it from these records. Genji is corrected now that his
 /// graph-driven jumps, wall/ledge motion and character-collision modifier
-/// run on the server. A zero correction-gate return without an owner record
-/// is not a prediction comparison. Other heroes stay out until the server
-/// runs all of their movement (`docs/notes/behavior.md`, "Owner corrections");
-/// they get their body's records only in windows ([`server_shows_owner_movement`]).
-const CORRECTED_HEROES: [u64; 5] = [SOLDIER, ANA, WIDOWMAKER, DOOMFIST, GENJI];
+/// run on the server. Reinhardt is corrected since 2026-12-05
+/// (ReinhardtMove, refs report ReinhardtMove.md): his barrier's pitch
+/// limit (`0095`'s ChaseVar #502 over the ground drop, cast from his model
+/// above the step spring), the view limits that hold his yaw while he
+/// fires behind it, mods 25 and 26 and his Charge's states run on the
+/// server; uncorrected, his server body stayed metres from his client
+/// after a contact only one side met. A zero correction-gate return
+/// without an owner record is not a prediction comparison. Other heroes
+/// stay out until the server runs all of their movement
+/// (`docs/notes/behavior.md`, "Owner corrections"); they get their body's
+/// records only in windows ([`server_shows_owner_movement`]).
+const CORRECTED_HEROES: [u64; 6] = [SOLDIER, ANA, WIDOWMAKER, DOOMFIST, GENJI, REINHARDT];
 
 /// How long an uncorrected hero's owner still gets his body's records after
 /// the movement that needed them (upstream `SERVER_MOTION_TAIL_US`,
@@ -292,9 +299,12 @@ const RESPAWN_MESSAGE: u64 = 0x0240_0000_0000_06fd;
 /// `STU_6CC90892` clears while active) or its protected byte `+0x14DA`
 /// says so; team index 4 (free-for-all) keeps both bits (PlayerHurt.md,
 /// "Client tools pass 2 (2026-11-16)"). Which of the two bytes is set for
-/// a player's mover in a match is not read.
-pub fn blocks(free_for_all: bool, team: u8, other: u8) -> bool {
-    free_for_all || team != other
+/// a player's mover in a match is not read. A body whose mover holds mod 25
+/// (`both_teams`, [`lucy_physics::mover::Mover::blocks_both_teams`]: the
+/// category word is 24 then, both teams' bits) meets an ally's mask too, so
+/// it blocks everyone: Reinhardt carrying a pinned enemy in his Charge.
+pub fn blocks(free_for_all: bool, team: u8, other: u8, both_teams: bool) -> bool {
+    free_for_all || team != other || both_teams
 }
 
 /// A capsule that blocks a player's body ([`blocks`]): another player's
@@ -319,7 +329,9 @@ pub fn blockers<'a>(
     others: impl IntoIterator<Item = (u8, &'a WorldDelivery)>,
 ) -> Vec<Blocker> {
     let free_for_all = scene.map().free_for_all;
-    let enemy = |other| blocks(free_for_all, team, other);
+    // A training bot's graphs never hold mod 25 (only `007D` and `0F3D`
+    // do): it blocks as an enemy.
+    let enemy = |other| blocks(free_for_all, team, other, false);
     let bots = scene
         .bot_capsules()
         .filter(|&(other, _, _)| enemy(other))
@@ -329,7 +341,7 @@ pub fn blockers<'a>(
         });
     others
         .into_iter()
-        .filter(|&(other, _)| enemy(other))
+        .filter(|&(other, world)| blocks(free_for_all, team, other, world.blocks_both_teams()))
         .filter_map(|(_, world)| world.body_capsule())
         .map(|capsule| Blocker { capsule, bot: None })
         .chain(bots)
@@ -1027,6 +1039,7 @@ impl BodyScript {
         if let Some(modifiers) = self.runtime.movement_modifiers() {
             mover.track_modifiers(command.frame, &modifiers.scalars);
             mover.track_vectors(command.frame, &modifiers.vectors);
+            mover.track_view_limits(command.frame, modifiers.view_limits);
         } else if self.corrections.is_some() {
             return Err(invalid("body VM lost its movement projection"));
         }
@@ -4301,6 +4314,7 @@ impl WorldDelivery {
                 let frame = mover.pose().frame.unwrap_or(script.frame);
                 mover.track_modifiers(frame, &BTreeMap::new());
                 mover.track_vectors(frame, &BTreeMap::new());
+                mover.track_view_limits(frame, None);
             }
             if let Some(projectiles) = &mut script.projectiles {
                 self.queue_projectiles(script.id, projectiles.retire())
@@ -5025,6 +5039,12 @@ impl WorldDelivery {
     pub fn body_capsule(&self) -> Option<CapsulePose> {
         self.body_position()?;
         Some(self.mover.as_ref()?.capsule())
+    }
+
+    /// Whether the player's body is in both team categories since its last
+    /// move ([`lucy_physics::mover::Mover::blocks_both_teams`], [`blocks`]).
+    pub fn blocks_both_teams(&self) -> bool {
+        self.mover.as_ref().is_some_and(Mover::blocks_both_teams)
     }
 
     /// The living bodies that block this player's body ([`blocks`]) where
@@ -7132,6 +7152,7 @@ impl WorldDelivery {
                 if let Err(error) = script.advance(mover, held, step, rewind, dead) {
                     mover.track_modifiers(frame, &BTreeMap::new());
                     mover.track_vectors(frame, &BTreeMap::new());
+                    mover.track_view_limits(frame, None);
                     pending.gap = ScriptGap::default();
                     failed = Some(error.to_string());
                     break;
@@ -7254,6 +7275,7 @@ impl WorldDelivery {
                 Err(error) => {
                     mover.track_modifiers(command.frame, &BTreeMap::new());
                     mover.track_vectors(command.frame, &BTreeMap::new());
+                    mover.track_view_limits(command.frame, None);
                     failed = Some(error.to_string());
                 }
             }
