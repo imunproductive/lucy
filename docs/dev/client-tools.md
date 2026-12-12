@@ -37,6 +37,7 @@ What the tools generate goes to `research/out/` (ignored by git). All paths are 
 | Which function crashed | `python -m tools.owdbg.crash` |
 | Where is our body, frame by frame, while scripted input moves it (at the game's frame rate) | `python -m tools.owprobe trace --seconds 5 --input "walk 1s; walk+jump 1; walk 2s"` |
 | Who calls a busy function, every call, without slowing the game | `python -m tools.owprobe hook 0x7FF78991F5D0 --stack 4 --seconds 5` |
+| A game check: one ability in a short Workshop scenario, with its corrections and positions | `python -m tools.owprobe.scenario` ([testing.md](testing.md#game-checks-workshop-scenarios)) |
 
 ## The tools
 

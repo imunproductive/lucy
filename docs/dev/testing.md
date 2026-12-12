@@ -203,6 +203,58 @@ It installs the npm packages (`npm ci`) the first time. It is part of `just chec
 
 Some behavior can only be checked with the original client. These checks are manual. Record each one in [behavior.md](../notes/behavior.md#client-acceptance-records): date, commit, client build and locale, hero, map, inputs, expected and observed result, and the number of runs.
 
+## Game checks: Workshop scenarios
+
+A game check runs the real client against a release build. Make it a short Workshop scenario: a Workshop match that puts the player at a fixed point with the dummy bots the check needs, one input script, and a summary. Use one when a behaviour can only be checked in the client (what it predicts, corrects or shows). Don't check in a real match against AI or by playing the Practice Range by hand: a match runs for minutes and nothing in it happens at a known place or time. Check one ability and measure one result per scenario.
+
+The runner is `tools/owprobe/scenario.py`. It needs a release build (`just build`: `lucy.exe` with `owwfd_relay.dll` and `owprobe.dll` next to it). Run it from the repository root:
+
+```powershell
+$env:LUCY_AGENT = "<your name>"   # the game lock's owner
+python -m tools.owprobe.scenario --lucy <target>/release/lucy.exe --hero "Soldier: 76" `
+  --workshop tools/owprobe/scenarios/soldier-shoots-dummy.workshop --at 5.5,0,-3.078 --bot "Roadhog; 8.5,1.156,6" `
+  --input "wait 1s; fire 1s; wait 1s" --seconds 5 `
+  --mid-hook "shot-result@0x7FF789C85F81=rax" --rust-log lucy::hits=debug --out D:/Temp/<you>/soldier
+```
+
+It takes the agents' game lock in turn (`Session(team_lock=True)`), starts `lucy play --workshop` on a temporary state folder, picks the hero and checks that the client locked that hero in. Then it waits until the player is alive (his body's `#478e` is not set), on the ground and at `--at`, and each `--bot` has a grounded server body at his point. "At" means within 1 m on the ground plane and at most 2 m below the point, so a point a little above the floor is fine (the body lands), but a fall off an edge, a death or a respawn stops the run with `not-ready.png`. Then it records `--seconds` of frame samples while the input runs (the `trace` command with `--corrections`).
+
+- Without `--workshop`, the runner writes the script: `--map`, `--mode` (Hanamura, Assault), `--at X,Y,Z` (Teleport), `--facing X,Y,Z` (Set Facing), `--ult N` (Set Ultimate Charge), `--bot "HERO; X,Y,Z[; team N][; slot N][; facing X,Y,Z][; fire]"` (Create Dummy Bot, default team 2, slot 5, facing the player; `fire` adds Start Facing the player and Start Holding Button Primary Fire, which Lucy doesn't run on a dummy yet, see below), `--action "…;"` (any further action). Its one rule runs 2 s after the player is alive: with `--at` the check above waits for the teleport, without it begin the input with a wait (`wait 3s`). With `--workshop`, `--at` and `--bot` only say where the file puts the player and the bots, for the check.
+- `--hook NAME@ADDR[=READ,…]` hooks a function start for the recording, `--mid-hook` a site inside a function; `--script` and `--read` are the `trace` options; `--rust-log` adds server log filters to `lucy::pose=debug`, which is always on.
+- Out: `scenario.workshop`, `events.jsonl` (the trace), `screenshot.png` (at the end), `play.log` (the server) and `summary.json`.
+- Points on Hanamura that work: the player at (5.5, 0, -3.078) on the walkway in front of point A, a bot at (8.5, 1.156, 6) (he lands at y -0.16). A point in the normal Practice Range does not: the Workshop can't target it (see [loose-ends](loose-ends.md), "Workshop cannot target the normal Practice Range").
+
+Report these numbers from `summary.json` with every game check:
+
+| Field | Meaning |
+| --- | --- |
+| `hero`, `body` | The hero the client locked in, and the body the player possesses |
+| `frames`, `lost` | Frame samples recorded (one per rendered frame), and records the probe's ring dropped before they were read (must be 0) |
+| `correction_returns`, `accepted_corrections` | Returns of the movement correction gate `0x7FF78970F660`, and those that took a server record differing from the client's prediction (`rax & 0xFF == 1`). An accepted correction means the server and the client disagreed on the body's movement |
+| `position` | The body's feet, client (its mover after the command frame) against server (`lucy::pose`), at the same command frames: `first` (at the scenario point, when the input starts), `last`, `max` (the farthest apart) and how many `frames` both have. See `python -m tools.owprobe compare` for frame-by-frame rows |
+| `hooks` | Hits of each `--hook`, and how often each set of reads came (`{"7": 6, "13": 4}`: six hits with `rax` 7) |
+| `workshop`, `assumptions` | The server's `[WS]` lines (the script it read, settings it did not apply), and graph content the server skipped or answered by assumption |
+
+The worked example, `tools/owprobe/scenarios/soldier-shoots-dummy.workshop` with the command above (2026-12-12, release build of `day/scenariotool`): Soldier: 76 on Hanamura faces an enemy Roadhog dummy 9.5 m away and fires 10 shots. 135 frames, 0 lost, 131 gate returns, 0 accepted corrections; client and server feet at (5.5, 0, -3.078) on all 135 frames (0.0 m apart). The client's shot results (`rax` 7 a body, 13 the world): 6 on Roadhog, 4 on the world; the server's (`lucy::hits` "shot of"): 8 struck (the last four critical), 2 missed (see [loose-ends](loose-ends.md), "The server hits Soldier: 76's shots that the client misses").
+
+Which Workshop actions Lucy runs, for scenarios (checked 2026-12-12 in scenarios on Hanamura, `D:/Temp/scenariotool/{example,survey,survey2}`, unless the source says otherwise):
+
+| Action | Runs | Evidence |
+| --- | --- | --- |
+| Teleport (player) | Yes | The example: the body at the point on the server and the client on every frame, no correction |
+| Set Facing (player) | Yes | The example: the view turned to the given direction (its crosshair on Roadhog) |
+| Create Dummy Bot | Yes, with his facing | Every scenario; two bots made facing away showed their backs |
+| Destroy Dummy Bot | Yes | Not in a scenario: `game_service::tests::workshop` (`2080`, the bot leaves) and the DPK scripts |
+| Set Ultimate Charge | Yes | 100 showed the ultimate ready |
+| Set Status | Yes (on the player) | Burning on the player showed its screen and HUD icon |
+| Set Max Health | **No** | 200 % left the HUD at 200/200 ([loose-ends](loose-ends.md), "Workshop Set Max Health doesn't raise the player's health") |
+| Start Facing, on a dummy bot | **No** | The bot kept facing away ([loose-ends](loose-ends.md), "Workshop Start Facing doesn't turn a dummy bot"); Set Facing on a dummy takes the same server-only path (`1DB2`), not checked |
+| Start/Stop Holding Button, Press Button, on a dummy bot | **No** | A dummy holding Primary Fire never shot; one pressing Jump never left the ground ([loose-ends](loose-ends.md), "Workshop dummy bots can't press or hold buttons") |
+
+So a dummy can't shoot at the player yet. Until it can, put damage on a target with the Workshop's Damage on a loop (`Damage(target, dummy, amount)`, graph `1483`, a ModifyHealth), as ZaryaBarrier's barrier checks do.
+
+The owprobe tools' own tests: `python -m unittest discover -s tools/owprobe -t . -p "test_*.py"`.
+
 ## Test speed
 
 The whole suite, debug build (Cranelift), 4 tests at once, before and after this work (2026-11-20; per-test times in `D:/Work/Coding/refs/test-times/2026-11-20-cranelift` and `…-integspeed`):
