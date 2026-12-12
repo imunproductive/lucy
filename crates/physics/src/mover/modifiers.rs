@@ -282,11 +282,11 @@ pub type ViewLimits = [f32; 6];
 pub const VIEW_UNLIMITED: ViewLimits = [0.0, 0.0, -1.0e10, -1.0e10, 1.0e10, 1.0e10];
 
 /// The pitch the merge keeps the block within (`0x7FF789BBD040`).
-const VIEW_PITCH_LIMIT: f32 = 1.553_343_1;
+const VIEW_PITCH_LIMIT: f32 = 1.553_343;
 
 /// The least and greatest offset of a merge without states
 /// (`0x7FF789BBCB0D`).
-const VIEW_NO_RANGE: f32 = 174_532.91;
+const VIEW_NO_RANGE: f32 = 174_532.9;
 
 /// One view limits state's evaluated values, radians: facing yaw and
 /// pitch, least yaw and pitch, greatest yaw and pitch (the state's
@@ -318,11 +318,7 @@ pub fn merge_view_limits(states: impl IntoIterator<Item = ViewLimitState>) -> Vi
         yaw_max = yaw_max.min(most_yaw);
         pitch_max = pitch_max.min(most_pitch);
     }
-    let pitch_bound = |offset: f32| {
-        (offset + pitch)
-            .min(VIEW_PITCH_LIMIT)
-            .max(-VIEW_PITCH_LIMIT)
-    };
+    let pitch_bound = |offset: f32| (offset + pitch).clamp(-VIEW_PITCH_LIMIT, VIEW_PITCH_LIMIT);
     [
         yaw,
         pitch,
@@ -339,7 +335,7 @@ pub fn merge_view_limits(states: impl IntoIterator<Item = ViewLimitState>) -> Vi
 /// back in turn units rounded half away from zero.
 pub fn hold_view(block: &ViewLimits, command: &mut Command) {
     use std::f32::consts::{PI, TAU};
-    const UNIT_RADIANS: f32 = 0.000_095_873_802;
+    const UNIT_RADIANS: f32 = 0.000_095_873_8;
     const RADIAN_UNITS: f32 = 10_430.378;
     let [facing, _, yaw_min, pitch_min, yaw_max, pitch_max] = *block;
     let mut yaw = f32::from(command.yaw as i16) * UNIT_RADIANS;
@@ -1011,7 +1007,7 @@ mod tests {
         let released = timeline.at(21);
         assert_eq!(
             released,
-            [0.0, 0.0, -174_532.91, -1.553_343_1, 174_532.91, 1.553_343_1]
+            [0.0, 0.0, -174_532.9, -1.553_343, 174_532.9, 1.553_343]
         );
         let mut down = Command {
             pitch: 16_384,
