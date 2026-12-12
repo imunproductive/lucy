@@ -537,6 +537,63 @@ fn a_stall_with_the_keys_held_runs_as_his_client_predicted_it() {
     assert_eq!(ammo(&server), ammo(&client));
 }
 
+/// A stalled client resumes past the frames it missed, as the game's did
+/// (refs report `CollisionMismatch.md`: Zarya's client froze 0.4 s and
+/// went on from 4694 with 4679 to 4693 never made, its mover never stepping
+/// them). Zarya isn't corrected: her owner gets her body's records only in
+/// windows. The server ran those frames on input it guessed, past the wait
+/// her last one repeated and, when her next command came, the frames it
+/// skipped held, so it walked her on where her client stood still. Each
+/// such frame opens her a window ([`RECORD_TAIL_MS`]), and her client takes
+/// the server's body; before, it stayed where it stood, for good.
+#[test]
+#[ignore = "requires a derived 104319 Practice Range pack"]
+fn an_uncorrected_owner_gets_the_frames_the_server_guessed_her_input_for() {
+    const ZARYA: u64 = 0x02e0_0000_0000_0068;
+    let mut assets = SceneAssets::load(lucy_testkit::runtime_dir()).unwrap();
+    assets.set_player_unknowns(lucy_script::vm::Unknowns::Tolerate);
+    let scene = assets.prepare(GameMap::practice_range()).unwrap();
+    let card = PlayerCard::default();
+    let mut server = picked(&scene, &card, ZARYA, true);
+    let first = FIRST_TICK + 1;
+    let command = |index: u32| Command {
+        frame: first + index,
+        forward: 127,
+        ..Command::default()
+    };
+    // Her client walks 0 to 39, freezes, and goes on at 60 without 40 to
+    // 59. The tick of 40 runs 39, the one in hand; those of 41 to 44 wait;
+    // those of 45 to 59 repeat 39's input for 40 to 54; 60's command runs
+    // 55 to 59 on it held, then itself.
+    let skipped = 40..60;
+    let mut sent = Vec::new();
+    let mut waits = Vec::new();
+    for index in 0..120 {
+        let tick = FIRST_TICK + 1 + index;
+        if !skipped.contains(&index) {
+            sent.push(command(index));
+            let window: Vec<_> = sent.iter().rev().take(WINDOW).rev().copied().collect();
+            server.queue_commands(tick, &window);
+        }
+        server.release_input(1);
+        while server.has_input_work() {
+            server
+                .advance_input(&scene, &viewer(&card), RETAIL_QUANTA, 1, None)
+                .unwrap();
+            let script = server.body_script.as_ref().unwrap();
+            let history = script.corrections.as_ref().unwrap();
+            let index = script.frame.wrapping_sub(first);
+            if history.candidate(script.frame, true).is_some() && waits.last() != Some(&index) {
+                waits.push(index);
+            }
+        }
+    }
+    // A pose waits from the first guessed frame, 40, through the window's
+    // tail after the last, 59: 250 ms, 16 frames of 16 ms.
+    let tail = u32::try_from(u64::from(RECORD_TAIL_MS).div_ceil(FRAME_MS)).unwrap();
+    assert_eq!(waits, (40..=59 + tail).collect::<Vec<_>>());
+}
+
 /// Widowmaker's Grappling Hook (`005A`) from the Range spawn: the press
 /// (Shift, logical button 35) casts the hook (`STU_4BBC5D09`), which flies
 /// 40 m/s until it meets the map, and the `MoveTo` pulls her toward it at
