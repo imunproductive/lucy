@@ -35,4 +35,45 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         }
         Ok(())
     }
+
+    /// The Pet states whose entity is gone (`retired`) end: the pet holds
+    /// its state as the state holds it. Zarya's barriers rest on it: a
+    /// broken bubble (`0256` dies at zero, rid2 → rid7 removes it) must end
+    /// the Invincible state under her `0244` rid7 / `025C` rid24 Pet, and no
+    /// other path of hers ends it before the ability's 2 s (no graph of hers
+    /// takes the bubble's `0053`); Reinhardt's barrier going down when it
+    /// breaks is the same (`0095` pos51). Inference: the class has no client
+    /// code (`refs/reports/BarrierHeroes.md` "ZaryaBarrier").
+    pub(super) fn end_retired_pets(&mut self, retired: impl Fn(u32) -> bool) -> Result<(), InitFault> {
+        let retired = &retired;
+        let keys: Vec<StateKey> = self
+            .machine
+            .snapshot
+            .instances
+            .iter()
+            .flat_map(|(&instance, snapshot)| {
+                snapshot.states.iter().filter_map(move |(&raw, state)| match state.kind {
+                    StateKind::CreateEntity {
+                        entity: Some(entity),
+                    } if state.active && retired(entity) => Some(StateKey { instance, raw }),
+                    _ => None,
+                })
+            })
+            .collect();
+        for key in keys {
+            let pet = self
+                .graph(key.instance)
+                .state(usize::from(key.raw))
+                .is_some_and(|node| node.class == "STUStatescriptStatePet");
+            if !pet {
+                continue;
+            }
+            // Its entity is gone already: the end has nothing to destroy.
+            if let Some(state) = self.state_mut(key) {
+                state.kind = StateKind::CreateEntity { entity: None };
+            }
+            self.end(key, true, 0)?;
+        }
+        Ok(())
+    }
 }

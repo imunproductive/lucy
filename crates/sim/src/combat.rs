@@ -1537,6 +1537,15 @@ impl Combat {
         self.spawned.take_auras()
     }
 
+    /// The health changes the room's spawned actors' graphs made since the
+    /// last call (their ModifyHealth states: Zarya's barrier `0256` rid20
+    /// takes the damage its aura forwards from itself; Reinhardt's `0096`
+    /// rid39 empties his), for the match to apply as hits by their
+    /// instigators ([`Self::modify_health`]).
+    pub fn take_spawned_health_changes(&mut self) -> Vec<HealthChange> {
+        self.spawned.take_health_changes()
+    }
+
     /// The room's spawned scripts participate in the same variable snapshot
     /// as bodies and map placeables.
     pub fn spawned_entity_variables(&self) -> Vec<(u32, Variables)> {

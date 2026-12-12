@@ -3121,6 +3121,13 @@ impl Component {
         }
         if membership_changed {
             self.natives_changed(&["STU_E72F6348"], world)?;
+            let known = |snapshot: &[(u32, Variables)], entity| {
+                snapshot.iter().any(|(other, _)| *other == entity)
+            };
+            let erased = erase(world);
+            self.run(erased, |vm| {
+                vm.end_retired_pets(|entity| known(previous, entity) && !known(current, entity))
+            })?;
         }
         self.run_now(world)
     }

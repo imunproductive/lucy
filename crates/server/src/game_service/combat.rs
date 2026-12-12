@@ -478,10 +478,12 @@ impl RoomState {
         };
         let mut struck: Vec<(Option<u32>, BotHit)> = Vec::new();
         // The bots' graphs' changes, the server placeables' (a health
-        // pack heals the body that walked onto it, `0046` st0) and the mode
-        // entity's (the Workshop's Kill `1482`).
+        // pack heals the body that walked onto it, `0046` st0), the spawned
+        // actors' (Zarya's barrier takes the damage its aura forwards,
+        // `0256` rid20) and the mode entity's (the Workshop's Kill `1482`).
         let mut changes = world.scene.take_bot_health_changes();
         changes.extend(world.scene.take_placed_health_changes());
+        changes.extend(combat.take_spawned_health_changes());
         if let Some(script) = room.mode.as_mut().and_then(ModeRunner::script_mut) {
             changes.extend(script.take_health_changes());
         }

@@ -49,7 +49,7 @@ use crate::{
 };
 use lucy_content::{
     hero_settings::{HeroSetting, HeroSettings, SENT_SETTINGS, SettingDefault, script_settings},
-    heroes::{ANA, DOOMFIST, GENJI, Hero, SOLDIER, WIDOWMAKER},
+    heroes::{ANA, DOOMFIST, GENJI, Hero, SOLDIER, WIDOWMAKER, ZARYA},
     parameters::{ClientGameMessage, HeroSelectRequest, OPEN_OR_CLOSE, PICK_HERO, ParameterValue},
 };
 use lucy_core::tick::{MAX_LEASE_FRAME, TICK_PERIOD};
@@ -223,7 +223,7 @@ fn clock_flags(lead: i32) -> u8 {
 /// is not a prediction comparison. Other heroes stay out until the server
 /// runs all of their movement (`docs/notes/behavior.md`, "Owner corrections");
 /// they get their body's records only in windows ([`server_shows_owner_movement`]).
-const CORRECTED_HEROES: [u64; 5] = [SOLDIER, ANA, WIDOWMAKER, DOOMFIST, GENJI];
+const CORRECTED_HEROES: [u64; 6] = [SOLDIER, ANA, WIDOWMAKER, DOOMFIST, GENJI, ZARYA];
 
 /// How long an uncorrected hero's owner still gets his body's records after
 /// the movement that needed them (upstream `SERVER_MOTION_TAIL_US`,
@@ -5202,6 +5202,12 @@ impl WorldDelivery {
                     .apply(hit.amount),
                 None => hit.amount,
             };
+            tracing::debug!(
+                target: "lucy::hits",
+                "invincible {:08X} took a contact of {amount:.3} from {:08X}",
+                body.id.entity,
+                hit.shooter.source
+            );
             self.send_contact(hit, tags, amount);
             return None;
         }

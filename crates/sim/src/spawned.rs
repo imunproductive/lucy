@@ -260,6 +260,14 @@ impl SpawnedEntities {
             .actor;
         let damage = apply(&mut actor.world.vitals);
         let hurt = damage.dealt > 0.0;
+        tracing::debug!(
+            target: "lucy::hits",
+            "actor {entity:08X} took {:.3} of {taken:.3} from {:08X}, {:.3} left{}",
+            damage.dealt,
+            source.killer,
+            actor.world.vitals.total(),
+            if damage.killed { ", killed" } else { "" }
+        );
         let (message, mut parameters) =
             crate::combat::damage_message(source.killer, damage.dealt, tags, direction);
         let contact = crate::combat::contact_message(source.killer, taken, tags, direction);
@@ -633,6 +641,15 @@ impl SpawnedEntities {
         std::mem::take(&mut self.auras)
     }
     pub fn take_messages(&mut self) -> (Vec<GameMessage>, Vec<MessageEnd>) {
+        for message in &self.messages {
+            tracing::debug!(
+                target: "lucy::hits",
+                "actor message {:016X} from {:08X} to {:08X}",
+                message.message,
+                message.sender,
+                message.target
+            );
+        }
         (
             std::mem::take(&mut self.messages),
             std::mem::take(&mut self.message_ends),
@@ -776,6 +793,15 @@ impl SpawnedEntities {
     pub fn receive_message(&mut self, message: &GameMessage) {
         for item in &mut self.spawned {
             if message.target == item.actor.entity || message.target == EVERY_ENTITY {
+                if message.target != EVERY_ENTITY {
+                    tracing::debug!(
+                        target: "lucy::hits",
+                        "actor {:08X} received {:016X} from {:08X}",
+                        item.actor.entity,
+                        message.message,
+                        message.sender
+                    );
+                }
                 if let Err(error) = item.actor.receive(&mut self.candidates, message) {
                     eprintln!(
                         "spawned actor {:08X} message failed: {error}",
