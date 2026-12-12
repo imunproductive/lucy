@@ -3090,6 +3090,7 @@ mod tests {
     /// (pos11, tags E34/F20), so 30 hits fill the meter and start the
     /// freeze. With `0011` alone the hold ran out at 1 s (hit 30 at 0.428).
     #[test]
+    #[ignore = "requires the derived game data's bot graph bundle"]
     fn sustained_freeze_damage_reaches_the_authored_control_state() {
         const APPLIER: u32 = 0xa000_0101;
         let (graphs, targets) = status_fixture();

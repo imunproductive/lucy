@@ -1013,6 +1013,7 @@ impl Combat {
                         bot.spawn.team,
                         bot.dead,
                         crate::scene::body_filter(
+                            lucy_script::vm::BodyRole::TrainingBot,
                             crate::scene::team_bit(bot.spawn.team).expect("bot team is valid"),
                             bot.dead,
                         ),

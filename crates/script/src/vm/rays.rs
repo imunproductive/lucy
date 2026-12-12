@@ -110,7 +110,9 @@ const RAY_CAST_OUTPUTS: [(&str, u8); 4] = [
 
 /// The filter field a cast reads itself: the map's ray profile.
 const PROFILE: &str = "m_C1903771";
-/// The filter fields a cast tests (beside its masks and words).
+/// The filter fields a cast tests (beside its masks and words; the
+/// component-128 hit rules `m_93FA1642` meet no body the server lists,
+/// `vm/targets.rs`).
 const FILTER_FIELDS: [&str; 5] = [
     PROFILE,
     "m_condition",

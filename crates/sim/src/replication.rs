@@ -74,7 +74,7 @@ use lucy_script::{
     stream::{BodyStream, ChangeKey, DeltaKind, ScriptChunk},
     vitals::{Death, Vitals},
     vm::{
-        AssistLink, AuraChange, BodyEffects, BodyMove, DAMAGE_DEALT, DAMAGE_TAKEN,
+        AssistLink, AuraChange, BodyEffects, BodyMove, BodyRole, DAMAGE_DEALT, DAMAGE_TAKEN,
         EnvironmentCredit, GameMessage, HEALING_DEALT, HEALING_TAKEN, Knockback, MessageEnd,
         Motion, MoveRequest, ParentWrite, Pickup, PlayRequest, RaisedCriteria, Revision, Scaled,
         ScopeChange, ScopeSource, Snapshot, TargetCandidate, TrackedStat, VoiceRequest,
@@ -7561,7 +7561,7 @@ impl WorldDelivery {
         let id = BodyId { entity, generation };
         let team_bit = player_team_bit(scene.map(), viewer.team)?;
         // A new body is alive; preserve exactly the word its create carries.
-        let body_filter = body_filter(team_bit, false);
+        let body_filter = body_filter(BodyRole::Hero, team_bit, false);
         let body = Body {
             id,
             hero: hero.guid,

@@ -1379,9 +1379,10 @@ const SEARCHER: u64 = 4;
 
 impl FilterMasks {
     /// The masks of a filter whose other fields are the three tag lists
-    /// (`m_C1903771`, +0x70, is not read by the client's filter test
-    /// 0x7FF789C1DA20) and a condition ([`passes_filter`]); None: a field
-    /// the evaluator can't compute.
+    /// (`m_C1903771`, +0x70, and the component-128 hit rules
+    /// `m_93FA1642`, +0x10, are not read by the client's filter test
+    /// 0x7FF789C1DA20; `vm/targets.rs` has the rules) and a condition
+    /// ([`passes_filter`]); None: a field the evaluator can't compute.
     fn read(filter: &Json) -> Option<Self> {
         if class(filter) != Some("STUConfigVarFilter") {
             return None;
@@ -1390,13 +1391,11 @@ impl FilterMasks {
             .as_object()?
             .iter()
             .all(|(key, value)| match key.as_str() {
-                "$" | "m_9C7BD8B8" | "m_B486603E" | "m_8B2A4DF3" | "m_C1903771" | "m_condition" => {
-                    true
-                }
+                "$" | "m_9C7BD8B8" | "m_B486603E" | "m_8B2A4DF3" | "m_C1903771" | "m_condition"
+                | "m_93FA1642" => true,
                 "m_84065FD1" | "m_1E14CCA8" | "m_4EA686DB" | "m_27CF71D5" | "m_66747E7D"
                 | "m_89831602" => value.as_u64().is_some(),
                 "m_EE729DCB" => value.as_u64() == Some(0),
-                "m_93FA1642" => value.is_null() || value.as_array().is_some_and(Vec::is_empty),
                 "m_F61726FE" | "m_B40362FC" => value.is_null(),
                 _ => false,
             });

@@ -194,7 +194,7 @@ fn repeated_rifle_hits_retire_and_respawn_only_the_hit_bot() {
         );
         assert_eq!(scene.bots()[slot].dead, terminal);
         // Its pools for every client; with the killing hit, the filter bits
-        // of a dead body (`scene` module notes).
+        // of a dead Training Bot (`scene` module notes).
         let Some(Operation::Update(components)) = &result.health.operation else {
             panic!("the hit's health update");
         };
@@ -204,7 +204,7 @@ fn repeated_rifle_hits_retire_and_respawn_only_the_hit_bot() {
             assert_eq!(
                 components[1],
                 crate::scene::filter_component(
-                    0x0100_0000 | crate::scene::BODY_KINDS | crate::scene::DEAD
+                    0x0100_0000 | crate::scene::BODY_KINDS | 0x4000 | crate::scene::DEAD
                 )
             );
         }
@@ -601,7 +601,11 @@ fn shooters_hit_other_teams_and_everyone_in_a_free_for_all() {
             body,
             velocity: None,
             team,
-            filter: crate::scene::body_filter(0x80_0000 << team, dead),
+            filter: crate::scene::body_filter(
+                lucy_script::vm::BodyRole::Hero,
+                0x80_0000 << team,
+                dead,
+            ),
             pose: TargetPose {
                 feet: [0.0; 3],
                 height: 1.8,
@@ -741,7 +745,7 @@ fn target_searches_see_the_players_then_the_bots() {
         body: SHOOTER.source,
         velocity: None,
         team: 1,
-        filter: crate::scene::body_filter(0x100_0000, true),
+        filter: crate::scene::body_filter(lucy_script::vm::BodyRole::Hero, 0x100_0000, true),
         pose: pose.clone(),
         eye_position: Some([1.0, 3.125, 3.0]),
         dead: true,
@@ -764,7 +768,7 @@ fn target_searches_see_the_players_then_the_bots() {
             velocity: None,
             team: Some(1),
             dead: true,
-            filter: crate::scene::body_filter(0x100_0000, true),
+            filter: crate::scene::body_filter(lucy_script::vm::BodyRole::Hero, 0x100_0000, true),
             controller: Some(SHOOTER.source & !0xff),
             player: Some(SHOOTER.source & !0xff),
             ai: false,
@@ -839,7 +843,11 @@ fn a_players_shot_on_another_player_carries_its_tags_and_way() {
         body,
         velocity: None,
         team,
-        filter: crate::scene::body_filter(0x80_0000 << team, false),
+        filter: crate::scene::body_filter(
+            lucy_script::vm::BodyRole::Hero,
+            0x80_0000 << team,
+            false,
+        ),
         pose: TargetPose {
             feet,
             height: 1.8,
@@ -1040,7 +1048,7 @@ fn the_biotic_rifle_heals_hurt_allies_and_damages_enemies() {
         body: 0xa000_0201,
         velocity: None,
         team: 0,
-        filter: crate::scene::body_filter(0x80_0000, false),
+        filter: crate::scene::body_filter(lucy_script::vm::BodyRole::Hero, 0x80_0000, false),
         pose: TargetPose {
             feet: [x - 4.0, y, z],
             height: 1.8,
@@ -1229,7 +1237,7 @@ fn a_projectile_deals_with_the_modifiers_of_its_launch() {
         body,
         velocity: None,
         team: 0,
-        filter: crate::scene::body_filter(0x80_0000, false),
+        filter: crate::scene::body_filter(lucy_script::vm::BodyRole::Hero, 0x80_0000, false),
         pose: TargetPose {
             feet: [x - 20.0, y, z + 10.0],
             height: 1.8,
@@ -1728,7 +1736,7 @@ fn direct_hit_pellets_preserve_damage_and_tags_but_queue_one_enemy_force() {
         body,
         movement_parent: None,
         team,
-        filter: crate::scene::body_filter(0x80_0000 << team, dead),
+        filter: crate::scene::body_filter(lucy_script::vm::BodyRole::Hero, 0x80_0000 << team, dead),
         pose: pose.clone(),
         eye_position: None,
         velocity: Some([0.0; 3]),

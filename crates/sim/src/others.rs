@@ -1463,7 +1463,7 @@ mod tests {
                 generation,
             },
             hero,
-            filter: crate::scene::body_filter(0x80_0000, false),
+            filter: crate::scene::body_filter(lucy_script::vm::BodyRole::Hero, 0x80_0000, false),
             gravity: 1.75,
             skin: SkinTheme::default(),
             pose: Movement::default(),

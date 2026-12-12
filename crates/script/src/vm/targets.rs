@@ -112,6 +112,22 @@
 //!     volume, `STU_73E1C5F0`), and the tag lists with the world's target
 //!     tags ([`World::has_target_tag`]); a condition it can't evaluate or
 //!     a tag the world can't tell leaves the search finding nothing.
+//!   - `m_93FA1642` (a list of `STU_1E8E0BC3{m_B5051BCE:
+//!     STU_ABCB02A5}` rules) is not read by that test: only the scene
+//!     query's hit filter reads it (`0x7FF789AFED10` →
+//!     `0x7FF789CB8BD0` → `0x7FF789AEF100`, the rules at filter `+0x10`,
+//!     `+0x18` its count, each tested by `0x7FF789CB8CB0`), and only for
+//!     a hit entity with component 128 (data class `STU_ABAA30E8`: an
+//!     effect, a model and its look): a rule whose first words
+//!     (`m_DEB2C67E` any of, `m_E7094A1D` none of) match the entity's
+//!     flags (`0x7FF789CB8D20`) decides by its next two (`m_1C0BC578`,
+//!     `m_ECAEDBE2`, against component 141, `0x7FF789CB9010`):
+//!     `m_BE02E348` when they match, else `m_283D5F20` (2: no decision,
+//!     the next rule). Without component 128 the hit is tested as without
+//!     the rules. No body the server lists has component 128 (as for the
+//!     line of sight below), so searches and casts read the rest of the
+//!     filter and leave the rules alone (Roadhog's Chain Hook `01C8`:
+//!     rule `{128, 0, 1, 2, 0, 1}` in its casts and its sight filter).
 //!
 //! The rest of the class, from the client's search `0x7FF789BBE3B0` (run
 //! by the begin `0x7FF789BA3570` and the update slot 14 `0x7FF789BA5590`;
@@ -141,8 +157,22 @@
 //!   reads it only then): 0 keeps them in the order found, 1 puts the
 //!   nearest to the centre first and 2 the nearest to the searcher's own
 //!   position (the squared distance of each body's position; Rocket
-//!   Punch's `0D06` st6 with one target). 3 (the view's) is not modelled
-//!   (finds nothing). With a scoring it changes nothing.
+//!   Punch's `0D06` st6 with one target). 3 puts the nearest to the
+//!   crosshair first: the searcher's view (host slot +608, the camera of
+//!   `0x7FF789CAFC70`, the native query camera `0x7FF78A9837F0` of the
+//!   scored searches, [`Projection`]) projects the point 10 m ahead of the
+//!   eye (`xmmword_7FF78B523E80`) and each body's middle (its position
+//!   plus half its mover height `0x7FF7896AA3B0` along its up axis), and
+//!   the body's measure is the squared distance between the two projected
+//!   points, depth included (the scored searches zero it; this order
+//!   doesn't). A body behind the view measures `f32::MAX` and stays last
+//!   (Roadhog's Chain Hook `01C8` st10, one target). [inference] The
+//!   client keeps a stale projection for a body less than 1.2e-6 m in
+//!   front of the eye (`0x7FF78A987F80` writes none); the server puts it
+//!   last too. A searcher whose world has no view keeps the found order
+//!   in the client (slot +608 null: no sort); the server can't tell one
+//!   from the other, so a world that gives no eye finds nothing. With a
+//!   scoring it changes nothing.
 //! - `m_95FFC3C5`: a line-of-sight test of each new body (and, with
 //!   `m_32AFE9AA`, the found ones), `0x7FF789BB3570` (its arguments from
 //!   the search `0x7FF789BBE3B0`): a body is seen when one of its rays
@@ -231,7 +261,6 @@ const UNMODELLED: &[&str] = &[
 
 /// The filter's fields the server doesn't model.
 const UNMODELLED_FILTER: &[&str] = &[
-    "m_93FA1642",
     "m_condition",
     "m_9C7BD8B8",
     "m_B486603E",
@@ -295,6 +324,9 @@ const CYLINDER: &str = "m_E474FFD6";
 /// The scoring, the order without one, and the most targets kept.
 const SCORING: &str = "m_84E5DE4E";
 const ORDER: &str = "m_43478CAD";
+/// How far ahead of the eye the view order's crosshair point is
+/// (`xmmword_7FF78B523E80`).
+const CROSSHAIR_REACH: f64 = 10.0;
 const LIMIT: &str = "m_C39691D9";
 /// What the score adds for a body it can't measure (`0x7FF789BA6E10`: a
 /// missing entity, or one behind the view).
@@ -336,6 +368,7 @@ enum Order {
     Found,
     NearCentre,
     NearSearcher,
+    NearCrosshair,
 }
 
 /// What a `STU_0BCD3EFA` scoring term measures (`0x7FF789BA6E10`).
@@ -954,6 +987,33 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             let mut ranked = std::mem::take(&mut found.entities);
             ranked.sort_by(|a, b| found.score(*a).total_cmp(&found.score(*b)));
             found.entities = ranked;
+        } else if search.order == Order::NearCrosshair {
+            // `0x7FF789BB9570` case 3 (the module notes).
+            let view = self
+                .world
+                .eye(site, site.entity)
+                .map(Projection::new)
+                .ok_or(Gap::Field(ORDER))?;
+            let crosshair = view
+                .project(along(view.eye, view.forward, CROSSHAIR_REACH))
+                .expect("the crosshair point is ahead of the eye");
+            found.scores = bodies
+                .iter()
+                .map(|body| {
+                    let [x, y, z] = body.feet;
+                    let score = view.project([x, y + body.height / 2.0, z]).map_or(
+                        f64::from(f32::MAX),
+                        |point| {
+                            let offset = sub(point, crosshair);
+                            dot(offset, offset)
+                        },
+                    );
+                    (body.entity, score)
+                })
+                .collect();
+            let mut ranked = std::mem::take(&mut found.entities);
+            ranked.sort_by(|a, b| found.score(*a).total_cmp(&found.score(*b)));
+            found.entities = ranked;
         } else if search.order != Order::Found {
             // Nearest first (`0x7FF789BB9570` cases 1 and 2: the squared
             // distance of each body's position from the centre, or from
@@ -1349,6 +1409,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                     0 => Order::Found,
                     1 => Order::NearCentre,
                     2 => Order::NearSearcher,
+                    3 => Order::NearCrosshair,
                     _ => return Err(Gap::Field(ORDER)),
                 };
             }
