@@ -42,8 +42,9 @@ use lucy_script::{
     stream::{BodyStream, ChangeKey, DeltaKind, ScriptChunk},
     timeline::FRAME_MS,
     vm::{
-        AiMoveRequest, AuraChange, BodyEffects, GameMessage, HealthChange, Knockback, MapRays,
-        MessageEnd, Motion, PlayRequest, Scaled, ShotEvent, Snapshot, TargetCandidate, Unknowns,
+        AiMoveRequest, AuraChange, BodyEffects, BodyMove, GameMessage, HealthChange, Knockback,
+        MapRays, MessageEnd, Motion, PlayRequest, Scaled, ShotEvent, Snapshot, TargetCandidate,
+        Unknowns,
     },
     weapons::{
         ActorRadii, DamageTags, HitDefinition, ProjectileBallistics, authored_number,
@@ -807,6 +808,15 @@ impl BotScripts {
             .collect()
     }
 
+    /// Body placements requested by the bots' graphs since the last call.
+    pub fn take_body_moves(&mut self) -> Vec<BodyMove> {
+        self.slots
+            .iter_mut()
+            .flatten()
+            .flat_map(|script| script.body.take_body_moves())
+            .collect()
+    }
+
     /// The health changes the bots' graphs made since the last call, in
     /// order.
     pub fn take_health_changes(&mut self) -> Vec<HealthChange> {
@@ -968,6 +978,56 @@ impl BotScripts {
                 self.slots[slot] = None;
                 None
             }
+        }
+    }
+
+    /// Its body's native movement rows for posed frame `frame`, as an
+    /// owner body hands them to its mover (retired rows through their end).
+    pub(crate) fn take_move_requests(
+        &mut self,
+        slot: usize,
+        entity: u32,
+        frame: u32,
+    ) -> Vec<lucy_script::vm::MoveRequest> {
+        self.slots
+            .get_mut(slot)
+            .and_then(Option::as_mut)
+            .filter(|script| script.entity == entity && script.death.is_none())
+            .map(|script| script.body.take_move_requests(frame))
+            .unwrap_or_default()
+    }
+
+    /// A native arrival/abort of a held row reaches its state at `frame`.
+    /// Retired rows may still report; they never finish a new activation.
+    pub(crate) fn finish_move(
+        &mut self,
+        slot: usize,
+        entity: u32,
+        requests: &[lucy_script::vm::MoveRequest],
+        key: lucy_physics::mover::MoveKey,
+        arrived: bool,
+        frame: u32,
+    ) {
+        let Some(&request) = requests.iter().find(|request| {
+            request.instance == key.instance
+                && request.raw_state == key.raw_state
+                && request.node_rid == key.node_rid
+                && request.activation == key.activation
+                && request.end_frame.is_none()
+        }) else {
+            return;
+        };
+        let Some(script) = self
+            .slots
+            .get_mut(slot)
+            .and_then(Option::as_mut)
+            .filter(|script| script.entity == entity)
+        else {
+            return;
+        };
+        if let Err(error) = script.body.finish_move(request, arrived, frame) {
+            eprintln!("bot {entity:08X}'s body script failed on its move's end ({error})");
+            self.slots[slot] = None;
         }
     }
 

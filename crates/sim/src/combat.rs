@@ -316,7 +316,102 @@ pub struct Shooter {
     pub bot: bool,
 }
 
-#[derive(Clone, Copy)]
+/// The source identity shared by all direct-hit pellets of one authored shot.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DirectHitKey {
+    pub source: u32,
+    pub instance: u16,
+    pub raw_state: u16,
+    pub activation: u16,
+    pub activation_ms: u64,
+    pub frame: u32,
+    pub ordinal: u32,
+}
+
+/// [INFERENCE: retail server policy is not in the client.] Deliver the
+/// authored direct force once per victim per volley, independently of every
+/// pellet's damage. Do not interpret ModifyHealth byte 113 as a mover mode.
+pub struct DirectHitVolley {
+    pub key: DirectHitKey,
+    victims: std::sync::Mutex<Vec<u32>>,
+}
+
+impl DirectHitVolley {
+    pub fn new(shot: ShotEvent) -> Arc<Self> {
+        Arc::new(Self {
+            key: DirectHitKey {
+                source: shot.entity,
+                instance: shot.instance,
+                raw_state: shot.raw_state,
+                activation: shot.activation,
+                activation_ms: shot.activation_ms,
+                frame: shot.frame,
+                ordinal: shot.ordinal,
+            },
+            victims: std::sync::Mutex::new(Vec::new()),
+        })
+    }
+
+    fn claim(&self, body: u32) -> bool {
+        let mut victims = self.victims.lock().expect("direct hit volley lock");
+        if victims.contains(&body) {
+            return false;
+        }
+        victims.push(body);
+        true
+    }
+}
+
+/// Apply the proven native directional cap, then victim mover mod 26, and
+/// submit an additive velocity element through the mover's normal queue.
+pub(crate) fn queue_hit_force(
+    mover: &mut lucy_physics::mover::Mover,
+    push: Vec3,
+    speed_cap: f64,
+) -> bool {
+    use lucy_physics::mover::modifiers::{VectorOperation, VelocityElement};
+    let push = lucy_script::weapons::DirectHitForce::cap(push, mover.pose().velocity, speed_cap)
+        .map(|part| part * mover.knockback_scale());
+    if push == [0.0; 3] || !push.iter().all(|part| part.is_finite()) {
+        return false;
+    }
+    mover.act_on_velocity(VelocityElement::Vector {
+        channel: 1,
+        operation: VectorOperation::Add,
+        value: push,
+        priority: 0.0,
+    });
+    true
+}
+
+fn direct_force_line(pose: &TargetPose, origin: Vec3) -> (Vec3, f64) {
+    // C7D716..C7D72C retains centre distance for the rings; the later
+    // segment-direction adjustment does not replace it (C7D87C).
+    let centre = [pose.feet[0], pose.feet[1] + pose.height * 0.5, pose.feet[2]];
+    let centre_line: Vec3 = std::array::from_fn(|axis| centre[axis] - origin[axis]);
+    let distance = centre_line
+        .iter()
+        .map(|part| part * part)
+        .sum::<f64>()
+        .sqrt();
+    // C7D843 lifts the closest upright-segment point by B C2A2E4, f32 .2.
+    let point = [
+        pose.feet[0],
+        origin[1].clamp(pose.feet[1] + pose.height / 3.0, pose.feet[1] + pose.height)
+            + f64::from(0.2_f32),
+        pose.feet[2],
+    ];
+    let line: Vec3 = std::array::from_fn(|axis| point[axis] - origin[axis]);
+    let length = line.iter().map(|part| part * part).sum::<f64>().sqrt();
+    let unit = if length > 0.0 {
+        line.map(|part| part / length)
+    } else {
+        [0.0; 3]
+    };
+    (unit, (distance - pose.radius).max(0.0))
+}
+
+#[derive(Clone)]
 pub struct PosedHitscan {
     pub shot: Option<ShotEvent>,
     pub source: u32,
@@ -332,6 +427,7 @@ pub struct PosedHitscan {
     pub map_radius: f64,
     /// The volley's ray profile (`lucy_script::weapons::ray_profile`).
     pub ray_profile: Option<u64>,
+    pub direct_volley: Option<std::sync::Arc<DirectHitVolley>>,
 }
 
 pub enum PosedShot {
@@ -493,23 +589,22 @@ pub struct PlayerHit {
     pub health_pack: bool,
 }
 
-/// An explosion's push on another player's body ([`Combat::take_player_pushes`]),
-/// for the match to hand to his mover ([`WorldDelivery::knock`]): the
-/// victim's client predicts none (it runs the explosion-ring knockback
-/// `0x7FF789A433F0` only on its own body, for an explosion its own body's
-/// script made: `0x7FF789A3BB10`), so it learns the push from the owner
-/// corrections, as the shooter learns the part of his own push his client
-/// didn't predict.
+/// A graph, direct hit or explosion's push on another player's body
+/// ([`Combat::take_player_pushes`]), delivered to the victim's mover by
+/// [`WorldDelivery::knock`] or [`WorldDelivery::knock_force`]. Owner
+/// corrections carry pushes his own client does not predict.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlayerPush {
     pub body: u32,
-    /// Metres a second added to the body's velocity.
+    /// Requested metres a second, before an optional cap and victim scale.
     pub push: Vec3,
-    /// Whose explosion it was: the knock an environment kill credits
+    /// Whose push it was: the knock an environment kill credits
     /// ([`KnockCredit`]).
     pub by: Shooter,
     /// The ability that pushed (the Workshop's Event Ability).
     pub loadout: Option<u64>,
+    /// A direct ModifyHealth's cap. None retains the uncapped graph/explosion path.
+    pub speed_cap: Option<f64>,
 }
 
 /// What a hit or a push did between the room's players
@@ -584,6 +679,8 @@ pub struct PlayerTarget {
     pub pose: TargetPose,
     /// The body runtime's canonical eye point; no capsule/hero fallback.
     pub eye_position: Option<[f64; 3]>,
+    /// Native component28 velocity for entity-relative graph queries.
+    pub velocity: Option<[f64; 3]>,
     pub dead: bool,
     /// Immutable values from the body's authoritative pools, retaining each
     /// native scope and kind. None: unknown.
@@ -812,6 +909,7 @@ impl Combat {
                     ai_control: None,
                     feet: pose.feet,
                     eye_position: None,
+                    velocity: None,
                     height: pose.height,
                     radius: pose.radius,
                     yaw: pose.yaw,
@@ -845,6 +943,7 @@ impl Combat {
                     model_frames: target.model_frames.clone(),
                     movement_parent: target.movement_parent,
                     eye_position: target.eye_position,
+                    velocity: target.velocity,
                     ..candidate(
                         target.body,
                         target.team,
@@ -873,6 +972,7 @@ impl Combat {
                         let [x, y, z] = bot.position;
                         [x, y + eyes.height(bot.crouched()), z]
                     }),
+                    velocity: Some(bot.velocity),
                     ..candidate(
                         bot.entity,
                         bot.spawn.team,
@@ -1040,6 +1140,7 @@ impl Combat {
             context,
             visible,
             accepts,
+            shot.direct_volley.as_deref(),
         )
     }
 
@@ -1072,6 +1173,7 @@ impl Combat {
             context,
             |_| true,
             |_, _, _| false,
+            None,
         )
     }
 
@@ -1091,6 +1193,7 @@ impl Combat {
         context: ShotContext,
         visible: impl Fn(u32) -> bool,
         mut accepts: impl FnMut(&ShotEvent, HitFilterPath, u32) -> bool,
+        direct_volley: Option<&DirectHitVolley>,
     ) -> io::Result<Option<BotHit>> {
         let free_for_all = scene.map().free_for_all;
         let bodies = scene.ray_meets_bodies(ray_profile);
@@ -1182,7 +1285,7 @@ impl Combat {
                 target: "lucy::hits",
                 "shot of {:08X} at frame {shot_frame}: {}",
                 shooter.source,
-                impact.map_or_else(
+                impact.as_ref().map_or_else(
                     || "missed".to_owned(),
                     |impact| format!(
                         "struck {:08X} at {:.3} m{}",
@@ -1212,9 +1315,11 @@ impl Combat {
                 instigator: shooter.source,
             });
         }
-        Ok(self.apply_impact(
+        let hit = self.apply_impact(
             scene, shooter, shot_frame, world_tick, context, &impact, None,
-        ))
+        );
+        self.apply_direct_force(scene, shooter, &impact, direct_volley, context.tick);
+        Ok(hit)
     }
 
     /// A health change a body's graph made ([`HealthChange`]: quick melee
@@ -1329,6 +1434,7 @@ impl Combat {
                     push,
                     by: shooter,
                     loadout: change.loadout,
+                    speed_cap: None,
                 });
             }
             self.auras.extend(aura);
@@ -1342,6 +1448,7 @@ impl Combat {
             loadout: change.loadout,
             tags: change.tags,
             heal: if change.heal { change.amount } else { 0.0 },
+            knockback: None,
         };
         if self.apply_actor_impact(
             scene,
@@ -1717,6 +1824,7 @@ impl Combat {
                 impact,
                 flight.launch_modifiers(),
             ));
+            self.apply_direct_force(scene, shooter, impact, flight.direct_volley(), context.tick);
         }
         if let Some(end) = &step.end {
             tracing::debug!(
@@ -1757,6 +1865,7 @@ impl Combat {
                         push,
                         by: shooter,
                         loadout: flight.blast_loadout(),
+                        speed_cap: None,
                     });
                 }
             }
@@ -1875,6 +1984,9 @@ impl Combat {
             Some(tick),
         )?;
         flight.set_source(projectile.shot);
+        if flight.direct().is_some_and(|hit| hit.knockback.is_some()) {
+            flight.set_direct_volley(DirectHitVolley::new(projectile.shot));
+        }
         self.next_rocket += 1;
         let id = self.next_rocket;
         self.rockets.push(BotRocket {
@@ -1986,6 +2098,75 @@ impl Combat {
         self.apply_bot_impact(
             scene, shooter, shot_frame, world_tick, context, impact, launched,
         )
+    }
+
+    fn apply_direct_force(
+        &mut self,
+        scene: &mut PreparedScene,
+        shooter: Shooter,
+        impact: &Impact,
+        volley: Option<&DirectHitVolley>,
+        tick: u32,
+    ) {
+        use lucy_script::weapons::ForceOrigin;
+        if !self.enemy_of(scene, shooter, impact.entity) {
+            return;
+        }
+        let Some(force) = impact.knockback.as_ref() else {
+            return;
+        };
+        if volley.is_some_and(|volley| !volley.claim(impact.entity)) {
+            return;
+        }
+        let origin = match force.origin {
+            Some(ForceOrigin::Point(point)) => point,
+            Some(ForceOrigin::Entity(entity)) => match self.feet(scene, entity) {
+                Some(point) => point,
+                None => return,
+            },
+            None => return,
+        };
+        let player = self
+            .players
+            .iter()
+            .find(|slot| slot.target.body == impact.entity);
+        let pose = if let Some(slot) = player {
+            if slot.target.dead {
+                return;
+            }
+            slot.target.pose.clone()
+        } else {
+            let Some(bot) = scene
+                .bots()
+                .iter()
+                .find(|bot| bot.entity == impact.entity && !bot.dead)
+            else {
+                return;
+            };
+            if scene
+                .bot_scripts()
+                .effects(impact.entity)
+                .is_some_and(|effects| effects.invulnerable())
+            {
+                return;
+            }
+            scene.bot_target(bot)
+        };
+        let (unit, distance) = direct_force_line(&pose, origin);
+        let Some(push) = force.push(unit, distance) else {
+            return;
+        };
+        if player.is_some() {
+            self.player_pushes.push(PlayerPush {
+                body: impact.entity,
+                push,
+                by: shooter,
+                loadout: impact.loadout,
+                speed_cap: Some(force.speed_cap),
+            });
+        } else {
+            scene.knock_bot_force(impact.entity, push, force.speed_cap, tick);
+        }
     }
 
     /// Where a shooter's feet were as the match last placed them: a
@@ -2269,10 +2450,10 @@ pub fn credits_damage(at: Duration, now: Duration) -> bool {
 pub const KNOCKBACK_CREDIT: Duration = Duration::from_secs(10);
 
 /// Who an environment kill of a player's body credits: the last enemy
-/// whose explosion knocked it ([`PlayerPush`]), for [`KNOCKBACK_CREDIT`]
-/// after the knock, as the retail rule gives an environmental kill to the
-/// last player who applied crowd control (`refs/reports/RulesNotes.md`
-/// 146; damage alone doesn't). The other ways players measured to cancel
+/// whose delivered push knocked it ([`PlayerPush`]), for [`KNOCKBACK_CREDIT`]
+/// after the knock. The retail rule also credits crowd control
+/// (`refs/reports/RulesNotes.md` 146; damage alone doesn't); this tracks
+/// only the push routes delivered here. The measured ways to cancel
 /// it (KarQ, as [`KNOCKBACK_CREDIT`]): a jump, a landing on the ground,
 /// and the body's own knockback (its own explosion). Assumptions: a
 /// landing cancels it only once the tick's environment kills are dealt
@@ -2715,10 +2896,10 @@ fn death_credit(
     })
 }
 
-/// The explosions' pushes on players' bodies ([`Combat::take_player_pushes`]),
-/// after their hits ([`apply_player_hits`]): each goes to the mover of the
-/// player whose body it is ([`WorldDelivery::knock`]) at `now`, as the knock
-/// an environment kill credits ([`KnockCredit`]). First, with the tick's
+/// Graph, direct-hit and explosion pushes ([`Combat::take_player_pushes`]),
+/// after their hits ([`apply_player_hits`]): each goes to the current living
+/// body's mover at `now`, with its force cap when authored, and becomes the
+/// knock an environment kill credits ([`KnockCredit`]). First, with the tick's
 /// environment kills dealt, a knock its body landed from is forgotten
 /// ([`KnockCredit::settle`]). Returns the pushes that moved a player's
 /// body, as knockbacks between players ([`PlayerEvent::Knockback`]).
@@ -2747,10 +2928,14 @@ pub fn apply_player_pushes(
             .then(|| player_of(players, push.by.source))
             .flatten()
             .map(|slot| players[slot].entity);
-        let knocked = players[victim]
-            .world
-            .as_deref_mut()
-            .is_some_and(|world| world.knock(push.body, push.push, push.by, now));
+        let knocked =
+            players[victim]
+                .world
+                .as_deref_mut()
+                .is_some_and(|world| match push.speed_cap {
+                    Some(cap) => world.knock_force(push.body, push.push, cap, push.by, now),
+                    None => world.knock(push.body, push.push, push.by, now),
+                });
         if let Some(attacker) = attacker.filter(|_| knocked) {
             events.push(PlayerEvent::Knockback {
                 attacker,

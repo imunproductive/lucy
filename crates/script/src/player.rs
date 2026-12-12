@@ -29,10 +29,11 @@ use crate::{
     target_tags::{TargetTagLists, TargetTags},
     vitals::{HealthScope, PoolKind, Vitals},
     vm::{
-        AssistLink, AuraChange, BodyEffects, CombatMod, DEAD_FILTER_BIT, DummyBot, EntityCreation,
-        EnvironmentCredit, GameMessage, HealthChange, Knockback, MapRays, MessageEnd, ParentWrite,
-        Pickup, PlayRequest, RaisedCriteria, ScopeChange, SeenBodies, SeenBody, Site,
-        TargetCandidate, TargetTagEffect, TrackedStat, Unknowns, VoiceRequest, World,
+        AssistLink, AuraChange, BodyEffects, BodyMove, CombatMod, DEAD_FILTER_BIT, DummyBot,
+        EntityCreation, EnvironmentCredit, GameMessage, HealthChange, Knockback, MapRays,
+        MessageEnd, ParentWrite, Pickup, PlayRequest, RaisedCriteria, ScopeChange, SeenBodies,
+        SeenBody, Site, TargetCandidate, TargetTagEffect, TrackedStat, Unknowns, VoiceRequest,
+        World,
     },
     wheel::{Cosmetic, Cosmetics},
     wire::{Value, Variables},
@@ -249,6 +250,8 @@ pub struct PlayerWorld {
     pub projectile_speed: f64,
     entity_changes: Vec<EntityChange>,
     created_entities: BTreeMap<u32, [f64; 3]>,
+    /// Body placements requested by the graphs, routed by the room to their targets.
+    body_moves: Vec<BodyMove>,
     /// The statuses and combat modifiers its states hold.
     pub effects: BodyEffects,
 }
@@ -541,6 +544,14 @@ impl World for PlayerWorld {
         true
     }
 
+    fn move_body(&mut self, site: Site, body_move: BodyMove) -> bool {
+        if site.entity != self.entity {
+            return false;
+        }
+        self.body_moves.push(body_move);
+        true
+    }
+
     /// The pickup of `kind` whose sphere touches the body's capsule as the
     /// match placed it this tick, for its team (or any team).
     fn touched_pickup(&mut self, site: Site, entity: u32, kind: i64) -> Option<Option<u32>> {
@@ -643,7 +654,7 @@ impl World for PlayerWorld {
     }
 
     fn body_scale(&mut self, site: Site, target: u32, override_value: &Value) -> Option<f64> {
-        if target != self.entity || !self.is_player_site(site) {
+        if !self.is_player_site(site) || (target != self.entity && self.listed(target).is_none()) {
             return None;
         }
         match override_value {
@@ -881,22 +892,40 @@ impl World for PlayerWorld {
         listed?.model_frames.as_ref()?.frame(root, bone, hardpoint)
     }
 
-    /// The body looks along its last movement record's yaw and pitch
-    /// (`Match.script_body_facing` in leafall903/ORPHEUS, commit c239a84).
-    /// Other bodies' facing is unknown here.
+    /// Own aim comes from its movement record; listed bodies expose their
+    /// model's ground facing (the snapshot does not carry aim pitch).
     fn entity_facing(&self, site: Site, entity: u32) -> Option<[i32; 2]> {
-        (self.is_player_site(site) && entity == self.entity)
-            .then_some([self.movement.yaw, self.movement.pitch])
-    }
-
-    /// The body's own eye, as `STU_21A13145` gives it, and its facing.
-    fn eye(&self, site: Site, entity: u32) -> Option<([f64; 3], [i32; 2])> {
-        if !self.is_player_site(site) || entity != self.entity {
+        if !self.is_player_site(site) {
             return None;
         }
-        let [x, y, z] = self.position;
-        let eye = self.eye_height?;
-        Some(([x, y + eye, z], [self.movement.yaw, self.movement.pitch]))
+        if entity == self.entity {
+            return Some([self.movement.yaw, self.movement.pitch]);
+        }
+        self.listed(entity).map(|body| [body.yaw_units(), 0])
+    }
+
+    fn entity_velocity(&self, site: Site, entity: u32) -> Option<[f64; 3]> {
+        if !self.is_player_site(site) {
+            return None;
+        }
+        if entity == self.entity {
+            return Some(self.movement.velocity);
+        }
+        self.listed(entity)?.velocity
+    }
+
+    /// Native own or listed stance eye, never inferred from capsule height.
+    fn eye(&self, site: Site, entity: u32) -> Option<([f64; 3], [i32; 2])> {
+        if !self.is_player_site(site) {
+            return None;
+        }
+        if entity == self.entity {
+            let [x, y, z] = self.position;
+            let eye = self.eye_height?;
+            return Some(([x, y + eye, z], [self.movement.yaw, self.movement.pitch]));
+        }
+        let body = self.listed(entity)?;
+        Some((body.eye_position?, [body.yaw_units(), 0]))
     }
 
     /// The body's own mover's, as the match gives it each move.
@@ -906,12 +935,15 @@ impl World for PlayerWorld {
             .flatten()
     }
 
-    /// The body's own mover capsule's.
+    /// The current own capsule, or the listed body's current capsule.
     fn body_radius(&self, site: Site, entity: u32) -> Option<f64> {
-        if !self.is_player_site(site) || entity != self.entity {
+        if !self.is_player_site(site) {
             return None;
         }
-        self.trial.as_ref().map(TrialMove::radius)
+        if entity == self.entity {
+            return self.trial.as_ref().map(TrialMove::radius);
+        }
+        self.listed(entity).map(|body| body.radius)
     }
 
     /// The body's own mover's, from its last move's movement state.
@@ -1319,6 +1351,7 @@ impl PlayerWorld {
             projectile_speed: 1.0,
             entity_changes: Vec::new(),
             created_entities: BTreeMap::new(),
+            body_moves: Vec::new(),
             effects: BodyEffects::default(),
         }
     }
@@ -1390,6 +1423,11 @@ impl PlayerWorld {
     /// order, for the match's knockback credit.
     pub fn take_knockbacks(&mut self) -> Vec<Knockback> {
         std::mem::take(&mut self.knockbacks)
+    }
+
+    /// Body placements the graphs requested since the last call, in order.
+    pub fn take_body_moves(&mut self) -> Vec<BodyMove> {
+        std::mem::take(&mut self.body_moves)
     }
 
     /// The game messages the body sent other entities since the last call,
@@ -1507,6 +1545,7 @@ mod tests {
         TargetCandidate {
             published_hero: None,
             entity,
+            velocity: None,
             team,
             dead: false,
             filter: (0x80_0000 << team.unwrap_or(4)) | 0x1_0041,
@@ -1815,7 +1854,7 @@ mod tests {
         );
         assert_eq!(world.entity_position(site, CONTROLLER), None);
         assert_eq!(world.entity_facing(site, BODY), Some([16384, -100]));
-        assert_eq!(world.entity_facing(site, 0xa000_0102), None);
+        assert_eq!(world.entity_facing(site, 0xa000_0102), Some([0, 0]));
         assert_eq!(world.entity_team(site, BODY), Some(1));
         assert_eq!(world.entity_team(site, 0xa000_0102), Some(0));
         // A free-for-all body lists no team.

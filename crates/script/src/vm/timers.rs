@@ -229,6 +229,16 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                         let node = self.graph(id).state(usize::from(raw)).expect("hover");
                         self.hover_block(key, node);
                     }
+                    Some(StateKind::MoveTo) => {
+                        if let Some(target) = self.machine.move_targets.get(&key).copied() {
+                            let node = self.graph(id).state(usize::from(raw)).expect("move to");
+                            if target.refresh {
+                                self.move_to_block(key, node);
+                            } else {
+                                self.update_move_target(key, node, target);
+                            }
+                        }
+                    }
                     Some(StateKind::Rise) => {
                         let node = self.graph(id).state(usize::from(raw)).expect("rise");
                         self.rise_block(key, node);

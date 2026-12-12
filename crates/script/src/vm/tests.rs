@@ -16,6 +16,7 @@ mod health;
 mod health_pools;
 mod messages;
 mod motions;
+mod move_to;
 mod placement;
 mod rays;
 mod track;
@@ -319,6 +320,78 @@ fn bridge_forwards_input_only_between_begin_and_abort() {
         assert_eq!(snapshot.variables[&100], Value::Bool(forwarded));
         assert!(snapshot.initialization_complete());
     }
+}
+
+#[test]
+fn movement_camera_registration_is_strict_and_projects_until_its_graph_ends_it() {
+    use crate::{
+        codecs::CodecTable,
+        snapshot::{SnapshotEncoder, View},
+    };
+    struct Strict;
+    impl World for Strict {
+        fn unknowns(&self) -> Unknowns {
+            Unknowns::Refuse
+        }
+    }
+    let graphs = Arc::new(store(vec![graph(
+        42,
+        vec![
+            entry(&[(1, "m_beginPlug")]),
+            node(1, "STU_4773DA56", Some(0), json!({})),
+            on_message(2, 1, 1, ABORT_PLUG),
+        ],
+        json!([1]),
+        json!([0, 2]),
+    )]));
+    let codecs = CodecTable::client();
+    let encoder = SnapshotEncoder::new(&graphs, &codecs);
+    let mut world = Strict;
+    let mut component = start(Arc::clone(&graphs), 100, &mut world);
+    for frame in [100, 400] {
+        component.advance_frame(frame, &mut world).unwrap();
+        let snapshot = component.snapshot().unwrap();
+        assert!(snapshot.initialization_complete());
+        assert!(
+            snapshot.diagnostics.is_empty(),
+            "{:?}",
+            snapshot.diagnostics
+        );
+        assert!(
+            snapshot.assumptions.is_empty(),
+            "{:?}",
+            snapshot.assumptions
+        );
+        let state = &snapshot.instances[&1].states[&0];
+        assert!(state.active);
+        assert_eq!(state.activation, 1);
+        assert_eq!(state.kind, StateKind::Plain);
+        for view in [View::Owner, View::Observer] {
+            let projected = encoder.project(snapshot, view).unwrap();
+            if view == View::Owner {
+                assert!(projected.state(1, 0).unwrap().is_active());
+                assert!(projected.state_payload(1, 0).unwrap().is_empty());
+            } else {
+                // The native marker has no remote-sync slot.
+                assert!(projected.state(1, 0).is_none());
+            }
+            encoder.full(&projected).unwrap();
+        }
+    }
+    message(&mut component, 1, &mut world);
+    let snapshot = component.snapshot().unwrap();
+    assert!(!snapshot.instances[&1].states[&0].active);
+    assert!(snapshot.diagnostics.is_empty());
+    assert!(snapshot.assumptions.is_empty());
+    // An activated state keeps an explicit off row for its owner (main's
+    // stopped-row projection, 1b40f8e5); observers never had a slot.
+    let projected = encoder.project(snapshot, View::Owner).unwrap();
+    assert!(!projected.state(1, 0).unwrap().is_active());
+    assert!(projected.state_payload(1, 0).unwrap().is_empty());
+    encoder.full(&projected).unwrap();
+    let projected = encoder.project(snapshot, View::Observer).unwrap();
+    assert!(projected.state(1, 0).is_none());
+    encoder.full(&projected).unwrap();
 }
 
 #[test]
@@ -4492,7 +4565,7 @@ fn wait_with_a_live_timeout_rechecks_it_every_tick() {
 }
 
 #[test]
-fn move_to_exposes_only_a_fixed_target_through_its_scheduled_native_end() {
+fn move_to_preserves_fixed_point_blocks_for_both_authority_modes() {
     let fixture = |mode: Json| {
         Arc::new(store(vec![graph(
             42,
@@ -4515,6 +4588,7 @@ fn move_to_exposes_only_a_fixed_target_through_its_scheduled_native_end() {
         )]))
     };
     let mut component = start(fixture(json!(0)), 100, &mut EmptyWorld);
+    assert!(component.has_move_requests());
     // The block: the destination and the speed; every unset number is 0 but
     // the exit limits, 10000 (the client's block filler `0x7FF789C43A60`).
     // Native C407D0 samples the owner's frame100 and schedules101,
@@ -4544,10 +4618,12 @@ fn move_to_exposes_only_a_fixed_target_through_its_scheduled_native_end() {
                 exit_total: 10_000.0,
                 exit_on_end: false,
                 abort_past: false,
+                refresh: false,
             }),
         }]
     );
     message(&mut component, 1, &mut EmptyWorld);
+    assert!(!component.has_move_requests());
     let retired = component.take_move_requests(100);
     assert_eq!(retired.len(), 1);
     assert_eq!(retired[0].end_frame, Some(101));
@@ -4556,9 +4632,16 @@ fn move_to_exposes_only_a_fixed_target_through_its_scheduled_native_end() {
     assert!(component.take_move_requests(101).is_empty());
     component.advance_frame(102, &mut EmptyWorld).unwrap();
     assert!(component.take_move_requests(102).is_empty());
+    // C41BC0 gates client authority, not point/entity addressing. An unset
+    // byte defaults to 0. The old active-no-op expectation was not native.
     for mode in [json!(1), Json::Null] {
         let mut component = start(fixture(mode), 100, &mut EmptyWorld);
-        assert!(component.take_move_requests(100).is_empty());
+        let requests = component.take_move_requests(100);
+        assert_eq!(requests.len(), 1);
+        let Behaviour::MoveTo(block) = requests[0].params else {
+            panic!("kind1")
+        };
+        assert_eq!(block.destination, [1.0, 2.0, -3.0]);
         assert_eq!(active(component.snapshot().unwrap(), 1), [0]);
     }
 }
@@ -5649,6 +5732,7 @@ fn body(entity: u32, team: u8, feet: [f64; 3]) -> TargetCandidate {
     TargetCandidate {
         published_hero: None,
         entity,
+        velocity: None,
         team: Some(team),
         dead: false,
         filter: (0x80_0000 << team) | 0x1_0041,

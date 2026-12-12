@@ -22,6 +22,17 @@ use super::*;
 /// not held.
 const UNSET_EXIT_LIMIT: f64 = 10_000.0;
 
+/// The local block kept by kind1. The mover record lives separately and
+/// survives a changing target or a state-requested block refresh.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct MoveTarget {
+    block: MoveTo,
+    entity: u32,
+    bone: Option<u32>,
+    pub(super) refresh: bool,
+    forward_only: bool,
+}
+
 impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W> {
     /// C407D0: native priority defaults to zero, and its participating
     /// start frame is the owner frame counter+1, not the timer's now_ms.
@@ -590,50 +601,45 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         }
     }
 
-    /// A `MoveTo`'s begin: the block it hands the mover
-    /// (`lucy_physics::mover::move_to`, which has the client's code).
-    /// It moves only toward a point: a destination entity that is a valid
-    /// entity is not modelled (the target would move with it and its bone),
-    /// nor is a block handed again each update (`m_84D349FB`); the fields
-    /// whose readers were not traced are recorded when set. A destination
-    /// the movement record can't carry moves nothing.
+    /// Kind1's block (`C43A60`). `m_B060F688` gates client authority
+    /// (`C41BC0`), not point/entity addressing; the server runs both values.
+    /// A begin starts a new row (new priority and start frame).
     pub(super) fn begin_move_to(&mut self, key: StateKey, node: &Node) {
         self.machine.movements.remove(&key);
-        let fixed = match field(&node.fields, "m_B060F688") {
-            Json::Number(mode) => mode.as_f64() == Some(0.0),
-            Json::Bool(mode) => !mode,
-            _ => false,
-        };
-        if !fixed {
-            return;
-        }
+        self.machine.move_targets.remove(&key);
+        self.move_to_block(key, node);
+    }
+
+    /// The block handed again by an active state with `m_84D349FB`
+    /// (`C4CA20`): the row keeps its begin's priority and start frame.
+    pub(super) fn move_to_block(&mut self, key: StateKey, node: &Node) {
         let id = key.instance;
         let site = self.site(id, node);
-        let entity = field(&node.fields, "m_destinationEntity");
-        if !entity.is_null() {
-            match self.evaluate(id, node, entity, None) {
-                Some(Value::Entity(entity)) if !expr::valid_entity(entity) => {}
-                Some(Value::Null) => {}
-                Some(value) if expr::to_float(&value) == 0.0 => {}
-                _ => {
-                    self.assume(
-                        site,
-                        "STUStatescriptStateMoveTo m_destinationEntity",
-                        "moves nothing (a destination entity)",
-                    );
-                    return;
-                }
-            }
-        }
-        for name in [
-            "m_84D349FB",
-            "m_1866524C",
-            "m_B769BC47",
-            "m_000B044B",
-            "m_5E3A7FC5",
-            "m_6D6BA94D",
-        ] {
-            if targets::is_set(field(&node.fields, name)) {
+        let config = field(&node.fields, "m_destinationEntity");
+        let entity = if config.is_null() {
+            0
+        } else {
+            self.evaluate(id, node, config, None)
+                .and_then(|value| expr::to_entity(&value))
+                .filter(|&entity| expr::valid_entity(entity))
+                .unwrap_or(0)
+        };
+        let config = field(&node.fields, "m_destinationBone");
+        let bone = if config.is_null() {
+            None
+        } else {
+            self.evaluate(id, node, config, None)
+                .map(|value| match value {
+                    Value::Asset(bone) => bone as u32,
+                    value => expr::to_int(&value, 0) as u32,
+                })
+                .filter(|&bone| bone != 0)
+        };
+        for name in ["m_1866524C", "m_000B044B", "m_6D6BA94D"] {
+            if self
+                .evaluate(id, node, field(&node.fields, name), None)
+                .is_some_and(|value| truthy(&value))
+            {
                 self.assume(
                     site,
                     &format!("STUStatescriptStateMoveTo {name}"),
@@ -696,16 +702,20 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         };
         let free_spot = flag(self, "m_EA99616F");
         let exit_on_end = flag(self, "m_AE1CEDB5");
+        let refresh = flag(self, "m_84D349FB");
+        let forward_only = flag(self, "m_B769BC47");
         if !destination
             .iter()
             .all(|axis| axis.is_finite() && axis.abs() <= MAX_MOVEMENT_AXIS)
         {
             return;
         }
-        self.register_movement(
-            key,
-            node,
-            Behaviour::MoveTo(MoveTo {
+        let target = MoveTarget {
+            entity,
+            bone,
+            refresh,
+            forward_only,
+            block: MoveTo {
                 destination,
                 surface,
                 free_spot,
@@ -724,8 +734,68 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 exit_total,
                 exit_on_end,
                 abort_past: site.graph == grapple::GRAPPLING_HOOK,
-            }),
-        );
+                refresh,
+            },
+        };
+        if refresh || entity != 0 {
+            self.machine.move_targets.insert(key, target);
+        } else {
+            self.machine.move_targets.remove(&key);
+        }
+        self.update_move_target(key, node, target);
+        if refresh || entity != 0 {
+            self.register_tick(key, self.machine.now_ms);
+        }
+    }
+
+    /// B59A50 transforms local destination every movement frame, even
+    /// without m_84D349FB. A vanished valid entity retains the last target;
+    /// an invalid destination handle addresses the world directly.
+    pub(super) fn update_move_target(&mut self, key: StateKey, node: &Node, target: MoveTarget) {
+        let mut block = target.block;
+        if target.entity != 0 {
+            let site = self.site(key.instance, node);
+            // B71FD0's fallback belongs to kind1, not the shared frame API:
+            // attachment kind8 must distinguish an absent requested frame.
+            let transform = self
+                .world
+                .entity_transform(site, target.entity, target.bone, None)
+                .or_else(|| self.world.entity_transform(site, target.entity, None, None));
+            if let Some(transform) = transform {
+                block.destination = transform.place(block.destination);
+                let mut rotation = transform;
+                rotation.translation = [0.0; 3];
+                block.surface = rotation.place(block.surface);
+                // Nonzero local offsets anticipate the target's next frame.
+                // m_B769BC47 clips its backward local velocity before that
+                // prediction (B59A50). m_5E3A7FC5's native bookkeeping does
+                // not change the resulting vector.
+                if target.block.destination != [0.0; 3]
+                    && let Some(mut velocity) = self.world.entity_velocity(site, target.entity)
+                {
+                    if target.forward_only {
+                        if let Some(mut local) = rotation.inverse_point(velocity) {
+                            local[2] = local[2].max(0.0);
+                            velocity = rotation.place(local);
+                        }
+                    }
+                    block.destination = std::array::from_fn(|axis| {
+                        f64::from(
+                            block.destination[axis] as f32 + velocity[axis] as f32 * 0.016_f32,
+                        )
+                    });
+                }
+            } else if !target.refresh
+                && let Some(MoveRequest {
+                    params: Behaviour::MoveTo(previous),
+                    ..
+                }) = self.machine.movements.get(&key)
+            {
+                block.destination = previous.destination;
+                block.surface = previous.surface;
+            }
+        }
+        self.register_movement(key, node, Behaviour::MoveTo(block));
     }
 
     /// A number field of a `MoveTo`: `unset` when the node has none, None
