@@ -20,6 +20,8 @@
 //!   `026A` st9), 1 on the damage (quick melee `0043` st4, Death Blossom
 //!   `0044` st35, Moira's orb `1007` st20, the enemy spawn room `0C8E`
 //!   st45).
+//! - `m_modifyHealth.m_F8EA2036`: true on kills only, which an Invincible
+//!   state doesn't stop ([`HealthChange::kill`]). Inference.
 //! - `m_7B2B3F5C`: 1 repeats `m_amount` every `m_95F1FB0B`
 //!   seconds (1 when unset) while the state runs. With 0, an authored
 //!   positive duration spreads one total amount over that interval; no
@@ -94,6 +96,13 @@ pub struct HealthChange {
     pub knockback: Option<[f64; 3]>,
     /// The component's frame when it was dealt.
     pub frame: u32,
+    /// A kill (`m_modifyHealth.m_F8EA2036` true), which an Invincible state
+    /// doesn't stop. Its 7 uses are all killing amounts: the Workshop's
+    /// Kill `1482` (1e9), D.Va's mech `026A` rid122 (9999999), Mei's wall
+    /// pillar `0636` rid3 (999999), and `073B`, `0B32`, `0DDD`, `1D02`
+    /// (10000). Inference: C32S2 keeps its players Invincible and kills
+    /// them with Kill (`refs/reports/BarrierHeroes.md` "ZaryaBarrier").
+    pub kill: bool,
 }
 
 /// The fields the server doesn't read; each set one is an assumption.
@@ -347,6 +356,9 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 .ok_or(EvalError::MalformedConfig("damage tag"))
         });
         let heal = field(change, "m_93CDFD2F").as_i64() == Some(0);
+        let kill = self
+            .evaluate_set(id, node, field(change, "m_F8EA2036"))
+            .is_some_and(|value| expr::truthy(&value));
         let mut taken = true;
         for &target in targets {
             let knockback = vector.or_else(|| {
@@ -366,6 +378,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 aura,
                 knockback,
                 frame: self.machine.frame,
+                kill,
             });
         }
         if !taken {

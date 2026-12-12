@@ -112,6 +112,25 @@ fn repeated_rifle_hits_retire_and_respawn_only_the_hit_bot() {
             .unwrap()
             .is_none()
     );
+    // While an Invincible state of the match holds the bot (Zarya's
+    // Projected Barrier, from her graph), the hit is its contact alone: no
+    // hit for the shooter, its pools whole.
+    combat.set_invincible(&Arc::from([entity]));
+    assert!(
+        combat
+            .hitscan(
+                &mut scene,
+                shot.clone(),
+                SHOOTER,
+                context,
+                |_| true,
+                |_, _, _| false
+            )
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(combat.targets[slot].vitals.lock().unwrap().total(), 200.0);
+    combat.set_invincible(&Arc::from([]));
     for index in 0..5 {
         let result = combat
             .hitscan(
@@ -157,6 +176,7 @@ fn repeated_rifle_hits_retire_and_respawn_only_the_hit_bot() {
                 critical: true,
                 loadout: None,
                 tags: shot.hit.tags,
+                taken: 40.0,
                 dealt: 40.0,
                 tick: context.tick,
             })
@@ -167,6 +187,7 @@ fn repeated_rifle_hits_retire_and_respawn_only_the_hit_bot() {
             (!terminal).then_some(BotDamage {
                 source: SHOOTER.source,
                 dealt: 40.0,
+                taken: 40.0,
                 tags: shot.hit.tags,
                 tick: context.tick,
             })
@@ -202,9 +223,10 @@ fn repeated_rifle_hits_retire_and_respawn_only_the_hit_bot() {
             .is_none()
     );
     // The shooter's board, as the match counts it from the room's native
-    // stats: nine shots, four missed (the bot not yet seen, a shooter of
-    // its team, the shot that passed it, the dead bot), five critical hits
-    // that took its 200, and the kill: an elimination and a final blow.
+    // stats: ten shots, four missed (the bot not yet seen, a shooter of
+    // its team, the shot that passed it, the dead bot), six critical hits
+    // (the one that met it Invincible dealt nothing; the five others took
+    // its 200), and the kill: an elimination and a final blow.
     let catalog = scene.stats();
     let board = *scene.board_stats();
     let mut stats = PlayerStats::default();
@@ -218,10 +240,10 @@ fn repeated_rifle_hits_retire_and_respawn_only_the_hit_bot() {
     assert_eq!(value(board.eliminations), 1.0);
     assert_eq!(value(FINAL_BLOWS), 1.0);
     assert_eq!(value(board.hero_damage), 200.0);
-    assert_eq!(value(SHOTS_FIRED), 9.0);
+    assert_eq!(value(SHOTS_FIRED), 10.0);
     // Weapon Accuracy (`002F`) and Critical Hit Accuracy (`03E2`), derived
     // by the data's rules.
-    assert_eq!(value(0x0860_0000_0000_002f), 5.0 / 9.0);
+    assert_eq!(value(0x0860_0000_0000_002f), 6.0 / 10.0);
     assert_eq!(value(0x0860_0000_0000_03e2), 1.0);
     assert!(combat.take_tracked_stats().is_empty());
     let due = context.now + scene.respawn_time();
@@ -411,10 +433,11 @@ fn the_damage_message_carries_the_tags_the_attacker_and_the_way() {
 }
 
 /// The messages a hit gives the body, in order: a hit it survives, its
-/// damage message; a killing hit, its damage message with the kill's
-/// fields (`1544` rid54 reads the credited body, crit, loadout and assists
-/// from `0011.025`), then the death message, which alone carries the death
-/// layer's camera fields.
+/// damage message (the damage dealt) and its contact message (`00C8.025`,
+/// the damage the hit brought); a killing hit, its damage message with the
+/// kill's fields (`1544` rid54 reads the credited body, crit, loadout and
+/// assists from `0011.025`), its contact message, then the death message,
+/// which alone carries the death layer's camera fields.
 #[test]
 fn a_killing_hit_sends_its_damage_message_before_the_death_message() {
     let splash: DamageTags = [0x0d80_0000_0000_078d].into_iter().collect();
@@ -434,21 +457,28 @@ fn a_killing_hit_sends_its_damage_message_before_the_death_message() {
         from: None,
         source: None,
         health_pack: false,
+        kill: false,
     };
     let camera = Some(DeathCamera {
         killer_controller: 0xa000_0100,
         position: [0.0; 3],
     });
     let damage = damage_message(SHOOTER.source, 75.0, splash, hit.direction);
+    let contact = (
+        CONTACT,
+        damage_message(SHOOTER.source, 120.0, splash, hit.direction).1,
+    );
     assert_eq!(
-        hit_messages(&hit, hit.tags, 75.0, None, camera),
-        std::slice::from_ref(&damage)
+        hit_messages(&hit, hit.tags, (120.0, 75.0), None, camera),
+        [damage.clone(), contact.clone()]
     );
 
-    let [(first, killing), died] = hit_messages(&hit, hit.tags, 75.0, Some(&[]), camera)
-        .try_into()
-        .unwrap();
+    let [(first, killing), second, died] =
+        hit_messages(&hit, hit.tags, (120.0, 75.0), Some(&[]), camera)
+            .try_into()
+            .unwrap();
     assert_eq!(first, DAMAGED);
+    assert_eq!(second, contact);
     for (field, value) in &damage.1 {
         assert_eq!(&killing[field], value);
     }
@@ -637,6 +667,7 @@ fn shooters_hit_other_teams_and_everyone_in_a_free_for_all() {
         auras: Vec::new(),
         counted: Vec::new(),
         modified: Vec::new(),
+        invincible: Arc::new([]),
     };
     let bodies = |free_for_all, allies, hurt_only| -> Vec<u32> {
         combat

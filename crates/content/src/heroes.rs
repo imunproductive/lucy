@@ -15,6 +15,7 @@ pub const WIDOWMAKER: u64 = 0x02e0_0000_0000_000a;
 pub const DOOMFIST: u64 = 0x02e0_0000_0000_012f;
 pub const GENJI: u64 = 0x02e0_0000_0000_0029;
 pub const REINHARDT: u64 = 0x02e0_0000_0000_0007;
+pub const ZARYA: u64 = 0x02e0_0000_0000_0068;
 /// The role identifiers (`084E.01C`, `0850.01C`, `0851.01C`): the hero's
 /// role (hero `+0x58`) and the competitive role queue's.
 pub const DAMAGE_ROLE: u64 = 0x0d80_0000_0000_084e;

@@ -293,7 +293,9 @@ fn set_environment_credit_player_names_the_credit_and_goes_on() {
 }
 
 /// The pet's creation result is available to its on-begin graph, and the
-/// same state removes that exact entity when its owning scope ends.
+/// same state removes that exact entity when its owning scope ends. When
+/// the entity goes first (Zarya's broken bubble removes itself), the state
+/// ends with it, destroying nothing.
 #[test]
 fn a_pet_lives_for_its_graph_state_and_publishes_before_on_begin() {
     const PET: u32 = 0xe000_0042;
@@ -351,17 +353,35 @@ fn a_pet_lives_for_its_graph_state_and_publishes_before_on_begin() {
         json!([1]),
         json!([0, 3]),
     )]);
+    let graphs = Arc::new(graphs);
+    let start = |world: &mut PetWorld| {
+        Component::start(
+            Arc::clone(&graphs),
+            42,
+            Variables::new(),
+            vec![Root::new(1, 42)],
+            0,
+            world,
+            MAX_INIT_WORK,
+        )
+        .unwrap()
+    };
     let mut world = PetWorld::default();
-    let mut component = Component::start(
-        Arc::new(graphs),
-        42,
-        Variables::new(),
-        vec![Root::new(1, 42)],
-        0,
-        &mut world,
-        MAX_INIT_WORK,
-    )
-    .unwrap();
+    let mut retiring = start(&mut world);
+    let with: Arc<[(u32, Variables)]> = Arc::from([(PET, Variables::new())]);
+    let without: Arc<[(u32, Variables)]> = Arc::from([]);
+    retiring
+        .foreign_snapshot_changed(&[], &with, &mut world)
+        .unwrap();
+    assert!(retiring.snapshot().unwrap().instances[&1].states[&0].active);
+    retiring
+        .foreign_snapshot_changed(&with, &without, &mut world)
+        .unwrap();
+    assert!(!retiring.snapshot().unwrap().instances[&1].states[&0].active);
+    assert!(world.removed.is_empty());
+
+    let mut world = PetWorld::default();
+    let mut component = start(&mut world);
     assert_eq!(world.created.len(), 1);
     assert_eq!(world.created[0].definition, 0x0400_0000_0000_011a);
     assert_eq!(variable(&component, 100), Value::Entity(PET));

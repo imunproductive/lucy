@@ -40,6 +40,17 @@ pub const DIED: u64 = 0x0240_0000_0000_003e;
 /// `026` identifiers: [`DAMAGE_TAGS`], [`DAMAGE_SOURCE`], [`DAMAGE_AMOUNT`],
 /// [`DAMAGE_DIRECTION`].
 pub const DAMAGED: u64 = 0x0240_0000_0000_0011;
+/// `00C8.025`: a damaging contact on the body, whether or not its pools
+/// took any, with [`DAMAGED`]'s parameters (its amount the damage the hit
+/// brought). Entries: Zarya's barrier aura `025D` rid1 forwards it to the
+/// barrier as `0055.025` (the body it protects is Invincible and takes no
+/// `0011`), Mei's freeze `0B77` rid10 renews its hold on it, rid27 adds to
+/// its meter on it for a body tagged `03D5` (rid26, where rid0 adds on
+/// `0011`), every hero's `02C5` rid58 flinches on it as rid8 does on
+/// `0011`. The client has no code that names it (nor `0011`): its sender
+/// was the retail server. Assumption, from those entries: every damaging
+/// contact sends it, after the `0011` of a hit that dealt damage.
+pub const CONTACT: u64 = 0x0240_0000_0000_00c8;
 /// `003D.0A4`: the damage tags of the health change, an array of
 /// identifiers (`0E8C` #1017 picks the flinch by them; `0C17` skips the pain
 /// line for `0262`).
@@ -414,6 +425,10 @@ impl World for BotWorld {
 
     fn set_unkillable(&mut self, site: Site, fraction: Option<Option<f64>>) -> bool {
         self.effects.set_unkillable(site, fraction)
+    }
+
+    fn set_invincible(&mut self, site: Site, target: Option<u32>) -> bool {
+        self.effects.set_invincible(site, target)
     }
 
     fn combat_mod(&mut self, site: Site, modifier: Option<CombatMod>) -> bool {
@@ -3066,6 +3081,65 @@ mod tests {
                 snapshot.entity_variables().get(&8912),
                 Some(&Value::Bool(true))
             );
+        }
+    }
+
+    /// Mei's spray on a body, a hit every 3 frames: each hit's `0011` and the
+    /// contact `00C8` after it (as `sim::bot_script` sends them). `0B77`
+    /// counts the hits (`0011` pos0) and the contact refreshes its 1 s hold
+    /// (pos11, tags E34/F20), so 30 hits fill the meter and start the
+    /// freeze. With `0011` alone the hold ran out at 1 s (hit 30 at 0.428).
+    #[test]
+    fn sustained_freeze_damage_reaches_the_authored_control_state() {
+        const APPLIER: u32 = 0xa000_0101;
+        let (graphs, targets) = status_fixture();
+        let mut bot = BotBody::start(graphs, spawn(None), Unknowns::Tolerate).unwrap();
+        bot.set_target_candidates(&targets);
+        let change = AuraChange::Apply {
+            source: None,
+            target: ENTITY,
+            aura: 0x04a0_0000_0000_0169,
+            instigator: APPLIER,
+            creator: APPLIER,
+            parameters: Vec::new(),
+        };
+        let hit = Variables::from([
+            (0x12, Value::Entity(APPLIER)),
+            (
+                0x3d,
+                Value::Array(vec![Value::Asset(0x0d80_0000_0000_0e34)]),
+            ),
+        ]);
+        for number in 0..30 {
+            let frame = 130 + number * 3;
+            // The direct aura's 0011 listener must exist before its first hit.
+            assert!(bot.change_aura(frame, &change).unwrap());
+            assert!(bot.take_damage(frame, hit.clone()).unwrap());
+            bot.receive_message(frame, 0, CONTACT, hit.clone()).unwrap();
+            bot.advance_live(frame, None).unwrap();
+            let snapshot = bot.snapshot().unwrap();
+            let meters: Vec<_> = snapshot
+                .instances
+                .values()
+                .filter(|instance| instance.graph == 0x0b77)
+                .collect();
+            assert_eq!(meters.len(), 1);
+            if number == 0 {
+                // 0B77 pos31/rid28 clamps to the authored binary32 minimum.
+                assert_eq!(meters[0].variables[&499], Value::Float(f64::from(0.2_f32)));
+            }
+            if number == 29 {
+                // 0.2 + 29 × 0.0285 reaches the authored clamp's maximum 1.
+                assert_eq!(meters[0].variables[&499], Value::Float(1.0));
+                assert!(
+                    snapshot
+                        .instances
+                        .values()
+                        .any(|instance| instance.graph == 0x224e
+                            && instance.states.get(&11).is_some_and(|state| state.active)),
+                    "the meter must start the authored freeze reaction"
+                );
+            }
         }
     }
 

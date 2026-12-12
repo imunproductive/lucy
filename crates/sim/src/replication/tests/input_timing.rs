@@ -540,21 +540,22 @@ fn a_stall_with_the_keys_held_runs_as_his_client_predicted_it() {
 /// A stalled client resumes past the frames it missed, as the game's did
 /// (refs report `CollisionMismatch.md`: Zarya's client froze 0.4 s and
 /// went on from 4694 with 4679 to 4693 never made, its mover never stepping
-/// them). Zarya isn't corrected: her owner gets her body's records only in
-/// windows. The server ran those frames on input it guessed, past the wait
-/// her last one repeated and, when her next command came, the frames it
-/// skipped held, so it walked her on where her client stood still. Each
-/// such frame opens her a window ([`RECORD_TAIL_MS`]), and her client takes
-/// the server's body; before, it stayed where it stood, for good.
+/// them). An uncorrected hero's owner gets his body's records only in
+/// windows (Torbjörn here: Zarya is corrected since 2026-12-12). The
+/// server ran those frames on input it guessed, past the wait his last one
+/// repeated and, when his next command came, the frames it skipped held,
+/// so it walked him on where his client stood still. Each such frame opens
+/// him a window ([`RECORD_TAIL_MS`]), and his client takes the server's
+/// body; before, it stayed where it stood, for good.
 #[test]
 #[ignore = "requires a derived 104319 Practice Range pack"]
 fn an_uncorrected_owner_gets_the_frames_the_server_guessed_her_input_for() {
-    const ZARYA: u64 = 0x02e0_0000_0000_0068;
+    const TORBJORN: u64 = 0x02e0_0000_0000_0006;
     let mut assets = SceneAssets::load(lucy_testkit::runtime_dir()).unwrap();
     assets.set_player_unknowns(lucy_script::vm::Unknowns::Tolerate);
     let scene = assets.prepare(GameMap::practice_range()).unwrap();
     let card = PlayerCard::default();
-    let mut server = picked(&scene, &card, ZARYA, true);
+    let mut server = picked(&scene, &card, TORBJORN, true);
     let first = FIRST_TICK + 1;
     let command = |index: u32| Command {
         frame: first + index,

@@ -415,6 +415,7 @@ fn a_client_gets_the_bots_frames_nameplates_death_and_respawn() {
         &crate::combat::BotDamage {
             source: OWNER | 1,
             dealt: 50.0,
+            taken: 50.0,
             tags: rifle,
             tick,
         },
@@ -433,6 +434,7 @@ fn a_client_gets_the_bots_frames_nameplates_death_and_respawn() {
         critical: true,
         loadout: None,
         tags: lucy_script::weapons::DamageTags::NONE,
+        taken: 100.0,
         dealt: 100.0,
         tick,
     });
@@ -536,6 +538,7 @@ fn a_client_gets_the_bots_frames_nameplates_death_and_respawn() {
         critical: false,
         loadout: None,
         tags: lucy_script::weapons::DamageTags::NONE,
+        taken: 200.0,
         dealt: 200.0,
         tick,
     });
@@ -634,6 +637,7 @@ fn a_bots_killing_hit_reaches_its_script_before_its_death() {
         critical: false,
         loadout: None,
         tags: rifle,
+        taken: 200.0,
         dealt: 200.0,
         tick,
     });
@@ -855,6 +859,7 @@ fn nano_boost_halves_the_damage_a_bot_takes_and_boosts_what_it_deals() {
             aura: None,
             knockback: None,
             frame: tick,
+            kill: false,
         };
         combat
             .modify_health(scene, &change, context, |_| true)

@@ -169,6 +169,11 @@ impl<W: World + ?Sized> Context for InstanceContext<'_, W> {
         Some(next_random(&self.machine.random_state))
     }
 
+    /// `STU_FDBB0B67`: the entity's scale, with its Workshop "Start Scaling
+    /// Player" override (`#31210e`, `29F4`) read where it lives: the
+    /// running entity's own variable, or another entity's through the
+    /// world (Zarya's bubble `0256` reads the protected body's,
+    /// rid8/rid39/rid40).
     fn body_scale(&mut self, entity: u32) -> Option<f64> {
         self.read_native = true;
         let scale_override = self.entity_member(entity, 31_210);

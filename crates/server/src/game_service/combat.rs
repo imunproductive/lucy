@@ -478,10 +478,12 @@ impl RoomState {
         };
         let mut struck: Vec<(Option<u32>, BotHit)> = Vec::new();
         // The bots' graphs' changes, the server placeables' (a health
-        // pack heals the body that walked onto it, `0046` st0) and the mode
-        // entity's (the Workshop's Kill `1482`).
+        // pack heals the body that walked onto it, `0046` st0), the spawned
+        // actors' (Zarya's barrier takes the damage its aura forwards,
+        // `0256` rid20) and the mode entity's (the Workshop's Kill `1482`).
         let mut changes = world.scene.take_bot_health_changes();
         changes.extend(world.scene.take_placed_health_changes());
+        changes.extend(combat.take_spawned_health_changes());
         if let Some(script) = room.mode.as_mut().and_then(ModeRunner::script_mut) {
             changes.extend(script.take_health_changes());
         }
@@ -553,6 +555,17 @@ impl RoomState {
             let map_variables: Arc<[(u32, lucy_script::wire::Variables)]> = variables.into();
             world.scene.set_foreign_variables(&map_variables);
             combat.set_foreign_variables(&map_variables);
+            // The entities every graph's Invincible states hold (one may
+            // hold another body: Zarya's Projected Barrier), for the
+            // tick's hits on players, bots and actors.
+            let mut invincible = combat.invincible_targets(&world.scene);
+            invincible.extend(
+                self.peers
+                    .values()
+                    .flat_map(|peer| peer.world.invincible_targets()),
+            );
+            let invincible: Arc<[u32]> = invincible.into();
+            combat.set_invincible(&invincible);
             if let Some(mode) = mode.as_mut() {
                 mode.set_map_variables(&map_variables);
             }
@@ -560,6 +573,7 @@ impl RoomState {
                 peer.world.set_target_candidates(&candidates);
                 peer.world.set_pickups(&pickups);
                 peer.world.set_map_variables(&map_variables);
+                peer.world.set_invincible(&invincible);
             }
             let context = ShotContext {
                 quanta: RETAIL_QUANTA,

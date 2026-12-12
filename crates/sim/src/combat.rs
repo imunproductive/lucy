@@ -56,7 +56,7 @@ use lucy_core::guid::parse_guid;
 use lucy_physics::static_ray::Vec3;
 use lucy_script::{
     ai_definitions::AiControl,
-    bot::{DAMAGE_AMOUNT, DAMAGE_DIRECTION, DAMAGE_SOURCE, DAMAGE_TAGS, DAMAGED, DIED},
+    bot::{CONTACT, DAMAGE_AMOUNT, DAMAGE_DIRECTION, DAMAGE_SOURCE, DAMAGE_TAGS, DAMAGED, DIED},
     ultimate::Dealt,
     vitals::{Death, HealthScope, HealthSnapshot, Vitals},
     vm::{
@@ -266,11 +266,28 @@ pub fn damage_message(
     )
 }
 
+/// The contact message (`00C8.025`, [`CONTACT`]) a body's or actor's
+/// script takes for a damaging hit, whether its pools took any or an
+/// Invincible state (`STU_D07EBF01`) kept them whole: [`damage_message`]'s
+/// parameters, with `amount` the damage the hit brought (after the
+/// body's damage-taken modifiers, before its pools: assumption). Zarya's
+/// barrier aura `025D` forwards that amount to her barrier.
+pub fn contact_message(
+    source: u32,
+    amount: f64,
+    tags: DamageTags,
+    direction: Option<Vec3>,
+) -> (u64, Variables) {
+    let (_, parameters) = damage_message(source, amount, tags, direction);
+    (CONTACT, parameters)
+}
+
 /// The messages a player's body takes for `hit`, with `tags` (the hit's,
-/// plus any its damage modifiers added, `vm/statuses.rs`), which dealt
-/// `dealt` and, for a killing hit, the assisters' bodies (`kill`; none:
-/// the body lives; [`WorldDelivery::send_hit_messages`]), in order: its
-/// damage message ([`damage_message`]), then for a killing hit its death
+/// plus any its damage modifiers added, `vm/statuses.rs`), which brought
+/// `taken` and dealt `dealt` and, for a killing hit, the assisters' bodies
+/// (`kill`; none: the body lives; [`WorldDelivery::send_hit_messages`]), in
+/// order: its damage message ([`damage_message`]), its contact message
+/// ([`contact_message`]), then for a killing hit its death
 /// message ([`death_message`], with the death layer's `camera`). A
 /// killing hit's damage message also carries the kill's fields (the
 /// credited body `00BD`, crit `0095`, loadout `03E6`, assists `03E7`), as
@@ -282,7 +299,7 @@ pub fn damage_message(
 pub fn hit_messages(
     hit: &PlayerHit,
     tags: DamageTags,
-    dealt: f64,
+    (taken, dealt): (f64, f64),
     kill: Option<&[u32]>,
     camera: Option<DeathCamera>,
 ) -> Vec<(u64, Variables)> {
@@ -292,7 +309,10 @@ pub fn hit_messages(
     };
     let (message, mut parameters) = damage_message(source, dealt, tags, hit.direction);
     parameters.extend(death(tags, None).into_iter().flat_map(|(_, kill)| kill));
-    let mut messages = vec![(message, parameters)];
+    let mut messages = vec![
+        (message, parameters),
+        contact_message(source, taken, tags, hit.direction),
+    ];
     messages.extend(death(tags, camera));
     messages
 }
@@ -502,6 +522,8 @@ pub struct BotDeath {
     pub loadout: Option<u64>,
     /// The killing hit's damage tags.
     pub tags: DamageTags,
+    /// What the killing hit brought, for its contact message (`00C8.025`).
+    pub taken: f64,
     /// What the killing hit dealt, for its damage message (`0011.025`).
     pub dealt: f64,
     pub tick: u32,
@@ -513,7 +535,10 @@ pub struct BotDeath {
 pub struct BotDamage {
     /// Who dealt it.
     pub source: u32,
+    /// What its pools took (0: none, its script takes the contact alone).
     pub dealt: f64,
+    /// What the hit brought, for its contact message (`00C8.025`).
+    pub taken: f64,
     pub tags: DamageTags,
     /// The world tick of the hit.
     pub tick: u32,
@@ -587,6 +612,12 @@ pub struct PlayerHit {
     /// A health pack's heal (the change of `0046` st0, [`HEALTH_PACK`]):
     /// the Workshop's Event Was Health Pack.
     pub health_pack: bool,
+    /// A kill, which an Invincible state doesn't stop: the environment's
+    /// ([`Combat::environment_kill`]) or a graph's ([`HealthChange::kill`],
+    /// the Workshop's Kill). C32S2 sets Invincible on its players for
+    /// 99999 s and still kills them with Kill (its spectate chord) and by
+    /// their falls.
+    pub kill: bool,
 }
 
 /// A graph, direct hit or explosion's push on another player's body
@@ -810,6 +841,9 @@ pub struct Combat {
     /// bots' taken ones made since the match last looked
     /// ([`Self::take_messages`]).
     modified: Vec<GameMessage>,
+    /// The entities the match's Invincible states hold this tick
+    /// ([`Self::set_invincible`]).
+    invincible: Arc<[u32]>,
 }
 
 /// An aura a hit put on a body ([`Combat::take_auras`]): the match puts it
@@ -851,6 +885,7 @@ impl Combat {
             auras: Vec::new(),
             counted: Vec::new(),
             modified: Vec::new(),
+            invincible: Arc::new([]),
         }
     }
 
@@ -1081,6 +1116,7 @@ impl Combat {
             from: None,
             source: None,
             health_pack: false,
+            kill: true,
         });
     }
 
@@ -1424,6 +1460,7 @@ impl Combat {
                 from,
                 source: change.source,
                 health_pack: change.heal && change.site.graph == HEALTH_PACK,
+                kill: change.kill && !change.heal,
             });
             // Its push (Soundwave's), as an explosion's on another player
             // ([`PlayerPush`]): the owner corrections carry it to his
@@ -1615,6 +1652,15 @@ impl Combat {
         self.spawned.take_auras()
     }
 
+    /// The health changes the room's spawned actors' graphs made since the
+    /// last call (their ModifyHealth states: Zarya's barrier `0256` rid20
+    /// takes the damage its aura forwards from itself; Reinhardt's `0096`
+    /// rid39 empties his), for the match to apply as hits by their
+    /// instigators ([`Self::modify_health`]).
+    pub fn take_spawned_health_changes(&mut self) -> Vec<HealthChange> {
+        self.spawned.take_health_changes()
+    }
+
     /// The room's spawned scripts participate in the same variable snapshot
     /// as bodies and map placeables.
     pub fn spawned_entity_variables(&self) -> Vec<(u32, Variables)> {
@@ -1623,6 +1669,33 @@ impl Combat {
 
     pub fn set_foreign_variables(&mut self, variables: &Arc<[(u32, Variables)]>) {
         self.spawned.set_foreign_variables(variables);
+    }
+
+    /// The entities the Invincible states (`STU_D07EBF01`) of the room's
+    /// bots and spawned actors hold (`lucy_script::vm::BodyEffects`); the
+    /// players' worlds add theirs ([`crate::WorldDelivery::invincible_targets`]).
+    pub fn invincible_targets(&self, scene: &PreparedScene) -> Vec<u32> {
+        let mut held: Vec<u32> = scene
+            .bots()
+            .iter()
+            .filter_map(|bot| scene.bot_scripts().effects(bot.entity))
+            .flat_map(BodyEffects::invincible_targets)
+            .collect();
+        held.extend(
+            self.spawned
+                .actors()
+                .flat_map(|actor| actor.world.effects.invincible_targets()),
+        );
+        held
+    }
+
+    /// The entities every Invincible state of the match holds this tick
+    /// (the players', the bots' and the spawned actors'): a hit on one is
+    /// a contact only, its pools whole. A state on one entity's graph may
+    /// hold another (Zarya's Projected Barrier, `025C` rid37), so each hit
+    /// asks this set as well as the target's own states.
+    pub fn set_invincible(&mut self, invincible: &Arc<[u32]>) {
+        self.invincible = Arc::clone(invincible);
     }
 
     /// The stats the room counted since the last call, for the players
@@ -1753,12 +1826,48 @@ impl Combat {
             flight.pass_bodies();
         }
         // The flight's sweeps meet the map by its volley's profile, its
-        // explosion's sight tests by the explosion's.
+        // explosion's sight tests by the explosion's; and the spawned
+        // actors' models as a hitscan shot's do ([`Self::actor_query`]):
+        // Zarya's barrier before the body it holds.
         let source = flight.source();
+        let geometry = Arc::clone(scene.spawn_geometry());
+        let body_mask = scene.ray_body_mask(ray_profile);
+        let hit_shapes = scene.ray_meets_bodies(ray_profile);
+        let shooter_party = self.actor_source_party(scene, shooter.source);
+        let mut actor_failure = None;
         let step = {
             let (wall, bot_scripts, bots, _) = scene.projectile_rays_and_bots();
+            let players = &self.players;
+            let spawned = &mut self.spawned;
+            let actors = |origin, direction, reach| {
+                let request = actors::ModelQuery {
+                    origin,
+                    direction,
+                    reach,
+                    radius: 0.0,
+                    source: Some(shooter.source),
+                    ray_profile,
+                };
+                let found = actors::query_actors(
+                    spawned,
+                    &geometry,
+                    &request,
+                    body_mask,
+                    hit_shapes,
+                    free_for_all,
+                    Some(shooter_party),
+                    |entity| actors::body_party(players, bots, entity),
+                );
+                match found {
+                    Ok(contact) => contact.map(|contact| (contact.model.distance, contact.entity)),
+                    Err(error) => {
+                        actor_failure.get_or_insert(error);
+                        None
+                    }
+                }
+            };
             flight
-                .advance(
+                .advance_with_actors(
                     context.tick,
                     &candidates,
                     |hit, entity| {
@@ -1779,9 +1888,13 @@ impl Combat {
                             })
                     },
                     wall,
+                    actors,
                 )
                 .map_err(io::Error::other)?
         };
+        if let Some(error) = actor_failure {
+            return Err(error);
+        }
         self.auras
             .extend(step.direct_auras.iter().map(|&(body, aura)| AuraHit {
                 body,
@@ -1957,6 +2070,7 @@ impl Combat {
                 from: None,
                 source: None,
                 health_pack: false,
+                kill: false,
             });
         }
         Ok(step.end.map(|end| FlightEnd {
@@ -2088,6 +2202,7 @@ impl Combat {
                     from,
                     source: None,
                     health_pack: false,
+                    kill: false,
                 });
             }
             return None;
@@ -2233,13 +2348,39 @@ impl Combat {
         let effects = scene.bot_scripts().effects(impact.entity);
         let invulnerable = effects.is_some_and(|effects| effects.invulnerable());
         let unkillable = effects.and_then(BodyEffects::unkillable);
+        // An Invincible state (`STU_D07EBF01`, the bot's own graph's or
+        // another body's) keeps its pools whole: the hit is its contact
+        // only (`00C8.025`), and its modifiers, which changed nothing,
+        // credit no one.
+        let invincible = !heal
+            && (self.invincible.contains(&impact.entity)
+                || effects.is_some_and(|effects| effects.invincible(impact.entity)));
         let taken = if heal { HEALING_TAKEN } else { DAMAGE_TAKEN };
         let scaled =
             scene
                 .bot_scripts_mut()
                 .combat_scale(impact.entity, taken, &mut tags, shooter.source);
-        self.modified.extend(scaled.notices(amount, shooter.source));
+        if !invincible {
+            self.modified.extend(scaled.notices(amount, shooter.source));
+        }
         let amount = scaled.apply(amount);
+        let contact = BotDamage {
+            source: shooter.source,
+            dealt: 0.0,
+            taken: amount,
+            tags,
+            tick: world_tick.unwrap_or(context.tick),
+        };
+        if invincible && !invulnerable {
+            if scene
+                .bots()
+                .iter()
+                .any(|bot| !bot.dead && bot.entity == impact.entity)
+            {
+                scene.bot_hurt(impact.entity, &contact);
+            }
+            return None;
+        }
         let (bot, target) = scene
             .bots_mut()
             .iter_mut()
@@ -2273,6 +2414,8 @@ impl Combat {
             unkillable,
         );
         if result.dealt == 0.0 {
+            drop(vitals);
+            scene.bot_hurt(impact.entity, &contact);
             return None;
         }
         let mut components = vec![vitals.component()];
@@ -2322,14 +2465,13 @@ impl Combat {
                 critical: impact.critical,
                 loadout: impact.loadout,
                 tags,
+                taken: amount,
                 dealt: result.dealt,
                 tick: death_tick,
             }),
             damage: (!result.killed).then_some(BotDamage {
-                source: shooter.source,
                 dealt: result.dealt,
-                tags,
-                tick: death_tick,
+                ..contact
             }),
         };
         // A player's board counts the bot as it counts a player's body
