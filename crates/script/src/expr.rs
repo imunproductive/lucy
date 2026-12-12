@@ -25,6 +25,7 @@ use crate::{
     wheel::{self, Cosmetic},
 };
 use lucy_core::guid::parse_guid;
+use lucy_physics::contact::world::SceneFilter;
 
 mod compiled;
 mod transform;
@@ -408,15 +409,16 @@ pub trait Context {
         None
     }
 
-    /// The map point a ray from `origin` along unit `direction` meets
-    /// within `reach` (a cast without a ray profile); Some(None) when it
-    /// meets none, None when this world has no map.
-    fn map_ray(
+    /// A native scene query of a point from `start` to `end` on the map's
+    /// canonical query world ([`crate::vm::MapRays::scene_point`]): the
+    /// first hit's point; Some(None) when it meets none, None when this
+    /// world has no map.
+    fn scene_point(
         &mut self,
-        _origin: [f64; 3],
-        _direction: [f64; 3],
-        _reach: f64,
-    ) -> Option<Option<[f64; 3]>> {
+        _start: [f32; 3],
+        _end: [f32; 3],
+        _filter: SceneFilter,
+    ) -> Option<Option<[f32; 3]>> {
         None
     }
 
@@ -1069,6 +1071,32 @@ pub(crate) fn aim([yaw, pitch]: [i32; 2]) -> [f64; 3] {
     let (yaw_sin, yaw_cos) = (f64::from(yaw) * TURN).sin_cos();
     let (pitch_sin, pitch_cos) = (f64::from(pitch) * TURN).sin_cos();
     [yaw_sin * pitch_cos, -pitch_sin, yaw_cos * pitch_cos].map(rounded)
+}
+
+/// The ground drop's scene query (`STU_6EDA44A7`, 0x7FF789C33B40): the
+/// packet `0x7FF78959D840` builds (categories 0xFFFF, group 0, the mask
+/// tested, owner include `0x0001000000000000`, model scene skipped by
+/// flags 0xE000, radius 0) with bodies 0x1081 and kind 10. Kind 10 (the
+/// terrain packet's is 2) is not read on the way to the physics world
+/// (`0x7FF78AA6D1D0` → `0x7FF789D25900`, `0x7FF78AA60950`), so the cast
+/// is the terrain's zero-radius one with these words.
+pub const DROP_QUERY: SceneFilter = SceneFilter {
+    mask: 0xFFFF,
+    bodies: 0x1081,
+    group: 0,
+    skip_mask: false,
+};
+
+/// A vector's length as `0x7FF7894F3520` takes it: the squares summed
+/// y + x + z, then `rsqrtss` and one Newton step (0 at or below
+/// 1.1754944e-36).
+fn native_length([x, y, z]: [f32; 3]) -> f32 {
+    let squared = y * y + x * x + z * z;
+    if squared <= 1.175_494_4e-36 {
+        return 0.0;
+    }
+    let estimate = lucy_simd::reciprocal_sqrt_estimate(squared);
+    squared * ((3.0 - squared * (estimate * estimate)) * (estimate * 0.5))
 }
 
 /// The client's arcsine (0x7FF7894D7970): the sine clamped to [−1, 1], then
@@ -2837,28 +2865,28 @@ impl Evaluator<'_> {
             }
             // The steepest drop under points in an entity's frame
             // (`Eval_STU_6EDA44A7` 0x7FF789BF2870): `m_height` (unset 2.0,
-            // 0x7FF78B52275C); each point of `m_BD631144` goes through
-            // `m_entity`'s world matrix (0x7FF789C33B40: side, up, forward
-            // rows and position; no entity: the point as given and the
-            // origin as position), and the scene query (flags 0x1081, type
-            // 10, 0x7FF78AA65110 on the script entity's scene) runs from it
-            // down `m_height`. A hit gives the angle below the entity's
-            // position, `asin((position.y − hit.y) / |hit − position|)`
-            // in degrees ([`client_asin`], × 57.29578). The result is the
-            // largest angle when more than half the points hit (0.5 at
-            // 0x7FF78B505A48), else 90.0 (0x7FF78B542000). Reinhardt's and
-            // Brigitte's barriers (`0095` rid57, `0EE3` rid86 ChaseVar
-            // #502), on the owner, three points 2 m up and 0.75 to 1.5 m
-            // ahead, 3 m down. Assumption: the query meets the map as a
-            // ray without a ray profile does ([`Context::map_ray`]); what
-            // flags 0x1081 and type 10 select was not read.
+            // 0x7FF78B52275C); each point of `m_BD631144` and the point
+            // `m_height` under it go through `m_entity`'s world matrix
+            // (0x7FF789C33B40, float32: `y·up + x·side + z·forward +
+            // position`; no entity: the points as given and the origin as
+            // position), and the scene query `0x7FF78AA65110` runs from the
+            // one to the other with the packet `0x7FF78959D840` builds and
+            // C33B40 completes ([`DROP_QUERY`]). A hit gives the angle below
+            // the entity's position, `asin((position.y − hit.y) / |hit −
+            // position|)` in degrees, float32 (the length `0x7FF7894F3520`,
+            // [`native_length`]; [`client_asin`], × 57.29578), the largest
+            // (`fmaxf` from −10000) when more than half the points hit (0.5
+            // at 0x7FF78B505A48), else 90.0 (0x7FF78B542000). Reinhardt's
+            // and Brigitte's barriers (`0095` rid56/rid57, `0EE3` rid86
+            // ChaseVar #502), on the owner, three points 2 m up and 0.75 to
+            // 1.5 m ahead, 3 m down; #502 is their pitch limit (scalar 31).
             "STU_6EDA44A7" if native_fields(config, &["m_entity", "m_BD631144", "m_height"]) => {
                 let unsupported = || EvalError::UnsupportedConfig(class.into());
                 let height = child(config, "m_height");
                 let height = if height.is_null() {
                     2.0
                 } else {
-                    to_float(&self.config(height, context, nested)?)
+                    to_float(&self.config(height, context, nested)?) as f32
                 };
                 let entity = child(config, "m_entity");
                 let entity = if entity.is_null() {
@@ -2866,15 +2894,27 @@ impl Evaluator<'_> {
                 } else {
                     to_entity(&self.config(entity, context, nested)?).filter(|e| valid_entity(*e))
                 };
-                let (position, yaw) = match entity {
-                    Some(entity) => (
-                        context.entity_position(entity).ok_or_else(unsupported)?,
-                        context.entity_yaw(entity).ok_or_else(unsupported)?,
+                let frame = match entity {
+                    Some(entity) => Some(
+                        context
+                            .entity_transform(entity, None, None)
+                            .ok_or_else(unsupported)?,
                     ),
-                    None => ([0.0; 3], 0),
+                    None => None,
                 };
-                let side = aim([yaw.wrapping_add(QUARTER_TURN), 0]);
-                let forward = aim([yaw, 0]);
+                let position = frame.map_or([0.0; 3], |frame| frame.translation.map(|v| v as f32));
+                let place = |[x, y, z]: [f32; 3]| match frame {
+                    Some(frame) => {
+                        let axis = |j: usize| -> [f32; 3] {
+                            std::array::from_fn(|i| frame.rows[i][j] as f32)
+                        };
+                        let (side, up, forward) = (axis(0), axis(1), axis(2));
+                        std::array::from_fn(|i| {
+                            y * up[i] + x * side[i] + z * forward[i] + position[i]
+                        })
+                    }
+                    None => [x, y, z],
+                };
                 let mut rows = Vec::new();
                 value_rows(
                     self.value(child(config, "m_BD631144"), context, nested)?,
@@ -2886,25 +2926,17 @@ impl Evaluator<'_> {
                     let Value::Vector(local) = row else {
                         return Err(unsupported());
                     };
-                    let start = if entity.is_some() {
-                        std::array::from_fn(|axis| {
-                            position[axis]
-                                + local[0] * side[axis]
-                                + local[2] * forward[axis]
-                                + if axis == 1 { local[1] } else { 0.0 }
-                        })
-                    } else {
-                        *local
-                    };
+                    let [x, y, z] = local.map(|v| v as f32);
+                    let start = place([x, y, z]);
+                    let end = place([x, y - height, z]);
                     let Some(hit) = context
-                        .map_ray(start, [0.0, -1.0, 0.0], height)
+                        .scene_point(start, end, DROP_QUERY)
                         .ok_or_else(unsupported)?
                     else {
                         continue;
                     };
-                    let offset: [f64; 3] = std::array::from_fn(|axis| hit[axis] - position[axis]);
-                    let length = offset.iter().map(|part| part * part).sum::<f64>().sqrt();
-                    let sine = ((position[1] - hit[1]) / length) as f32;
+                    let offset = std::array::from_fn(|axis| hit[axis] - position[axis]);
+                    let sine = (position[1] - hit[1]) / native_length(offset);
                     hits += 1;
                     steepest = steepest.max(client_asin(sine) * 57.295_78);
                 }

@@ -395,18 +395,14 @@ impl<W: World + ?Sized> Context for InstanceContext<'_, W> {
         self.world.fatal_drop(self.site, start, end)
     }
 
-    fn map_ray(
+    fn scene_point(
         &mut self,
-        origin: [f64; 3],
-        direction: [f64; 3],
-        reach: f64,
-    ) -> Option<Option<[f64; 3]>> {
+        start: [f32; 3],
+        end: [f32; 3],
+        filter: lucy_physics::contact::world::SceneFilter,
+    ) -> Option<Option<[f32; 3]>> {
         self.read_native = true;
-        let hit =
-            self.world
-                .map_rays()?
-                .cast(Some(self.site.entity), origin, direction, reach, None)?;
-        Some(hit.map(|hit| hit.point))
+        self.world.map_rays()?.scene_point(start, end, filter)
     }
 
     fn map_supports_mode(&mut self, mode: u64) -> Option<bool> {

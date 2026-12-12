@@ -4921,6 +4921,77 @@ fn a_timed_chases_rate_step_uses_the_clients_f32_seconds() {
     );
 }
 
+/// A stepping chase that keeps running (`m_CB671004`) follows its
+/// destination after it arrives, as the client's update `0x7FF78AAB1050`
+/// does: Reinhardt's barrier pitch limit (`0095` st21 into #502, 150 a
+/// second toward the ground ahead of him) stood at the spawn's value while
+/// he walked on, and his client held his pitch where the server didn't.
+#[test]
+fn a_running_chase_follows_its_destination_after_it_arrives() {
+    let fixture = graph(
+        42,
+        vec![
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({"m_outPlug":plug(&[(1,"m_beginPlug")],&[])}),
+            ),
+            node(
+                1,
+                "STUStatescriptStateChaseVar",
+                Some(0),
+                json!({
+                    "m_out_Var":var(502,false),"m_EB0FC261":0,
+                    "m_destination":var(503,false),"m_9B0385B4":10,"m_CB671004":1,
+                }),
+            ),
+        ],
+        json!([1]),
+        json!([0]),
+    );
+    let mut component = Component::start(
+        Arc::new(store(vec![fixture])),
+        42,
+        Variables::new(),
+        vec![Root::new(1, 42)],
+        0,
+        &mut EmptyWorld,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    component
+        .set_instance_variable(1, 503, Value::Float(0.25), &mut EmptyWorld)
+        .unwrap();
+    let limit = |component: &Component| {
+        component.resolved_variable(
+            1,
+            Variable {
+                scope: Scope::Instance,
+                id: 502,
+            },
+        )
+    };
+    // 10 a second: 0.16 a frame, so 0.25 is reached by frame 2.
+    for frame in 1..=4 {
+        component.advance_frame(frame, &mut EmptyWorld).unwrap();
+    }
+    assert_eq!(limit(&component), Some(Value::Float(0.25)));
+    component
+        .set_instance_variable(1, 503, Value::Float(0.75), &mut EmptyWorld)
+        .unwrap();
+    component.advance_frame(5, &mut EmptyWorld).unwrap();
+    let Some(Value::Float(moving)) = limit(&component) else {
+        panic!("{:?}", limit(&component));
+    };
+    assert!(0.25 < moving && moving < 0.75, "{moving}");
+    for frame in 6..=9 {
+        component.advance_frame(frame, &mut EmptyWorld).unwrap();
+    }
+    assert_eq!(limit(&component), Some(Value::Float(0.75)));
+    assert!(component.snapshot().unwrap().instances[&1].states[&0].active);
+}
+
 #[test]
 fn keyed_set_var_replaces_equal_keys_and_an_uncastable_ray_only_follows_its_plug() {
     let keyed = |position, key: i64, value: i64, next: u16| {

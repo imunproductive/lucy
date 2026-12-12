@@ -668,6 +668,19 @@ pub trait MapRays: fmt::Debug + Send + Sync {
     fn placement_overlap_ignored(&self, _entity: u32) -> Option<bool> {
         None
     }
+
+    /// A native scene query (`0x7FF78AA65110`) of a point from `start` to
+    /// `end` on the map's canonical query world, admitting the shapes
+    /// `filter`'s words admit (`0x7FF789D077A0`): the first hit's point;
+    /// Some(None) when it meets none, None when unavailable.
+    fn scene_point(
+        &self,
+        _start: [f32; 3],
+        _end: [f32; 3],
+        _filter: lucy_physics::contact::world::SceneFilter,
+    ) -> Option<Option<[f32; 3]>> {
+        None
+    }
 }
 
 /// External authored queries for this initialization. The caller owns mode,

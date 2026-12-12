@@ -107,16 +107,16 @@ impl Context for World {
         self.speed_scales.get(&entity).copied()
     }
 
-    fn map_ray(
+    fn scene_point(
         &mut self,
-        origin: [f64; 3],
-        direction: [f64; 3],
-        reach: f64,
-    ) -> Option<Option<[f64; 3]>> {
+        start: [f32; 3],
+        end: [f32; 3],
+        _filter: SceneFilter,
+    ) -> Option<Option<[f32; 3]>> {
         let [a, b, c] = self.floor?;
-        assert_eq!(direction, [0.0, -1.0, 0.0]);
-        let y = a + b * origin[0] + c * origin[2];
-        Some((origin[1] >= y && origin[1] - y <= reach).then_some([origin[0], y, origin[2]]))
+        assert_eq!((start[0], start[2]), (end[0], end[2]));
+        let y = (a + b * f64::from(start[0]) + c * f64::from(start[2])) as f32;
+        Some((start[1] >= y && y >= end[1]).then_some([start[0], y, start[2]]))
     }
 
     fn map_supports_mode(&mut self, mode: u64) -> Option<bool> {

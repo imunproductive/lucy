@@ -348,6 +348,27 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 );
             }
         }
+        // The view limits that are on, in the order the states are kept
+        // (`0x7FF789BBC810` walks the entity's view limits states; the
+        // last one's facing wins).
+        let view_limits: Vec<_> = self
+            .machine
+            .snapshot
+            .instances
+            .values()
+            .flat_map(|instance| instance.states.values())
+            .filter_map(|state| match &state.kind {
+                StateKind::ViewLimits { radians } if state.active => {
+                    Some(radians.map(f32::from_bits))
+                }
+                _ => None,
+            })
+            .collect();
+        if !view_limits.is_empty() {
+            modifiers.view_limits = Some(lucy_physics::mover::modifiers::merge_view_limits(
+                view_limits,
+            ));
+        }
         Ok(modifiers)
     }
 
