@@ -505,6 +505,7 @@ fn overlapping_bursts_enqueue_each_frame_once_and_do_not_ack_pending_work() {
             let InputWork::Command {
                 command,
                 pending: None,
+                ..
             } = work
             else {
                 panic!("fresh command");
