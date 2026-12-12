@@ -6,7 +6,7 @@
 //! [`BotBody`] mirrors `BotScript`; the match owns the observer streams and
 //! projects [`BotBody::snapshot`] with [`BotBody::encoder`].
 
-use std::{collections::BTreeMap, error::Error, fmt, ops::Range, sync::Arc};
+use std::{error::Error, fmt, ops::Range, sync::Arc};
 
 use serde_json::Value as Json;
 
@@ -19,9 +19,10 @@ use crate::{
     timeline::FRAME_MS,
     vitals::{HealthScope, PoolKind, SharedVitals},
     vm::{
-        AiMoveRequest, AuraChange, BodyEffects, BodyMove, CombatMod, Component, HealthChange, InitFault,
-        Knockback, MAX_INIT_WORK, MapRays, Motion, PlayRequest, RaisedCriteria, Scaled, SeenBodies,
-        ShotEvent, Site, Snapshot, TargetCandidate, TargetTagEffect, Unknowns, World, body_roots,
+        AiMoveRequest, AuraChange, BodyEffects, BodyMove, CombatMod, Component, HealthChange,
+        InitFault, Knockback, MAX_INIT_WORK, MapRays, Motion, PlayRequest, RaisedCriteria, Scaled,
+        SeenBodies, ShotEvent, Site, Snapshot, TargetCandidate, TargetTagEffect, Unknowns, World,
+        body_roots,
     },
     weapons::DamageTags,
     wire::{Value, Variables},
@@ -429,7 +430,9 @@ impl World for BotWorld {
     }
 
     fn body_scale(&mut self, site: Site, entity: u32, value: &Value) -> Option<f64> {
-        self.target_candidates(site)?.iter().find(|body| body.entity == entity)?;
+        self.target_candidates(site)?
+            .iter()
+            .find(|body| body.entity == entity)?;
         match value {
             Value::Null | Value::Integer(1) => Some(1.0),
             Value::Float(value) if *value == 1.0 => Some(1.0),
@@ -438,11 +441,17 @@ impl World for BotWorld {
     }
 
     fn body_radius(&self, site: Site, entity: u32) -> Option<f64> {
-        self.target_candidates(site)?.iter().find(|body| body.entity == entity).map(|body| body.radius)
+        self.target_candidates(site)?
+            .iter()
+            .find(|body| body.entity == entity)
+            .map(|body| body.radius)
     }
 
     fn eye(&self, site: Site, entity: u32) -> Option<([f64; 3], [i32; 2])> {
-        let body = self.target_candidates(site)?.iter().find(|body| body.entity == entity)?;
+        let body = self
+            .target_candidates(site)?
+            .iter()
+            .find(|body| body.entity == entity)?;
         Some((body.eye_position?, [body.yaw_units(), 0]))
     }
 
@@ -781,8 +790,6 @@ pub struct BotBody {
     behaviors: Vec<u16>,
     frame: u32,
     death_frame: Option<u32>,
-    /// The last supported native movement projection, borrowed by the room.
-    modifiers: Option<BTreeMap<ModifierKey, Modifier>>,
 }
 
 impl BotBody {
@@ -1673,25 +1680,40 @@ mod tests {
         let movement = graph(
             42,
             vec![
-                node(0, "STUStatescriptEntry", None,
-                    json!({"m_outPlug":plug(1, "m_beginPlug")})),
-                node(1, "STUStatescriptStateMoveTo", Some(0), json!({
-                    "m_B060F688":0,
-                    "m_speed":{"$":"STUConfigVarFloat","m_value":5.5},
-                    "m_865F3D01":{"$":"STUConfigVarVec3","m_value":{"X":1,"Y":2,"Z":-3}}
-                })),
+                node(
+                    0,
+                    "STUStatescriptEntry",
+                    None,
+                    json!({"m_outPlug":plug(1, "m_beginPlug")}),
+                ),
+                node(
+                    1,
+                    "STUStatescriptStateMoveTo",
+                    Some(0),
+                    json!({
+                        "m_B060F688":0,
+                        "m_speed":{"$":"STUConfigVarFloat","m_value":5.5},
+                        "m_865F3D01":{"$":"STUConfigVarVec3","m_value":{"X":1,"Y":2,"Z":-3}}
+                    }),
+                ),
             ],
             json!([1]),
             json!([0]),
         );
-        let graphs = Arc::new(GraphStore::from_json(&serde_json::to_vec(&json!({
-            "version":1,"graphs":[movement],"bodies":{},"missing":[],
-            "entities":{format!("0x{BODY:016X}"):{
-                "hero":null,"name":"Native bot","manager":null,"weapons":[],
-                "graphs":[{"graph":42,"m_1EB5A024":null,"m_75408640":0}],
-                "ai_weapon_buttons":{}
-            }}
-        })).unwrap()).unwrap());
+        let graphs = Arc::new(
+            GraphStore::from_json(
+                &serde_json::to_vec(&json!({
+                    "version":1,"graphs":[movement],"bodies":{},"missing":[],
+                    "entities":{format!("0x{BODY:016X}"):{
+                        "hero":null,"name":"Native bot","manager":null,"weapons":[],
+                        "graphs":[{"graph":42,"m_1EB5A024":null,"m_75408640":0}],
+                        "ai_weapon_buttons":{}
+                    }}
+                }))
+                .unwrap(),
+            )
+            .unwrap(),
+        );
         let mut bot = BotBody::start(graphs, spawn(None), Unknowns::Refuse).unwrap();
         let request = bot.take_move_requests(101)[0];
         assert!(bot.native_movement_active());
@@ -1755,7 +1777,10 @@ mod tests {
         // Without a firing position nothing presses the button.
         let mut idle = BotBody::start(Arc::clone(&graphs), spawn(None), Unknowns::Refuse).unwrap();
         assert!(idle.behaviors().is_empty());
-        assert!(!idle.due_by(101), "idle uncontrolled bodies keep the due-only clock");
+        assert!(
+            !idle.due_by(101),
+            "idle uncontrolled bodies keep the due-only clock"
+        );
         assert!(idle.advance_live(101, None).unwrap());
         assert!(idle.take_shots().is_empty());
 
@@ -1968,6 +1993,7 @@ mod tests {
         let projectile = ENTITY + 3;
         let deployable = ENTITY + 4;
         world.targets = Some(vec![TargetCandidate {
+            velocity: None,
             transform: None,
             model_frames: None,
             eye_position: None,
@@ -2105,6 +2131,7 @@ mod tests {
 
         world.owner_position = Some([1.0, 2.0, 3.0]);
         let mut candidate = TargetCandidate {
+            velocity: None,
             transform: None,
             model_frames: None,
             eye_position: None,
@@ -2877,6 +2904,7 @@ mod tests {
         // The room supplies these before a real recipient runs.
         // 224E pos9 tests the owner against that actor/tag registry.
         let targets = [(ENTITY, 1), (APPLIER, 0)].map(|(entity, team)| TargetCandidate {
+            velocity: None,
             entity,
             team: Some(team),
             dead: false,

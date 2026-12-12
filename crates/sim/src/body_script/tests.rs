@@ -764,7 +764,7 @@ fn secondary_volley_uses_authored_projectile_and_owner_lease() {
         (rocket.ballistics.speed, rocket.ballistics.lifetime),
         (50.0, 2.0)
     );
-    assert_eq!(rocket.ballistics.direct.unwrap().amount, 40.0);
+    assert_eq!(rocket.ballistics.direct.as_ref().unwrap().amount, 40.0);
     assert_eq!(rocket.ballistics.actor_radii.ally, f64::from(0.3_f32));
     assert_eq!(rocket.ballistics.blast.as_ref().unwrap().hit.amount, 80.0);
     assert!(runtime.take_shots(Some(fire), &mover).is_empty());
@@ -3670,6 +3670,7 @@ fn crossfade_follows_foreign_song_and_amp_changes() {
     const LUCIO: u32 = 0xa000_0201;
     let (mut runtime, spawn) = charge_body(SOLDIER, None);
     runtime.set_target_candidates(&[TargetCandidate {
+        velocity: None,
         eye_position: None,
         published_hero: None,
         entity: LUCIO,

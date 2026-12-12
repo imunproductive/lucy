@@ -389,16 +389,25 @@ fn direct_force_line(pose: &TargetPose, origin: Vec3) -> (Vec3, f64) {
     // segment-direction adjustment does not replace it (C7D87C).
     let centre = [pose.feet[0], pose.feet[1] + pose.height * 0.5, pose.feet[2]];
     let centre_line: Vec3 = std::array::from_fn(|axis| centre[axis] - origin[axis]);
-    let distance = centre_line.iter().map(|part| part * part).sum::<f64>().sqrt();
+    let distance = centre_line
+        .iter()
+        .map(|part| part * part)
+        .sum::<f64>()
+        .sqrt();
     // C7D843 lifts the closest upright-segment point by B C2A2E4, f32 .2.
     let point = [
         pose.feet[0],
-        origin[1].clamp(pose.feet[1] + pose.height / 3.0, pose.feet[1] + pose.height) + f64::from(0.2_f32),
+        origin[1].clamp(pose.feet[1] + pose.height / 3.0, pose.feet[1] + pose.height)
+            + f64::from(0.2_f32),
         pose.feet[2],
     ];
     let line: Vec3 = std::array::from_fn(|axis| point[axis] - origin[axis]);
     let length = line.iter().map(|part| part * part).sum::<f64>().sqrt();
-    let unit = if length > 0.0 { line.map(|part| part / length) } else { [0.0; 3] };
+    let unit = if length > 0.0 {
+        line.map(|part| part / length)
+    } else {
+        [0.0; 3]
+    };
     (unit, (distance - pose.radius).max(0.0))
 }
 
@@ -2117,17 +2126,28 @@ impl Combat {
             },
             None => return,
         };
-        let player = self.players.iter().find(|slot| slot.target.body == impact.entity);
+        let player = self
+            .players
+            .iter()
+            .find(|slot| slot.target.body == impact.entity);
         let pose = if let Some(slot) = player {
             if slot.target.dead {
                 return;
             }
             slot.target.pose.clone()
         } else {
-            let Some(bot) = scene.bots().iter().find(|bot| bot.entity == impact.entity && !bot.dead) else {
+            let Some(bot) = scene
+                .bots()
+                .iter()
+                .find(|bot| bot.entity == impact.entity && !bot.dead)
+            else {
                 return;
             };
-            if scene.bot_scripts().effects(impact.entity).is_some_and(|effects| effects.invulnerable()) {
+            if scene
+                .bot_scripts()
+                .effects(impact.entity)
+                .is_some_and(|effects| effects.invulnerable())
+            {
                 return;
             }
             scene.bot_target(bot)
@@ -2908,13 +2928,14 @@ pub fn apply_player_pushes(
             .then(|| player_of(players, push.by.source))
             .flatten()
             .map(|slot| players[slot].entity);
-        let knocked = players[victim]
-            .world
-            .as_deref_mut()
-            .is_some_and(|world| match push.speed_cap {
-                Some(cap) => world.knock_force(push.body, push.push, cap, push.by, now),
-                None => world.knock(push.body, push.push, push.by, now),
-            });
+        let knocked =
+            players[victim]
+                .world
+                .as_deref_mut()
+                .is_some_and(|world| match push.speed_cap {
+                    Some(cap) => world.knock_force(push.body, push.push, cap, push.by, now),
+                    None => world.knock(push.body, push.push, push.by, now),
+                });
         if let Some(attacker) = attacker.filter(|_| knocked) {
             events.push(PlayerEvent::Knockback {
                 attacker,

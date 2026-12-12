@@ -93,9 +93,14 @@ impl Context for World {
     }
 
     fn entity_transform(
-        &mut self, entity: u32, bone: Option<u32>, hardpoint: Option<u64>,
+        &mut self,
+        entity: u32,
+        bone: Option<u32>,
+        hardpoint: Option<u64>,
     ) -> Option<EntityTransform> {
-        if bone.is_some() || hardpoint.is_some() { return None; }
+        if bone.is_some() || hardpoint.is_some() {
+            return None;
+        }
         self.frames.get(&entity).copied()
     }
 
@@ -593,26 +598,44 @@ fn model_up_accepts_an_explicit_transform_and_rejects_unknown_entities() {
 #[test]
 fn entity_space_config_inverts_scale_and_rotation_without_translating_directions() {
     let mut world = World::default();
-    world.frames.insert(BODY, EntityTransform {
-        rows: [[0.0,0.0,2.0],[0.0,3.0,0.0],[-4.0,0.0,0.0]],
-        translation: [100.0,200.0,300.0],
-    });
+    world.frames.insert(
+        BODY,
+        EntityTransform {
+            rows: [[0.0, 0.0, 2.0], [0.0, 3.0, 0.0], [-4.0, 0.0, 0.0]],
+            translation: [100.0, 200.0, 300.0],
+        },
+    );
     let mut config = json!({
         "$":"STU_588FF314", "m_entity":{"$":"STU_B5A0CAF0"},
         "m_1FDD7084":null, "m_AEE599AA":0, "m_hardPoint":null,
         "m_64E06CA4":{"$":"STUConfigVarVec3","m_value":{"X":0,"Y":0,"Z":-8}},
     });
-    assert_eq!(evaluate(&config,&mut world),Ok(Value::Vector([2.0,0.0,0.0])));
+    assert_eq!(
+        evaluate(&config, &mut world),
+        Ok(Value::Vector([2.0, 0.0, 0.0]))
+    );
     config["m_AEE599AA"] = json!(1);
     config["m_64E06CA4"]["m_value"] = json!({"X":100,"Y":200,"Z":292});
-    assert_eq!(evaluate(&config,&mut world),Ok(Value::Vector([2.0,0.0,0.0])));
+    assert_eq!(
+        evaluate(&config, &mut world),
+        Ok(Value::Vector([2.0, 0.0, 0.0]))
+    );
     config["m_1FDD7084"] = json!({"$":"STUConfigVarBool","m_value":true});
     config["m_64E06CA4"]["m_value"] = json!({"X":2,"Y":0,"Z":0});
-    assert_eq!(evaluate(&config,&mut world),Ok(Value::Vector([100.0,200.0,292.0])));
+    assert_eq!(
+        evaluate(&config, &mut world),
+        Ok(Value::Vector([100.0, 200.0, 292.0]))
+    );
     config["m_AEE599AA"] = json!(0);
-    assert_eq!(evaluate(&config,&mut world),Ok(Value::Vector([0.0,0.0,-8.0])));
+    assert_eq!(
+        evaluate(&config, &mut world),
+        Ok(Value::Vector([0.0, 0.0, -8.0]))
+    );
     world.frames.remove(&BODY);
-    assert_eq!(evaluate(&config,&mut world),Err(EvalError::UnsupportedConfig("STU_588FF314".into())));
+    assert_eq!(
+        evaluate(&config, &mut world),
+        Err(EvalError::UnsupportedConfig("STU_588FF314".into()))
+    );
 }
 
 /// `STU_0762B33A` (0x7FF789BFB820): the first direction's yaw and pitch

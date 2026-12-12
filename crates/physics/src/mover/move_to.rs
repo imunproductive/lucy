@@ -276,7 +276,10 @@ impl Run {
             return Ok(());
         }
         let target = if params.free_spot {
-            let goal = add(params.destination, stand_off(params.surface, at.base, at.crouched));
+            let goal = add(
+                params.destination,
+                stand_off(params.surface, at.base, at.crouched),
+            );
             free_spot(&at, params.destination, goal)?
         } else {
             params.destination
@@ -290,7 +293,8 @@ impl Run {
                 Speed::Seconds(seconds) if seconds > 1.192_092_9e-4 => length(offset) / seconds,
                 Speed::Seconds(_) => 0.0,
                 Speed::MetresPerSecond(speed) => speed,
-            }.max(1.192_092_9e-4);
+            }
+            .max(1.192_092_9e-4);
         }
         Ok(())
     }
@@ -588,6 +592,7 @@ mod tests {
                 exit_total: 10_000.0,
                 exit_on_end: false,
                 abort_past: false,
+                refresh: false,
             },
             submitted: true,
             target,

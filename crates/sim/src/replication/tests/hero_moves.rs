@@ -1498,11 +1498,22 @@ fn charge_refreshes_owner_records_before_its_movement_camera_begins() {
     const REINHARDT: u64 = 0x02e0_0000_0000_0007;
     let mut player = Player::spawn(REINHARDT);
     let correction_frame = |player: &Player| {
-        player.world.body_script.as_ref().unwrap().corrections.as_ref().unwrap()
-            .candidate(player.frame, true).map(|record| record.frame())
+        player
+            .world
+            .body_script
+            .as_ref()
+            .unwrap()
+            .corrections
+            .as_ref()
+            .unwrap()
+            .candidate(player.frame, true)
+            .map(|record| record.frame())
     };
     assert_eq!(correction_frame(&player), None);
-    player.step(Command { buttons: ABILITY_1, ..Command::default() });
+    player.step(Command {
+        buttons: ABILITY_1,
+        ..Command::default()
+    });
     assert!(!player.graph_state(0x007d, 2));
     assert_eq!(correction_frame(&player), Some(player.frame));
     for _ in 0..36 {
@@ -1515,12 +1526,27 @@ fn charge_refreshes_owner_records_before_its_movement_camera_begins() {
     assert_eq!(correction_frame(&player), Some(player.frame));
     for _ in 0..120 {
         player.idle(1, 0);
-        if !player.world.body_script.as_ref().unwrap().runtime.owner_needs_records() {
+        if !player
+            .world
+            .body_script
+            .as_ref()
+            .unwrap()
+            .runtime
+            .owner_needs_records()
+        {
             break;
         }
     }
-    assert!(!player.world.body_script.as_ref().unwrap().runtime.owner_needs_records());
-    player.idle(RECORD_TAIL_MS.div_ceil(FRAME_MS) + 1, 0);
+    assert!(
+        !player
+            .world
+            .body_script
+            .as_ref()
+            .unwrap()
+            .runtime
+            .owner_needs_records()
+    );
+    player.idle(RECORD_TAIL_MS.div_ceil(FRAME_MS as u32) + 1, 0);
     assert_eq!(correction_frame(&player), None);
 }
 

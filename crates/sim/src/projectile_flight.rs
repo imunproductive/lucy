@@ -404,6 +404,7 @@ impl ProjectileFlight {
     pub fn credits_damage(&self) -> bool {
         self.ballistics
             .direct
+            .as_ref()
             .is_some_and(|hit| hit.damage && hit.amount > 0.0)
             || self
                 .ballistics
@@ -493,7 +494,7 @@ impl ProjectileFlight {
         &mut self,
         tick: u32,
         targets: &[ActorTarget],
-        mut accepts: impl FnMut(Option<HitDefinition>, u32) -> bool,
+        mut accepts: impl FnMut(Option<&HitDefinition>, u32) -> bool,
         mut wall: impl MapRay,
     ) -> Result<FlightStep, IndexError> {
         let mut step = FlightStep::default();
@@ -555,7 +556,7 @@ impl ProjectileFlight {
         &mut self,
         time: f64,
         targets: &[ActorTarget],
-        accepts: &mut impl FnMut(Option<HitDefinition>, u32) -> bool,
+        accepts: &mut impl FnMut(Option<&HitDefinition>, u32) -> bool,
         wall: &mut impl MapRay,
         step: &mut FlightStep,
     ) -> Result<f64, IndexError> {
@@ -621,7 +622,7 @@ impl ProjectileFlight {
                     if self.passes_bodies { &[] } else { targets },
                     None,
                     &self.contact_history,
-                    |entity| accepts(self.ballistics.direct, entity),
+                    |entity| accepts(self.ballistics.direct.as_ref(), entity),
                     |radius| {
                         wall(
                             start64,
@@ -834,7 +835,7 @@ impl ProjectileFlight {
     fn expire(
         &mut self,
         targets: &[ActorTarget],
-        accepts: &mut impl FnMut(Option<HitDefinition>, u32) -> bool,
+        accepts: &mut impl FnMut(Option<&HitDefinition>, u32) -> bool,
         wall: &mut impl MapRay,
         step: &mut FlightStep,
     ) -> Result<(), IndexError> {
@@ -868,7 +869,7 @@ impl ProjectileFlight {
         sticking: bool,
         continuing: bool,
         targets: &[ActorTarget],
-        accepts: &mut impl FnMut(Option<HitDefinition>, u32) -> bool,
+        accepts: &mut impl FnMut(Option<&HitDefinition>, u32) -> bool,
         wall: &mut impl MapRay,
         step: &mut FlightStep,
     ) -> Result<(), IndexError> {
@@ -974,7 +975,7 @@ impl ProjectileFlight {
         &mut self,
         time: f64,
         targets: &[ActorTarget],
-        accepts: &mut impl FnMut(Option<HitDefinition>, u32) -> bool,
+        accepts: &mut impl FnMut(Option<&HitDefinition>, u32) -> bool,
         wall: &mut impl MapRay,
         step: &mut FlightStep,
     ) -> Result<(), IndexError> {
@@ -1032,7 +1033,7 @@ impl ProjectileFlight {
     fn explode(
         &mut self,
         targets: &[ActorTarget],
-        accepts: &mut impl FnMut(Option<HitDefinition>, u32) -> bool,
+        accepts: &mut impl FnMut(Option<&HitDefinition>, u32) -> bool,
         wall: &mut impl MapRay,
         step: &mut FlightStep,
     ) -> Result<(), IndexError> {
@@ -1050,7 +1051,7 @@ impl ProjectileFlight {
                 let entity = *entity;
                 let distance = pose.surface_distance(self.position);
                 let damage = blast.hit.amount * blast.multiplier(distance);
-                if damage > 0.0 && self.in_sight(pose, wall)? && accepts(Some(blast.hit), entity) {
+                if damage > 0.0 && self.in_sight(pose, wall)? && accepts(Some(&blast.hit), entity) {
                     step.impacts.push(Impact {
                         entity,
                         distance,
@@ -3553,7 +3554,7 @@ mod tests {
             if amount == 0.0 {
                 assert!(step.impacts.is_empty());
             } else {
-                let [impact] = step.impacts[..] else {
+                let [impact] = step.impacts.as_slice() else {
                     panic!("{step:?}");
                 };
                 assert_eq!((impact.entity, impact.damage, impact.heal), (2, 0.0, 3.5));
@@ -3613,7 +3614,12 @@ mod tests {
         });
         flight.set_direct_volley(Arc::clone(&volley));
         let step = flight
-            .advance(1001, &enemies(&[(2, target(0.0, 1.0))]), |_, _| true, no_wall)
+            .advance(
+                1001,
+                &enemies(&[(2, target(0.0, 1.0))]),
+                |_, _| true,
+                no_wall,
+            )
             .unwrap();
         let [impact] = step.impacts.as_slice() else {
             panic!("one direct hit: {step:?}");

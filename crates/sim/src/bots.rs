@@ -59,7 +59,7 @@
 //! module notes).
 
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{HashMap, VecDeque},
     f64::consts,
     fmt, fs, io,
     path::Path,
@@ -658,7 +658,11 @@ impl Bot {
         tick: u32,
         rays: &TriangleIndex,
         requests: &[lucy_script::vm::MoveRequest],
-    ) -> Vec<(u32, lucy_physics::mover::MoveKey, lucy_physics::mover::MoveEnd)> {
+    ) -> Vec<(
+        u32,
+        lucy_physics::mover::MoveKey,
+        lucy_physics::mover::MoveEnd,
+    )> {
         let mut ended = Vec::new();
         let Some(flight) = self.flight.as_mut() else {
             return ended;

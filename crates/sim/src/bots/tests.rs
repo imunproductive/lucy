@@ -437,33 +437,71 @@ fn a_bot_runs_native_move_to_arrival_and_abort_before_resuming_its_patrol() {
         let (rays, contacts) = flat_floor();
         let settings = MoverSettings::default();
         let mut bot = walker([0.0, 0.0, 10.0]);
-        let destination = if blocked { [0.0, 0.0, 200.0] } else { [0.0, 0.0, 1.0] };
+        let destination = if blocked {
+            [0.0, 0.0, 200.0]
+        } else {
+            [0.0, 0.0, 1.0]
+        };
         let request = MoveRequest {
-            instance: 1, raw_state: 0, activation: 1,
+            instance: 1,
+            raw_state: 0,
+            node_rid: 1,
+            activation: 1,
+            priority: 0.0,
+            start_frame: 1,
+            end_frame: None,
             params: Behaviour::MoveTo(MoveTo {
-                destination, surface: [0.0; 3], free_spot: false,
+                destination,
+                surface: [0.0; 3],
+                free_spot: false,
                 speed: Speed::MetresPerSecond(if blocked { 0.0001 } else { 5.0 }),
-                acceleration: 100.0, slow_radius: 0.0, lateral_seconds: 0.0,
+                acceleration: 100.0,
+                slow_radius: 0.0,
+                lateral_seconds: 0.0,
                 stuck_distance: if blocked { 100.0 } else { 0.01 },
                 stuck_seconds: if blocked { 0.016 } else { 0.3 },
-                exit_horizontal: 0.0, exit_vertical: 0.0, exit_total: 0.0,
-                exit_on_end: true, abort_past: false, refresh: false,
+                exit_horizontal: 0.0,
+                exit_vertical: 0.0,
+                exit_total: 0.0,
+                exit_on_end: true,
+                abort_past: false,
+                refresh: false,
             }),
         };
-        bot.prepare_native_motion(1, || {
-            Mover::new(settings, contacts, [0.0; 3], 0, 0x10).ok()
-        });
-        let (ended_at, end) = (1..=120).find_map(|tick| {
-            bot.fly_to(tick, &rays, Some(&request), None)
-        }).expect("the native move must report its end");
-        assert_eq!(end, if blocked { MoveEnd::Blocked } else { MoveEnd::Arrived });
-        assert!(bot.flight.is_some(), "the graph still holds the completed state");
+        bot.prepare_native_motion(1, || Mover::new(settings, contacts, [0.0; 3], 0, 0x10).ok());
+        let (ended_at, end) = (1..=120)
+            .find_map(|tick| {
+                bot.fly_to(tick, &rays, &[request])
+                    .first()
+                    .map(|&(frame, _, end)| (frame, end))
+            })
+            .expect("the native move must report its end");
+        assert_eq!(
+            end,
+            if blocked {
+                MoveEnd::Blocked
+            } else {
+                MoveEnd::Arrived
+            }
+        );
+        assert!(
+            bot.flight.is_some(),
+            "the graph still holds the completed state"
+        );
         if !blocked {
             assert_eq!(bot.position, destination);
         }
         bot.fly(ended_at + 1, &rays);
         assert!(bot.flight.is_none());
-        assert_eq!(bot.step(ended_at + 1, Some([0.0, 0.0, 10.0]), |_, _, _, _| Some(0.0), &PATHS), None);
+        assert_eq!(
+            bot.step(
+                ended_at + 1,
+                Some([0.0, 0.0, 10.0]),
+                |_, _, _, _| Some(0.0),
+                &PATHS
+            ),
+            None
+        );
         assert!(bot.walking());
     }
 }
@@ -478,28 +516,54 @@ fn a_native_bot_applies_and_removes_the_graph_movement_projection() {
     let (rays, contacts) = flat_floor();
     let mut bot = walker([0.0, 0.0, 10.0]);
     let request = MoveRequest {
-        instance: 1, raw_state: 0, activation: 1,
+        instance: 1,
+        raw_state: 0,
+        node_rid: 1,
+        activation: 1,
+        priority: 0.0,
+        start_frame: 1,
+        end_frame: None,
         params: Behaviour::MoveTo(MoveTo {
-            destination: [0.0, 0.0, 10.0], surface: [0.0; 3], free_spot: false,
+            destination: [0.0, 0.0, 10.0],
+            surface: [0.0; 3],
+            free_spot: false,
             speed: Speed::MetresPerSecond(1.0),
-            acceleration: 100.0, slow_radius: 0.0, lateral_seconds: 0.0,
-            stuck_distance: 0.01, stuck_seconds: 0.3,
-            exit_horizontal: 0.0, exit_vertical: 0.0, exit_total: 0.0,
-            exit_on_end: true, abort_past: false, refresh: false,
+            acceleration: 100.0,
+            slow_radius: 0.0,
+            lateral_seconds: 0.0,
+            stuck_distance: 0.01,
+            stuck_seconds: 0.3,
+            exit_horizontal: 0.0,
+            exit_vertical: 0.0,
+            exit_total: 0.0,
+            exit_on_end: true,
+            abort_past: false,
+            refresh: false,
         }),
     };
     bot.prepare_native_motion(1, || {
         Mover::new(MoverSettings::default(), contacts, [0.0; 3], 0, 0x10).ok()
     });
     let modifiers = BTreeMap::from([(
-        ModifierKey { instance: 1, state: 0, slot: 0 },
-        Modifier { index: KNOCKBACK_SCALE, operation: Operation::Set, value: 0.25, priority: 0.0 },
+        ModifierKey {
+            instance: 1,
+            state: 0,
+            slot: 0,
+        },
+        Modifier {
+            index: KNOCKBACK_SCALE,
+            operation: Operation::Set,
+            value: 0.25,
+            priority: 0.0,
+        },
     )]);
-    assert_eq!(bot.fly_to(1, &rays, Some(&request), Some(&modifiers)), None);
+    // The script frame's projection is effective on the next posed frame.
+    bot.track_modifiers(0, &scalars(modifiers));
+    assert_eq!(bot.fly_to(1, &rays, &[request]), []);
     assert_eq!(bot.flight.as_ref().unwrap().mover.knockback_scale(), 0.25);
     let first = bot.position;
-    let empty = BTreeMap::new();
-    assert_eq!(bot.fly_to(2, &rays, Some(&request), Some(&empty)), None);
+    bot.track_modifiers(1, &scalars(BTreeMap::new()));
+    assert_eq!(bot.fly_to(2, &rays, &[request]), []);
     assert_eq!(bot.flight.as_ref().unwrap().mover.knockback_scale(), 1.0);
     assert!(bot.position[2] > first[2]);
     assert_eq!(bot.movement(2).discontinuity, 0);

@@ -1280,7 +1280,10 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                 let directions = launch_layout(&shot, node, spread, pellets, &mut evaluate)
                     .ok()?
                     .unwrap_or(spreads);
-                let direct_volley = hit.knockback.as_ref().map(|_| crate::combat::DirectHitVolley::new(shot));
+                let direct_volley = hit
+                    .knockback
+                    .as_ref()
+                    .map(|_| crate::combat::DirectHitVolley::new(shot));
                 Some(
                     directions
                         .into_iter()

@@ -995,7 +995,10 @@ pub trait World {
     /// Current world velocity of component28. None means no such component:
     /// the native entity target does not extrapolate.
     fn entity_velocity(&self, site: Site, entity: u32) -> Option<[f64; 3]> {
-        self.target_candidates(site)?.iter().find(|body| body.entity == entity)?.velocity
+        self.target_candidates(site)?
+            .iter()
+            .find(|body| body.entity == entity)?
+            .velocity
     }
 
     /// Where a body's eye is (its feet and eye height) and its yaw and
@@ -3428,7 +3431,10 @@ impl Component {
     /// this without allocating the request vector or copying its blocks.
     pub fn has_move_requests(&self) -> bool {
         self.machine.movements.keys().any(|key| {
-            self.machine.snapshot.instances.get(&key.instance)
+            self.machine
+                .snapshot
+                .instances
+                .get(&key.instance)
                 .and_then(|instance| instance.states.get(&key.raw))
                 .is_some_and(|state| state.active)
         })

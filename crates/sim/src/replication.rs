@@ -74,10 +74,11 @@ use lucy_script::{
     stream::{BodyStream, ChangeKey, DeltaKind, ScriptChunk},
     vitals::{Death, Vitals},
     vm::{
-        AssistLink, AuraChange, BodyEffects, BodyMove, DAMAGE_DEALT, DAMAGE_TAKEN, EnvironmentCredit,
-        GameMessage, HEALING_DEALT, HEALING_TAKEN, Knockback, MessageEnd, Motion, MoveRequest,
-        ParentWrite, Pickup, PlayRequest, RaisedCriteria, Revision, Scaled, ScopeChange,
-        ScopeSource, Snapshot, TargetCandidate, TrackedStat, VoiceRequest, combat_scale,
+        AssistLink, AuraChange, BodyEffects, BodyMove, DAMAGE_DEALT, DAMAGE_TAKEN,
+        EnvironmentCredit, GameMessage, HEALING_DEALT, HEALING_TAKEN, Knockback, MessageEnd,
+        Motion, MoveRequest, ParentWrite, Pickup, PlayRequest, RaisedCriteria, Revision, Scaled,
+        ScopeChange, ScopeSource, Snapshot, TargetCandidate, TrackedStat, VoiceRequest,
+        combat_scale,
     },
     weapons::DamageTags,
     wire::{Value as ScriptValue, Variables},
@@ -309,7 +310,6 @@ pub fn blocks(free_for_all: bool, team: u8, other: u8) -> bool {
 /// leafall903/ORPHEUS (MIT)).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Blocker {
-    pub entity: u32,
     pub capsule: CapsulePose,
     pub bot: Option<u32>,
 }
@@ -328,20 +328,14 @@ pub fn blockers<'a>(
         .bot_capsules()
         .filter(|&(other, _, _)| enemy(other))
         .map(|(_, entity, capsule)| Blocker {
-            entity,
             capsule,
             bot: Some(entity),
         });
     others
         .into_iter()
         .filter(|&(other, _)| enemy(other))
-        .filter_map(|(_, world)| {
-            Some(Blocker {
-                entity: world.current_body()?,
-                capsule: world.body_capsule()?,
-                bot: None,
-            })
-        })
+        .filter_map(|(_, world)| world.body_capsule())
+        .map(|capsule| Blocker { capsule, bot: None })
         .chain(bots)
         .collect()
 }
@@ -5518,7 +5512,11 @@ impl WorldDelivery {
     fn record_external_push(&mut self, body: u32, by: Shooter, now: Duration) {
         self.knocks.knocked(body, by, now);
         let frame = self.mover.as_ref().and_then(|mover| mover.pose().frame);
-        if let Some(script) = self.body_script.as_mut().filter(|script| script.id.entity == body) {
+        if let Some(script) = self
+            .body_script
+            .as_mut()
+            .filter(|script| script.id.entity == body)
+        {
             let next = frame.unwrap_or(script.frame).saturating_add(1);
             script.external_motion(next);
         }

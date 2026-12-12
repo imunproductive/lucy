@@ -42,8 +42,9 @@ use lucy_script::{
     stream::{BodyStream, ChangeKey, DeltaKind, ScriptChunk},
     timeline::FRAME_MS,
     vm::{
-        AiMoveRequest, AuraChange, BodyEffects, BodyMove, GameMessage, HealthChange, Knockback, MapRays,
-        MessageEnd, Motion, PlayRequest, Scaled, ShotEvent, Snapshot, TargetCandidate, Unknowns,
+        AiMoveRequest, AuraChange, BodyEffects, BodyMove, GameMessage, HealthChange, Knockback,
+        MapRays, MessageEnd, Motion, PlayRequest, Scaled, ShotEvent, Snapshot, TargetCandidate,
+        Unknowns,
     },
     weapons::{
         ActorRadii, DamageTags, HitDefinition, ProjectileBallistics, authored_number,

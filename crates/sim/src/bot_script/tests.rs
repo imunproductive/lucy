@@ -910,6 +910,7 @@ fn sleep_aura_stops_and_releases_a_real_patrol_through_the_scene_bridge() {
         .map(Arc::new);
     let candidates = [(target, 1, bot.position), (ANA, 0, [0.0; 3])].map(|(entity, team, feet)| {
         TargetCandidate {
+            velocity: None,
             entity,
             team: Some(team),
             dead: false,

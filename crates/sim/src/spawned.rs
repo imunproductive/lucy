@@ -1006,6 +1006,7 @@ mod tests {
         assert_eq!(
             request.params,
             Behaviour::MoveTo(MoveTo {
+                refresh: false,
                 destination: [1.0, 4.0, 3.0],
                 surface: [0.0; 3],
                 free_spot: false,

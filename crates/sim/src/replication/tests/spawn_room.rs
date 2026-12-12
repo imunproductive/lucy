@@ -1431,7 +1431,11 @@ fn direct_force_refuses_invulnerable_dead_and_replaced_player_bodies() {
     let viewer = viewer(&card);
     let mut world = spawned(&scene, &viewer);
     let body = world.current_body().unwrap();
-    let by = Shooter { source: 0xa000_0201, team: 1, bot: false };
+    let by = Shooter {
+        source: 0xa000_0201,
+        team: 1,
+        bot: false,
+    };
     let push = [14.0, 2.0, 0.0];
     enter(&mut world);
     assert!(!world.knock_force(body, push, 14.0, by, Duration::ZERO));

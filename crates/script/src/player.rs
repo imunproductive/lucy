@@ -30,10 +30,10 @@ use crate::{
     vitals::{HealthScope, PoolKind, Vitals},
     vm::{
         AssistLink, AuraChange, BodyEffects, BodyMove, CombatMod, DEAD_FILTER_BIT, DummyBot,
-        EntityCreation,
-        EnvironmentCredit, GameMessage, HealthChange, Knockback, MapRays, MessageEnd, ParentWrite,
-        Pickup, PlayRequest, RaisedCriteria, ScopeChange, SeenBodies, SeenBody, Site,
-        TargetCandidate, TargetTagEffect, TrackedStat, Unknowns, VoiceRequest, World,
+        EntityCreation, EnvironmentCredit, GameMessage, HealthChange, Knockback, MapRays,
+        MessageEnd, ParentWrite, Pickup, PlayRequest, RaisedCriteria, ScopeChange, SeenBodies,
+        SeenBody, Site, TargetCandidate, TargetTagEffect, TrackedStat, Unknowns, VoiceRequest,
+        World,
     },
     wheel::{Cosmetic, Cosmetics},
     wire::{Value, Variables},
@@ -904,8 +904,12 @@ impl World for PlayerWorld {
     }
 
     fn entity_velocity(&self, site: Site, entity: u32) -> Option<[f64; 3]> {
-        if !self.is_player_site(site) { return None; }
-        if entity == self.entity { return Some(self.movement.velocity); }
+        if !self.is_player_site(site) {
+            return None;
+        }
+        if entity == self.entity {
+            return Some(self.movement.velocity);
+        }
         self.listed(entity)?.velocity
     }
 

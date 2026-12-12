@@ -1548,12 +1548,6 @@ impl PreparedScene {
         }
     }
 
-    /// Authored model eye height for native script queries. Combat's legacy
-    /// Training Bot aim point remains independent.
-    pub(crate) fn body_eye_height(&self, body: u64, crouched: bool) -> f64 {
-        self.eyes.for_body(body).height(crouched)
-    }
-
     /// The Tab board catalog (stats.py).
     pub fn stats(&self) -> &StatsCatalog {
         &self.stats
@@ -1839,7 +1833,13 @@ impl PreparedScene {
             if let Some((frame, modifiers)) = modifiers {
                 bot.track_modifiers(frame, &modifiers);
             }
-            for (frame, key, end) in bot.fly_to(tick, floor, &requests) {
+            let ended = if requests.is_empty() {
+                bot.fly(tick, floor);
+                Vec::new()
+            } else {
+                bot.fly_to(tick, floor, &requests)
+            };
+            for (frame, key, end) in ended {
                 self.bot_scripts.finish_move(
                     slot,
                     bot.entity,
@@ -1893,10 +1893,18 @@ impl PreparedScene {
         speed_cap: f64,
         tick: u32,
     ) {
-        if self.bot_scripts.effects(entity).is_some_and(|effects| effects.invulnerable()) {
+        if self
+            .bot_scripts
+            .effects(entity)
+            .is_some_and(|effects| effects.invulnerable())
+        {
             return;
         }
-        let Some(bot) = self.bots.iter_mut().find(|bot| bot.entity == entity && !bot.dead) else {
+        let Some(bot) = self
+            .bots
+            .iter_mut()
+            .find(|bot| bot.entity == entity && !bot.dead)
+        else {
             return;
         };
         let mover = bot_mover(self.contacts.as_ref(), &self.movers, &self.map, bot, tick);
@@ -1973,8 +1981,16 @@ impl PreparedScene {
     }
 
     /// A graph places the living bot with this current identity, if any.
-    pub fn apply_bot_body_move(&mut self, body_move: &lucy_script::vm::BodyMove, tick: u32) -> bool {
-        let Some(bot) = self.bots.iter_mut().find(|bot| bot.entity == body_move.body) else {
+    pub fn apply_bot_body_move(
+        &mut self,
+        body_move: &lucy_script::vm::BodyMove,
+        tick: u32,
+    ) -> bool {
+        let Some(bot) = self
+            .bots
+            .iter_mut()
+            .find(|bot| bot.entity == body_move.body)
+        else {
             return false;
         };
         let mover = bot_mover(self.contacts.as_ref(), &self.movers, &self.map, bot, tick);

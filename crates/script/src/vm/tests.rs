@@ -5590,7 +5590,6 @@ fn body(entity: u32, team: u8, feet: [f64; 3]) -> TargetCandidate {
         published_hero: None,
         entity,
         velocity: None,
-        eye_height: None,
         team: Some(team),
         dead: false,
         filter: (0x80_0000 << team) | 0x1_0041,

@@ -616,15 +616,26 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 .unwrap_or(0)
         };
         let config = field(&node.fields, "m_destinationBone");
-        let bone = if config.is_null() { None } else {
-            self.evaluate(id, node, config, None).map(|value| match value {
-                Value::Asset(bone) => bone as u32,
-                value => expr::to_int(&value, 0) as u32,
-            }).filter(|&bone| bone != 0)
+        let bone = if config.is_null() {
+            None
+        } else {
+            self.evaluate(id, node, config, None)
+                .map(|value| match value {
+                    Value::Asset(bone) => bone as u32,
+                    value => expr::to_int(&value, 0) as u32,
+                })
+                .filter(|&bone| bone != 0)
         };
         for name in ["m_1866524C", "m_000B044B", "m_6D6BA94D"] {
-            if self.evaluate(id, node, field(&node.fields, name), None).is_some_and(|value| truthy(&value)) {
-                self.assume(site, &format!("STUStatescriptStateMoveTo {name}"), "changes nothing");
+            if self
+                .evaluate(id, node, field(&node.fields, name), None)
+                .is_some_and(|value| truthy(&value))
+            {
+                self.assume(
+                    site,
+                    &format!("STUStatescriptStateMoveTo {name}"),
+                    "changes nothing",
+                );
             }
         }
         let Some(Value::Vector(destination)) =
@@ -737,7 +748,9 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             let site = self.site(key.instance, node);
             // B71FD0's fallback belongs to kind1, not the shared frame API:
             // attachment kind8 must distinguish an absent requested frame.
-            let transform = self.world.entity_transform(site, target.entity, target.bone, None)
+            let transform = self
+                .world
+                .entity_transform(site, target.entity, target.bone, None)
                 .or_else(|| self.world.entity_transform(site, target.entity, None, None));
             if let Some(transform) = transform {
                 block.destination = transform.place(block.destination);
@@ -757,9 +770,11 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                             velocity = rotation.place(local);
                         }
                     }
-                    block.destination = std::array::from_fn(|axis| f64::from(
-                        block.destination[axis] as f32 + velocity[axis] as f32 * 0.016_f32
-                    ));
+                    block.destination = std::array::from_fn(|axis| {
+                        f64::from(
+                            block.destination[axis] as f32 + velocity[axis] as f32 * 0.016_f32,
+                        )
+                    });
                 }
             } else if !target.refresh
                 && let Some(MoveRequest {

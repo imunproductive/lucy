@@ -382,7 +382,9 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             self.machine
                 .retired_movements
                 .retain(|request| request.instance != id);
-            self.machine.move_targets.retain(|key, _| key.instance != id);
+            self.machine
+                .move_targets
+                .retain(|key, _| key.instance != id);
             self.machine.grapples.retain(|key, _| key.instance != id);
             self.machine.animations.retain(|key, _| key.instance != id);
             self.machine.received.retain(|key, _| key.instance != id);

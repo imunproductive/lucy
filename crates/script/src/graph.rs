@@ -257,10 +257,7 @@ impl Graph {
         for node in &mut self.nodes {
             node.info = NodeInfo::of(node);
         }
-        self.movement_camera = self
-            .nodes
-            .iter()
-            .any(|node| node.class == "STU_4773DA56");
+        self.movement_camera = self.nodes.iter().any(|node| node.class == "STU_4773DA56");
         self.by_pos = vec![None; usize::from(self.items)];
         if let Some(max) = self.nodes.iter().map(|node| node.rid).max() {
             self.by_rid = vec![None; usize::from(max) + 1];
