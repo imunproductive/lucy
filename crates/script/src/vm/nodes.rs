@@ -1033,6 +1033,20 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             | "STU_E13B30A8"
             | "STUStatescriptStateUXPresenter"
             | "STUStatescriptStateAnimatedCamera" => StateKind::Plain,
+            // The movement-camera registration: begin 0x7FF7898C0EF0
+            // adds this state to component 43's set; the client draws from
+            // kept movement records until the graph ends it. Codec none
+            // (verified reader 0x7FF78ABF5640; Doomfist.md §2). The server
+            // keeps its real lifecycle for server_shows_owner_movement.
+            "STU_4773DA56" => StateKind::Plain,
+            // Reinhardt's barrier camera (`0095` st45 under st47 `#12006e`,
+            // while FIRE holds the barrier's facing): begin/end and slot 15
+            // (0x7FF7898C2E50) write its configs (`m_375BA6FE`,
+            // `m_5EABB487`, the vector `m_1A18950A`) into an object of the
+            // local player's possessed entity only (`+4385` on, `+4388`,
+            // `+4392`, `+4400`); nothing of the mover. Codec link (verified
+            // reader 0x7FF78AA81D80). Presentation for the owner's client.
+            "STU_9163D489" => StateKind::Plain,
             // Their native services query these live registrations. They have
             // no additional state property payload.
             "STU_33A46033" => StateKind::Plain,

@@ -982,13 +982,18 @@ impl RoomState {
         let mut bot_voices = Vec::new();
         if simulate {
             // The players' living bodies, where their commands so far left
-            // them, block the bots of the other teams.
+            // them, block the bots of the other teams (all of them while
+            // in both team categories).
             let players: Vec<_> = self
                 .peers
                 .iter()
                 .filter_map(|(connection, peer)| {
                     let team = self.room.players[self.seats[connection]].info.team;
-                    Some((team, peer.world.body_capsule()?))
+                    Some((
+                        team,
+                        peer.world.body_capsule()?,
+                        peer.world.blocks_both_teams(),
+                    ))
                 })
                 .collect();
             if let Some(world) = &mut self.room.world {

@@ -12,9 +12,14 @@
 //! each × 0.017453292 into the block (`+0x1EC`..`+0x200`), and the
 //! entity the body stands on and its yaw (`+0x1E8`, `+0x204`), which keep
 //! the yaw relative to that entity. `m_93CDFD2F` 1 evaluates at the begin
-//! only; otherwise each update does. The block goes only in the owner's
-//! full frames (`codecs.rs` `project_linked_target`); the server's bodies
-//! stand on no entity (no entity, yaw 0).
+//! only; otherwise each update does. The block goes in the owner's full
+//! frames (`codecs.rs` `project_linked_target`); the server's bodies stand
+//! on no entity (no entity, yaw 0). The helper also merges every state
+//! that is on into the mover's block (`+0x48`), which holds each command's
+//! view before the mover ticks (`lucy_physics::mover::modifiers::hold_view`;
+//! the server's comes with the movement modifiers). Reinhardt's barrier
+//! `0095` st43 holds his yaw and pitch at their begin values while he
+//! holds FIRE behind it.
 
 use super::*;
 
