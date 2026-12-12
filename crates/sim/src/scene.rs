@@ -53,6 +53,21 @@
 //!   death pools give; the bit is redundant for the client, and the
 //!   server's VM reads it (`PlayerWorld::entity_filter_flags`; the Python
 //!   reference sent the team bit alone).
+//! - Each body also carries its role's target categories
+//!   ([`body_category_bits`]: a hero's body 0x44000, a Training Bot's
+//!   0x4000). **[INFERENCE: retail-server assignment, no capture]** No
+//!   client code writes them into a body's word and no retail word of a
+//!   body is recorded; the evidence is the graphs that require them: of
+//!   the 1,269 filters in the 944 graphs (`refs/reports/MeleeLockOn.md`),
+//!   exactly two need all of 0x4000, both character searches (Roadhog's
+//!   Chain Hook `01C8` st10, Brigitte's Whip Shot `1259` rid11), and
+//!   Echo's Duplicate (`19EB` rid25/194) looks for any of 0x40000, the bit
+//!   the client gives player controllers (`0x7FF78973950E`); retail
+//!   couldn't duplicate a Training Bot, so it gets 0x4000 alone. A retail
+//!   capture's component 26 of a hero and a Training Bot, or the client's
+//!   comp25 `+0x58` of another hero in a recorded retail match, would
+//!   confirm or correct them. The same word goes to the client and to the
+//!   server's VM, so the client's prediction of those searches agrees.
 //!   Checked in the game: with its team bit alone, then with 0x41, then
 //!   with bit 48 too, a Training Bot was not hit by the client's own shots
 //!   (Soldier: 76's bullets and Ana's darts left a hole and the map's
@@ -194,6 +209,7 @@ use lucy_script::{
     graph::GraphStore,
     target_tags::TargetTagLists,
     vitals::Vitals,
+    vm::{BodyRole, body_category_bits},
     wire::{self, Instance, Layout, Variables},
 };
 use lucy_wire::{
@@ -658,10 +674,11 @@ pub(crate) fn player_team_bit(map: &GameMap, team: u8) -> io::Result<u64> {
     })
 }
 
-/// A body's filter bits (component 26): its team bit with [`BODY_KINDS`],
-/// and [`DEAD`] once it died (see the module notes).
-pub fn body_filter(team_bit: u64, dead: bool) -> u64 {
-    team_bit | BODY_KINDS | if dead { DEAD } else { 0 }
+/// A body's filter bits (component 26): its team bit with [`BODY_KINDS`]
+/// and its role's categories, and [`DEAD`] once it died (see the module
+/// notes).
+pub fn body_filter(role: BodyRole, team_bit: u64, dead: bool) -> u64 {
+    team_bit | BODY_KINDS | body_category_bits(role) | if dead { DEAD } else { 0 }
 }
 
 /// The filter bits component of a body.
@@ -712,6 +729,7 @@ pub fn target_tags_component(lists: &TargetTagLists) -> Component {
 /// A training bot's filter bits component now: dead or alive.
 pub fn bot_filter(bot: &Bot) -> io::Result<Component> {
     Ok(filter_component(body_filter(
+        BodyRole::TrainingBot,
         team_bit(bot.spawn.team)?,
         bot.dead,
     )))
@@ -733,6 +751,16 @@ mod tests {
 
     fn runtime() -> std::path::PathBuf {
         lucy_testkit::runtime_dir().join("data")
+    }
+
+    /// Component 26 of a hero's body (team 1, bit 0x100_0000): the kinds
+    /// 0x10041 with the hero categories 0x44000 (module notes), and 0x10
+    /// once dead. A Training Bot's: `a_bot_body_is_a_hero_that_can_be_hit_until_it_dies`.
+    #[test]
+    fn a_hero_body_word_carries_the_hero_target_categories() {
+        let team = team_bit(1).unwrap();
+        assert_eq!(body_filter(BodyRole::Hero, team, false), 0x105_4041);
+        assert_eq!(body_filter(BodyRole::Hero, team, true), 0x105_4051);
     }
 
     #[test]
@@ -798,7 +826,7 @@ mod tests {
                 if let (Some(bot), Some(Operation::Create(create))) = (bot, &mut update.operation) {
                     let team = team_bit(bot.spawn.team).unwrap();
                     let filter = &mut create.components[1];
-                    assert_eq!(*filter, filter_component(team | BODY_KINDS));
+                    assert_eq!(*filter, filter_component(team | BODY_KINDS | 0x4000));
                     *filter = filter_component(team);
                     let movement = create.movement.take().expect("a movement state");
                     assert_eq!(movement.position, bot.position);
@@ -964,24 +992,25 @@ mod tests {
         frame(1234, 1234, 0, &[], &[], &[&update, &other]).unwrap();
     }
 
-    /// A bot's body is a hero that can be hit, on its team (module notes):
-    /// its create's filter bits; a bot created dead also says so.
+    /// A bot's body is a hero that can be hit, on its team (module notes),
+    /// with the Training Bot category 0x4000: its create's filter bits; a
+    /// bot created dead also says so.
     #[test]
     fn a_bot_body_is_a_hero_that_can_be_hit_until_it_dies() {
         let mut bots = fixture_bots();
         let filter = |bot: &Bot| created(&bot_create(bot).unwrap()).components[1].clone();
         assert_eq!(
             filter(&bots[0]),
-            fields(26, vec![Some(ComponentValue::Id(0x0101_0041))])
+            fields(26, vec![Some(ComponentValue::Id(0x0101_4041))])
         );
         assert_eq!(
             filter(&bots[1]),
-            fields(26, vec![Some(ComponentValue::Id(0x0081_0041))])
+            fields(26, vec![Some(ComponentValue::Id(0x0081_4041))])
         );
         bots[0].died();
         assert_eq!(
             filter(&bots[0]),
-            fields(26, vec![Some(ComponentValue::Id(0x0101_0051))])
+            fields(26, vec![Some(ComponentValue::Id(0x0101_4051))])
         );
     }
 

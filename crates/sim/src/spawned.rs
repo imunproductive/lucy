@@ -870,7 +870,11 @@ mod tests {
             velocity: None,
             team: Some(team),
             dead: false,
-            filter: crate::scene::body_filter(0x80_0000 << team, false),
+            filter: crate::scene::body_filter(
+                lucy_script::vm::BodyRole::Hero,
+                0x80_0000 << team,
+                false,
+            ),
             controller: Some(entity & !0xff),
             player: Some(entity & !0xff),
             ai: false,

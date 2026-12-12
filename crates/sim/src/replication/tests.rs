@@ -1013,7 +1013,7 @@ fn body(id: BodyId) -> Body {
         id,
         hero: 7,
         hero_resource: Some(7),
-        filter: crate::scene::body_filter(0x80_0000, false),
+        filter: crate::scene::body_filter(lucy_script::vm::BodyRole::Hero, 0x80_0000, false),
         skin: SkinTheme::default(),
         team_bit: 0x80_0000,
     }
@@ -1848,7 +1848,11 @@ fn owner_health_waits_for_creation_and_discards_superseded_lifetimes() {
     let id = avatar(1, 1);
     // Every cumulative health revision carries its life filter too: losing
     // the first revived-health packet must not strand the body as DEAD.
-    let alive = filter_component(body_filter(body(id).team_bit, false));
+    let alive = filter_component(body_filter(
+        lucy_script::vm::BodyRole::Hero,
+        body(id).team_bit,
+        false,
+    ));
     let mut world = WorldDelivery::new(OWNER);
     world.started = Some(100);
     world.body = Some(body(id));

@@ -345,6 +345,43 @@ fn the_view_order_puts_the_body_nearest_the_crosshair_first() {
     );
 }
 
+/// Roadhog's Chain Hook search (`01C8` st10) needs all of 0x4000 beside
+/// any of 0x40, none of 0x14 and no friendly body (its condition and tag
+/// lists left out here): an enemy hero's and an enemy Training Bot's
+/// words with their role categories pass, an enemy body without them (an
+/// actor's, or any body's before HookLook) doesn't.
+#[test]
+fn the_hooks_search_takes_heroes_and_training_bots_by_their_category() {
+    const BOT_ENEMY: u32 = 0xa000_0303;
+    let mut world = Range::new(None);
+    let word = |role| (0x80_0000 << 1) | 0x1_0041 | body_category_bits(role);
+    world.bodies[2].filter = word(BodyRole::Actor);
+    world.bodies.push(body(SECOND_ENEMY, 1, [5.0, 0.0, 0.5]));
+    world.bodies[3].filter = word(BodyRole::Hero);
+    world.bodies.push(body(BOT_ENEMY, 1, [5.0, 0.0, -0.5]));
+    world.bodies[4].filter = word(BodyRole::TrainingBot);
+    let fields = json!({
+        "m_05BE62DD":vec3(5.0, 1.0, 0.0),
+        "m_radius":{"$":"STUConfigVarInt","m_value":2},
+        "m_filter":{"$":"STUConfigVarFilter","m_84065FD1":64,"m_1E14CCA8":16384,
+            "m_4EA686DB":20,"m_27CF71D5":0,"m_66747E7D":0,"m_89831602":1},
+        "m_8A2905A0":var(30, false),
+    });
+    let component = start(
+        one_node("STUStatescriptStateTrackTargets", true, fields),
+        &mut world,
+    );
+    assert_eq!(
+        component.snapshot().unwrap().instances[&1]
+            .variables
+            .get(&30),
+        Some(&Value::Array(vec![
+            Value::Entity(SECOND_ENEMY),
+            Value::Entity(BOT_ENEMY)
+        ]))
+    );
+}
+
 /// A body-search predicate, deliberately without a ray-cast profile.
 fn body_enemies() -> Json {
     json!({"$":"STUConfigVarFilter","m_84065FD1":1,"m_1E14CCA8":0,"m_4EA686DB":16,

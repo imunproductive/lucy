@@ -2726,8 +2726,9 @@ fn a_player_kills_another_who_respawns_after_the_practice_range_delay() {
         Value::Struct(Fields::from([(0, Value::Unsigned(u64::from(target_body)))]))
     );
     assert!(hits.iter().all(|(index, _)| *index <= eliminated));
-    // The target's body is a hero that can be hit on team 1 (its filter
-    // bits at its create, `lucy_sim::scene` module notes), and each
+    // The target's body is a hero that can be hit on team 1, with the hero
+    // categories 0x44000 (its filter bits at its create, `lucy_sim::scene`
+    // module notes), and each
     // client gets its pools of 0 with its dead bit.
     let filter = |components: &[DecodedComponent]| {
         components.iter().find(|(index, _)| *index == 26).cloned()
@@ -2744,7 +2745,7 @@ fn a_player_kills_another_who_respawns_after_the_practice_range_delay() {
         .unwrap();
     assert_eq!(
         create.components.as_deref().and_then(filter),
-        Some((26, vec![Some(DecodedField::Id(0x0101_0041))]))
+        Some((26, vec![Some(DecodedField::Id(0x0105_4041))]))
     );
     // The shooter's create of it carries its movement state at frame 0,
     // below every record of it that follows, so his client's sphere
@@ -2774,7 +2775,7 @@ fn a_player_kills_another_who_respawns_after_the_practice_range_delay() {
                     && record.operation == Some(2)
                     && record.components.as_deref().and_then(first_pool) == Some(0.0)
                     && record.components.as_deref().and_then(filter)
-                        == Some((26, vec![Some(DecodedField::Id(0x0101_0051))]))
+                        == Some((26, vec![Some(DecodedField::Id(0x0105_4051))]))
             })
             .is_some()
     };
