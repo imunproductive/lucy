@@ -2904,6 +2904,15 @@ fn a_player_kills_another_who_respawns_after_the_practice_range_delay() {
     // `route_messages` drains the body's `0685`, so that tick cannot yet
     // respawn him. The next combat tick creates the new body: datagram
     // T + 189, comprising 188 VM frames and one message-routing tick.
+    // This needs the dead body's script alive: its `01D8` reads the
+    // killer's aim and ground facing (node 37 `STU_2200A66D`, nodes 76/78
+    // `STU_021D01CD` on #392). Before players answered another listed
+    // body's facing, a strict build lost the script at node 37 and fell
+    // back to the stand-in timer (`BodyDeath`, `06FD`'s 3 s from the
+    // death: T + 188). The countdown runs on the dead body's VM frames,
+    // which are the owner's command frames: a client that stops sending
+    // commands while dead (the old batch-of-16 feed, which strict builds
+    // never refilled after the death) stalls it (T + 193).
     let waited = respawn_tick - death_tick;
     assert_eq!(
         waited, 189,
