@@ -43,6 +43,10 @@ Run these, and nothing more:
 
 Do not run `just test-game` or `just test-slow` while you work on a feature. They take many minutes and check areas you did not touch. The integrator (whoever merges) runs them once after a batch of merges.
 
+## Game checks
+
+Check in the game with a short Workshop scenario through the runner (`python -m tools.owprobe.scenario`), not a real match against AI. Check one ability and measure one result per scenario. Report the summary's accepted corrections and the server's and client's body positions with your result. Usage, the Workshop actions Lucy runs and what the summary means: [testing.md](docs/dev/testing.md#game-checks-workshop-scenarios).
+
 ## Research knowledge
 
 Research is expensive; never let it get lost, and never do it twice.
