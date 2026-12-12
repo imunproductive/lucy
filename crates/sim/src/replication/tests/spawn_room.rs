@@ -164,6 +164,7 @@ fn hit(body: u32, amount: f64) -> PlayerHit {
         from: None,
         source: None,
         health_pack: false,
+        kill: false,
     }
 }
 
@@ -1495,4 +1496,15 @@ fn an_invincible_body_takes_a_hit_as_the_contact_its_barrier_aura_forwards() {
         .unwrap();
     assert_eq!((damage.taken, damage.dealt), (50.0, 50.0));
     assert!(world.health_share().unwrap() < 1.0);
+
+    // A kill (the environment's, the Workshop's Kill) passes Invincible.
+    world.set_invincible(&Arc::from([body]));
+    let kill = PlayerHit {
+        kill: true,
+        ..hit(body, 10_000.0)
+    };
+    let damage = world
+        .damage_body(&scene, &kill, FIRST_TICK, Duration::ZERO)
+        .unwrap();
+    assert!(damage.killed);
 }

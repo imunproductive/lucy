@@ -857,6 +857,7 @@ fn nano_boost_halves_the_damage_a_bot_takes_and_boosts_what_it_deals() {
             aura: None,
             knockback: None,
             frame: tick,
+            kill: false,
         };
         combat
             .modify_health(scene, &change, context, |_| true)

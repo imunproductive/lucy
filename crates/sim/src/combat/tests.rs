@@ -455,6 +455,7 @@ fn a_killing_hit_sends_its_damage_message_before_the_death_message() {
         from: None,
         source: None,
         health_pack: false,
+        kill: false,
     };
     let camera = Some(DeathCamera {
         killer_controller: 0xa000_0100,

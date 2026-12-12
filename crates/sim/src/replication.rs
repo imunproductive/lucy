@@ -5213,11 +5213,12 @@ impl WorldDelivery {
         // keeps his pools whole: the hit is a contact only, which his
         // graphs take as `00C8.025` (Zarya's barrier aura `025D` forwards
         // it to her barrier). Its modifiers changed nothing, so they credit
-        // no one.
-        let invincible = self.invincible.contains(&body.id.entity)
-            || self
-                .body_effects()
-                .is_some_and(|effects| effects.invincible(body.id.entity));
+        // no one. A kill passes it ([`PlayerHit::kill`]).
+        let invincible = !hit.kill
+            && (self.invincible.contains(&body.id.entity)
+                || self
+                    .body_effects()
+                    .is_some_and(|effects| effects.invincible(body.id.entity)));
         if invincible {
             let amount = match self
                 .body_script

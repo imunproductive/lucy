@@ -168,7 +168,7 @@ impl Parkour {
         let changes = self.mode.script_mut().unwrap().take_health_changes();
         for change in changes {
             if Some(change.target) == self.world.current_body() && !change.heal {
-                self.damage(change.amount);
+                self.damage(change.amount, change.kill);
             }
         }
         let viewer = self::viewer(&self.card);
@@ -185,13 +185,15 @@ impl Parkour {
         Duration::from_millis(u64::from(self.frame - FIRST_TICK) * 16)
     }
 
-    /// The environment kills his body (`Combat::environment_kill`).
+    /// The environment kills his body (`Combat::environment_kill`), through
+    /// the Invincible C32S2 keeps on him.
     fn kill(&mut self) {
-        assert!(self.damage(10_000.0));
+        assert!(self.damage(10_000.0, true));
     }
 
-    /// The environment deals `amount` to his body; true: it died.
-    fn damage(&mut self, amount: f64) -> bool {
+    /// The environment deals `amount` to his body, a kill (which passes
+    /// Invincible) or not; true: it died.
+    fn damage(&mut self, amount: f64, kill: bool) -> bool {
         let body = self.world.current_body().unwrap();
         let hit = PlayerHit {
             body,
@@ -212,6 +214,7 @@ impl Parkour {
             from: None,
             source: None,
             health_pack: false,
+            kill,
         };
         let now = self.now();
         self.world

@@ -516,6 +516,12 @@ pub struct PlayerHit {
     /// A health pack's heal (the change of `0046` st0, [`HEALTH_PACK`]):
     /// the Workshop's Event Was Health Pack.
     pub health_pack: bool,
+    /// A kill, which an Invincible state doesn't stop: the environment's
+    /// ([`Combat::environment_kill`]) or a graph's ([`HealthChange::kill`],
+    /// the Workshop's Kill). C32S2 sets Invincible on its players for
+    /// 99999 s and still kills them with Kill (its spectate chord) and by
+    /// their falls.
+    pub kill: bool,
 }
 
 /// An explosion's push on another player's body ([`Combat::take_player_pushes`]),
@@ -1010,6 +1016,7 @@ impl Combat {
             from: None,
             source: None,
             health_pack: false,
+            kill: true,
         });
     }
 
@@ -1348,6 +1355,7 @@ impl Combat {
                 from,
                 source: change.source,
                 health_pack: change.heal && change.site.graph == HEALTH_PACK,
+                kill: change.kill && !change.heal,
             });
             // Its push (Soundwave's), as an explosion's on another player
             // ([`PlayerPush`]): the owner corrections carry it to his
@@ -1953,6 +1961,7 @@ impl Combat {
                 from: None,
                 source: None,
                 health_pack: false,
+                kill: false,
             });
         }
         Ok(step.end.map(|end| FlightEnd {
@@ -2081,6 +2090,7 @@ impl Combat {
                     from,
                     source: None,
                     health_pack: false,
+                    kill: false,
                 });
             }
             return None;
