@@ -63,6 +63,7 @@ impl Machine {
             disabled: BTreeMap::new(),
             movements: BTreeMap::new(),
             retired_movements: Vec::new(),
+            move_targets: BTreeMap::new(),
             grapples: BTreeMap::new(),
             ai_moves: BTreeMap::new(),
             hero_selects: BTreeMap::new(),

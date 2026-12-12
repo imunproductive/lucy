@@ -1,17 +1,17 @@
 //! Damage and ballistics read from authored weapon volley nodes in build 104319.
 
-use std::{collections::HashMap, fs, io, path::Path};
+use std::{collections::HashMap, fs, io, path::Path, sync::Arc};
 
 use serde::Deserialize;
 use serde_json::Value as Json;
 
 use crate::{
-    expr::{EvalError, to_float},
+    expr::{EvalError, to_float, truthy},
     graph::{Node, asset_guid, field_at},
     wire::Value,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct HitDefinition {
     pub amount: f64,
     pub loadout: Option<u64>,
@@ -28,6 +28,8 @@ pub struct HitDefinition {
     pub filter: Option<HitFilterPath>,
     /// The aura delivered by this health hit, even when its amount is zero.
     pub aura: Option<u64>,
+    /// Shared by every pellet of a volley; rings are evaluated only once.
+    pub knockback: Option<Arc<DirectHitForce>>,
 }
 
 /// The most damage tags an authored health change lists in build 104319.
@@ -157,7 +159,15 @@ const CRITICAL_SCALE: &str = "m_BC54C84B";
 impl HitDefinition {
     pub fn from_authored(
         config: &Json,
+        evaluate: impl FnMut(&Json) -> Result<Value, EvalError>,
+    ) -> Result<Option<Self>, EvalError> {
+        Self::from_config(config, evaluate, true)
+    }
+
+    fn from_config(
+        config: &Json,
         mut evaluate: impl FnMut(&Json) -> Result<Value, EvalError>,
+        direct: bool,
     ) -> Result<Option<Self>, EvalError> {
         if !config.is_object() {
             return Ok(None);
@@ -210,20 +220,25 @@ impl HitDefinition {
                 .filter(|filter| !filter.is_null())
                 .map(|_| HitFilterPath::Direct),
             aura,
+            knockback: if direct {
+                DirectHitForce::from_authored(modify, &mut evaluate)?.map(Arc::new)
+            } else {
+                None
+            },
         }))
     }
 
     /// The amount this hit gives an allied target; healing does not use
     /// critical zones or damage falloff.
-    pub fn ally_heal(self) -> f64 {
+    pub fn ally_heal(&self) -> f64 {
         if self.allies { self.amount } else { 0.0 }
     }
 
-    pub fn admits_relation(self, enemy: bool) -> bool {
+    pub fn admits_relation(&self, enemy: bool) -> bool {
         if enemy { self.damage } else { self.allies }
     }
 
-    pub fn damage_at(self, distance: f64, head: bool) -> f64 {
+    pub fn damage_at(&self, distance: f64, head: bool) -> f64 {
         if !self.damage {
             return 0.0;
         }
@@ -801,6 +816,145 @@ pub struct Knockback {
     pub upward_rings: Vec<(f64, f64)>,
 }
 
+/// An authored ModifyHealth origin, resolved against the hit's world.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ForceOrigin {
+    Point([f64; 3]),
+    Entity(u32),
+}
+
+/// Direct-hit force data. An explicit vector replaces the radial vector,
+/// not its ring attenuation (`C7B3C0`); Coach Gun authors both.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DirectHitForce {
+    pub origin: Option<ForceOrigin>,
+    pub vector: Option<[f64; 3]>,
+    pub radial: Option<Knockback>,
+    pub speed_cap: f64,
+    /// ModifyHealth `m_9B350209`, runtime record byte 113.
+    pub flag_9b350209: bool,
+}
+
+impl DirectHitForce {
+    fn from_authored(
+        modify: &Json,
+        evaluate: &mut impl FnMut(&Json) -> Result<Value, EvalError>,
+    ) -> Result<Option<Self>, EvalError> {
+        let vector = match modify.get("m_1376B4DF").filter(|value| !value.is_null()) {
+            Some(config) => match evaluate(config)? {
+                Value::Vector(vector) if vector.iter().all(|part| part.is_finite()) => Some(vector),
+                _ => None,
+            },
+            None => None,
+        };
+        let away = authored_number(modify.get("m_E33EFEE1"), 0.0, evaluate)?;
+        let upward = authored_number(modify.get("m_10399AE7"), 0.0, evaluate)?;
+        // C953A0 uses -FLT_MAX for an unset lift, not the legacy blast
+        // parser's zero. Direct hits without rings still have ring scales 1.
+        let lift = authored_number(modify.get("m_583C208B"), -f64::from(f32::MAX), evaluate)?;
+        let radial = if vector.is_some() || away.abs() > PUSH_GATE || upward.abs() > PUSH_GATE {
+            Some(Knockback {
+                away,
+                upward,
+                lift,
+                away_rings: authored_rings(
+                    modify.get("m_knockbackRings"),
+                    "m_579D7CFF",
+                    1.0,
+                    evaluate,
+                )?,
+                upward_rings: authored_rings(
+                    modify.get("m_knockbackRings"),
+                    "m_10399AE7",
+                    1.0,
+                    evaluate,
+                )?,
+            })
+        } else {
+            None
+        };
+        if vector.is_none() && radial.is_none() {
+            return Ok(None);
+        }
+        let origin = match modify.get("m_C0139FA6").filter(|value| !value.is_null()) {
+            Some(config) => match evaluate(config)? {
+                Value::Vector(point) if point.iter().all(|part| part.is_finite()) => {
+                    Some(ForceOrigin::Point(point))
+                }
+                Value::Entity(entity) if crate::expr::valid_entity(entity) => {
+                    Some(ForceOrigin::Entity(entity))
+                }
+                _ => None,
+            },
+            None => None,
+        };
+        let speed_cap = authored_number(modify.get("m_8394CF8C"), f64::from(f32::MAX), evaluate)?;
+        let flag_9b350209 = match modify.get("m_9B350209").filter(|value| !value.is_null()) {
+            Some(config) => truthy(&evaluate(config)?),
+            None => false,
+        };
+        Ok(Some(Self {
+            origin,
+            vector,
+            radial,
+            speed_cap,
+            flag_9b350209,
+        }))
+    }
+
+    /// `C7B3C0`: ring attenuation, explicit-vector override and minimum lift.
+    pub fn push(&self, line: [f64; 3], distance: f64) -> Option<[f64; 3]> {
+        let radial = self.radial.as_ref();
+        let push = if let Some(vector) = self.vector {
+            let away = radial.map_or(1.0, |radial| {
+                ring_scale_or_one(&radial.away_rings, distance)
+            });
+            let rise = radial.map_or(1.0, |radial| {
+                ring_scale_or_one(&radial.upward_rings, distance)
+            });
+            let upward = vector[1] * rise;
+            let upward = if rise > 0.0 {
+                upward.max(radial.map_or(-f64::from(f32::MAX), |radial| radial.lift))
+            } else {
+                upward
+            };
+            [vector[0] * away, upward, vector[2] * away]
+        } else {
+            radial?.push(line, distance, 1.0)?
+        };
+        (push != [0.0; 3] && push.iter().all(|part| part.is_finite())).then_some(push)
+    }
+
+    /// `C83830`: limit added speed along the force's direction. With an
+    /// existing velocity the allowance cannot be negative; at rest it is min.
+    pub fn cap(push: [f64; 3], velocity: [f64; 3], cap: f64) -> [f64; 3] {
+        let length = push.iter().map(|part| part * part).sum::<f64>().sqrt();
+        if length == 0.0 {
+            return push;
+        }
+        let direction = push.map(|part| part / length);
+        let along = direction
+            .iter()
+            .zip(velocity)
+            .map(|(a, b)| a * b)
+            .sum::<f64>();
+        let allowed = if velocity == [0.0; 3] {
+            length.min(cap)
+        } else {
+            length.min(cap - along).max(0.0)
+        };
+        direction.map(|part| part * allowed)
+    }
+}
+
+fn ring_scale_or_one(rings: &[(f64, f64)], distance: f64) -> f64 {
+    if rings.is_empty() {
+        1.0
+    } else {
+        ring_scale(rings, distance)
+    }
+}
+
 /// Below this a speed pushes nothing (the client's push needs
 /// `|m_E33EFEE1|` or `|m_10399AE7|` above it, `0x7FF789C7B439`;
 /// `m_583C208B` alone never pushes).
@@ -816,8 +970,8 @@ impl Knockback {
     /// are taken between as an explosion's damage (the client's
     /// interpolation); none past the last ring.
     pub fn push(&self, line: [f64; 3], distance: f64, scale: f64) -> Option<[f64; 3]> {
-        let away = self.away * ring_scale(&self.away_rings, distance) * scale;
-        let rise = ring_scale(&self.upward_rings, distance);
+        let away = self.away * ring_scale_or_one(&self.away_rings, distance) * scale;
+        let rise = ring_scale_or_one(&self.upward_rings, distance);
         let flat = line[0].hypot(line[2]);
         let [x, z] = if flat > 0.0 {
             [line[0] / flat, line[2] / flat]
@@ -918,7 +1072,8 @@ impl ProjectileBallistics {
         let map_radius =
             contact_map_radius(field("m_6396149F").unwrap_or(&Json::Null), &mut evaluate)?;
         let config = field("m_D2D11CE9").unwrap_or(&Json::Null);
-        let blast = if let Some(mut hit) = HitDefinition::from_authored(config, &mut evaluate)? {
+        let blast = if let Some(mut hit) = HitDefinition::from_config(config, &mut evaluate, false)?
+        {
             if hit.filter.is_some() {
                 hit.filter = Some(HitFilterPath::Blast);
             }
@@ -933,6 +1088,7 @@ impl ProjectileBallistics {
                 profile_reference(config.get("m_8DA39175"), &mut evaluate)
                     .unwrap_or(BLAST_SIGHT_PROFILE)
             });
+            let aura = hit.aura;
             Some(Blast {
                 hit,
                 on_expiry: authored_number(config.get("m_EEB99E41"), 0.0, &mut evaluate)? != 0.0,
@@ -943,7 +1099,7 @@ impl ProjectileBallistics {
                     0.0
                 },
                 knockback: Knockback::from_authored(&config["m_modifyHealth"], &mut evaluate)?,
-                aura: hit.aura,
+                aura,
                 sight,
                 self_knockback: if self_knockback.is_finite() {
                     self_knockback.max(0.0)
@@ -1054,6 +1210,7 @@ impl ProjectileBallistics {
     /// `damaging`).
     pub fn damaging(&self) -> bool {
         self.direct
+            .as_ref()
             .is_some_and(|hit| hit.amount > 0.0 || hit.aura.is_some())
             || self
                 .blast
@@ -1380,8 +1537,266 @@ pub fn authored_number(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::expr::{EmptyContext, evaluate};
+    use crate::expr::{Context, EmptyContext, evaluate};
     use serde_json::json;
+
+    #[test]
+    #[ignore = "requires the derived 104319 statescript catalog"]
+    fn authored_coach_level_aim_vector_keeps_its_upward_component_and_midrange_lift() {
+        struct LevelAim;
+        impl Context for LevelAim {
+            fn owner(&mut self) -> Value {
+                Value::Entity(0xa000_0101)
+            }
+            fn entity_facing(&mut self, _: u32) -> Option<[i32; 2]> {
+                Some([0, 0])
+            }
+            fn variable(&mut self, variable: crate::expr::Variable) -> Value {
+                if variable.id == 17408 {
+                    Value::Float(1.0)
+                } else {
+                    Value::Null
+                }
+            }
+        }
+        let graphs = crate::graph::GraphStore::load_runtime(
+            lucy_testkit::runtime_dir().join("data"),
+            "game_graphs_174.json.gz",
+        )
+        .unwrap();
+        let graph = graphs.graph(0x1513).unwrap();
+        // rid42/pos45 derives #9275 before rid38/pos41 fires the volley:
+        // clamp(norm(aim + (0,.5,0)), norm(groundFacing + (0,1,0)),
+        // yaw90, pitch25) * 20 * rules. At level aim the clamp changes nothing.
+        let derive = graph.nodes.iter().find(|node| node.pos == 45).unwrap();
+        let Value::Vector(vector) =
+            evaluate(derive.field("m_value").unwrap(), &mut LevelAim).unwrap()
+        else {
+            panic!("Coach Gun #9275 must be a vector");
+        };
+        assert_eq!(vector[0], 0.0);
+        assert!((vector[1] - 8.94427190999916).abs() < 0.00002);
+        assert!((vector[2] - 17.88854381999832).abs() < 0.00002);
+        let volley = graph.nodes.iter().find(|node| node.pos == 41).unwrap();
+        let hit = HitDefinition::from_authored(volley.field("m_6396149F").unwrap(), |config| {
+            if config["$"] == "STUConfigVarDynamic" && config["m_identifier"] == 9275 {
+                Ok(Value::Vector(vector))
+            } else {
+                evaluate(config, &mut LevelAim)
+            }
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(hit.amount, 6.0);
+        assert_eq!(hit.loadout, Some(0x0b90_0000_0000_020d));
+        assert_eq!(
+            hit.tags.iter().collect::<Vec<_>>(),
+            [
+                0x0d80_0000_0000_03bf,
+                0x0d80_0000_0000_09a2,
+                0x0d80_0000_0000_095e,
+                0x0d80_0000_0000_447f,
+                0x0d80_0000_0000_4488,
+                0x0d80_0000_0000_4d2b,
+            ]
+        );
+        let force = hit.knockback.unwrap();
+        assert_eq!(force.vector, Some(vector));
+        let near = force.push([1.0, 0.0, 0.0], 0.0).unwrap();
+        assert_eq!(near, vector);
+        let near = DirectHitForce::cap(near, [0.0; 3], force.speed_cap);
+        assert!((near.iter().map(|part| part * part).sum::<f64>().sqrt() - 20.0).abs() < 0.00002);
+        let middle = force.push([1.0, 0.0, 0.0], 11.5).unwrap();
+        assert_eq!(middle, [0.0, 5.0, vector[2] * 0.5]);
+        assert!(
+            (middle.iter().map(|part| part * part).sum::<f64>().sqrt() - 10.246950765959598).abs()
+                < 0.00002
+        );
+        assert_eq!(force.push([1.0, 0.0, 0.0], 15.0), None);
+    }
+
+    #[test]
+    fn direct_hit_vector_keeps_rings_lift_and_native_unset_defaults() {
+        let number = |value| json!({"$":"STUConfigVarFloat","m_value":value});
+        let config = json!({"m_modifyHealth":{
+            "m_amount":number(6.0),
+            "m_C0139FA6":{"$":"origin"},
+            "m_1376B4DF":{"$":"vector"},
+            "m_E33EFEE1":number(20.0),
+            "m_583C208B":number(5.0),
+            "m_8394CF8C":number(20.0),
+            "m_9B350209":{"$":"STUConfigVarBool","m_value":true},
+            "m_knockbackRings":[
+                {"m_radius":number(8.0),"m_579D7CFF":number(1.0),"m_10399AE7":number(1.0)},
+                {"m_radius":number(15.0),"m_579D7CFF":number(0.0),"m_10399AE7":number(0.0)}
+            ]
+        }});
+        let read = |value: &Json| match value["$"].as_str() {
+            Some("origin") => Ok(Value::Entity(0xa000_0101)),
+            Some("vector") => Ok(Value::Vector([0.0, -2.0, 20.0])),
+            _ => evaluate(value, &mut EmptyContext),
+        };
+        let hit = HitDefinition::from_authored(&config, read)
+            .unwrap()
+            .unwrap();
+        let force = hit.knockback.as_ref().unwrap();
+        assert_eq!(hit.amount, 6.0);
+        assert_eq!(force.origin, Some(ForceOrigin::Entity(0xa000_0101)));
+        assert!(force.flag_9b350209);
+        // Explicit vector replaces radial +x, but keeps ring attenuation and lift.
+        assert_eq!(force.push([1.0, 0.0, 0.0], 0.0), Some([0.0, 5.0, 20.0]));
+        assert_eq!(force.push([1.0, 0.0, 0.0], 11.5), Some([0.0, 5.0, 10.0]));
+        assert_eq!(force.push([1.0, 0.0, 0.0], 15.0), None);
+        let config = json!({"m_modifyHealth":{
+            "m_amount":number(1.0),"m_1376B4DF":{"$":"vector"}
+        }});
+        let force = HitDefinition::from_authored(&config, read)
+            .unwrap()
+            .unwrap()
+            .knockback
+            .unwrap();
+        assert_eq!(force.speed_cap, f64::from(f32::MAX));
+        assert_eq!(force.radial.as_ref().unwrap().lift, -f64::from(f32::MAX));
+        assert_eq!(force.push([1.0, 0.0, 0.0], 200.0), Some([0.0, -2.0, 20.0]));
+    }
+
+    #[test]
+    fn direct_hit_cap_limits_projection_not_total_existing_speed() {
+        let push = [20.0, 0.0, 0.0];
+        assert_eq!(DirectHitForce::cap(push, [0.0; 3], 0.0), [0.0; 3]);
+        assert_eq!(DirectHitForce::cap(push, [0.0; 3], 14.0), [14.0, 0.0, 0.0]);
+        assert_eq!(
+            DirectHitForce::cap(push, [8.0, 90.0, 0.0], 14.0),
+            [6.0, 0.0, 0.0]
+        );
+        assert_eq!(DirectHitForce::cap(push, [15.0, 0.0, 0.0], 14.0), [0.0; 3]);
+        assert_eq!(DirectHitForce::cap(push, [-8.0, 0.0, 0.0], 14.0), push);
+        // The native zero-existing-velocity branch does not clamp negative caps.
+        assert_eq!(DirectHitForce::cap(push, [0.0; 3], -2.0), [-2.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn direct_hit_rings_are_not_truncated_at_three() {
+        let number = |value| json!({"$":"STUConfigVarFloat","m_value":value});
+        let rings: Vec<_> = (1..=5)
+            .map(|radius| {
+                json!({
+                    "m_radius":number(radius as f64),"m_579D7CFF":number(1.0)
+                })
+            })
+            .collect();
+        let config = json!({"m_modifyHealth":{
+            "m_amount":number(1.0),"m_E33EFEE1":number(12.0),"m_knockbackRings":rings
+        }});
+        let hit = HitDefinition::from_authored(&config, |value| evaluate(value, &mut EmptyContext))
+            .unwrap()
+            .unwrap();
+        let force = hit.knockback.unwrap();
+        assert_eq!(force.radial.as_ref().unwrap().away_rings.len(), 5);
+        assert_eq!(force.push([1.0, 0.0, 0.0], 4.5), Some([12.0, 0.0, 0.0]));
+        assert_eq!(force.push([1.0, 0.0, 0.0], 5.1), None);
+    }
+
+    #[test]
+    #[ignore = "requires the derived 104319 statescript catalog"]
+    fn authored_coach_and_whole_hog_keep_force_on_every_pellet() {
+        struct ShotContext;
+        impl Context for ShotContext {
+            fn owner(&mut self) -> Value {
+                Value::Entity(0xa000_0101)
+            }
+            fn variable(&mut self, variable: crate::expr::Variable) -> Value {
+                match variable.id {
+                    9275 => Value::Vector([20.0, 0.0, 0.0]),
+                    17408 | 10619 => Value::Float(1.0),
+                    _ => Value::Null,
+                }
+            }
+            fn related_entity(&mut self, _: crate::expr::EntityRelation, _: u32) -> Option<u32> {
+                Some(0xa000_0100)
+            }
+            fn controller_is_ai(&mut self, _: u32) -> Option<bool> {
+                Some(false)
+            }
+        }
+        let graphs = crate::graph::GraphStore::load_runtime(
+            lucy_testkit::runtime_dir().join("data"),
+            "game_graphs_174.json.gz",
+        )
+        .unwrap();
+        for (index, pos, pellets, amount, away, up, lift, cap, rings) in [
+            (
+                0x1513,
+                41,
+                15,
+                6.0,
+                20.0,
+                0.0,
+                5.0,
+                20.0,
+                vec![(8.0, 1.0), (15.0, 0.0)],
+            ),
+            (
+                0x01c6,
+                33,
+                16,
+                7.0,
+                14.0,
+                10.0,
+                f64::from(1.8_f32),
+                14.0,
+                vec![(5.0, 1.0), (20.0, 1.0), (100.0, f64::from(0.1_f32))],
+            ),
+        ] {
+            let graph = graphs.graph(index).unwrap();
+            let node = graph.nodes.iter().find(|node| node.pos == pos).unwrap();
+            let count = authored_number(node.field("m_numProjectilesPerShot"), 0.0, &mut |value| {
+                evaluate(value, &mut ShotContext)
+            })
+            .unwrap();
+            assert_eq!(count, f64::from(pellets));
+            let hit = HitDefinition::from_authored(node.field("m_6396149F").unwrap(), |value| {
+                evaluate(value, &mut ShotContext)
+            })
+            .unwrap()
+            .unwrap();
+            assert_eq!(hit.amount, amount);
+            let force = hit.knockback.as_ref().unwrap();
+            assert!(force.flag_9b350209);
+            assert_eq!(force.origin, Some(ForceOrigin::Entity(0xa000_0101)));
+            assert_eq!(force.vector.is_some(), index == 0x1513);
+            let radial = force.radial.as_ref().unwrap();
+            assert_eq!(
+                (radial.away, radial.upward, radial.lift, force.speed_cap),
+                (away, up, lift, cap)
+            );
+            assert_eq!(radial.away_rings, rings);
+            let shots = vec![hit.clone(); pellets as usize];
+            assert!(
+                shots
+                    .iter()
+                    .all(|pellet| Arc::ptr_eq(pellet.knockback.as_ref().unwrap(), force))
+            );
+            assert!(
+                shots
+                    .iter()
+                    .all(|pellet| pellet.amount == amount && pellet.tags == hit.tags)
+            );
+        }
+        let graph = graphs.graph(0x01c6).unwrap();
+        for pos in [26, 29] {
+            let node = graph.nodes.iter().find(|node| node.pos == pos).unwrap();
+            let hit = HitDefinition::from_authored(node.field("m_6396149F").unwrap(), |value| {
+                evaluate(value, &mut ShotContext)
+            })
+            .unwrap()
+            .unwrap();
+            assert!(
+                hit.knockback.is_none(),
+                "ordinary primary/alt shell at {pos}"
+            );
+        }
+    }
 
     #[test]
     fn expiry_volley_captures_the_nested_shot_config() {
@@ -1439,8 +1854,8 @@ mod tests {
             (80.0, 5.0)
         );
         assert_eq!(burst.ballistics.definition, Some(0x0400_0000_0000_029a));
-        assert_eq!(burst.ballistics.direct.unwrap().amount, 6.6);
-        let direct = burst.ballistics.direct.unwrap();
+        let direct = burst.ballistics.direct.as_ref().unwrap();
+        assert_eq!(direct.amount, 6.6);
         assert_eq!(
             direct.falloff,
             Some(DamageFalloff {

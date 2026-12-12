@@ -170,11 +170,8 @@ impl<W: World + ?Sized> Context for InstanceContext<'_, W> {
     }
 
     fn body_scale(&mut self, entity: u32) -> Option<f64> {
-        if entity != self.site.entity {
-            return None;
-        }
         self.read_native = true;
-        let scale_override = self.read(VarKey::Entity(31_210));
+        let scale_override = self.entity_member(entity, 31_210);
         self.world.body_scale(self.site, entity, &scale_override)
     }
 

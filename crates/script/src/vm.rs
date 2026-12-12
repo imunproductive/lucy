@@ -345,6 +345,8 @@ pub struct TargetCandidate {
     /// Where it faces, in radians: forward is `[sin, 0, cos]` (the match's
     /// `TargetPose::yaw`).
     pub yaw: f64,
+    /// Native component28 velocity; None when that component is unavailable.
+    pub velocity: Option<[f64; 3]>,
     /// Its body definition's target tags (`STUTargetTagComponent`), each
     /// once; None: unknown. Assumption: a listed body carries them and no
     /// tag its own graphs add or suppress (only the player's own body
@@ -1001,6 +1003,15 @@ pub trait World {
     /// A body's yaw and pitch, as [`expr::Context::entity_facing`].
     fn entity_facing(&self, _site: Site, _entity: u32) -> Option<[i32; 2]> {
         None
+    }
+
+    /// Current world velocity of component28. None means no such component:
+    /// the native entity target does not extrapolate.
+    fn entity_velocity(&self, site: Site, entity: u32) -> Option<[f64; 3]> {
+        self.target_candidates(site)?
+            .iter()
+            .find(|body| body.entity == entity)?
+            .velocity
     }
 
     /// Where a body's eye is (its feet and eye height) and its yaw and
@@ -2020,13 +2031,6 @@ impl StateKind {
                 | Self::HeroSelect
                 | Self::ViewLimits { .. }
         )
-    }
-
-    /// An ability state whose ability runs: started by its button and not
-    /// stopped yet (an ability state is on for as long as the hero can use
-    /// it).
-    pub fn runs_ability(self) -> bool {
-        matches!(self, Self::Ability { flags } if flags & (ABILITY_RUNNING | ABILITY_PUSHED) != 0)
     }
 }
 
@@ -3431,6 +3435,19 @@ impl Component {
         requests
     }
 
+    /// Whether an active state still drives a mover. The bot scheduler uses
+    /// this without allocating the request vector or copying its blocks.
+    pub fn has_move_requests(&self) -> bool {
+        self.machine.movements.keys().any(|key| {
+            self.machine
+                .snapshot
+                .instances
+                .get(&key.instance)
+                .and_then(|instance| instance.states.get(&key.raw))
+                .is_some_and(|state| state.active)
+        })
+    }
+
     /// The running AI movement states' points to walk to, for the walker
     /// ([`AiMoveRequest`]); a state's point goes once the walker reported
     /// the walk over, and comes back when its input plug asks again.
@@ -3870,6 +3887,9 @@ struct Machine {
     movements: BTreeMap<StateKey, MoveRequest>,
     /// C40B30/B45560: ordinary state ends stop the row at owner frame+1.
     retired_movements: Vec<MoveRequest>,
+    /// Only entity-bound or explicitly refreshed kind1 blocks need a
+    /// local-space copy; fixed point moves keep their existing path.
+    move_targets: BTreeMap<StateKey, state_kinds::MoveTarget>,
     /// The running Grappling Hook casts (`STU_4BBC5D09`, `vm/grapple.rs`).
     grapples: BTreeMap<StateKey, grapple::Cast>,
     /// The running AI movement states' points to walk to ([`AiMoveRequest`]).

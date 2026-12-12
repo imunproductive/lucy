@@ -1828,10 +1828,30 @@ impl PreparedScene {
                 let mover = bot_mover(self.contacts.as_ref(), &self.movers, &self.map, bot, tick);
                 bot.start_motions(motions, tick.saturating_sub(1), mover);
             }
+            let requests = self.bot_scripts.take_move_requests(slot, bot.entity, tick);
+            if !requests.is_empty() {
+                let mover = bot_mover(self.contacts.as_ref(), &self.movers, &self.map, bot, tick);
+                bot.prepare_native_motion(tick, mover);
+            }
             if let Some((frame, modifiers)) = modifiers {
                 bot.track_modifiers(frame, &modifiers);
             }
-            bot.fly(tick, floor);
+            let ended = if requests.is_empty() {
+                bot.fly(tick, floor);
+                Vec::new()
+            } else {
+                bot.fly_to(tick, floor, &requests)
+            };
+            for (frame, key, end) in ended {
+                self.bot_scripts.finish_move(
+                    slot,
+                    bot.entity,
+                    &requests,
+                    key,
+                    end == lucy_physics::mover::MoveEnd::Arrived,
+                    frame,
+                );
+            }
             let goal = self.bot_scripts.move_goal(slot, bot.entity);
             let ended = bot.step(
                 tick,
@@ -1867,6 +1887,31 @@ impl PreparedScene {
         };
         let mover = bot_mover(self.contacts.as_ref(), &self.movers, &self.map, bot, tick);
         bot.knock(push, tick, mover);
+    }
+
+    pub(crate) fn knock_bot_force(
+        &mut self,
+        entity: u32,
+        push: [f64; 3],
+        speed_cap: f64,
+        tick: u32,
+    ) {
+        if self
+            .bot_scripts
+            .effects(entity)
+            .is_some_and(|effects| effects.invulnerable())
+        {
+            return;
+        }
+        let Some(bot) = self
+            .bots
+            .iter_mut()
+            .find(|bot| bot.entity == entity && !bot.dead)
+        else {
+            return;
+        };
+        let mover = bot_mover(self.contacts.as_ref(), &self.movers, &self.map, bot, tick);
+        bot.knock_force(push, speed_cap, tick, mover);
     }
 
     pub fn bot_scripts(&self) -> &BotScripts {
@@ -1931,6 +1976,28 @@ impl PreparedScene {
     /// (`STU_AFBB59E9`).
     pub fn take_bot_knockbacks(&mut self) -> Vec<lucy_script::vm::Knockback> {
         self.bot_scripts.take_knockbacks()
+    }
+
+    /// Body placements requested by the bots' graphs, for the room to route.
+    pub fn take_bot_body_moves(&mut self) -> Vec<lucy_script::vm::BodyMove> {
+        self.bot_scripts.take_body_moves()
+    }
+
+    /// A graph places the living bot with this current identity, if any.
+    pub fn apply_bot_body_move(
+        &mut self,
+        body_move: &lucy_script::vm::BodyMove,
+        tick: u32,
+    ) -> bool {
+        let Some(bot) = self
+            .bots
+            .iter_mut()
+            .find(|bot| bot.entity == body_move.body)
+        else {
+            return false;
+        };
+        let mover = bot_mover(self.contacts.as_ref(), &self.movers, &self.map, bot, tick);
+        bot.move_body(body_move, tick, mover)
     }
 
     /// The aura changes the bots' graphs made since the last call.
@@ -2460,6 +2527,7 @@ mod tests {
         let body = |entity, team, dx: f64| TargetCandidate {
             published_hero: None,
             entity,
+            velocity: None,
             team: Some(team),
             dead: false,
             filter: crate::scene::body_filter(0x80_0000 << team, false),
@@ -2574,6 +2642,7 @@ mod tests {
         let body = |entity, team, [dx, dz]: [f64; 2]| TargetCandidate {
             published_hero: None,
             entity,
+            velocity: None,
             team: Some(team),
             dead: false,
             filter: crate::scene::body_filter(0x80_0000 << team, false),
@@ -2700,6 +2769,7 @@ mod tests {
         let player = |body, team, [dx, dz]: [f64; 2]| PlayerTarget {
             published_hero: None,
             body,
+            velocity: None,
             team,
             filter: crate::scene::body_filter(0x80_0000 << team, false),
             pose: scene.player_target(hero, [x + dx, y, z + dz], 0, false),
@@ -2999,6 +3069,7 @@ mod tests {
         let me = PlayerTarget {
             published_hero: None,
             body: spawn.entity,
+            velocity: None,
             team: 0,
             filter: crate::scene::body_filter(0x80_0000, false),
             pose: scene.player_target(hero, feet, yaw, false),

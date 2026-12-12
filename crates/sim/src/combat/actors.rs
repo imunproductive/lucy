@@ -618,6 +618,7 @@ mod tests {
             [0.0, 0.0, 1.0],
             20.0,
             HitDefinition {
+                knockback: None,
                 amount: 40.0,
                 critical: 3.0,
                 loadout: Some(123),
@@ -667,7 +668,7 @@ mod tests {
         assert_eq!(
             ray.resolve(&[], point, |_| true, |_, _, _, _| Ok(Some(wall(7.0))))
                 .unwrap(),
-            Some(selected)
+            Some(selected.clone())
         );
         assert!(
             ray.resolve(&[], point, |_| true, |_, _, _, _| Ok(Some(wall(6.0))))
@@ -822,6 +823,7 @@ mod tests {
                 .combat_mod(site, Some(modifier(DAMAGE_TAKEN, 0.5, OTHER)));
         }
         let impact = |damage| Impact {
+            knockback: None,
             entity,
             distance: 7.0,
             damage,
@@ -926,6 +928,7 @@ mod tests {
                 &mut Vec::new(),
                 source,
                 &Impact {
+                    knockback: None,
                     entity,
                     distance: 7.0,
                     damage: amount,
@@ -968,6 +971,7 @@ mod tests {
             .add_pool(lucy_script::vitals::PoolKind::Health, 100.0, 100.0)
             .unwrap();
         let body = |entity, team| TargetCandidate {
+            velocity: None,
             published_hero: None,
             filter: 0,
             eye_position: None,
@@ -992,6 +996,7 @@ mod tests {
         };
         spawned.advance(0, vec![body(OWNER, 0), body(OTHER, 1)], [], &[]);
         let impact = Impact {
+            knockback: None,
             entity,
             distance: 0.0,
             damage: 20.0,

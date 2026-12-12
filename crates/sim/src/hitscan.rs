@@ -1328,7 +1328,7 @@ pub struct HitscanShot {
     pub map_radius: f64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Impact {
     pub entity: u32,
     pub distance: f64,
@@ -1340,6 +1340,8 @@ pub struct Impact {
     /// What the body takes as healing when it is an ally the hit strikes
     /// ([`HitDefinition::ally_heal`]); 0: an ally takes nothing.
     pub heal: f64,
+    /// The direct ModifyHealth force, not an explosion's separately handled push.
+    pub knockback: Option<std::sync::Arc<lucy_script::weapons::DirectHitForce>>,
 }
 
 impl HitscanShot {
@@ -1412,6 +1414,7 @@ impl HitscanShot {
             loadout: self.hit.loadout,
             tags: self.hit.tags,
             heal: self.hit.ally_heal(),
+            knockback: self.hit.knockback.clone(),
         }))
     }
 }
@@ -1464,6 +1467,7 @@ mod tests {
         damage: true,
         filter: None,
         aura: None,
+        knockback: None,
     };
 
     fn standing(x: f64, z: f64) -> TargetPose {
@@ -1535,6 +1539,7 @@ mod tests {
                 loadout: RIFLE.loadout,
                 tags: RIFLE.tags,
                 heal: 0.0,
+                knockback: None,
             }
         );
         assert_eq!(resolve(&coincident), Some(hit));

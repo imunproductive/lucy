@@ -756,7 +756,11 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
 
     fn owner_needs_records(&self) -> bool {
         self.component.snapshot().is_some_and(|snapshot| {
-            crate::replication::server_shows_owner_movement(snapshot, &self.world.graphs)
+            crate::replication::server_shows_owner_movement(
+                snapshot,
+                &self.world.graphs,
+                self.modifiers.as_ref(),
+            )
         })
     }
 
@@ -890,6 +894,10 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
 
     fn take_parent_writes(&mut self) -> Vec<ParentWrite> {
         self.world.take_parent_writes()
+    }
+
+    fn take_body_moves(&mut self) -> Vec<lucy_script::vm::BodyMove> {
+        self.world.take_body_moves()
     }
 
     fn set_next_dummy(&mut self, next: Option<NextDummy>) {
@@ -1283,6 +1291,10 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                 let directions = launch_layout(&shot, node, spread, pellets, &mut evaluate)
                     .ok()?
                     .unwrap_or(spreads);
+                let direct_volley = hit
+                    .knockback
+                    .as_ref()
+                    .map(|_| crate::combat::DirectHitVolley::new(shot));
                 Some(
                     directions
                         .into_iter()
@@ -1295,10 +1307,11 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                                 direction: lifted(direction, lift),
                                 shot_frame: shot.frame,
                                 reach,
-                                hit,
+                                hit: hit.clone(),
                                 actor_radii,
                                 map_radius,
                                 ray_profile,
+                                direct_volley: direct_volley.clone(),
                             })
                         })
                         .collect(),

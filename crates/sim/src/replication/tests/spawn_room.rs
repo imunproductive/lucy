@@ -518,6 +518,7 @@ fn blasted(
         damage: true,
         filter: None,
         aura: None,
+        knockback: None,
     };
     let helix = ProjectileBallistics {
         speed: 50.0,
@@ -1420,4 +1421,29 @@ fn the_selected_mode_runner_controls_collision_door_placement() {
             }
         }
     }
+}
+
+#[test]
+#[ignore = "requires a derived 104319 Practice Range pack"]
+fn direct_force_refuses_invulnerable_dead_and_replaced_player_bodies() {
+    let scene = scene();
+    let card = PlayerCard::default();
+    let viewer = viewer(&card);
+    let mut world = spawned(&scene, &viewer);
+    let body = world.current_body().unwrap();
+    let by = Shooter {
+        source: 0xa000_0201,
+        team: 1,
+        bot: false,
+    };
+    let push = [14.0, 2.0, 0.0];
+    enter(&mut world);
+    assert!(!world.knock_force(body, push, 14.0, by, Duration::ZERO));
+    leave(&mut world);
+    place(&mut world, &scene, outside(&scene), 0);
+    assert!(!world.knock_force(body.wrapping_add(1), push, 14.0, by, Duration::ZERO));
+    assert!(world.knock_force(body, push, 14.0, by, Duration::ZERO));
+    world.damage_body(&scene, &hit(body, 10000.0), FIRST_TICK, Duration::ZERO);
+    assert!(world.death.is_some());
+    assert!(!world.knock_force(body, push, 14.0, by, Duration::ZERO));
 }

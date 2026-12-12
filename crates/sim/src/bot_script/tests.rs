@@ -699,6 +699,7 @@ fn a_firing_bots_rocket_hits_the_player_in_front_of_it() {
     let player = PlayerTarget {
         published_hero: None,
         body,
+        velocity: None,
         team: 0,
         filter: crate::scene::body_filter(0x80_0000, false),
         pose: TargetPose {
@@ -808,6 +809,7 @@ fn nano_boost_halves_the_damage_a_bot_takes_and_boosts_what_it_deals() {
     let player = PlayerTarget {
         published_hero: None,
         body,
+        velocity: None,
         team: 0,
         filter: crate::scene::body_filter(0x80_0000, false),
         pose: TargetPose {
@@ -908,6 +910,7 @@ fn sleep_aura_stops_and_releases_a_real_patrol_through_the_scene_bridge() {
         .map(Arc::new);
     let candidates = [(target, 1, bot.position), (ANA, 0, [0.0; 3])].map(|(entity, team, feet)| {
         TargetCandidate {
+            velocity: None,
             entity,
             team: Some(team),
             dead: false,
@@ -1033,6 +1036,7 @@ fn a_bots_target_tags_go_out_as_its_component_76() {
     let body = |entity, team, feet| TargetCandidate {
         published_hero: None,
         entity,
+        velocity: None,
         team: Some(team),
         dead: false,
         filter: crate::scene::body_filter(0x80_0000 << team, false),
@@ -1143,6 +1147,7 @@ fn the_damaging_orbs_aura_hurts_a_bot_for_its_thrower() {
     let body = |entity, team, feet| TargetCandidate {
         published_hero: None,
         entity,
+        velocity: None,
         team: Some(team),
         dead: false,
         filter: crate::scene::body_filter(0x80_0000 << team, false),
