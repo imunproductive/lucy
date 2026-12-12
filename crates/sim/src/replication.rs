@@ -947,6 +947,29 @@ impl BodyScript {
     /// 5c007f26, leafall903/ORPHEUS (MIT), corrects the frame of an actor
     /// contact the same way).
     fn met_enemy(&mut self, frame: u32) {
+        self.open_records(frame);
+    }
+
+    /// The server posed `frame` on input it guessed: a dry tick's repeat or
+    /// neutral frame, or a frame his commands skipped (the mover's
+    /// `pending_poses` hold his last input through it). Its
+    /// owner gets his body's records from there for [`RECORD_TAIL_MS`] (an
+    /// uncorrected hero's window). His client either never stepped that
+    /// frame (a stalled client resumes past the frames it missed, and its
+    /// mover skips them: game sessions `D:/Temp/cm/check/zarya1` 4820 →
+    /// 4827, two steps for seven frames; `rein1` three frames, 0.26 m at a
+    /// walk), or stepped it with his own input, which the guess may not
+    /// be. Without a record the difference stayed for good, and contacts
+    /// turned it into metres (refs report `CollisionMismatch.md`); where
+    /// his client stepped what the server did, the record equals his
+    /// prediction and he corrects nothing.
+    fn ran_guessed_input(&mut self, frame: u32) {
+        self.open_records(frame);
+    }
+
+    /// Its owner gets his body's records from `frame` for
+    /// [`RECORD_TAIL_MS`] (a corrected hero gets them anyway).
+    fn open_records(&mut self, frame: u32) {
         let tail = RECORD_TAIL_MS.div_ceil(self.runtime.frame_ms());
         if let Some(history) = &mut self.corrections {
             history.open(frame, frame.saturating_add(tail));
@@ -1503,6 +1526,9 @@ enum InputWork {
     Command {
         command: Command,
         pending: Option<PendingCommand>,
+        /// The server made the frame's input up: a dry tick's repeat or
+        /// neutral frame ([`InputQueue::repeat`]), not his client's command.
+        guessed: bool,
     },
     Leave,
 }
@@ -1666,9 +1692,14 @@ impl InputQueue {
             // Runs as it comes: its buttons are the ones run
             // ([`Self::take_late`], which the Workshop's Is Button Held reads).
             let work = match work {
-                InputWork::Command { command, pending } => InputWork::Command {
+                InputWork::Command {
+                    command,
+                    pending,
+                    guessed,
+                } => InputWork::Command {
                     command: self.take_late(command),
                     pending,
+                    guessed,
                 },
                 work => work,
             };
@@ -1714,6 +1745,7 @@ impl InputQueue {
             if !self.push(InputWork::Command {
                 command,
                 pending: None,
+                guessed: false,
             }) {
                 return;
             }
@@ -1848,11 +1880,16 @@ impl InputQueue {
         let mut released = 0;
         while released < count {
             let work = match self.buffer.pop_front().expect("buffered command") {
-                InputWork::Command { command, pending } => {
+                InputWork::Command {
+                    command,
+                    pending,
+                    guessed,
+                } => {
                     released += 1;
                     InputWork::Command {
                         command: self.take_late(command),
                         pending,
+                        guessed,
                     }
                 }
                 work => work,
@@ -1899,6 +1936,7 @@ impl InputQueue {
             self.work.push_back(InputWork::Command {
                 command,
                 pending: None,
+                guessed: true,
             });
         }
     }
@@ -1936,9 +1974,14 @@ impl InputQueue {
     fn close_after_prefix(&mut self) {
         while let Some(work) = self.buffer.pop_front() {
             let work = match work {
-                InputWork::Command { command, pending } => InputWork::Command {
+                InputWork::Command {
+                    command,
+                    pending,
+                    guessed,
+                } => InputWork::Command {
                     command: self.take_late(command),
                     pending,
+                    guessed,
                 },
                 work => work,
             };
@@ -7009,10 +7052,11 @@ impl WorldDelivery {
                 InputWork::Command {
                     command,
                     mut pending,
+                    guessed,
                 } => {
                     let (used, complete) = self.advance_command(
                         scene,
-                        command,
+                        (command, guessed),
                         &mut pending,
                         dt,
                         remaining,
@@ -7020,9 +7064,11 @@ impl WorldDelivery {
                     )?;
                     remaining -= used;
                     if !complete {
-                        self.input
-                            .work
-                            .push_front(InputWork::Command { command, pending });
+                        self.input.work.push_front(InputWork::Command {
+                            command,
+                            pending,
+                            guessed,
+                        });
                         break;
                     }
                     self.input.processed = Some(command.frame);
@@ -7033,10 +7079,12 @@ impl WorldDelivery {
         Ok((budget - remaining, false))
     }
 
+    /// `command` and whether the server guessed its input
+    /// ([`InputWork::Command`]).
     fn advance_command(
         &mut self,
         scene: &PreparedScene,
-        command: Command,
+        (command, guessed): (Command, bool),
         pending: &mut Option<PendingCommand>,
         dt: f64,
         budget: usize,
@@ -7119,6 +7167,7 @@ impl WorldDelivery {
         // A jump or a landing cancels another's knock ([`KnockCredit`]).
         let knocks = &mut self.knocks;
         let paused = std::cell::Cell::new(false);
+        let newest = command.frame;
         let mut each = |mover: &mut Mover,
                         command: Command|
          -> Result<(), lucy_physics::contact::hull::HullContactError> {
@@ -7195,6 +7244,11 @@ impl WorldDelivery {
                     let capsule = mover.capsule();
                     if peers.iter().any(|&peer| touching(capsule, peer)) {
                         script.met_enemy(command.frame);
+                    }
+                    // A frame before the newest is one his commands
+                    // skipped, posed on his last input held.
+                    if guessed || command.frame != newest {
+                        script.ran_guessed_input(command.frame);
                     }
                 }
                 Err(error) => {
