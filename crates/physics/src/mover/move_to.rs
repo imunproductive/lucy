@@ -5,8 +5,8 @@
 //!
 //! The state hands the behaviour its block once at its begin (slot 57
 //! `0x7FF789C43A60`, called from its update `0x7FF789C4CA20`; a state with
-//! `m_84D349FB` would hand it again each update, which no modelled use
-//! needs): the target (below), the speed (`m_speed`, or the distance over
+//! `m_84D349FB` hands it again each update, preserving the mover record):
+//! the target (below), the speed (`m_speed`, or the distance over
 //! `m_5BEFF040` seconds; at least 1.19e-4), the direction to the target as
 //! it began, and the numbers of [`MoveTo`]. The target is the destination
 //! `m_865F3D01` stood off its surface by the body's size
@@ -86,13 +86,12 @@
 //! +y; a driven frame moves the capsule by the velocity alone, the pogo
 //! spring held.
 //!
-//! Not modelled: a destination entity or bone (the target moves with it),
-//! a moving platform under the body, the block's `+152` (the begin takes
-//! the mover's running record instead of starting over: slot 57 sets it
-//! with the record when the state's `+448` is set and the mover has flag
-//! 0x10; `+448` not traced), and the block's `+144`, `+148`..`+150` and
-//! `+154` (`m_1866524C`, `m_B769BC47`, `m_000B044B`, `m_5E3A7FC5`,
-//! `m_6D6BA94D`; with `+154` slot 10 sets the spring offset and speed to 0).
+//! Entity/bone transforms and target-velocity prediction are supplied by
+//! the script world's native frame. A target update alone preserves the
+//! initial direction/speed; m_84D349FB replaces those without clearing the
+//! checkpoint, still count, phase or air ticks.
+//! Not modelled: a moving platform under the body, +144/+149/+154
+//! (m_1866524C/m_000B044B/m_6D6BA94D).
 
 use lucy_wire::entity::{MOVE_TO, MoveToRecord};
 
@@ -155,6 +154,9 @@ pub struct MoveTo {
     /// The script is Widowmaker's Grappling Hook (`005A`): a direction
     /// against the first one blocks.
     pub abort_past: bool,
+    /// `m_84D349FB`: a replacement block recomputes initial direction/speed.
+    /// An entity transform alone keeps those begin-time values.
+    pub refresh: bool,
 }
 
 /// Which state's move the mover runs: a new key begins a new behaviour.
@@ -265,6 +267,36 @@ impl Run {
             speed,
             reported: false,
         })
+    }
+
+    /// Replacement blocks retain the shared kind1 record (`C4CA20`).
+    /// Entity transforms also update the target each frame (`B59A50`).
+    pub(super) fn refresh(&mut self, params: MoveTo, at: Body<'_>) -> Result<(), HullContactError> {
+        if self.params == params && !params.refresh {
+            return Ok(());
+        }
+        let target = if params.free_spot {
+            let goal = add(
+                params.destination,
+                stand_off(params.surface, at.base, at.crouched),
+            );
+            free_spot(&at, params.destination, goal)?
+        } else {
+            params.destination
+        };
+        self.params = params;
+        self.target = target;
+        if params.refresh {
+            let offset = sub(target, at.feet);
+            self.direction = unit(offset);
+            self.speed = match params.speed {
+                Speed::Seconds(seconds) if seconds > 1.192_092_9e-4 => length(offset) / seconds,
+                Speed::Seconds(_) => 0.0,
+                Speed::MetresPerSecond(speed) => speed,
+            }
+            .max(1.192_092_9e-4);
+        }
+        Ok(())
     }
 
     /// B53CC0, called only when the common MOVE_TO flag was absent.
@@ -560,6 +592,7 @@ mod tests {
                 exit_total: 10_000.0,
                 exit_on_end: false,
                 abort_past: false,
+                refresh: false,
             },
             submitted: true,
             target,

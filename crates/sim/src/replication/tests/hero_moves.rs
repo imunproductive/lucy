@@ -446,6 +446,7 @@ fn widowmakers_pull_targets_the_free_spot_her_client_finds() {
             exit_total: 10_000.0,
             exit_on_end: false,
             abort_past: true,
+            refresh: false,
         };
         let key = MoveKey {
             instance: 1,
@@ -521,6 +522,7 @@ fn pull_from_the_spawn(
         exit_total: 10_000.0,
         exit_on_end: false,
         abort_past: true,
+        refresh: false,
     });
     let key = |raw_state, node_rid| MoveKey {
         instance: 1,
@@ -1718,6 +1720,7 @@ fn doomfists_slam_shockwave_strikes_the_enemies_ahead_of_its_landing() {
     let body = |entity, team, feet| TargetCandidate {
         published_hero: None,
         entity,
+        velocity: None,
         team: Some(team),
         dead: false,
         filter: crate::scene::body_filter(0x80_0000 << team, false),
@@ -1926,6 +1929,7 @@ fn doomfists_airborne_slam_flight_stops_at_the_step_edge_where_his_client_did() 
         exit_total: 0.0,
         exit_on_end: true,
         abort_past: false,
+        refresh: false,
     });
     let key = MoveKey {
         instance: 1,
@@ -2394,6 +2398,7 @@ fn doomfists_meteor_strike_flies_over_the_range_and_lands_where_his_client_did()
     let body = |entity, team, feet| TargetCandidate {
         published_hero: None,
         entity,
+        velocity: None,
         team: Some(team),
         dead: false,
         filter: crate::scene::body_filter(0x80_0000 << team, false),

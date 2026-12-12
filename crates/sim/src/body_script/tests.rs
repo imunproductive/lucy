@@ -764,7 +764,7 @@ fn secondary_volley_uses_authored_projectile_and_owner_lease() {
         (rocket.ballistics.speed, rocket.ballistics.lifetime),
         (50.0, 2.0)
     );
-    assert_eq!(rocket.ballistics.direct.unwrap().amount, 40.0);
+    assert_eq!(rocket.ballistics.direct.as_ref().unwrap().amount, 40.0);
     assert_eq!(rocket.ballistics.actor_radii.ally, f64::from(0.3_f32));
     assert_eq!(rocket.ballistics.blast.as_ref().unwrap().hit.amount, 80.0);
     assert!(runtime.take_shots(Some(fire), &mover).is_empty());
@@ -2199,6 +2199,7 @@ fn a_dead_body_counts_its_respawn_down_in_the_mode_body_script() {
     runtime.set_target_candidates(&[TargetCandidate {
         published_hero: None,
         entity: killer,
+        velocity: None,
         team: Some(1),
         dead: false,
         filter: crate::scene::body_filter(0x100_0000, false),
@@ -2564,6 +2565,52 @@ fn doomfists_slam_ground_state_follows_an_empty_supported_search() {
     assert!(runtime.world.take_health_changes().is_empty());
 }
 
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog"]
+fn charge_requests_owner_records_from_its_first_ability_frame_without_a_collision_scene() {
+    const REINHARDT: u64 = 0x02e0_0000_0000_0007;
+    const ABILITY_1: u32 = 0x08;
+    let (mut runtime, spawn) = charge_body(REINHARDT, None);
+    run_frames(&mut runtime, spawn, 60);
+    assert!(!runtime.owner_needs_records());
+    let mover = Mover::new(
+        MoverSettings::default(),
+        Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+        spawn.pose.position,
+        0,
+        0x18,
+    )
+    .unwrap();
+    runtime
+        .advance(
+            Command {
+                frame: spawn.frame + 61,
+                buttons: ABILITY_1,
+                ..Command::default()
+            },
+            &mover,
+            BodyStep::Posed,
+        )
+        .unwrap();
+    assert!(
+        runtime.owner_needs_records(),
+        "the first authored input override"
+    );
+    for offset in 1..=36 {
+        runtime
+            .advance(
+                Command {
+                    frame: spawn.frame + 61 + offset,
+                    ..Command::default()
+                },
+                &mover,
+                BodyStep::Posed,
+            )
+            .unwrap();
+        assert!(runtime.owner_needs_records(), "wind-up frame {offset}");
+    }
+}
+
 /// Storm Bow `00B9` st7 chases #677 toward 1 at 1.375/s; release captures
 /// it in #18954 before st4 fires at 25 + 85 * charge metres per second.
 #[test]
@@ -2677,6 +2724,7 @@ fn the_charge_graph_charges_soldier_s_ultimate() {
     let body = |entity, team| TargetCandidate {
         published_hero: None,
         entity,
+        velocity: None,
         team: Some(team),
         dead: false,
         filter: crate::scene::body_filter(0x80_0000 << team, false),
@@ -2771,6 +2819,7 @@ fn doomfists_passive_grants_temporary_shields_that_drain() {
     runtime.set_target_candidates(&[TargetCandidate {
         published_hero: None,
         entity: ENEMY,
+        velocity: None,
         team: Some(1),
         dead: false,
         filter: crate::scene::body_filter(0x100_0000, false),
@@ -3152,6 +3201,7 @@ fn standing(entity: u32, team: u8, controller: u32, feet: [f64; 3]) -> TargetCan
     TargetCandidate {
         published_hero: None,
         entity,
+        velocity: None,
         team: Some(team),
         dead: false,
         filter: crate::scene::body_filter(0x80_0000 << team, false),
@@ -3503,6 +3553,7 @@ fn the_biotic_field_aura_heals_the_body_through_its_own_graph() {
     runtime.set_target_candidates(&[TargetCandidate {
         published_hero: None,
         entity: spawn.entity,
+        velocity: None,
         team: Some(0),
         dead: false,
         filter: crate::scene::body_filter(0x80_0000, false),
@@ -3586,6 +3637,7 @@ fn the_healing_orbs_aura_heals_an_ally_for_its_thrower() {
     let body = |entity: u32, controller: u32, spawned| TargetCandidate {
         published_hero: None,
         entity,
+        velocity: None,
         team: Some(0),
         dead: false,
         filter: crate::scene::body_filter(0x80_0000, false),
@@ -3664,6 +3716,7 @@ fn crossfade_follows_foreign_song_and_amp_changes() {
     const LUCIO: u32 = 0xa000_0201;
     let (mut runtime, spawn) = charge_body(SOLDIER, None);
     runtime.set_target_candidates(&[TargetCandidate {
+        velocity: None,
         eye_position: None,
         published_hero: None,
         entity: LUCIO,

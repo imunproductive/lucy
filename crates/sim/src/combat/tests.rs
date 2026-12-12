@@ -60,14 +60,16 @@ fn repeated_rifle_hits_retire_and_respawn_only_the_hit_bot() {
             damage: true,
             filter: None,
             aura: None,
+            knockback: None,
         },
         ray_profile: None,
+        direct_volley: None,
     };
     assert!(
         combat
             .hitscan(
                 &mut scene,
-                shot,
+                shot.clone(),
                 SHOOTER,
                 context,
                 |_| false,
@@ -80,7 +82,7 @@ fn repeated_rifle_hits_retire_and_respawn_only_the_hit_bot() {
         combat
             .hitscan(
                 &mut scene,
-                shot,
+                shot.clone(),
                 Shooter { team: 1, ..SHOOTER },
                 context,
                 |_| { true },
@@ -100,7 +102,7 @@ fn repeated_rifle_hits_retire_and_respawn_only_the_hit_bot() {
                     actor_radii: lucy_script::weapons::ActorRadii::default(),
                     map_radius: 0.0,
                     ray_profile: Some(0x0690_0000_0000_011d),
-                    ..shot
+                    ..shot.clone()
                 },
                 SHOOTER,
                 context,
@@ -118,7 +120,7 @@ fn repeated_rifle_hits_retire_and_respawn_only_the_hit_bot() {
         combat
             .hitscan(
                 &mut scene,
-                shot,
+                shot.clone(),
                 SHOOTER,
                 context,
                 |_| true,
@@ -133,7 +135,7 @@ fn repeated_rifle_hits_retire_and_respawn_only_the_hit_bot() {
         let result = combat
             .hitscan(
                 &mut scene,
-                shot,
+                shot.clone(),
                 SHOOTER,
                 context,
                 |_| true,
@@ -211,7 +213,7 @@ fn repeated_rifle_hits_retire_and_respawn_only_the_hit_bot() {
         combat
             .hitscan(
                 &mut scene,
-                shot,
+                shot.clone(),
                 SHOOTER,
                 context,
                 |_| true,
@@ -273,7 +275,7 @@ fn repeated_rifle_hits_retire_and_respawn_only_the_hit_bot() {
         combat
             .hitscan(
                 &mut scene,
-                shot,
+                shot.clone(),
                 SHOOTER,
                 context,
                 |_| true,
@@ -287,7 +289,7 @@ fn repeated_rifle_hits_retire_and_respawn_only_the_hit_bot() {
         combat
             .hitscan(
                 &mut scene,
-                shot,
+                shot.clone(),
                 SHOOTER,
                 context,
                 |visible| visible == next,
@@ -597,6 +599,7 @@ fn shooters_hit_other_teams_and_everyone_in_a_free_for_all() {
         target: PlayerTarget {
             published_hero: None,
             body,
+            velocity: None,
             team,
             filter: crate::scene::body_filter(0x80_0000 << team, dead),
             pose: TargetPose {
@@ -677,6 +680,7 @@ fn shooters_hit_other_teams_and_everyone_in_a_free_for_all() {
                     .unwrap()
                     .target;
                 let hit = HitDefinition {
+                    knockback: None,
                     amount: 1.0,
                     loadout: None,
                     critical: 1.0,
@@ -735,6 +739,7 @@ fn target_searches_see_the_players_then_the_bots() {
     let player = PlayerTarget {
         published_hero: Some(Some(lucy_content::heroes::SOLDIER)),
         body: SHOOTER.source,
+        velocity: None,
         team: 1,
         filter: crate::scene::body_filter(0x100_0000, true),
         pose: pose.clone(),
@@ -756,6 +761,7 @@ fn target_searches_see_the_players_then_the_bots() {
         TargetCandidate {
             published_hero: Some(Some(lucy_content::heroes::SOLDIER)),
             entity: SHOOTER.source,
+            velocity: None,
             team: Some(1),
             dead: true,
             filter: crate::scene::body_filter(0x100_0000, true),
@@ -831,6 +837,7 @@ fn a_players_shot_on_another_player_carries_its_tags_and_way() {
     let player = |body, team, feet| PlayerTarget {
         published_hero: None,
         body,
+        velocity: None,
         team,
         filter: crate::scene::body_filter(0x80_0000 << team, false),
         pose: TargetPose {
@@ -886,14 +893,16 @@ fn a_players_shot_on_another_player_carries_its_tags_and_way() {
             damage: true,
             filter: None,
             aura: None,
+            knockback: None,
         },
         ray_profile: None,
+        direct_volley: None,
     };
     assert!(
         combat
             .hitscan(
                 &mut scene,
-                shot,
+                shot.clone(),
                 SHOOTER,
                 context,
                 |_| true,
@@ -934,6 +943,7 @@ fn the_biotic_rifle_heals_hurt_allies_and_damages_enemies() {
         filter: Some(HitFilterPath::Direct),
         aura: None,
         tags: DamageTags::NONE,
+        knockback: None,
     };
     let mut scene = SceneAssets::load(lucy_testkit::runtime_dir())
         .unwrap()
@@ -977,11 +987,12 @@ fn the_biotic_rifle_heals_hurt_allies_and_damages_enemies() {
         reach: 100.0,
         hit: RIFLE,
         ray_profile: None,
+        direct_volley: None,
     };
     let fire = |combat: &mut Combat, scene: &mut PreparedScene| {
         let predicate = rifle_predicate(combat, scene);
         combat
-            .hitscan(scene, shot, SHOOTER, context, |_| true, predicate)
+            .hitscan(scene, shot.clone(), SHOOTER, context, |_| true, predicate)
             .unwrap()
     };
     let wound = Death {
@@ -1027,6 +1038,7 @@ fn the_biotic_rifle_heals_hurt_allies_and_damages_enemies() {
     let player = |hurt| PlayerTarget {
         published_hero: None,
         body: 0xa000_0201,
+        velocity: None,
         team: 0,
         filter: crate::scene::body_filter(0x80_0000, false),
         pose: TargetPose {
@@ -1187,6 +1199,7 @@ fn a_projectile_deals_with_the_modifiers_of_its_launch() {
         filter: None,
         aura: None,
         tags: DamageTags::NONE,
+        knockback: None,
     };
     const MERCY: u32 = 0xa000_0201;
     let assets = SceneAssets::load(lucy_testkit::runtime_dir()).unwrap();
@@ -1214,6 +1227,7 @@ fn a_projectile_deals_with_the_modifiers_of_its_launch() {
     let player = |body, dealt| PlayerTarget {
         published_hero: None,
         body,
+        velocity: None,
         team: 0,
         filter: crate::scene::body_filter(0x80_0000, false),
         pose: TargetPose {
@@ -1318,11 +1332,12 @@ fn a_projectile_deals_with_the_modifiers_of_its_launch() {
         reach: 100.0,
         hit: DART,
         ray_profile: None,
+        direct_volley: None,
     };
     let hit = combat
         .hitscan(
             &mut scene,
-            shot,
+            shot.clone(),
             SHOOTER,
             context,
             |_| true,
@@ -1467,6 +1482,7 @@ fn zero_amount_healing_hits_deliver_aura_without_enemy_damage_or_combat_credit()
     combat.record_poses(&scene, &[], context.tick);
     let before = combat.targets[enemy].vitals.lock().unwrap().total();
     let shot = PosedHitscan {
+        direct_volley: None,
         actor_radii: ActorRadii {
             enemy: 0.0,
             ally: f64::from(0.3_f32),
@@ -1484,6 +1500,7 @@ fn zero_amount_healing_hits_deliver_aura_without_enemy_damage_or_combat_credit()
         reach: 20.0,
         ray_profile: None,
         hit: HitDefinition {
+            knockback: None,
             amount: 0.0,
             loadout: None,
             critical: 1.0,
@@ -1499,7 +1516,7 @@ fn zero_amount_healing_hits_deliver_aura_without_enemy_damage_or_combat_credit()
         combat
             .hitscan(
                 &mut scene,
-                shot,
+                shot.clone(),
                 SHOOTER,
                 context,
                 |_| true,
@@ -1570,4 +1587,248 @@ fn zero_amount_healing_hits_deliver_aura_without_enemy_damage_or_combat_credit()
     assert!(combat.take_tracked_stats().is_empty());
     assert!(combat.take_messages().is_empty());
     assert_eq!(combat.targets[enemy].vitals.lock().unwrap().total(), before);
+}
+
+fn direct_force_event() -> ShotEvent {
+    ShotEvent {
+        entity: SHOOTER.source,
+        instance: 3,
+        graph: 0x1513,
+        raw_state: 38,
+        frame: 1000,
+        time_ms: 16000,
+        activation: 4,
+        activation_ms: 16000,
+        ordinal: 0,
+        spread: None,
+    }
+}
+
+#[test]
+fn direct_force_is_once_per_victim_per_volley_not_once_per_pellet() {
+    let shot = direct_force_event();
+    let volley = DirectHitVolley::new(shot);
+    assert_eq!((0..15).filter(|_| volley.claim(0xa000_0201)).count(), 1);
+    assert!(volley.claim(0xa000_0301));
+    let next = DirectHitVolley::new(ShotEvent {
+        activation: 5,
+        ordinal: 1,
+        ..shot
+    });
+    assert_ne!(volley.key, next.key);
+    assert!(next.claim(0xa000_0201));
+    assert_eq!(volley.key.source, SHOOTER.source);
+    assert_eq!(
+        (volley.key.instance, volley.key.raw_state, volley.key.frame),
+        (3, 38, 1000)
+    );
+}
+
+#[test]
+fn direct_force_cap_precedes_victim_mover_scale_and_uses_current_velocity() {
+    use lucy_physics::{
+        collision::index::TriangleIndex,
+        contact::world::ContactWorld,
+        mover::{
+            Mover,
+            modifiers::{Modifier, ModifierKey, Operation},
+            settings::MoverSettings,
+        },
+    };
+    use std::collections::BTreeMap;
+    let settings = MoverSettings {
+        gravity_scale: 0.0,
+        decel_air_per_speed: 0.0,
+        ..MoverSettings::default()
+    };
+    let mut mover = Mover::new(
+        settings,
+        Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+        [0.0, 20.0, 0.0],
+        0,
+        u16::MAX,
+    )
+    .unwrap();
+    let rays = TriangleIndex::new([]).unwrap();
+    let key = ModifierKey {
+        instance: 1,
+        state: 1,
+        slot: 0,
+    };
+    mover.track_modifiers(
+        0,
+        &BTreeMap::from([(
+            key,
+            Modifier {
+                index: 26,
+                operation: Operation::Set,
+                value: 0.5,
+                priority: 0.0,
+            },
+        )]),
+    );
+    let advance = |mover: &mut Mover, frame| {
+        mover
+            .step(
+                &rays,
+                Command {
+                    frame,
+                    ..Command::default()
+                },
+                0.016,
+                |_, _| {},
+            )
+            .unwrap();
+    };
+    advance(&mut mover, 1);
+    assert_eq!(mover.knockback_scale(), 0.5);
+    assert!(queue_hit_force(&mut mover, [20.0, 0.0, 0.0], 14.0));
+    advance(&mut mover, 2);
+    assert_eq!(mover.pose().velocity[0], 7.0);
+    assert!(queue_hit_force(&mut mover, [20.0, 0.0, 0.0], 14.0));
+    advance(&mut mover, 3);
+    assert_eq!(mover.pose().velocity[0], 10.5);
+    assert!(!queue_hit_force(&mut mover, [20.0, 0.0, 0.0], 0.0));
+    mover.track_modifiers(
+        3,
+        &BTreeMap::from([(
+            key,
+            Modifier {
+                index: 26,
+                operation: Operation::Set,
+                value: 0.0,
+                priority: 0.0,
+            },
+        )]),
+    );
+    advance(&mut mover, 4);
+    assert!(!queue_hit_force(&mut mover, [20.0, 0.0, 0.0], 14.0));
+}
+
+#[test]
+#[ignore = "requires a derived 104319 Practice Range scene"]
+fn direct_hit_pellets_preserve_damage_and_tags_but_queue_one_enemy_force() {
+    use lucy_script::weapons::{DirectHitForce, ForceOrigin, Knockback};
+    let mut scene = SceneAssets::load(lucy_testkit::runtime_dir())
+        .unwrap()
+        .prepare(GameMap::practice_range())
+        .unwrap();
+    let mut combat = Combat::new(&scene);
+    let body = 0xa000_0201;
+    let pose = TargetPose {
+        feet: [10.0, 0.0, 0.0],
+        height: 2.0,
+        radius: 0.5,
+        eye: 1.55,
+        yaw: 0.0,
+        shapes: None,
+    };
+    let target = |team, dead| PlayerTarget {
+        published_hero: None,
+        body,
+        movement_parent: None,
+        team,
+        filter: crate::scene::body_filter(0x80_0000 << team, dead),
+        pose: pose.clone(),
+        eye_position: None,
+        velocity: Some([0.0; 3]),
+        dead,
+        health: None,
+        tags: None,
+        hardpoints: None,
+        model_frames: None,
+        ai: None,
+        dealt: Vec::new(),
+    };
+    let force = Arc::new(DirectHitForce {
+        origin: Some(ForceOrigin::Point([0.0; 3])),
+        vector: Some([20.0, 0.0, 0.0]),
+        radial: Some(Knockback {
+            away: 20.0,
+            upward: 0.0,
+            lift: 5.0,
+            away_rings: vec![(8.0, 1.0), (15.0, 0.0)],
+            upward_rings: vec![(8.0, 1.0), (15.0, 0.0)],
+        }),
+        speed_cap: 20.0,
+        flag_9b350209: true,
+    });
+    let tags: DamageTags = [0x0d80_0000_0000_03bf, 0x0d80_0000_0000_09a2]
+        .into_iter()
+        .collect();
+    let ray = HitscanShot::along(
+        [0.0, 1.0, 0.0],
+        [1.0, 0.0, 0.0],
+        100.0,
+        HitDefinition {
+            amount: 6.0,
+            loadout: None,
+            critical: 1.0,
+            falloff: None,
+            tags,
+            allies: false,
+            damage: true,
+            filter: None,
+            aura: None,
+            knockback: Some(force),
+        },
+        ActorRadii::default(),
+        0.0,
+    );
+    let victim = crate::hitscan::ActorTarget {
+        entity: body,
+        pose: pose.clone(),
+        relation: crate::hitscan::TargetRelation::Enemy,
+    };
+    let impact = ray
+        .resolve(&[victim], None, |_| true, |_, _, _, _| Ok(None))
+        .unwrap()
+        .unwrap();
+    let context = ShotContext {
+        quanta: RETAIL_QUANTA,
+        tick: 1000,
+        now: Duration::from_secs(16),
+    };
+    for (team, dead, pushes, damages) in [(1, false, 1, 15), (0, false, 0, 0), (1, true, 0, 0)] {
+        combat.record_poses(&scene, &[target(team, dead)], context.tick);
+        let volley = DirectHitVolley::new(direct_force_event());
+        for _ in 0..15 {
+            combat.apply_impact(&mut scene, SHOOTER, 1000, None, context, &impact, None);
+            combat.apply_direct_force(&mut scene, SHOOTER, &impact, Some(&volley), 1000);
+        }
+        let hits = combat.take_player_hits();
+        assert_eq!(hits.len(), damages);
+        assert!(hits.iter().all(|hit| hit.amount == 6.0 && hit.tags == tags));
+        let queued = combat.take_player_pushes();
+        assert_eq!(queued.len(), pushes);
+        assert!(
+            queued
+                .iter()
+                .all(|push| push.speed_cap == Some(20.0) && push.push[0] < 20.0)
+        );
+    }
+    let invalid = Impact {
+        entity: 0xffff_ffff,
+        ..impact
+    };
+    combat.apply_direct_force(&mut scene, SHOOTER, &invalid, None, 1000);
+    assert!(combat.take_player_pushes().is_empty());
+}
+
+#[test]
+fn direct_force_rings_use_center_distance_not_the_lifted_segment_distance() {
+    let pose = TargetPose {
+        feet: [10.0, 0.0, 0.0],
+        height: 6.0,
+        radius: 0.5,
+        eye: 5.0,
+        yaw: 0.0,
+        shapes: None,
+    };
+    let (line, distance) = direct_force_line(&pose, [0.0; 3]);
+    assert_eq!(distance, 109.0_f64.sqrt() - 0.5);
+    assert!((line[1] / line[0] - (2.0 + f64::from(0.2_f32)) / 10.0).abs() < 1e-12);
+    let (line, distance) = direct_force_line(&pose, [0.0, 4.0, 0.0]);
+    assert_eq!(distance, 101.0_f64.sqrt() - 0.5);
+    assert!((line[1] / line[0] - f64::from(0.2_f32) / 10.0).abs() < 1e-12);
 }

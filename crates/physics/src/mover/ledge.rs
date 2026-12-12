@@ -264,6 +264,7 @@ mod tests {
                 exit_total: 0.0,
                 exit_on_end: false,
                 abort_past: false,
+                refresh: false,
             });
             // Deliberately unordered input: the cached native rows must use
             // ascending priorities 0,1,2, not kind buckets or max priority.

@@ -821,6 +821,7 @@ mod tests {
         range.scene.set_placed_target_candidates(&[TargetCandidate {
             published_hero: None,
             entity: BODY,
+            velocity: None,
             team: Some(0),
             dead: false,
             filter: crate::scene::body_filter(0x80_0000, false),
@@ -1028,6 +1029,7 @@ mod tests {
         range.scene.set_placed_target_candidates(&[TargetCandidate {
             published_hero: None,
             entity: BODY,
+            velocity: None,
             team: Some(0),
             dead: false,
             filter: crate::scene::body_filter(0x80_0000, false),
@@ -1248,6 +1250,7 @@ mod tests {
         let body = |entity: u32, team: u8, dead: bool, feet: [f64; 3]| TargetCandidate {
             published_hero: None,
             entity,
+            velocity: None,
             team: Some(team),
             dead,
             filter: crate::scene::body_filter(0x80_0000 << team, dead),
@@ -1382,6 +1385,7 @@ mod tests {
         let mut rider = TargetCandidate {
             published_hero: None,
             entity: 0xa000_0101,
+            velocity: None,
             team: Some(0),
             dead: false,
             filter: crate::scene::body_filter(0x80_0000, false),

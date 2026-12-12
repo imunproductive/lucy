@@ -159,13 +159,8 @@ impl<W: World + ?Sized> Context for InstanceContext<'_, W> {
     /// world (Zarya's bubble `0256` reads the protected body's,
     /// rid8/rid39/rid40).
     fn body_scale(&mut self, entity: u32) -> Option<f64> {
-        const SCALE_OVERRIDE: u32 = 31_210;
         self.read_native = true;
-        let scale_override = if entity == self.site.entity {
-            self.read(VarKey::Entity(SCALE_OVERRIDE))
-        } else {
-            self.entity_member(entity, SCALE_OVERRIDE)
-        };
+        let scale_override = self.entity_member(entity, 31_210);
         self.world.body_scale(self.site, entity, &scale_override)
     }
 

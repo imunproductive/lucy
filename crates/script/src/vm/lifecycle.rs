@@ -114,6 +114,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             | StateKind::Rise
             | StateKind::WallClimb
             | StateKind::Ledge => {
+                self.machine.move_targets.remove(&key);
                 if let Some(mut request) = self.machine.movements.remove(&key) {
                     // C40B30 uses the owner frame counter even when the end
                     // was dispatched from an older timer window. B45560 only
@@ -384,6 +385,9 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             self.machine
                 .retired_movements
                 .retain(|request| request.instance != id);
+            self.machine
+                .move_targets
+                .retain(|key, _| key.instance != id);
             self.machine.grapples.retain(|key, _| key.instance != id);
             self.machine.animations.retain(|key, _| key.instance != id);
             self.machine.received.retain(|key, _| key.instance != id);

@@ -74,10 +74,11 @@ use lucy_script::{
     stream::{BodyStream, ChangeKey, DeltaKind, ScriptChunk},
     vitals::{Death, Vitals},
     vm::{
-        AssistLink, AuraChange, BodyEffects, DAMAGE_DEALT, DAMAGE_TAKEN, EnvironmentCredit,
-        GameMessage, HEALING_DEALT, HEALING_TAKEN, Knockback, MessageEnd, Motion, MoveRequest,
-        ParentWrite, Pickup, PlayRequest, RaisedCriteria, Revision, Scaled, ScopeChange,
-        ScopeSource, Snapshot, TargetCandidate, TrackedStat, VoiceRequest, combat_scale,
+        AssistLink, AuraChange, BodyEffects, BodyMove, DAMAGE_DEALT, DAMAGE_TAKEN,
+        EnvironmentCredit, GameMessage, HEALING_DEALT, HEALING_TAKEN, Knockback, MessageEnd,
+        Motion, MoveRequest, ParentWrite, Pickup, PlayRequest, RaisedCriteria, Revision, Scaled,
+        ScopeChange, ScopeSource, Snapshot, TargetCandidate, TrackedStat, VoiceRequest,
+        combat_scale,
     },
     weapons::DamageTags,
     wire::{Value as ScriptValue, Variables},
@@ -242,17 +243,24 @@ const CORRECTED_HEROES: [u64; 7] = [SOLDIER, ANA, WIDOWMAKER, DOOMFIST, GENJI, R
 /// of the movement, and the state's end can still change it.
 const RECORD_TAIL_MS: u32 = 250;
 
-/// Whether a body's statescript moves it now in a way only the server's
-/// records show its owner, so he gets them although his hero isn't
-/// corrected: a `STU_4773DA56` registration is on (Reinhardt's `007D` st2
-/// and `0083` st9, `01C9` st8, `0CCE` st1; Rocket Punch's `0D06` st67, now
-/// corrected): his client then draws his first-person view from the
-/// movement states it keeps of his body, which only the records bring up
-/// to date (upstream 266b28fd, checked with the original client; without
-/// records the view sat where the create left it). Reinhardt's Charge
-/// (`007D`) needs no lead: its registration st2 is on through the whole
-/// charge (#435, st18 under the charge's MovementMod st36).
-pub(crate) fn server_shows_owner_movement(snapshot: &Snapshot, graphs: &GraphStore) -> bool {
+/// Whether the owner's kept movement needs the server's current poses.
+/// The native camera registration draws from those poses while active
+/// (`0x7FF7898C0EF0`, Doomfist.md §2), so it requires records.
+///
+/// [INFERENCE: server delivery policy] An authored movement-input setter
+/// also primes that stream before a camera can select it. This follows the
+/// actual modifier projection, not a hero, ability flag, graph membership
+/// or guessed timer: Charge's fire-and-forget ability already has no running
+/// flag while its authored wind-up still replaces movement input.
+pub(crate) fn server_shows_owner_movement(
+    snapshot: &Snapshot,
+    graphs: &GraphStore,
+    modifiers: Option<&lucy_physics::mover::modifiers::MovementModifiers>,
+) -> bool {
+    use lucy_physics::mover::modifiers::Modifier;
+    if modifiers.is_some_and(|modifiers| modifiers.scalars.values().any(Modifier::replaces_input)) {
+        return true;
+    }
     const REGISTRATION: &str = "STU_4773DA56";
     snapshot.instances.values().any(|instance| {
         let Some(graph) = graphs.graph(instance.graph) else {
@@ -566,6 +574,11 @@ pub trait OwnerBodyRuntime: Send {
     /// The knockbacks the body's graphs reported since the last call
     /// (`STU_AFBB59E9`, `lucy_script::vm::Knockback`).
     fn take_knockbacks(&mut self) -> Vec<Knockback> {
+        Vec::new()
+    }
+
+    /// Body placements requested by this body's graphs, for the room to route.
+    fn take_body_moves(&mut self) -> Vec<BodyMove> {
         Vec::new()
     }
 
@@ -954,15 +967,12 @@ impl BodyScript {
         );
     }
 
-    /// Its body met an enemy's (a player's or a bot's) at `frame`: its
-    /// owner gets his body's records from there for [`RECORD_TAIL_MS`]
-    /// (an uncorrected hero's window; a corrected one gets them anyway).
-    /// His client met that body where it drew it, behind where the server
-    /// has it while it moves, so its prediction of the block can differ;
-    /// without a record the difference stayed until he died (upstream
-    /// 5c007f26, leafall903/ORPHEUS (MIT), corrects the frame of an actor
-    /// contact the same way).
-    fn met_enemy(&mut self, frame: u32) {
+    /// Open the finite owner-record window for movement the client cannot
+    /// predict: an enemy body contact or an externally delivered push.
+    /// Corrected heroes already send every frame. Contact prediction can
+    /// differ because the client draws the other body behind the server's
+    /// current position (upstream 5c007f26, leafall903/ORPHEUS (MIT)).
+    fn external_motion(&mut self, frame: u32) {
         self.open_records(frame);
     }
 
@@ -1119,6 +1129,14 @@ impl BodyScript {
         if token.is_none() && (projectile.leased || !damaging) {
             return;
         }
+        // One authored direct force per victim per volley, shared by every
+        // pellet flight of the shot (`crate::combat::DirectHitVolley`).
+        let direct_volley = projectile
+            .ballistics
+            .direct
+            .as_ref()
+            .and_then(|hit| hit.knockback.as_ref())
+            .map(|_| crate::combat::DirectHitVolley::new(projectile.shot));
         let mut directions = projectile.pellets;
         let Some(last_direction) = directions.pop() else {
             return;
@@ -1142,6 +1160,9 @@ impl BodyScript {
             };
             flight.set_source(shot);
             flight.set_owner_frame(shot.frame);
+            if let Some(volley) = &direct_volley {
+                flight.set_direct_volley(Arc::clone(volley));
+            }
             let entity = if leased {
                 token.and_then(|(token, _)| {
                     self.projectiles
@@ -5159,6 +5180,7 @@ impl WorldDelivery {
                 let pose = mover.pose();
                 scene.player_target(hero, pose.position, pose.yaw, mover.crouched())
             },
+            velocity: Some(mover.pose().velocity),
             dead: self.death.is_some(),
             health: vitals.map(Vitals::health_snapshot),
             tags: scene.body_tags(hero.body),
@@ -5592,15 +5614,12 @@ impl WorldDelivery {
         !self.body_effects().is_some_and(BodyEffects::invulnerable)
     }
 
-    /// Another's explosion pushes the player's living body `body`
-    /// ([`crate::combat::PlayerPush`]) at `now`: `push` goes to his mover
-    /// for its next posed frame, as his own explosion's does
-    /// ([`Self::advance_projectiles`]), and the owner corrections carry it
-    /// to his client, which predicts no push from another's explosion; `by`
-    /// has knocked the body ([`Self::knocked_by`]). Not where it can't hurt
-    /// him ([`Self::can_be_damaged`]: the spawn room, whose status bit 0x4
-    /// also stops the client's own push, `scene` module notes) nor on a body
-    /// the hit killed. Whether it pushed the body.
+    /// An uncapped graph or explosion push on the current living body,
+    /// delivered for its next posed frame. Owner corrections carry pushes
+    /// the victim's own client does not predict. Direct ModifyHealth force
+    /// uses [`Self::knock_force`] for its cap and victim mover scale.
+    /// Both paths refuse protected or killed bodies and credit only an
+    /// accepted push to `by` ([`Self::knocked_by`]).
     pub fn knock(&mut self, body: u32, push: [f64; 3], by: Shooter, now: Duration) -> bool {
         if self.current_body() != Some(body) || self.death.is_some() || !self.can_be_damaged() {
             return false;
@@ -5609,8 +5628,44 @@ impl WorldDelivery {
             return false;
         };
         mover.push(push);
-        self.knocks.knocked(body, by, now);
+        self.record_external_push(body, by, now);
         true
+    }
+
+    /// A direct ModifyHealth force: the same body/protection gates as
+    /// explosion knockback, followed by its native cap and victim mover scale.
+    pub fn knock_force(
+        &mut self,
+        body: u32,
+        push: [f64; 3],
+        speed_cap: f64,
+        by: Shooter,
+        now: Duration,
+    ) -> bool {
+        if self.current_body() != Some(body) || self.death.is_some() || !self.can_be_damaged() {
+            return false;
+        }
+        let Some(mover) = &mut self.mover else {
+            return false;
+        };
+        if !crate::combat::queue_hit_force(mover, push, speed_cap) {
+            return false;
+        }
+        self.record_external_push(body, by, now);
+        true
+    }
+
+    fn record_external_push(&mut self, body: u32, by: Shooter, now: Duration) {
+        self.knocks.knocked(body, by, now);
+        let frame = self.mover.as_ref().and_then(|mover| mover.pose().frame);
+        if let Some(script) = self
+            .body_script
+            .as_mut()
+            .filter(|script| script.id.entity == body)
+        {
+            let next = frame.unwrap_or(script.frame).saturating_add(1);
+            script.external_motion(next);
+        }
     }
 
     /// Who last knocked the player's body `body` so that its environment
@@ -5918,6 +5973,30 @@ impl WorldDelivery {
         self.body_script
             .as_mut()
             .map_or_else(Vec::new, |script| script.runtime.take_knockbacks())
+    }
+
+    /// Body placements requested by the current body's graphs since the last call.
+    pub fn take_body_moves(&mut self) -> Vec<BodyMove> {
+        self.body_script
+            .as_mut()
+            .map_or_else(Vec::new, |script| script.runtime.take_body_moves())
+    }
+
+    /// Apply a graph's placement only to the living body this player owns now.
+    /// Retired body identities cannot move the replacement.
+    pub fn apply_body_move(&mut self, body_move: &BodyMove) -> bool {
+        if !self.world_started()
+            || self.current_body() != Some(body_move.body)
+            || self.death.is_some()
+            || self.mover.is_none()
+        {
+            return false;
+        }
+        let yaw = body_move
+            .facing
+            .map(|[x, _, z]| (x.atan2(z) * 65_536.0 / std::f64::consts::TAU).round() as i32);
+        self.teleport_current(body_move.position, yaw);
+        true
     }
 
     /// A 21616 for the player's controller with a message other than hero
@@ -7343,7 +7422,7 @@ impl WorldDelivery {
                     start_motions(mover, script.runtime.take_motions(), dt);
                     let capsule = mover.capsule();
                     if peers.iter().any(|&peer| touching(capsule, peer)) {
-                        script.met_enemy(command.frame);
+                        script.external_motion(command.frame);
                     }
                     // A frame before the newest is one his commands
                     // skipped, posed on his last input held.

@@ -125,6 +125,7 @@ pub struct ProjectileFlight {
     expiry_volley: Option<ExpiryBurst>,
     source: Option<lucy_script::vm::ShotEvent>,
     release_expiry: bool,
+    direct_volley: Option<Arc<crate::combat::DirectHitVolley>>,
 }
 
 struct ExpiryBurst {
@@ -291,6 +292,7 @@ impl ProjectileFlight {
             expiry_volley: None,
             release_expiry: false,
             source: None,
+            direct_volley: None,
         })
     }
 
@@ -402,6 +404,7 @@ impl ProjectileFlight {
     pub fn credits_damage(&self) -> bool {
         self.ballistics
             .direct
+            .as_ref()
             .is_some_and(|hit| hit.damage && hit.amount > 0.0)
             || self
                 .ballistics
@@ -433,8 +436,16 @@ impl ProjectileFlight {
     }
 
     /// The direct hit of the projectile, if it has one.
-    pub fn direct(&self) -> Option<HitDefinition> {
-        self.ballistics.direct
+    pub fn direct(&self) -> Option<&HitDefinition> {
+        self.ballistics.direct.as_ref()
+    }
+
+    pub fn set_direct_volley(&mut self, volley: Arc<crate::combat::DirectHitVolley>) {
+        self.direct_volley = Some(volley);
+    }
+
+    pub fn direct_volley(&self) -> Option<&crate::combat::DirectHitVolley> {
+        self.direct_volley.as_deref()
     }
 
     /// The volley's ray profile, whose map mask the sweep meets the map with.
@@ -483,7 +494,7 @@ impl ProjectileFlight {
         &mut self,
         tick: u32,
         targets: &[ActorTarget],
-        accepts: impl FnMut(Option<HitDefinition>, u32) -> bool,
+        accepts: impl FnMut(Option<&HitDefinition>, u32) -> bool,
         wall: impl MapRay,
     ) -> Result<FlightStep, IndexError> {
         self.advance_with_actors(tick, targets, accepts, wall, |_, _, _| None)
@@ -498,7 +509,7 @@ impl ProjectileFlight {
         &mut self,
         tick: u32,
         targets: &[ActorTarget],
-        mut accepts: impl FnMut(Option<HitDefinition>, u32) -> bool,
+        mut accepts: impl FnMut(Option<&HitDefinition>, u32) -> bool,
         mut wall: impl MapRay,
         mut actors: impl FnMut(Vec3, Vec3, f64) -> Option<(f64, u32)>,
     ) -> Result<FlightStep, IndexError> {
@@ -568,7 +579,7 @@ impl ProjectileFlight {
         &mut self,
         time: f64,
         targets: &[ActorTarget],
-        accepts: &mut impl FnMut(Option<HitDefinition>, u32) -> bool,
+        accepts: &mut impl FnMut(Option<&HitDefinition>, u32) -> bool,
         wall: &mut impl MapRay,
         actors: &mut impl FnMut(Vec3, Vec3, f64) -> Option<(f64, u32)>,
         step: &mut FlightStep,
@@ -636,7 +647,7 @@ impl ProjectileFlight {
                     actors(start64, along, reach)
                         .filter(|(_, entity)| !self.contact_history.contains(entity)),
                     &self.contact_history,
-                    |entity| accepts(self.ballistics.direct, entity),
+                    |entity| accepts(self.ballistics.direct.as_ref(), entity),
                     |radius| {
                         wall(
                             start64,
@@ -849,7 +860,7 @@ impl ProjectileFlight {
     fn expire(
         &mut self,
         targets: &[ActorTarget],
-        accepts: &mut impl FnMut(Option<HitDefinition>, u32) -> bool,
+        accepts: &mut impl FnMut(Option<&HitDefinition>, u32) -> bool,
         wall: &mut impl MapRay,
         step: &mut FlightStep,
     ) -> Result<(), IndexError> {
@@ -883,7 +894,7 @@ impl ProjectileFlight {
         sticking: bool,
         continuing: bool,
         targets: &[ActorTarget],
-        accepts: &mut impl FnMut(Option<HitDefinition>, u32) -> bool,
+        accepts: &mut impl FnMut(Option<&HitDefinition>, u32) -> bool,
         wall: &mut impl MapRay,
         step: &mut FlightStep,
     ) -> Result<(), IndexError> {
@@ -892,10 +903,15 @@ impl ProjectileFlight {
                 entity,
                 critical: head,
             } => {
-                if let Some(aura) = self.ballistics.direct.and_then(|hit| hit.aura) {
+                if let Some(aura) = self.ballistics.direct.as_ref().and_then(|hit| hit.aura) {
                     step.direct_auras.push((entity, aura));
                 }
-                if let Some(direct) = self.ballistics.direct.filter(|hit| hit.amount > 0.0) {
+                if let Some(direct) = self
+                    .ballistics
+                    .direct
+                    .as_ref()
+                    .filter(|hit| hit.amount > 0.0)
+                {
                     step.impacts.push(Impact {
                         entity,
                         distance,
@@ -904,6 +920,7 @@ impl ProjectileFlight {
                         loadout: direct.loadout,
                         tags: direct.tags,
                         heal: direct.ally_heal(),
+                        knockback: direct.knockback.clone(),
                     });
                 }
                 Some(entity)
@@ -983,7 +1000,7 @@ impl ProjectileFlight {
         &mut self,
         time: f64,
         targets: &[ActorTarget],
-        accepts: &mut impl FnMut(Option<HitDefinition>, u32) -> bool,
+        accepts: &mut impl FnMut(Option<&HitDefinition>, u32) -> bool,
         wall: &mut impl MapRay,
         step: &mut FlightStep,
     ) -> Result<(), IndexError> {
@@ -1041,7 +1058,7 @@ impl ProjectileFlight {
     fn explode(
         &mut self,
         targets: &[ActorTarget],
-        accepts: &mut impl FnMut(Option<HitDefinition>, u32) -> bool,
+        accepts: &mut impl FnMut(Option<&HitDefinition>, u32) -> bool,
         wall: &mut impl MapRay,
         step: &mut FlightStep,
     ) -> Result<(), IndexError> {
@@ -1059,7 +1076,7 @@ impl ProjectileFlight {
                 let entity = *entity;
                 let distance = pose.surface_distance(self.position);
                 let damage = blast.hit.amount * blast.multiplier(distance);
-                if damage > 0.0 && self.in_sight(pose, wall)? && accepts(Some(blast.hit), entity) {
+                if damage > 0.0 && self.in_sight(pose, wall)? && accepts(Some(&blast.hit), entity) {
                     step.impacts.push(Impact {
                         entity,
                         distance,
@@ -1068,6 +1085,7 @@ impl ProjectileFlight {
                         loadout: blast.hit.loadout,
                         tags: blast.hit.tags,
                         heal: if blast.hit.allies { damage } else { 0.0 },
+                        knockback: None,
                     });
                 }
             }
@@ -1883,6 +1901,7 @@ mod tests {
             damage: true,
             filter: None,
             aura: None,
+            knockback: None,
         }
     }
 
@@ -2849,7 +2868,7 @@ mod tests {
                 })
                 .find(|step| step.end.is_some())
                 .unwrap();
-            let [impact] = step.impacts[..] else {
+            let [impact] = step.impacts.as_slice() else {
                 panic!("{step:?}");
             };
             (impact.damage, impact.critical)
@@ -3560,7 +3579,7 @@ mod tests {
             if amount == 0.0 {
                 assert!(step.impacts.is_empty());
             } else {
-                let [impact] = step.impacts[..] else {
+                let [impact] = step.impacts.as_slice() else {
                     panic!("{step:?}");
                 };
                 assert_eq!((impact.entity, impact.damage, impact.heal), (2, 0.0, 3.5));
@@ -3582,5 +3601,59 @@ mod tests {
             !flight.credits_damage(),
             "zero amount gives no ordinary weapon credit"
         );
+    }
+
+    #[test]
+    fn a_projectile_direct_hit_keeps_vector_rings_and_volley_identity() {
+        use lucy_script::weapons::{DirectHitForce, ForceOrigin, Knockback};
+        let force = Arc::new(DirectHitForce {
+            origin: Some(ForceOrigin::Point([0.0; 3])),
+            vector: Some([0.0, 0.0, 20.0]),
+            radial: Some(Knockback {
+                away: 20.0,
+                upward: 0.0,
+                lift: 5.0,
+                away_rings: vec![(8.0, 1.0), (15.0, 0.0)],
+                upward_rings: vec![(8.0, 1.0), (15.0, 0.0)],
+            }),
+            speed_cap: 20.0,
+            flag_9b350209: true,
+        });
+        let mut ballistics = helix();
+        ballistics.blast = None;
+        ballistics.direct.as_mut().unwrap().knockback = Some(Arc::clone(&force));
+        let mut flight =
+            ProjectileFlight::new(ballistics, [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], Some(1000))
+                .unwrap();
+        let volley = crate::combat::DirectHitVolley::new(lucy_script::vm::ShotEvent {
+            entity: 0xa000_0101,
+            instance: 3,
+            graph: 0x1513,
+            raw_state: 38,
+            frame: 1000,
+            time_ms: 16000,
+            activation: 4,
+            activation_ms: 16000,
+            ordinal: 0,
+            spread: None,
+        });
+        flight.set_direct_volley(Arc::clone(&volley));
+        let step = flight
+            .advance(
+                1001,
+                &enemies(&[(2, target(0.0, 1.0))]),
+                |_, _| true,
+                no_wall,
+            )
+            .unwrap();
+        let [impact] = step.impacts.as_slice() else {
+            panic!("one direct hit: {step:?}");
+        };
+        assert_eq!(impact.damage, 40.0);
+        assert_eq!(impact.loadout, Some(LOADOUT));
+        let retained = impact.knockback.as_ref().unwrap();
+        assert!(Arc::ptr_eq(retained, &force));
+        assert_eq!(retained.push([1.0, 0.0, 0.0], 11.5), Some([0.0, 5.0, 10.0]));
+        assert_eq!(flight.direct_volley().unwrap().key, volley.key);
     }
 }
