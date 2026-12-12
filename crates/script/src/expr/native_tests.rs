@@ -101,7 +101,14 @@ impl Context for World {
         if bone.is_some() || hardpoint.is_some() {
             return None;
         }
-        self.frames.get(&entity).copied()
+        // An explicit frame (scale, rotation) first, else the default root
+        // from position and yaw, as `Context::entity_transform` gives it.
+        self.frames.get(&entity).copied().or_else(|| {
+            Some(EntityTransform::from_position_yaw(
+                *self.positions.get(&entity)?,
+                self.facing.get(&entity)?[0],
+            ))
+        })
     }
 
     fn entity_team(&mut self, entity: u32) -> Option<i64> {
