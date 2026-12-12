@@ -1,0 +1,108 @@
+"""A Workshop scenario's summary and its start check."""
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from tools.owprobe.scenario import AIRBORNE, Bot, server_bodies, summarize, unsettled
+
+
+def pose(body, frame, position, flags=0x0):
+    return (f"DEBUG owner pose body={body} frame={frame} position={position} velocity=[0.0, 0.0, 0.0] "
+            f"flags={flags:#x} parent=None local=None local_velocity=None began=[] ended=[] hook=[]")
+
+
+def frame(index, frame_no, position):
+    return {"kind": "frame", "t": index * 0.01, "frame": frame_no, "body": 0xA0000101,
+            "mover": {"frame": frame_no, "flags": 0, "grounded": True, "position": position,
+                      "velocity": [0.0, 0.0, 0.0]}}
+
+
+class SummaryTest(unittest.TestCase):
+    def test_counts_accepted_corrections_hook_reads_and_the_server_client_gap(self):
+        records = [
+            {"kind": "text", "text": "trace starts (5 s)"},
+            {"kind": "text", "text": "hook 3 correction"},
+            {"kind": "text", "text": "hook 4 rollback"},
+            {"kind": "text", "text": "hook 6 shot-result"},
+            frame(0, 100, [1.0, 0.0, 1.0]),
+            {"kind": "hit", "hook": 3, "thread": 1, "reads": [100]},
+            # Only the low byte of rax is the gate's verdict.
+            {"kind": "return", "hook": 3, "thread": 1, "rax": 0x7FF700000001},
+            {"kind": "hit", "hook": 3, "thread": 1, "reads": [100]},
+            {"kind": "return", "hook": 3, "thread": 1, "rax": 0x100},
+            {"kind": "hit", "hook": 4, "thread": 1},
+            {"kind": "lost", "count": 7},
+            frame(1, 101, [1.0, 0.0, 2.0]),
+            {"kind": "hit", "hook": 6, "thread": 1, "reads": [7]},
+            {"kind": "hit", "hook": 6, "thread": 1, "reads": [7]},
+            {"kind": "hit", "hook": 6, "thread": 1, "reads": [13]},
+            frame(2, 102, [1.0, 0.0, 3.0]),
+        ]
+        log = [
+            "\x1b[2m2026-12-12T00:00:00Z\x1b[0m INFO [WS] s.workshop: 1 rules, modes [800000000000062], teams [6, 6]",
+            pose("A0000201", 100, "[9.0, 0.0, 9.0]"),
+            pose("A0000101", 100, "[1.0, 0.0, 1.0]"),
+            pose("A0000101", 101, "[1.0, 0.5, 2.0]"),
+            pose("A0000101", 102, "[1.0, 0.0, 3.1]"),
+            "statescript graph 1D4F node Some(17): STU_D3CDCF04 -> plain state",
+        ]
+        with tempfile.TemporaryDirectory() as folder:
+            events, play = Path(folder) / "events.jsonl", Path(folder) / "play.log"
+            events.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+            play.write_text("\n".join(log), encoding="utf-8")
+            summary = summarize(events, play)
+        self.assertEqual(summary["frames"], 3)
+        self.assertEqual(summary["lost"], 7)
+        self.assertEqual(summary["correction_returns"], 2)
+        self.assertEqual(summary["accepted_corrections"], 1)
+        self.assertEqual(summary["hooks"], {"shot-result": {"hits": 3, "reads": {"7": 2, "13": 1}}})
+        position = summary["position"]
+        self.assertEqual(position["body"], "A0000101")
+        self.assertEqual(position["frames"], 3)
+        self.assertEqual(position["first"], {"frame": 100, "client": [1.0, 0.0, 1.0], "server": [1.0, 0.0, 1.0],
+                                             "distance": 0.0})
+        self.assertEqual(position["last"]["distance"], 0.1)
+        self.assertEqual(position["max"]["frame"], 101)
+        self.assertEqual(position["max"]["distance"], 0.5)
+        self.assertEqual(summary["workshop"], ["[WS] s.workshop: 1 rules, modes [800000000000062], teams [6, 6]"])
+        self.assertEqual(summary["assumptions"], ["statescript graph 1D4F node Some(17): STU_D3CDCF04 -> plain state"])
+
+
+class UnsettledTest(unittest.TestCase):
+    AT = (5.5, 1.156, -3.078)
+    BOT = Bot("Roadhog", (8.5, 1.156, 6.0))
+
+    def mover(self, position, grounded=True):
+        return {"grounded": grounded, "position": position}
+
+    def bodies(self, bot_position, flags=0):
+        return server_bodies("\n".join([pose("A0000101", 50, "[5.5, 1.156, -3.078]"),
+                                        pose("A0000201", 49, "[0.0, 0.0, 0.0]"),
+                                        pose("A0000201", 50, bot_position, flags)]))
+
+    def test_a_player_and_bot_standing_at_their_points_start(self):
+        # Points a little above the floor: the bodies landed on it (Hanamura's walkway is at y 0).
+        self.assertEqual(unsettled(self.mover([5.6, 0.0, -3.0]), False, self.bodies("[8.5, 0.0, 6.0]"),
+                                   "A0000101", self.AT, [self.BOT]), [])
+
+    def test_a_dead_falling_or_misplaced_player_does_not_start(self):
+        bodies = self.bodies("[8.5, 1.156, 6.0]")
+        self.assertEqual(len(unsettled(self.mover([5.5, 1.156, -3.078]), True, bodies, "A0000101", self.AT)), 1)
+        falling = unsettled(self.mover([5.5, -4.0, -3.078], grounded=False), False, bodies, "A0000101", self.AT)
+        self.assertEqual(len(falling), 2)
+        self.assertEqual(len(unsettled(None, False, bodies, "A0000101", self.AT)), 1)
+
+    def test_a_bot_off_the_ground_or_away_from_his_point_does_not_start(self):
+        here = self.mover([5.5, 1.156, -3.078])
+        airborne = self.bodies("[8.5, 1.3, 6.0]", flags=AIRBORNE & 0x8)
+        self.assertEqual(len(unsettled(here, False, airborne, "A0000101", self.AT, [self.BOT])), 1)
+        away = self.bodies("[20.0, 1.156, 6.0]")
+        self.assertEqual(len(unsettled(here, False, away, "A0000101", self.AT, [self.BOT])), 1)
+        # The player's own body never stands in for a bot.
+        mine = server_bodies(pose("A0000101", 50, "[8.5, 1.156, 6.0]"))
+        self.assertEqual(len(unsettled(here, False, mine, "A0000101", None, [self.BOT])), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
