@@ -2199,6 +2199,7 @@ fn a_dead_body_counts_its_respawn_down_in_the_mode_body_script() {
     runtime.set_target_candidates(&[TargetCandidate {
         published_hero: None,
         entity: killer,
+        velocity: None,
         team: Some(1),
         dead: false,
         filter: crate::scene::body_filter(0x100_0000, false),
@@ -2677,6 +2678,7 @@ fn the_charge_graph_charges_soldier_s_ultimate() {
     let body = |entity, team| TargetCandidate {
         published_hero: None,
         entity,
+        velocity: None,
         team: Some(team),
         dead: false,
         filter: crate::scene::body_filter(0x80_0000 << team, false),
@@ -2771,6 +2773,7 @@ fn doomfists_passive_grants_temporary_shields_that_drain() {
     runtime.set_target_candidates(&[TargetCandidate {
         published_hero: None,
         entity: ENEMY,
+        velocity: None,
         team: Some(1),
         dead: false,
         filter: crate::scene::body_filter(0x100_0000, false),
@@ -3152,6 +3155,7 @@ fn standing(entity: u32, team: u8, controller: u32, feet: [f64; 3]) -> TargetCan
     TargetCandidate {
         published_hero: None,
         entity,
+        velocity: None,
         team: Some(team),
         dead: false,
         filter: crate::scene::body_filter(0x80_0000 << team, false),
@@ -3503,6 +3507,7 @@ fn the_biotic_field_aura_heals_the_body_through_its_own_graph() {
     runtime.set_target_candidates(&[TargetCandidate {
         published_hero: None,
         entity: spawn.entity,
+        velocity: None,
         team: Some(0),
         dead: false,
         filter: crate::scene::body_filter(0x80_0000, false),
@@ -3586,6 +3591,7 @@ fn the_healing_orbs_aura_heals_an_ally_for_its_thrower() {
     let body = |entity: u32, controller: u32, spawned| TargetCandidate {
         published_hero: None,
         entity,
+        velocity: None,
         team: Some(0),
         dead: false,
         filter: crate::scene::body_filter(0x80_0000, false),

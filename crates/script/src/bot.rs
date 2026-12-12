@@ -6,7 +6,7 @@
 //! [`BotBody`] mirrors `BotScript`; the match owns the observer streams and
 //! projects [`BotBody::snapshot`] with [`BotBody::encoder`].
 
-use std::{error::Error, fmt, ops::Range, sync::Arc};
+use std::{collections::BTreeMap, error::Error, fmt, ops::Range, sync::Arc};
 
 use serde_json::Value as Json;
 
@@ -19,7 +19,7 @@ use crate::{
     timeline::FRAME_MS,
     vitals::{HealthScope, PoolKind, SharedVitals},
     vm::{
-        AiMoveRequest, AuraChange, BodyEffects, CombatMod, Component, HealthChange, InitFault,
+        AiMoveRequest, AuraChange, BodyEffects, BodyMove, CombatMod, Component, HealthChange, InitFault,
         Knockback, MAX_INIT_WORK, MapRays, Motion, PlayRequest, RaisedCriteria, Scaled, SeenBodies,
         ShotEvent, Site, Snapshot, TargetCandidate, TargetTagEffect, Unknowns, World, body_roots,
     },
@@ -187,6 +187,8 @@ pub struct BotWorld {
     /// The knockbacks the body's graphs reported (`STU_AFBB59E9`: a
     /// punch's `0D07` played on it), for the match.
     pub knockbacks: Vec<Knockback>,
+    /// Body placements requested by the graphs, routed by the room to their targets.
+    pub body_moves: Vec<BodyMove>,
     /// The statuses and combat modifiers its states hold.
     pub effects: BodyEffects,
     /// The tags its own states add and suppress (Biotic Grenade's enemy
@@ -233,6 +235,11 @@ impl World for BotWorld {
     /// As a player's body ([`crate::player::PlayerWorld`]).
     fn knockback(&mut self, _site: Site, knockback: Knockback) -> bool {
         self.knockbacks.push(knockback);
+        true
+    }
+
+    fn move_body(&mut self, _site: Site, body_move: BodyMove) -> bool {
+        self.body_moves.push(body_move);
         true
     }
 
@@ -419,6 +426,24 @@ impl World for BotWorld {
     /// ever.
     fn movement_sample(&self, _site: Site) -> Option<u16> {
         Some(self.movement_sample)
+    }
+
+    fn body_scale(&mut self, site: Site, entity: u32, value: &Value) -> Option<f64> {
+        self.target_candidates(site)?.iter().find(|body| body.entity == entity)?;
+        match value {
+            Value::Null | Value::Integer(1) => Some(1.0),
+            Value::Float(value) if *value == 1.0 => Some(1.0),
+            _ => None,
+        }
+    }
+
+    fn body_radius(&self, site: Site, entity: u32) -> Option<f64> {
+        self.target_candidates(site)?.iter().find(|body| body.entity == entity).map(|body| body.radius)
+    }
+
+    fn eye(&self, site: Site, entity: u32) -> Option<([f64; 3], [i32; 2])> {
+        let body = self.target_candidates(site)?.iter().find(|body| body.entity == entity)?;
+        Some((body.eye_position?, [body.yaw_units(), 0]))
     }
 
     /// From the body's compiled animation data
@@ -756,6 +781,8 @@ pub struct BotBody {
     behaviors: Vec<u16>,
     frame: u32,
     death_frame: Option<u32>,
+    /// The last supported native movement projection, borrowed by the room.
+    modifiers: Option<BTreeMap<ModifierKey, Modifier>>,
 }
 
 impl BotBody {
@@ -816,6 +843,7 @@ impl BotBody {
             health_changes: Vec::new(),
             aura_changes: Vec::new(),
             knockbacks: Vec::new(),
+            body_moves: Vec::new(),
             effects: BodyEffects::default(),
             target_tags: TargetTags::default(),
             map_rays: spawn.map_rays.cloned(),
@@ -959,6 +987,40 @@ impl BotBody {
         self.component
             .movement_modifiers(&mut self.world)
             .map_err(Into::into)
+    }
+
+    /// Body placements the graphs requested since the last call, in order.
+    pub fn take_body_moves(&mut self) -> Vec<BodyMove> {
+        std::mem::take(&mut self.world.body_moves)
+    }
+
+    /// Native movement rows for posed `frame`, as on a player's body
+    /// ([`Component::take_move_requests`]).
+    pub fn take_move_requests(&mut self, frame: u32) -> Vec<crate::vm::MoveRequest> {
+        self.component.take_move_requests(frame)
+    }
+
+    /// As on a player's body, report the native arrival/abort at the frame
+    /// it occurred; its state takes that plug at the corresponding VM time.
+    pub fn finish_move(
+        &mut self,
+        request: crate::vm::MoveRequest,
+        arrived: bool,
+        frame: u32,
+    ) -> Result<(), BotError> {
+        let delay = (u64::from(frame) * FRAME_MS).saturating_sub(self.component.now_ms());
+        self.component.finish_move(
+            request.instance,
+            request.raw_state,
+            arrived,
+            delay,
+            &mut self.world,
+        )?;
+        Ok(())
+    }
+
+    pub fn native_movement_active(&self) -> bool {
+        !self.component.owner_dead() && self.component.has_move_requests()
     }
 
     /// Its movement bits from now on (the body's sampler reads them as its
@@ -1163,14 +1225,13 @@ impl BotBody {
         std::mem::take(&mut self.world.knockbacks)
     }
 
-    /// Whether the live body has something to run by the end of `frame`: a
-    /// graph event due (its waits after a hit), or a health change that
-    /// applies each frame (an aura's rate: the damaging Biotic Orb's
-    /// `1101`). Other per-frame states don't make it run: an idle bot runs
-    /// only for its events, which its hit reactions' timing depends on.
+    /// Whether the live body has something to run by the end of `frame`.
+    /// Graph timers, continuous health changes and native movement keep the
+    /// body VM advancing. Idle uncontrolled bots retain the due-only clock.
     pub fn due_by(&self, frame: u32) -> bool {
         !self.component.owner_dead()
             && (self.component.changes_health()
+                || self.native_movement_active()
                 || self
                     .component
                     .next_due_ms()
@@ -1608,6 +1669,48 @@ mod tests {
     }
 
     #[test]
+    fn native_movement_keeps_the_bot_vm_clock_running_until_its_completion() {
+        let movement = graph(
+            42,
+            vec![
+                node(0, "STUStatescriptEntry", None,
+                    json!({"m_outPlug":plug(1, "m_beginPlug")})),
+                node(1, "STUStatescriptStateMoveTo", Some(0), json!({
+                    "m_B060F688":0,
+                    "m_speed":{"$":"STUConfigVarFloat","m_value":5.5},
+                    "m_865F3D01":{"$":"STUConfigVarVec3","m_value":{"X":1,"Y":2,"Z":-3}}
+                })),
+            ],
+            json!([1]),
+            json!([0]),
+        );
+        let graphs = Arc::new(GraphStore::from_json(&serde_json::to_vec(&json!({
+            "version":1,"graphs":[movement],"bodies":{},"missing":[],
+            "entities":{format!("0x{BODY:016X}"):{
+                "hero":null,"name":"Native bot","manager":null,"weapons":[],
+                "graphs":[{"graph":42,"m_1EB5A024":null,"m_75408640":0}],
+                "ai_weapon_buttons":{}
+            }}
+        })).unwrap()).unwrap());
+        let mut bot = BotBody::start(graphs, spawn(None), Unknowns::Refuse).unwrap();
+        let request = bot.take_move_requests(101)[0];
+        assert!(bot.native_movement_active());
+        assert!(bot.due_by(101), "there are no Wait timers in this graph");
+        assert!(bot.advance_live(101, Some([0.0; 3])).unwrap());
+        assert!(bot.due_by(102));
+        bot.finish_move(request, true, 102).unwrap();
+        assert!(bot.advance_live(102, Some([0.0; 3])).unwrap());
+        assert!(!bot.native_movement_active());
+        // Only the retired row remains, delivered through its native end.
+        assert!(
+            bot.take_move_requests(102)
+                .iter()
+                .all(|row| row.end_frame.is_some())
+        );
+        assert!(!bot.due_by(103));
+    }
+
+    #[test]
     fn a_nameplate_instance_takes_the_bots_name_as_its_text() {
         let graphs = graphs();
         let named = BotSpawn {
@@ -1652,6 +1755,7 @@ mod tests {
         // Without a firing position nothing presses the button.
         let mut idle = BotBody::start(Arc::clone(&graphs), spawn(None), Unknowns::Refuse).unwrap();
         assert!(idle.behaviors().is_empty());
+        assert!(!idle.due_by(101), "idle uncontrolled bodies keep the due-only clock");
         assert!(idle.advance_live(101, None).unwrap());
         assert!(idle.take_shots().is_empty());
 
@@ -2695,6 +2799,7 @@ mod tests {
             let body = |entity, team| TargetCandidate {
                 published_hero: None,
                 entity,
+                velocity: None,
                 team: Some(team),
                 dead: false,
                 filter: (0x80_0000 << team) | 0x1_0041,

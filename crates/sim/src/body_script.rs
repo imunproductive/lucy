@@ -885,6 +885,10 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         self.world.take_parent_writes()
     }
 
+    fn take_body_moves(&mut self) -> Vec<lucy_script::vm::BodyMove> {
+        self.world.take_body_moves()
+    }
+
     fn set_next_dummy(&mut self, next: Option<NextDummy>) {
         self.world.next_dummy = next;
     }
@@ -1276,6 +1280,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                 let directions = launch_layout(&shot, node, spread, pellets, &mut evaluate)
                     .ok()?
                     .unwrap_or(spreads);
+                let direct_volley = hit.knockback.as_ref().map(|_| crate::combat::DirectHitVolley::new(shot));
                 Some(
                     directions
                         .into_iter()
@@ -1288,10 +1293,11 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                                 direction: lifted(direction, lift),
                                 shot_frame: shot.frame,
                                 reach,
-                                hit,
+                                hit: hit.clone(),
                                 actor_radii,
                                 map_radius,
                                 ray_profile,
+                                direct_volley: direct_volley.clone(),
                             })
                         })
                         .collect(),

@@ -288,14 +288,17 @@ fn a_bot_is_struck_only_by_commands_made_after_its_first_movement_arrived() {
     };
     world.set_blockers(vec![
         Blocker {
+            entity: bot,
             capsule: capsule(3.0),
             bot: Some(bot),
         },
         Blocker {
+            entity: BOT_ENTITY + 2,
             capsule: capsule(2.0),
             bot: Some(BOT_ENTITY + 2),
         },
         Blocker {
+            entity: OWNER | 2,
             capsule: capsule(1.0),
             bot: None,
         },
@@ -1160,6 +1163,132 @@ fn activate_script(world: &mut WorldDelivery, id: BodyId, hero: u64, failed: Arc
     world.body_script = Some(BodyScript::new(body, 100, runtime, world.owner, 0).unwrap());
 }
 
+#[test]
+fn a_body_graph_places_only_the_named_living_player_or_bot_with_authored_facing() {
+    use crate::bots::{BOT_ENTITY, BotCatalog, BotWalk};
+    use lucy_script::{player::PlayerWorld, vm::BodyMove};
+    use serde_json::json;
+
+    let source = avatar(1, 1);
+    let target = BodyId {
+        entity: 0xa000_0201,
+        generation: 1,
+    };
+    let position = [12.0, 3.0, -4.0];
+    let facing = [1.0, 0.0, 0.0];
+    let dynamic = |identifier| json!({
+        "$":"STUConfigVarDynamic", "m_identifier":identifier, "m_60DB8F99":true
+    });
+    let graphs = Arc::new(GraphStore::from_json(&serde_json::to_vec(&json!({
+        "version":1, "bodies":{}, "missing":[], "graphs":[{
+            "index":42, "items":2, "states":[], "entries":[0], "remote":[],
+            "sync_vars":[], "containers":{}, "unknown_nodes":[], "fields":{},
+            "header":{"m_nodesBitCount":4,"m_statesBitCount":4,
+                "m_remoteSyncNodesBitCount":4,"m_syncVarsBitCount":4},
+            "nodes":[
+                {"pos":0,"rid":0,"uid":0,"class":"STUStatescriptEntry",
+                    "state":null,"remote":-1,"client_only":false,"server_only":false,
+                    "fields":{"m_outPlug":{"$":"Plug","links":[[1,"m_inPlug"]]}}},
+                {"pos":1,"rid":1,"uid":1,"class":"STU_CFCE55DC",
+                    "state":null,"remote":-1,"client_only":false,"server_only":false,
+                    "fields":{"m_ADEB6E05":true,"m_target":dynamic(536),
+                        "m_AF774F7D":dynamic(1189),"m_E3779CD0":dynamic(1190)}}
+            ]
+        }]
+    })).unwrap()).unwrap());
+    let mut origin = PlayerWorld::new(Arc::clone(&graphs), OWNER, source.entity, 1, 0, 0);
+    let component = Component::start(
+        graphs,
+        source.entity,
+        Variables::from([
+            (536, ScriptValue::Array(vec![
+                ScriptValue::Entity(target.entity),
+                ScriptValue::Entity(BOT_ENTITY),
+                ScriptValue::Entity(0),
+            ])),
+            (1189, ScriptValue::Vector(position)),
+            (1190, ScriptValue::Vector(facing)),
+        ]),
+        vec![Root::new(1, 42)],
+        100,
+        &mut origin,
+        MAX_INIT_WORK,
+    ).unwrap();
+    assert!(component.snapshot().unwrap().diagnostics.is_empty());
+    let moves = origin.take_body_moves();
+    assert_eq!(moves.len(), 2);
+    assert!(origin.take_body_moves().is_empty());
+    assert!(moves.iter().all(|body_move| body_move.position == position
+        && body_move.facing == Some(facing)));
+
+    let contacts = Arc::new(ContactWorld::new(Vec::new()).unwrap());
+    let mover = || Mover::new(
+        MoverSettings::default(), Arc::clone(&contacts), [0.0; 3], 0, u16::MAX,
+    ).unwrap();
+    let mut owner = WorldDelivery::new(OWNER);
+    owner.started = Some(100);
+    owner.body = Some(body(source));
+    owner.mover = Some(mover());
+    let mut victim = WorldDelivery::new(0xa000_0200);
+    victim.started = Some(100);
+    victim.body = Some(body(target));
+    victim.mover = Some(mover());
+    let catalog = BotCatalog::from_json(r#"{
+        "heroes":{"0x02E000000000016B":{"name":"Bot","body":"0x0400000000001403","health":200}},
+        "maps":{"0x0800000000000688":{"hints":{},"spawners":[{
+            "hero":"0x02E000000000016B","team":1,"identifier":null,
+            "position":[0,0,0],"rotation":[0,0,0,1],"graphs":[]
+        }]}}
+    }"#).unwrap();
+    let mut bots = catalog.make(lucy_content::maps::PRACTICE_RANGE_MAP, |_| {
+        BotWalk::from_mover(&MoverSettings::default())
+    });
+    for body_move in &moves {
+        assert!(!owner.apply_body_move(body_move));
+        if body_move.body == target.entity {
+            assert!(victim.apply_body_move(body_move));
+        } else {
+            assert!(!victim.apply_body_move(body_move));
+            assert!(bots[0].move_body(body_move, 100, || Some(mover())));
+        }
+    }
+    assert_eq!(owner.mover.as_ref().unwrap().pose().position, [0.0; 3]);
+    assert_eq!(victim.mover.as_ref().unwrap().pose().position, position);
+    assert_eq!(victim.mover.as_ref().unwrap().pose().yaw, 16384);
+    assert_eq!(victim.teleported.unwrap().discontinuity, 1);
+    assert_eq!(bots[0].movement(100).position, position);
+    assert_eq!(bots[0].movement(100).yaw, 16384);
+    assert_eq!(bots[0].movement(100).discontinuity, 1);
+
+    // A placement without a facing keeps the target's heading.
+    let without_facing = BodyMove {
+        body: target.entity,
+        position: [1.0, 2.0, 3.0],
+        facing: None,
+    };
+    assert!(victim.apply_body_move(&without_facing));
+    assert_eq!(victim.mover.as_ref().unwrap().pose().yaw, 16384);
+    assert!(!victim.apply_body_move(&BodyMove { body: 0, ..without_facing }));
+    victim.body = Some(body(BodyId { entity: target.entity + 1, generation: 2 }));
+    assert!(!victim.apply_body_move(&without_facing));
+    victim.body = Some(body(target));
+    victim.death = Some(BodyDeath {
+        body: target, killer: 0, tick: 100, died_at: Duration::ZERO,
+        due: None, revive_at: None,
+    });
+    assert!(!victim.apply_body_move(&without_facing));
+
+    let bot_move = BodyMove { body: BOT_ENTITY, ..without_facing };
+    assert!(bots[0].move_body(&bot_move, 100, || None));
+    assert_eq!(bots[0].movement(100).yaw, 16384);
+    assert_eq!(bots[0].movement(100).discontinuity, 2);
+    bots[0].dead = true;
+    assert!(!bots[0].move_body(&bot_move, 100, || Some(mover())));
+    bots[0].dead = false;
+    bots[0].entity += 1;
+    assert!(!bots[0].move_body(&bot_move, 100, || Some(mover())));
+}
+
 fn transmit(
     world: &mut WorldDelivery,
     egress: &mut GameEgress<Arc<Record>>,
@@ -1426,6 +1555,7 @@ fn tracked_pellets_each_keep_their_explosion_without_duplicating_damage_or_auras
         damage: true,
         filter: None,
         aura: None,
+        knockback: None,
     };
     script.launch_projectile(PosedProjectile {
         shot: ShotEvent {
@@ -3458,3 +3588,44 @@ mod recovery;
 
 mod spawn_room;
 mod workshop;
+
+#[test]
+fn external_pushes_open_a_finite_owner_record_window_without_a_discontinuity() {
+    use lucy_physics::{contact::world::ContactWorld, mover::settings::MoverSettings};
+    let by = Shooter { source: 0xa000_0201, team: 1, bot: false };
+    for direct in [false, true] {
+        let mut world = WorldDelivery::new(OWNER);
+        let id = avatar(1, 1);
+        let uncorrected = u64::MAX;
+        assert!(!CORRECTED_HEROES.contains(&uncorrected));
+        world.started = Some(100);
+        activate_script(&mut world, id, uncorrected, Arc::new(AtomicBool::new(false)));
+        world.mover = Some(Mover::new(
+            MoverSettings::default(), Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+            [0.0, 20.0, 0.0], 0, u16::MAX,
+        ).unwrap());
+        let before = world.mover.as_ref().unwrap().pose();
+        {
+            let history = world.body_script.as_mut().unwrap().corrections.as_mut().unwrap();
+            history.record(Movement { frame: Some(100), ..before });
+            assert!(history.candidate(100, true).is_none());
+        }
+        let pushed = if direct {
+            world.knock_force(id.entity, [14.0, 2.0, 0.0], 14.0, by, Duration::ZERO)
+        } else {
+            world.knock(id.entity, [14.0, 2.0, 0.0], by, Duration::ZERO)
+        };
+        assert!(pushed);
+        assert_eq!(world.mover.as_ref().unwrap().pose(), before);
+        let script = world.body_script.as_mut().unwrap();
+        let through = 101 + RECORD_TAIL_MS.div_ceil(script.runtime.frame_ms());
+        let history = script.corrections.as_mut().unwrap();
+        for frame in [101, through, through + 1] {
+            history.record(Movement { frame: Some(frame), ..before });
+        }
+        assert_eq!(history.candidate(101, true).unwrap().frame(), 101);
+        assert_eq!(history.candidate(through, true).unwrap().frame(), through);
+        assert!(history.candidate(through + 1, true).is_none());
+        assert_eq!(world.mover.as_ref().unwrap().pose().discontinuity, before.discontinuity);
+    }
+}

@@ -759,6 +759,7 @@ mod tests {
             exit_total: 0.0,
             exit_on_end: false,
             abort_past: false,
+            refresh: false,
         }
     }
 
@@ -982,6 +983,41 @@ mod tests {
                 .iter()
                 .any(|row| row.key == again && matches!(row.run, native::Run::MoveTo(_)))
         );
+    }
+
+    #[test]
+    fn a_live_move_target_refreshes_without_restarting_its_record() {
+        let rays = TriangleIndex::new([]).unwrap();
+        let mut mover = mover_in(Vec::new());
+        let first = Behaviour::MoveTo(move_to([0.0, 0.0, 5.0]));
+        mover.step_pose_to(&rays, idle(1), 0.016, Some((MOVE, &first))).unwrap();
+        let checkpoint = mover.pose().move_to.unwrap().checkpoint;
+        let moved = Behaviour::MoveTo(move_to([5.0, 0.0, 0.0]));
+        mover.step_pose_to(&rays, idle(2), 0.016, Some((MOVE, &moved))).unwrap();
+        assert_eq!(mover.move_target(), Some([5.0, 0.0, 0.0]));
+        assert_eq!(mover.pose().air_ticks, 2);
+        assert_eq!(mover.pose().move_to.unwrap().checkpoint, checkpoint);
+        assert_eq!(mover.pose().move_to.unwrap().still, 2);
+        assert!(mover.pose().velocity[0] > 0.0);
+        mover.step_pose_to(&rays, idle(3), 0.016, None).unwrap();
+        assert_eq!(mover.move_target(), None);
+    }
+
+    #[test]
+    fn entity_target_updates_keep_the_begin_speed_until_the_state_refreshes_its_block() {
+        let rays = TriangleIndex::new([]).unwrap();
+        let mut mover = mover_in(Vec::new());
+        let first = Behaviour::MoveTo(MoveTo { speed: Speed::Seconds(1.0), ..move_to([0.0,0.0,5.0]) });
+        mover.step_pose_to(&rays,idle(1),0.016,Some((MOVE,&first))).unwrap();
+        let moved = MoveTo { speed: Speed::Seconds(1.0), ..move_to([0.0,0.0,10.0]) };
+        mover.step_pose_to(&rays,idle(2),0.016,Some((MOVE,&Behaviour::MoveTo(moved)))).unwrap();
+        assert_eq!(mover.pose().velocity,[0.0,0.0,5.0]);
+        // Two native-grid displacements: round(.08*1024)/1024*2=.16015625.
+        // A state block refresh takes the remaining9.83984375m over1second.
+        let refreshed = Behaviour::MoveTo(MoveTo { refresh: true, ..moved });
+        mover.step_pose_to(&rays,idle(3),0.016,Some((MOVE,&refreshed))).unwrap();
+        assert_eq!(mover.pose().velocity,[0.0,0.0,9.83984375]);
+        assert_eq!(mover.pose().air_ticks,3);
     }
 
     #[test]

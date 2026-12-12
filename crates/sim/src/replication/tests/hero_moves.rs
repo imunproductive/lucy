@@ -446,6 +446,7 @@ fn widowmakers_pull_targets_the_free_spot_her_client_finds() {
             exit_total: 10_000.0,
             exit_on_end: false,
             abort_past: true,
+            refresh: false,
         };
         let key = MoveKey {
             instance: 1,
@@ -521,6 +522,7 @@ fn pull_from_the_spawn(
         exit_total: 10_000.0,
         exit_on_end: false,
         abort_past: true,
+        refresh: false,
     });
     let key = |raw_state, node_rid| MoveKey {
         instance: 1,
@@ -1486,6 +1488,42 @@ fn reinhardts_charge_crashes_into_the_wall_where_his_client_did() {
     assert_eq!(rest, [58.865234375, 1.0, 43.283203125]);
 }
 
+/// `007D` st2 reads the kept movement stream as soon as the client's
+/// predicted charge begins. Its 0.6 s wind-up must already have refreshed
+/// that stream, rather than leave the camera at a pose from before the
+/// ability press.
+#[test]
+#[ignore = "requires the derived 104319 data and the Practice Range collision"]
+fn charge_refreshes_owner_records_before_its_movement_camera_begins() {
+    const REINHARDT: u64 = 0x02e0_0000_0000_0007;
+    let mut player = Player::spawn(REINHARDT);
+    let correction_frame = |player: &Player| {
+        player.world.body_script.as_ref().unwrap().corrections.as_ref().unwrap()
+            .candidate(player.frame, true).map(|record| record.frame())
+    };
+    assert_eq!(correction_frame(&player), None);
+    player.step(Command { buttons: ABILITY_1, ..Command::default() });
+    assert!(!player.graph_state(0x007d, 2));
+    assert_eq!(correction_frame(&player), Some(player.frame));
+    for _ in 0..36 {
+        player.idle(1, 0);
+        assert!(!player.graph_state(0x007d, 2));
+        assert_eq!(correction_frame(&player), Some(player.frame));
+    }
+    player.idle(1, 0);
+    assert!(player.graph_state(0x007d, 2));
+    assert_eq!(correction_frame(&player), Some(player.frame));
+    for _ in 0..120 {
+        player.idle(1, 0);
+        if !player.world.body_script.as_ref().unwrap().runtime.owner_needs_records() {
+            break;
+        }
+    }
+    assert!(!player.world.body_script.as_ref().unwrap().runtime.owner_needs_records());
+    player.idle(RECORD_TAIL_MS.div_ceil(FRAME_MS) + 1, 0);
+    assert_eq!(correction_frame(&player), None);
+}
+
 /// Reinhardt's Charge steers with the side keys: its turn (`007D` st6,
 /// `STU_C168636D`, mover behaviour kind 7) turns the body by a rate the
 /// right throttle drives (240°/s², at most 30°/s) instead of the view, and
@@ -1718,6 +1756,7 @@ fn doomfists_slam_shockwave_strikes_the_enemies_ahead_of_its_landing() {
     let body = |entity, team, feet| TargetCandidate {
         published_hero: None,
         entity,
+        velocity: None,
         team: Some(team),
         dead: false,
         filter: crate::scene::body_filter(0x80_0000 << team, false),
@@ -1926,6 +1965,7 @@ fn doomfists_airborne_slam_flight_stops_at_the_step_edge_where_his_client_did() 
         exit_total: 0.0,
         exit_on_end: true,
         abort_past: false,
+        refresh: false,
     });
     let key = MoveKey {
         instance: 1,
@@ -2394,6 +2434,7 @@ fn doomfists_meteor_strike_flies_over_the_range_and_lands_where_his_client_did()
     let body = |entity, team, feet| TargetCandidate {
         published_hero: None,
         entity,
+        velocity: None,
         team: Some(team),
         dead: false,
         filter: crate::scene::body_filter(0x80_0000 << team, false),

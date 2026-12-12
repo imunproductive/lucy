@@ -128,6 +128,7 @@ impl RoomState {
         // A hero ability's victim graphs on the bodies it struck (Rocket
         // Punch's `0D07`), after the room's messages.
         self.play_scripts(tick, played);
+        self.move_bodies(tick);
     }
 
     /// The graphs the players' ability graphs played on other bodies
@@ -197,6 +198,34 @@ impl RoomState {
             .and_then(|workshop| workshop.run.as_mut())
         {
             run.player_events(&events);
+        }
+    }
+
+    /// Body-origin placements can name another player or a bot. Route by the
+    /// current body identity, after message and victim-script actions have run.
+    fn move_bodies(&mut self, tick: u32) {
+        let room = &mut self.room;
+        let Some(world) = &mut room.world else {
+            return;
+        };
+        let mut peers = room_peers(&mut self.peers, &self.seats, room.players.len());
+        let mut moves = world.scene.take_bot_body_moves();
+        for peer in peers.iter_mut().flatten() {
+            moves.extend(peer.world.take_body_moves());
+        }
+        for body_move in moves {
+            match peers
+                .iter_mut()
+                .flatten()
+                .find(|peer| peer.world.current_body() == Some(body_move.body))
+            {
+                Some(peer) => {
+                    peer.world.apply_body_move(&body_move);
+                }
+                None => {
+                    world.scene.apply_bot_body_move(&body_move, tick);
+                }
+            }
         }
     }
 

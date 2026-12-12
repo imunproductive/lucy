@@ -148,6 +148,15 @@ impl Rows {
                     match (&mut row.run, request.params) {
                         (Run::Rise(rise), Behaviour::Rise(params)) => *rise = *params,
                         (Run::Hover(hover), Behaviour::Hover(params)) => *hover = *params,
+                        (Run::MoveTo(run), Behaviour::MoveTo(params)) => run.refresh(
+                            *params,
+                            move_to::Body {
+                                feet: mover.pose.position,
+                                body: &mover.body,
+                                base: &mover.base,
+                                crouched: mover.posture.crouched(),
+                            },
+                        )?,
                         _ => {}
                     }
                     row.priority = request.priority;

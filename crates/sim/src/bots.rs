@@ -59,7 +59,7 @@
 //! module notes).
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     f64::consts,
     fmt, fs, io,
     path::Path,
@@ -401,6 +401,8 @@ pub struct Bot {
     input_tick: Option<u32>,
     last_tick: Option<u32>,
     records_from: Option<u32>,
+    /// Teleport generation survives returning from a mover to the patrol.
+    discontinuity: u32,
     /// Its body's animation, when the data has a rig for it.
     animation: Option<BotAnimation>,
     /// Its flight after a knockback ([`Bot::knock`]).
@@ -462,6 +464,7 @@ impl Bot {
             input_tick: None,
             last_tick: None,
             records_from: None,
+            discontinuity: 0,
             animation: None,
             flight: None,
             peers: Vec::new(),
@@ -537,6 +540,43 @@ impl Bot {
         }
     }
 
+    pub(crate) fn knock_force(
+        &mut self,
+        push: [f64; 3],
+        speed_cap: f64,
+        tick: u32,
+        mover: impl FnOnce() -> Option<Mover>,
+    ) {
+        if let Some(flying) = self.take_off(tick, mover) {
+            crate::combat::queue_hit_force(flying, push, speed_cap);
+        }
+    }
+
+    /// A graph places this living body using the same discontinuity as a player.
+    pub(crate) fn move_body(
+        &mut self,
+        body_move: &lucy_script::vm::BodyMove,
+        tick: u32,
+        mover: impl FnOnce() -> Option<Mover>,
+    ) -> bool {
+        if self.entity != body_move.body {
+            return false;
+        }
+        let yaw = body_move
+            .facing
+            .map(|[x, _, z]| (x.atan2(z) * YAW_UNITS / consts::TAU).round() as i32);
+        let Some(flying) = self.take_off(tick, mover) else {
+            return false;
+        };
+        flying.teleport(body_move.position, yaw);
+        let pose = flying.pose();
+        self.position = pose.position;
+        self.velocity = pose.velocity;
+        self.yaw = f64::from(pose.yaw);
+        self.discontinuity = self.discontinuity.wrapping_add(1);
+        true
+    }
+
     /// The dashes, rewinds and velocity actions its script began by the end
     /// of tick `began` (Pharah's Jump Jet `STU_FF3471E9` on a hero body):
     /// they act on its body's mover from its next frame on, as on a
@@ -589,6 +629,17 @@ impl Bot {
         self.flight.as_mut().map(|flight| &mut flight.mover)
     }
 
+    /// Put the body's graph-native movement on its ordinary mover.
+    pub(crate) fn prepare_native_motion(
+        &mut self,
+        tick: u32,
+        mover: impl FnOnce() -> Option<Mover>,
+    ) {
+        if self.flight.is_none() {
+            let _ = self.take_off(tick.saturating_sub(1), mover);
+        }
+    }
+
     /// A knocked body's frames up to `tick` on its mover, with no input; it
     /// lands once its mover has it on the ground and still as its movement
     /// record gives it to the client (each speed in [`POSITION_UNITS`]
@@ -596,8 +647,21 @@ impl Bot {
     /// one step (`x - x / speed * speed`), which no frame removes again.
     /// Then its walk goes on from there ([`Self::step`]).
     pub(crate) fn fly(&mut self, tick: u32, rays: &TriangleIndex) {
-        let Some(flight) = &mut self.flight else {
-            return;
+        let _ = self.fly_to(tick, rays, &[]);
+    }
+
+    /// Run the graph's native rows on its mover as on an owner body
+    /// (every row each frame, in native order), returning each
+    /// arrival/abort with its pose frame for the script's completion plug.
+    pub(crate) fn fly_to(
+        &mut self,
+        tick: u32,
+        rays: &TriangleIndex,
+        requests: &[lucy_script::vm::MoveRequest],
+    ) -> Vec<(u32, lucy_physics::mover::MoveKey, lucy_physics::mover::MoveEnd)> {
+        let mut ended = Vec::new();
+        let Some(flight) = self.flight.as_mut() else {
+            return ended;
         };
         let seconds = TICK_PERIOD.as_secs_f64();
         flight.mover.set_peers(&self.peers);
@@ -605,23 +669,49 @@ impl Bot {
         for frame in tick - frames + 1..=tick {
             let command = Command {
                 frame,
+                yaw: self.yaw.round_ties_even() as i32,
                 ..Command::default()
             };
+            let rows = requests
+                .iter()
+                .map(|request| lucy_physics::mover::BehaviourRequest {
+                    key: lucy_physics::mover::MoveKey {
+                        instance: request.instance,
+                        raw_state: request.raw_state,
+                        node_rid: request.node_rid,
+                        activation: request.activation,
+                    },
+                    priority: request.priority,
+                    start_frame: Some(request.start_frame),
+                    end_frame: request.end_frame,
+                    params: &request.params,
+                });
             if flight
                 .mover
-                .step_pose_to(rays, command, seconds, None)
+                .step_pose_requests(rays, command, seconds, rows)
                 .is_err()
             {
                 break;
             }
+            ended.extend(
+                flight
+                    .mover
+                    .move_ends()
+                    .iter()
+                    .map(|&(key, end)| (frame, key, end)),
+            );
         }
         flight.last_tick = tick;
         let pose = flight.mover.pose();
         self.position = pose.position;
         self.velocity = pose.velocity;
+        let driven = !requests.is_empty();
+        if driven {
+            self.yaw = f64::from(pose.yaw);
+        }
         let still = |speed: f64| (speed * POSITION_UNITS).round_ties_even() == 0.0;
         let [vx, _, vz] = pose.velocity;
-        if self.movement_sample() & 1 == 0 && still(vx) && still(vz) {
+        if !driven && self.movement_sample() & 1 == 0 && still(vx) && still(vz) {
             self.flight = None;
             self.velocity = [0.0; 3];
             if let Some(collision) = &mut self.collision {
@@ -630,6 +720,7 @@ impl Bot {
                     .fresh_at(standing_origin(self.position, collision.lift));
             }
         }
+        ended
     }
 
     /// Its 13 movement bits for its script's movement sampler
@@ -1083,18 +1174,20 @@ impl Bot {
         if let Some(flight) = &self.flight {
             return Movement {
                 yaw: s16(self.yaw.round_ties_even()) as i32,
+                discontinuity: self.discontinuity,
                 throttles: self.held,
                 input_frame,
                 input_throttles: self.last_held,
                 frame: None,
                 crouch_frame: None,
-                ..flight.mover.pose()
+                ..flight.mover.record()
             };
         }
         Movement {
             position: self.position,
             yaw: s16(self.yaw.round_ties_even()) as i32,
             velocity: self.velocity,
+            discontinuity: self.discontinuity,
             flags: if self.dead { DEAD_MOVEMENT_FLAG } else { 0 },
             throttles: self.held,
             input_frame,

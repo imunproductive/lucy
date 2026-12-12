@@ -830,6 +830,7 @@ mod tests {
         TargetCandidate {
             published_hero: None,
             entity,
+            velocity: None,
             team: Some(team),
             dead: false,
             filter: crate::scene::body_filter(0x80_0000 << team, false),
