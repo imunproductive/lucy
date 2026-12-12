@@ -1057,12 +1057,6 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             // no additional state property payload.
             "STU_33A46033" => StateKind::Plain,
             "STU_72DDE005" => StateKind::Attachment,
-            // The movement-camera registration: begin 0x7FF7898C0EF0
-            // adds this state to component 43's set; the client draws from
-            // kept movement records until the graph ends it. Codec none
-            // (verified reader 0x7FF78ABF5640; Doomfist.md §2). The server
-            // keeps its real lifecycle for server_shows_owner_movement.
-            "STU_4773DA56" => StateKind::Plain,
             // A UX presenter (parent `STUStatescriptStateUXPresenter`) whose
             // runtime vtable (0x7FF78B560B70) differs from its parent's only
             // in boilerplate and slot 58, 0x7FF7899E0240, which fills the
