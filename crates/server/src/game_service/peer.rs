@@ -52,7 +52,7 @@ impl Peer {
     /// entity possesses, and the controller that plays it.
     pub(super) fn ai(owner: u32, seat: ai::AiSeat) -> Self {
         Self {
-            world: WorldDelivery::headless(owner, seat.entity, seat.difficulty),
+            world: WorldDelivery::headless(owner, seat.possessor),
             ai: Some(Box::new(seat)),
             ..Self::new(owner)
         }

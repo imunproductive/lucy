@@ -50,7 +50,7 @@ impl Player {
         let difficulty = crate::ai::Difficulty::Hard.identifier();
         Self::spawn_in(
             hero,
-            WorldDelivery::headless(OWNER, 0x8000_7001, difficulty),
+            WorldDelivery::headless(OWNER, Some((0x8000_7001, difficulty))),
         )
     }
 

@@ -63,7 +63,7 @@ use lucy_physics::{
     mover::{MoveEnd, MoveKey, Mover},
 };
 use lucy_script::controller::{
-    ControllerScript, HeroSelectRequest as SelectRequest, HeroSelectState, HeroSwitch,
+    ControllerScript, DUMMY_BOT, HeroSelectRequest as SelectRequest, HeroSelectState, HeroSwitch,
 };
 use lucy_script::{
     ai_definitions::AiControl,
@@ -2296,7 +2296,7 @@ pub struct WorldDelivery {
     /// stopped ([`Self::take_message_ends`]).
     retired_sends: Vec<MessageEnd>,
     /// Where his bodies come into the world instead of a spawn point, and
-    /// their facing (1/65536 turns): a dummy bot's ([`Self::place_bodies_at`]).
+    /// their facing (1/65536 turns): a dummy bot's ([`Self::make_dummy_bot`]).
     placement: Option<([f64; 3], i32)>,
 }
 
@@ -2491,13 +2491,14 @@ impl WorldDelivery {
     }
 
     /// The world of an AI player, whose body the server plays without a
-    /// client (`crate::ai`): his AI entity `ai_entity` possesses each body
-    /// he plays, at `difficulty` (a difficulty identifier,
-    /// `lucy_script::ai_definitions::EASY` and up).
-    pub fn headless(owner: u32, ai_entity: u32, difficulty: u64) -> Self {
+    /// client (`crate::ai`): his AI entity possesses each body he plays at
+    /// a difficulty (`possessor`: the entity and a difficulty identifier,
+    /// `lucy_script::ai_definitions::EASY` and up), or none, as a dummy
+    /// bot's controller possesses his body.
+    pub fn headless(owner: u32, possessor: Option<(u32, u64)>) -> Self {
         let mut world = Self {
             headless: true,
-            ai: Some((ai_entity, difficulty)),
+            ai: possessor,
             ..Self::new(owner)
         };
         world.input.immediate = true;
@@ -2520,11 +2521,26 @@ impl WorldDelivery {
         self.headless
     }
 
-    /// His bodies come into the world at `position` facing `yaw` (1/65536
-    /// turns) rather than at his team's spawn point: a dummy bot stands
-    /// where the graph that made him put him (`STU_FC3921B1`).
-    pub fn place_bodies_at(&mut self, position: [f64; 3], yaw: i32) {
+    /// He is a dummy bot (`STU_FC3921B1`): his bodies come into the world
+    /// at `position` facing `yaw` (1/65536 turns) rather than at his
+    /// team's spawn point, where the graph that made him put him, and his
+    /// controller carries [`DUMMY_BOT`] from its start.
+    pub fn make_dummy_bot(&mut self, position: [f64; 3], yaw: i32) {
         self.placement = Some((position, yaw));
+    }
+
+    /// Whether he is a dummy bot ([`Self::make_dummy_bot`]).
+    pub fn is_dummy_bot(&self) -> bool {
+        self.placement.is_some()
+    }
+
+    /// The yaw and pitch (command units) his body faces after its last
+    /// move: where the graphs' Teleport or aim limits (Workshop Set and
+    /// Start Facing on a dummy bot) turned it. None without a live body.
+    pub fn body_facing(&self) -> Option<(i32, i32)> {
+        self.body_position()?;
+        let pose = self.mover.as_ref()?.pose();
+        Some((pose.yaw, pose.pitch))
     }
 
     /// An AI player's send frame: what a client would get this frame
@@ -4319,6 +4335,12 @@ impl WorldDelivery {
                 );
             })
             .ok();
+        if self.placement.is_some()
+            && let Some(script) = &mut self.controller_script
+            && let Err(error) = script.set_entity_variable(DUMMY_BOT, ScriptValue::Bool(true))
+        {
+            eprintln!("dummy bot {:08X} not marked ({error})", self.owner);
+        }
         // A custom game's hero pool of the player's team: `0C90` st65 takes
         // `080D` {`0458`: the heroes} into #10489, the list HeroSelect
         // allows (`m_8B103ADE`; the client refuses a hero outside it,
@@ -5762,7 +5784,22 @@ impl WorldDelivery {
             return false;
         };
         match script.runtime.play_script(request) {
-            Ok(played) => played,
+            Ok(played) => {
+                // Its states began at the script's frame, between two
+                // commands: a movement mod among them acts from the next
+                // frame on, as one begun in a command does (the client's
+                // mods start at the statescript's frame + 1,
+                // `lucy_physics::mover::modifiers`). Press Button `1381`'s
+                // jump intent lasts that one frame.
+                if played
+                    && let Some(mover) = self.mover.as_mut()
+                    && let Some(modifiers) = script.runtime.movement_modifiers()
+                {
+                    mover.track_modifiers(script.frame, &modifiers.scalars);
+                    mover.track_vectors(script.frame, &modifiers.vectors);
+                }
+                played
+            }
             Err(error) => {
                 self.drop_failed_script(&error.to_string());
                 false

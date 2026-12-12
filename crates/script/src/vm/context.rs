@@ -72,7 +72,23 @@ impl<W: World + ?Sized> Context for InstanceContext<'_, W> {
         self.read(source_key(id, variable))
     }
 
-    fn parent_entity(&mut self, _levels: u8) -> Value {
+    /// The entity of the instance `levels` up: a child instance's parent
+    /// runs on this entity; a scope instance's first level up is the scope
+    /// state's instance on the entity that opened it (`1DB2` rid15 and
+    /// `1DAC` rid28 read `parentEntity1.#23689e`, the Workshop player's,
+    /// from their scope on his body).
+    fn parent_entity(&mut self, levels: u8) -> Value {
+        let mut id = self.site.instance;
+        for level in 0..levels {
+            let instance = &self.machine.snapshot.instances[&id];
+            let Some((parent, _)) = instance.parent else {
+                return match &instance.scope {
+                    Some(scope) if level + 1 == levels => Value::Entity(scope.source.entity),
+                    _ => self.owner(),
+                };
+            };
+            id = parent;
+        }
         self.owner()
     }
 

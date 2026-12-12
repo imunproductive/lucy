@@ -101,7 +101,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             StateKind::DisableButton { button } => {
                 self.end_disable_button(key, button, depth + 1)?;
             }
-            StateKind::AiFire {
+            StateKind::HeldButton {
                 button: Some(button),
             } => self.post_edge(ButtonEdge {
                 button,
@@ -187,8 +187,8 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         if matches!(kind, StateKind::LogicalButton { .. }) {
             state.kind = StateKind::LogicalButton { down: false };
         }
-        if matches!(kind, StateKind::AiFire { .. }) {
-            state.kind = StateKind::AiFire { button: None };
+        if matches!(kind, StateKind::HeldButton { .. }) {
+            state.kind = StateKind::HeldButton { button: None };
         }
         if matches!(kind, StateKind::Stack { .. }) {
             state.kind = StateKind::Stack {
@@ -341,7 +341,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 .iter()
                 .filter(|(_, state)| state.active)
                 .filter_map(|(&raw, state)| match state.kind {
-                    StateKind::DisableButton { .. } | StateKind::AiFire { button: Some(_) } => {
+                    StateKind::DisableButton { .. } | StateKind::HeldButton { button: Some(_) } => {
                         Some((StateKey { instance: id, raw }, state.kind))
                     }
                     _ => None,
@@ -410,7 +410,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                     StateKind::DisableButton { button } => {
                         self.end_disable_button(key, button, 0)?
                     }
-                    StateKind::AiFire {
+                    StateKind::HeldButton {
                         button: Some(button),
                     } => self.post_edge(ButtonEdge {
                         button,

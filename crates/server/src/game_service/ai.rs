@@ -76,10 +76,9 @@ enum Plays {
 /// An AI player's seat: what plays him.
 pub(super) struct AiSeat {
     plays: Plays,
-    /// His AI entity ([`ai_entity`]), which possesses each body he plays.
-    pub(super) entity: u32,
-    /// The difficulty identifier his AI plays at.
-    pub(super) difficulty: u64,
+    /// His AI entity ([`ai_entity`]), which possesses each body he plays,
+    /// and the difficulty identifier it plays at; none for a dummy bot.
+    pub(super) possessor: Option<(u32, u64)>,
     /// His roster hero, by name, until the scene names its GUID.
     name: &'static str,
     hero: Option<u64>,
@@ -152,8 +151,7 @@ impl Room {
                     slot,
                     AiSeat {
                         plays: Plays::Ai(Box::new(controller)),
-                        entity: ai_entity(slot),
-                        difficulty: difficulty.identifier(),
+                        possessor: Some((ai_entity(slot), difficulty.identifier())),
                         name,
                         hero: None,
                         ask_again: 0,
@@ -195,13 +193,17 @@ fn goal(flow: Option<&MatchFlow>, team: u8) -> Goal {
 
 impl AiSeat {
     /// A dummy bot's seat: he plays `hero`, facing `yaw`.
-    fn dummy(slot: usize, hero: u64, yaw: i32) -> Self {
+    fn dummy(hero: u64, yaw: i32) -> Self {
         Self {
             plays: Plays::Dummy { yaw },
-            entity: ai_entity(slot),
-            // Assumption: a dummy's AI plays at the lowest level (he never
-            // fires, so its weapon profile goes unread).
-            difficulty: Difficulty::Easy.identifier(),
+            // No AI possesses a dummy bot's body: his controller does, as
+            // the clients see it, so his weapons deal a player's damage
+            // (the weapon graphs read an AI's difficulty profile only for
+            // a possessor with component 92, `STU_D3EB8D87(STU_DB742151)`).
+            // Assumption: retail's Create Dummy Bot takes no difficulty,
+            // and the graphs tell a dummy (#23689e) from an AI (component
+            // 92) apart (`lucy_script::controller::DUMMY_BOT`).
+            possessor: None,
             name: "",
             hero: Some(hero),
             ask_again: 0,
@@ -272,11 +274,17 @@ impl AiSeat {
         }
         let controller = match &mut self.plays {
             Plays::Ai(controller) => controller,
-            // A still body facing where he was made.
+            // A still body facing where his body faces, where he was made
+            // until it is in the world: what turns him (a Teleport's
+            // facing, Set and Start Facing's aim limits) holds. The
+            // buttons the Workshop holds for him are his body's
+            // (`STU_D3CDCF04`).
             Plays::Dummy { yaw } => {
+                let (yaw, pitch) = delivery.body_facing().unwrap_or((*yaw, 0));
                 let still = Command {
                     frame: tick,
-                    yaw: *yaw,
+                    yaw,
+                    pitch,
                     ..Command::default()
                 };
                 delivery.queue_commands(tick, &[still]);
@@ -468,8 +476,8 @@ impl RoomState {
         });
         let [x, _, z] = dummy.facing;
         let yaw = (x.atan2(z) * 65_536.0 / std::f64::consts::TAU).round() as i32;
-        let mut peer = Peer::ai(next.player, AiSeat::dummy(slot, hero, yaw));
-        peer.world.place_bodies_at(dummy.position, yaw);
+        let mut peer = Peer::ai(next.player, AiSeat::dummy(hero, yaw));
+        peer.world.make_dummy_bot(dummy.position, yaw);
         let connection = self.next_ai_seat();
         self.seats.insert(connection, slot);
         self.peers.insert(connection, peer);
