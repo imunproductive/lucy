@@ -3066,7 +3066,7 @@ fn state_payload(
             | StateKind::ActiveQuery
             | StateKind::GamePadVibration
             | StateKind::Defer
-            | StateKind::AiFire { .. }
+            | StateKind::HeldButton { .. }
             | StateKind::ServerFrames
             | StateKind::MoveTo
             | StateKind::NavPath

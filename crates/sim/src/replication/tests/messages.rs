@@ -52,7 +52,7 @@ fn spawned(scene: &PreparedScene, card: &PlayerCard, entity: u32, ai: bool) -> W
         card,
     };
     let mut world = if ai {
-        WorldDelivery::headless(entity, 0x8000_7001, Difficulty::Easy.identifier())
+        WorldDelivery::headless(entity, Some((0x8000_7001, Difficulty::Easy.identifier())))
     } else {
         WorldDelivery::new(entity)
     };

@@ -289,7 +289,47 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         let Some(button) = self.world.ai_weapon_button(*slot) else {
             return Ok(());
         };
-        self.state_mut(key).expect("active AI fire").kind = StateKind::AiFire {
+        self.hold(key, button)
+    }
+
+    /// `STU_D3CDCF04` (server-only: no registration of its own, `stu.py`):
+    /// the Workshop's Start Holding Button (`1D4F` rid15) and Press Button
+    /// (`1381` rid2, ended after one server frame by its
+    /// `WaitForServerFrames`) hold the logical button `m_7E2A700B` of the
+    /// entity `m_14EDDDA7` down while the state runs, as the player's own
+    /// input would: the entity's buttons see it go down at the begin and
+    /// up at the end (Stop Holding Button `1D50` ends it through `0E10`).
+    /// Both Workshop graphs name the owner of their scope on the target's
+    /// possessed body; the AI graphs (`0456`, `0C83`, …, not in the
+    /// bundles) name `STU_0AC15F78(STU_B5A0CAF0)`. [ASSUMPTION]
+    /// `m_5E1D2E9C` (false in the Workshop's, true in the AI's) changes
+    /// nothing here; another entity's button is not held (an assumption).
+    pub(super) fn begin_hold_button(
+        &mut self,
+        key: StateKey,
+        node: &Node,
+    ) -> Result<(), InitFault> {
+        let id = key.instance;
+        let Some(button) = self.evaluate(id, node, field(&node.fields, "m_7E2A700B"), None) else {
+            return Ok(());
+        };
+        let Some(target) = self.evaluate(id, node, field(&node.fields, "m_14EDDDA7"), None) else {
+            return Ok(());
+        };
+        let Ok(button) = u8::try_from(expr::to_int(&button, -1)) else {
+            return Ok(());
+        };
+        if target != Value::Entity(self.machine.snapshot.entity) {
+            let site = self.site(id, node);
+            self.assume(site, &node.class, "holds no button of another entity");
+            return Ok(());
+        }
+        self.hold(key, button)
+    }
+
+    /// A held-button state takes `button` down until it ends.
+    fn hold(&mut self, key: StateKey, button: u8) -> Result<(), InitFault> {
+        self.state_mut(key).expect("active held button").kind = StateKind::HeldButton {
             button: Some(button),
         };
         self.post_edge(ButtonEdge {

@@ -921,6 +921,31 @@ fn yaw_pitch([x, y, z]: [f64; 3]) -> [f64; 2] {
     [yaw, (-y).clamp(-1.0, 1.0).asin()]
 }
 
+/// The turn from angle `from` to `to` in radians, wrapped to ±π
+/// (0x7FF78A75AEC0: a difference beyond π becomes the other way round, and
+/// one still beyond ±π after an fmod past ±3π comes back by a turn).
+fn turn_between(from: f64, to: f64) -> f64 {
+    use std::f64::consts::{PI, TAU};
+    let difference = to - from;
+    if difference.abs() <= PI {
+        return difference;
+    }
+    let mut turn = TAU - difference.abs();
+    if difference > 0.0 {
+        turn = -turn;
+    }
+    if turn.abs() > 3.0 * PI {
+        turn %= TAU;
+    }
+    if turn > PI {
+        turn - TAU
+    } else if turn < -PI {
+        turn + TAU
+    } else {
+        turn
+    }
+}
+
 /// The direction of a yaw and pitch in radians: the forward row of a
 /// pitch, then yaw, rotation of the identity (0x7FF78A7596E0).
 fn forward(yaw: f64, pitch: f64) -> [f64; 3] {
@@ -3163,6 +3188,41 @@ impl Evaluator<'_> {
                 Value::Vector([
                     rounded(rounded(yaw) * DEGREES),
                     rounded(rounded(pitch) * DEGREES),
+                    0.0,
+                ])
+            }
+            // The yaw and pitch in degrees that turn one direction into
+            // another, as the first two parts of a vector (Eval
+            // 0x7FF789BDC8E0, written by 0x7FF789E774D0): `m_5E57229B` and
+            // `m_794397AC` read as vectors (default (0, 0, 1),
+            // 0x7FF78C1517A0) and normalized, each's yaw atan2(x, z) (0
+            // when both are 0) and pitch asin(clamp(−y, −1, 1)), then the
+            // second's minus the first's, wrapped to ±π (0x7FF78A75AEC0),
+            // × 57.29578. A zero vector gives (0, 0, 0) (0x7FF78C171AE0).
+            // Set Facing `1DB2` rid16 and Start Facing `1DAC` rid38 turn
+            // a dummy bot's aim limits by it from (0, 0, 1).
+            "STU_9B5656C5" if native_fields(config, &["m_5E57229B", "m_794397AC"]) => {
+                let mut direction = |name: &str| -> Result<Option<[f64; 3]>, EvalError> {
+                    let vector = match child(config, name) {
+                        Json::Null => [0.0, 0.0, 1.0],
+                        vector => match self.config(vector, context, nested)? {
+                            Value::Vector(parts) => parts,
+                            _ => return Err(EvalError::UnsupportedConfig(class.into())),
+                        },
+                    };
+                    let squared: f64 = vector.iter().map(|part| part * part).sum();
+                    Ok((squared >= 1.175_494_4e-36)
+                        .then(|| vector.map(|part| part / squared.sqrt())))
+                };
+                let (Some(from), Some(to)) = (direction("m_5E57229B")?, direction("m_794397AC")?)
+                else {
+                    return Ok(Value::Vector([0.0; 3]));
+                };
+                let [from_yaw, from_pitch] = yaw_pitch(from);
+                let [to_yaw, to_pitch] = yaw_pitch(to);
+                Value::Vector([
+                    rounded(rounded(turn_between(from_yaw, to_yaw)) * DEGREES),
+                    rounded(rounded(turn_between(from_pitch, to_pitch)) * DEGREES),
                     0.0,
                 ])
             }

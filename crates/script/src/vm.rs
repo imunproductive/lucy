@@ -1946,8 +1946,10 @@ pub enum StateKind {
     DisableButton {
         button: i64,
     },
-    /// Holds an AI weapon slot's button down while active (`AIFireWeapon`).
-    AiFire {
+    /// Holds a logical button of its entity down while active: an AI
+    /// weapon slot's (`AIFireWeapon`) or the Workshop's Start Holding and
+    /// Press Button's (`STU_D3CDCF04`).
+    HeldButton {
         button: Option<u8>,
     },
     /// Finishes after its count of server frames (`WaitForServerFrames`).

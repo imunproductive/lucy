@@ -65,6 +65,17 @@ pub const ELIMINATION: u64 = 0x0240_0000_0000_0093;
 /// `0687.025` {`03A1` spawn point, `03D9` camera seconds}: the mode's
 /// respawn hand-off.
 pub const RESPAWN_HERE: u64 = 0x0240_0000_0000_0687;
+
+/// `#23689e` (identifier `5C89.01C`), true on a dummy bot's player entity:
+/// the server's own (no graph writes it, no client code names it,
+/// `owsearch const 5C89.01C`). The graphs read it as "a dummy bot": `0C90`
+/// st26/st69/st74 beside `HasComponent92`, the Workshop's Communicate
+/// `1D51` rid6 and the Training Partner console's search `265F` rid1, and
+/// Set Facing `1DB2` rid15 / Start Facing `1DAC` rid28 take their
+/// server-only branch (aim limits on the body, no client to turn it) on
+/// it.
+pub const DUMMY_BOT: u32 = 23689;
+
 /// #18557e: the hero a Workshop Start Forcing Player To Be Hero gives the
 /// controller (`0C90` rid302), for a server frame
 /// ([`ControllerScript::forced_hero`]).
@@ -513,6 +524,13 @@ impl ControllerScript {
 
     pub fn snapshot(&self) -> Option<&Snapshot> {
         self.component.snapshot()
+    }
+
+    /// An entity variable of the controller the server sets itself
+    /// ([`DUMMY_BOT`]).
+    pub fn set_entity_variable(&mut self, id: u32, value: Value) -> Result<(), InitFault> {
+        self.component
+            .set_entity_variable(id, value, &mut self.world)
     }
 
     /// Advance to a later server frame; false for an old one.

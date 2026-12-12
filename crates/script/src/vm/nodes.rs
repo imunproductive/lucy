@@ -1280,7 +1280,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 },
             },
             "STU_E4A30BCF" => StateKind::DisableButton { button: 0 },
-            "STU_D7F9E1C3" => StateKind::AiFire { button: None },
+            "STU_D7F9E1C3" | "STU_D3CDCF04" => StateKind::HeldButton { button: None },
             "STUStatescriptStateMoveTo" => StateKind::MoveTo,
             "STU_4BBC5D09" => StateKind::GrappleCast,
             "STU_1F5ED928" => StateKind::NavPath,
@@ -1533,7 +1533,10 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             StateKind::Defer => self.begin_defer(key, node)?,
             StateKind::Pulser { .. } => self.pulse(key),
             StateKind::DisableButton { .. } => self.begin_disable_button(key, node, depth)?,
-            StateKind::AiFire { .. } => self.begin_ai_fire(key, node)?,
+            StateKind::HeldButton { .. } if node.class == "STU_D3CDCF04" => {
+                self.begin_hold_button(key, node)?;
+            }
+            StateKind::HeldButton { .. } => self.begin_ai_fire(key, node)?,
             StateKind::MoveTo => self.begin_move_to(key, node),
             StateKind::GrappleCast => self.begin_grapple(key, node, depth)?,
             StateKind::NavPath => self.begin_nav_path(key, node)?,

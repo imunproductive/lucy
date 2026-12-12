@@ -499,9 +499,13 @@ impl Host<'_, '_> {
                 player.world.receive_message(self.tick, &teams, &message);
             }
         }
+        // Press Button `1380` plays `1381` on each target's possessed body
+        // (`STU_00707E1E`), Chase Player Variable on the controller.
         for request in self.script.take_play_requests() {
             for player in self.players.iter_mut() {
-                if player.world.play_script(self.tick, &request) {
+                if player.world.play_script(self.tick, &request)
+                    || player.world.play_on_body(&request)
+                {
                     break;
                 }
             }
@@ -835,8 +839,9 @@ impl World for Host<'_, '_> {
     fn hero_of(&self, player: EntityId) -> Option<u64> {
         self.view(player).map(|view| view.hero)
     }
-    fn is_dummy_bot(&self, _player: EntityId) -> bool {
-        false
+    fn is_dummy_bot(&self, player: EntityId) -> bool {
+        self.index(player)
+            .is_some_and(|index| self.players[index].world.is_dummy_bot())
     }
     fn has_spawned(&self, player: EntityId) -> bool {
         self.view(player).is_some()
