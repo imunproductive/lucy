@@ -10,12 +10,19 @@
 //! - 0, in 26: the spawn room (`0C8E` st11, while the body stands in its
 //!   team's room), Reaper's Wraith Form (`0020`, `00F2`), Mei's Cryo-Freeze
 //!   (`05FE` st49), D.Va's ejection (`026A`), Sombra's Translocator
-//!   (`0C19`). Strong guess: invulnerable, the body takes no damage.
+//!   (`0C19`). The Workshop's Phased Out: Set Status `1C4B` begins it
+//!   (`m_type` unset, read as 0) for its Phased Out case (`4C3B` rid68,
+//!   with modifier kind 22 beside it, `refs/reports/BarrierHeroes.md` "Key
+//!   finding"), whose players "pass through other players and avoid all
+//!   enemy attacks" (the Workshop's status list). So the body takes no
+//!   damage and its filter word's status bit lets attacks pass it
+//!   (`lucy_sim::scene`, `SHIELDED`). The Workshop's Invincible, which
+//!   attacks still hit, is `STU_D07EBF01` (below), not this.
 //! - 1, in 12: Tracer's Recall (`001A` st2), Doomfist's Meteor Strike
 //!   (`0C51` st81), Moira's Fade (`0F7C`), Echo's Duplicate (`19EB` st8,
 //!   st93), the Deathmatch and Team Deathmatch bodies (`1058`, `1066` st3).
-//!   Guess: phased out, untargetable as well as invulnerable. The server
-//!   treats it as invulnerable too (assumption).
+//!   No Workshop status uses it. Guess: as 0 (each is an untouchable
+//!   moment), and the server treats it so (assumption).
 //!
 //! `CombatModFilter`: `m_60703B1E` names what it scales (`0D8`
 //! identifiers). The client's query (0x7FF789C375A0, HealthAuras.md
@@ -120,6 +127,20 @@
 //! `m_source` (Baptiste: the field's maker), `m_9E6692C4` (Echo `1544`
 //! rid25) and `m_69603948` (the barriers, Echo) are not known and not
 //! applied.
+//!
+//! `STU_D07EBF01` (server-only as well: no registration of its own) is the
+//! Workshop's Invincible: Set Status `1C4B` begins it for its Invincible
+//! case (`4C3A`, rid6, `m_target` self; `refs/reports/BarrierHeroes.md`
+//! "Key finding"). The Workshop's Invincible takes no damage while attacks
+//! still hit it (the public status list), so while one holds an entity
+//! ([`BodyEffects::invincible`]) no damage reaches its pools, and the hit
+//! is still a contact (its `00C8.025`, `lucy_sim::combat`). `m_target`
+//! names the entity it holds: the owner for Zarya's own barrier (`0244`
+//! rid19), Mei's Cryo-Freeze (`05FE`), Transcendence (`017B`), Meteor
+//! Strike (`0C51`) and Duplicate (`19EB`); the barrier's ally for her
+//! Projected Barrier (`025C` rid37, `#536`), a state on her graph that
+//! holds another body. `m_69603948` (true on the barrier actors and
+//! Meteor Strike, as on `61FE0F01`) is not known and not applied.
 
 use super::*;
 use crate::weapons::DamageTags;
@@ -266,10 +287,10 @@ pub const HEALING_DEALT: u64 = 0x0d80_0000_0000_0319;
 /// `m_60703B1E` of a modifier of the healing the body takes.
 pub const HEALING_TAKEN: u64 = 0x0d80_0000_0000_031a;
 
-/// `STU_9028E035` `m_type` 0: invulnerable (strong guess).
-pub const INVULNERABLE: i64 = 0;
-/// `STU_9028E035` `m_type` 1: phased out (guess).
-pub const PHASED_OUT: i64 = 1;
+/// `STU_9028E035` `m_type` 0: the Workshop's Phased Out (`1C4B` rid68).
+pub const PHASED_OUT: i64 = 0;
+/// `STU_9028E035` `m_type` 1: taken as [`PHASED_OUT`] (guess).
+pub const UNTOUCHABLE: i64 = 1;
 
 impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
     pub(super) fn begin_status(&mut self, key: StateKey, node: &Node) {
@@ -349,6 +370,34 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
         }
         if !self.world.set_unkillable(site, Some(fraction)) {
             self.assume(site, &node.class, "no effect (the world keeps no floor)");
+        }
+    }
+
+    /// An Invincible state began (`STU_D07EBF01`, see the module notes):
+    /// the entity it holds goes to the world ([`World::set_invincible`]),
+    /// as `m_target` names it now.
+    pub(super) fn begin_invincible(&mut self, key: StateKey, node: &Node) {
+        let id = key.instance;
+        let site = self.site(id, node);
+        let target = match field(&node.fields, "m_target") {
+            Json::Null => {
+                self.assume(site, &node.class, "the owner, for an unset m_target");
+                Some(site.entity)
+            }
+            target => self
+                .evaluate(id, node, target, Some(key))
+                .and_then(|target| expr::to_entity(&target))
+                .filter(|&target| expr::valid_entity(target)),
+        };
+        let Some(target) = target else {
+            self.assume(site, &node.class, "no effect (no entity in m_target)");
+            return;
+        };
+        if !field(&node.fields, "m_69603948").is_null() {
+            self.assume(site, &node.class, "m_69603948 not applied (meaning unknown)");
+        }
+        if !self.world.set_invincible(site, Some(target)) {
+            self.assume(site, &node.class, "no effect (the world keeps no invincible)");
         }
     }
 
@@ -472,6 +521,9 @@ pub struct BodyEffects {
     /// The Unkillable states (`STU_61FE0F01`) on it, each with its floor's
     /// fraction of the maximum (`m_9516110B`), if set.
     unkillable: Vec<(Site, Option<f64>)>,
+    /// The Invincible states (`STU_D07EBF01`) its graphs run, each with the
+    /// entity it holds (its own, or another's: Zarya's Projected Barrier).
+    invincible: Vec<(Site, u32)>,
     /// The modifiers its states hold.
     modifiers: Vec<(Site, CombatMod)>,
     /// The assist credits and, for one whose state ended, when its linger
@@ -485,7 +537,7 @@ impl BodyEffects {
     pub fn set_status(&mut self, site: Site, status: Option<i64>) -> bool {
         self.statuses.retain(|(held, _)| *held != site);
         match status {
-            Some(status @ (INVULNERABLE | PHASED_OUT)) => {
+            Some(status @ (PHASED_OUT | UNTOUCHABLE)) => {
                 self.statuses.push((site, status));
                 true
             }
@@ -513,6 +565,29 @@ impl BodyEffects {
             .iter()
             .map(|(_, fraction)| fraction.unwrap_or(0.0))
             .reduce(f64::max)
+    }
+
+    /// [`World::set_invincible`]: an Invincible state holding `target`
+    /// (Some) or its end (None).
+    pub fn set_invincible(&mut self, site: Site, target: Option<u32>) -> bool {
+        self.invincible.retain(|(held, _)| *held != site);
+        if let Some(target) = target {
+            self.invincible.push((site, target));
+        }
+        true
+    }
+
+    /// Whether one of these states holds `entity` invincible: it takes no
+    /// damage (see the module notes).
+    pub fn invincible(&self, entity: u32) -> bool {
+        self.invincible.iter().any(|&(_, held)| held == entity)
+    }
+
+    /// The entities these states hold invincible, in the order they came
+    /// (one may come more than once), for the match to tell the worlds of
+    /// the other entities among them.
+    pub fn invincible_targets(&self) -> impl Iterator<Item = u32> + '_ {
+        self.invincible.iter().map(|&(_, held)| held)
     }
 
     /// [`World::combat_mod`]: the modifiers of the four kinds are kept.

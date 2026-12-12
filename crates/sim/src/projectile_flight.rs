@@ -483,8 +483,24 @@ impl ProjectileFlight {
         &mut self,
         tick: u32,
         targets: &[ActorTarget],
+        accepts: impl FnMut(Option<HitDefinition>, u32) -> bool,
+        wall: impl MapRay,
+    ) -> Result<FlightStep, IndexError> {
+        self.advance_with_actors(tick, targets, accepts, wall, |_, _, _| None)
+    }
+
+    /// [`Self::advance`], with the spawned actors' native model queries
+    /// (`actors`: origin, unit direction, reach → the nearest actor's
+    /// distance and entity) in each sweep's initial point pass, as
+    /// hitscan's ([`contact`]'s point actor, C7F190): Zarya's barrier
+    /// meets the shot before the body inside it.
+    pub fn advance_with_actors(
+        &mut self,
+        tick: u32,
+        targets: &[ActorTarget],
         mut accepts: impl FnMut(Option<HitDefinition>, u32) -> bool,
         mut wall: impl MapRay,
+        mut actors: impl FnMut(Vec3, Vec3, f64) -> Option<(f64, u32)>,
     ) -> Result<FlightStep, IndexError> {
         let mut step = FlightStep::default();
         if self.ended {
@@ -507,7 +523,14 @@ impl ProjectileFlight {
             if self.stuck.is_some() {
                 self.hold(time, targets, &mut accepts, &mut wall, &mut step)?;
             } else {
-                time = self.fly(time, targets, &mut accepts, &mut wall, &mut step)?;
+                time = self.fly(
+                    time,
+                    targets,
+                    &mut accepts,
+                    &mut wall,
+                    &mut actors,
+                    &mut step,
+                )?;
                 if self.stuck.is_some() && step.end.is_none() {
                     self.travelled += time;
                 }
@@ -547,6 +570,7 @@ impl ProjectileFlight {
         targets: &[ActorTarget],
         accepts: &mut impl FnMut(Option<HitDefinition>, u32) -> bool,
         wall: &mut impl MapRay,
+        actors: &mut impl FnMut(Vec3, Vec3, f64) -> Option<(f64, u32)>,
         step: &mut FlightStep,
     ) -> Result<f64, IndexError> {
         let mut left = 1.0f32;
@@ -609,7 +633,8 @@ impl ProjectileFlight {
                     self.ballistics.actor_radii,
                     self.ballistics.map_radius,
                     if self.passes_bodies { &[] } else { targets },
-                    None,
+                    actors(start64, along, reach)
+                        .filter(|(_, entity)| !self.contact_history.contains(entity)),
                     &self.contact_history,
                     |entity| accepts(self.ballistics.direct, entity),
                     |radius| {

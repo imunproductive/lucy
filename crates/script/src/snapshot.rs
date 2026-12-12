@@ -3100,9 +3100,10 @@ fn state_payload(
             // The pickup pair (server-only, the base state's reader).
             | StateKind::Pickup
             | StateKind::PickupSearch { .. }
-            // The Workshop's Unkillable (server-only, the base state's
-            // reader).
-            | StateKind::Unkillable,
+            // The Workshop's Unkillable and Invincible (server-only, the
+            // base state's reader).
+            | StateKind::Unkillable
+            | StateKind::Invincible,
             Some("none"),
         ) if codec.empty() => StatePayload::new(),
         // A presenter's bit (`+0x470`, `vm/presenter.rs`): fading out.

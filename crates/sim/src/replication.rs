@@ -2200,6 +2200,9 @@ pub struct WorldDelivery {
     pickups: Vec<Pickup>,
     /// The map placeables' entity variables now ([`Self::set_map_variables`]).
     map_variables: Arc<[(u32, Variables)]>,
+    /// The entities the match's Invincible states hold now
+    /// ([`Self::set_invincible`]).
+    invincible: Arc<[u32]>,
     /// The current body's death and respawn (combat.py `Vitals.died_at`).
     death: Option<BodyDeath>,
     /// Who last hurt which of the player's bodies, and when: the player
@@ -2361,6 +2364,9 @@ struct BodyDeath {
 /// ([`WorldDelivery::send_hit_messages`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct BodyDamage {
+    /// The damage the hit brought, after the body's damage-taken
+    /// modifiers (its contact message's amount, `00C8.025`).
+    pub taken: f64,
     pub dealt: f64,
     pub killed: bool,
     pub tags: DamageTags,
@@ -2457,6 +2463,7 @@ impl WorldDelivery {
             target_candidates: Vec::new(),
             pickups: Vec::new(),
             map_variables: Arc::new([]),
+            invincible: Arc::new([]),
             death: None,
             attackers: Vec::new(),
             knocks: KnockCredit::default(),
@@ -4810,6 +4817,22 @@ impl WorldDelivery {
         }
     }
 
+    /// The entities every graph of the match holds Invincible this tick
+    /// (`STU_D07EBF01`, `lucy_script::vm::BodyEffects::invincible`): another
+    /// body's graph may hold this player's body (Zarya's Projected Barrier,
+    /// `025C` rid37).
+    pub fn set_invincible(&mut self, invincible: &Arc<[u32]>) {
+        self.invincible = Arc::clone(invincible);
+    }
+
+    /// The entities the current body's graphs hold Invincible, its own or
+    /// another's ([`Self::set_invincible`] tells the match's worlds).
+    pub fn invincible_targets(&self) -> impl Iterator<Item = u32> + '_ {
+        self.body_effects()
+            .into_iter()
+            .flat_map(BodyEffects::invincible_targets)
+    }
+
     /// The controller and body variables other entities' graphs can read.
     pub fn entity_variables(&self) -> Vec<(u32, Variables)> {
         self.controller_script
@@ -5162,6 +5185,26 @@ impl WorldDelivery {
             return None;
         }
         let mut tags = hit.tags;
+        // An Invincible state (`STU_D07EBF01`, his own or another's graph)
+        // keeps his pools whole: the hit is a contact only, which his
+        // graphs take as `00C8.025` (Zarya's barrier aura `025D` forwards
+        // it to her barrier). Its modifiers changed nothing, so they credit
+        // no one.
+        let invincible = self.invincible.contains(&body.id.entity)
+            || self
+                .body_effects()
+                .is_some_and(|effects| effects.invincible(body.id.entity));
+        if invincible {
+            let amount = match self.body_script.as_mut().filter(|script| script.id == body.id) {
+                Some(script) => script
+                    .runtime
+                    .combat_scale(DAMAGE_TAKEN, &mut tags, hit.shooter.source)
+                    .apply(hit.amount),
+                None => hit.amount,
+            };
+            self.send_contact(hit, tags, amount);
+            return None;
+        }
         let amount = self.taken_scale(DAMAGE_TAKEN, &mut tags, hit.shooter.source, hit.amount);
         let death_tick = hit.world_tick.unwrap_or(tick);
         let source = Death {
@@ -5193,6 +5236,7 @@ impl WorldDelivery {
                 .damage_with_floor(amount, source, unkillable),
         };
         if result.dealt <= 0.0 {
+            self.send_contact(hit, tags, amount);
             return None;
         }
         self.body_health += 1;
@@ -5221,6 +5265,7 @@ impl WorldDelivery {
             self.drop_failed_script(&error.to_string());
         }
         Some(BodyDamage {
+            taken: amount,
             dealt: result.dealt,
             killed: result.killed,
             tags,
@@ -5258,7 +5303,7 @@ impl WorldDelivery {
         let messages = hit_messages(
             hit,
             damage.tags,
-            damage.dealt,
+            (damage.taken, damage.dealt),
             damage.killed.then_some(assists),
             camera,
         );
@@ -5266,6 +5311,25 @@ impl WorldDelivery {
             script.runtime.receive_message(0, message, parameters).err()
         });
         if let Some(error) = failure {
+            self.drop_failed_script(&error.to_string());
+        }
+    }
+
+    /// A damaging hit that dealt the body nothing (an Invincible state
+    /// held it, or its modifiers or floor left nothing): its script still
+    /// takes the contact message (`00C8.025`,
+    /// [`crate::combat::contact_message`]) with what the hit brought.
+    fn send_contact(&mut self, hit: &PlayerHit, tags: DamageTags, amount: f64) {
+        let Some(script) = self
+            .body_script
+            .as_mut()
+            .filter(|script| script.id.entity == hit.body)
+        else {
+            return;
+        };
+        let (message, parameters) =
+            crate::combat::contact_message(hit.shooter.source, amount, tags, hit.direction);
+        if let Err(error) = script.runtime.receive_message(0, message, parameters) {
             self.drop_failed_script(&error.to_string());
         }
     }

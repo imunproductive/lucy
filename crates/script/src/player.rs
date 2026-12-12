@@ -573,6 +573,10 @@ impl World for PlayerWorld {
         self.is_player_site(site) && self.effects.set_unkillable(site, fraction)
     }
 
+    fn set_invincible(&mut self, site: Site, target: Option<u32>) -> bool {
+        self.is_player_site(site) && self.effects.set_invincible(site, target)
+    }
+
     fn combat_mod(&mut self, site: Site, modifier: Option<CombatMod>) -> bool {
         self.is_player_site(site) && self.effects.combat_mod(site, modifier)
     }
@@ -638,8 +642,14 @@ impl World for PlayerWorld {
         self.is_player_site(site).then_some(&self.movement)
     }
 
+    /// The body's own scale, or a listed body's (Zarya's bubble `0256`,
+    /// run on the bubble, reads the protected body's: rid8/rid39 place the
+    /// bubble 1.0 or 1.5 × it above the root, rid40 sizes it). A body's
+    /// transform scale is 1 unless the Workshop's Start Scaling Player
+    /// overrides it (`#31210e`), which is not modelled.
     fn body_scale(&mut self, site: Site, target: u32, override_value: &Value) -> Option<f64> {
-        if target != self.entity || !self.is_player_site(site) {
+        let own = target == self.entity && self.is_player_site(site);
+        if !own && self.listed(target).is_none() {
             return None;
         }
         match override_value {

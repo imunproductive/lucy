@@ -1421,3 +1421,78 @@ fn the_selected_mode_runner_controls_collision_door_placement() {
         }
     }
 }
+
+/// Zarya's Projected Barrier holds another's body Invincible from her own
+/// graph (`025C` rid37, `STU_D07EBF01` on #536): with the match's
+/// Invincible set naming his body, a hit leaves his pools whole and his
+/// graphs take it as a contact (`00C8.025`) alone, which the barrier's aura
+/// on him (`025D`, `04A:00A2`, its `032B` the barrier) forwards to the
+/// barrier as `0055.025` with the hit's amount, attacker and tags (rid1 →
+/// rid9 → rid0, while `#6341` is unset). Once the set lets him go, the
+/// same hit hurts him.
+#[test]
+#[ignore = "requires a derived 104319 Practice Range pack"]
+fn an_invincible_body_takes_a_hit_as_the_contact_its_barrier_aura_forwards() {
+    use lucy_script::{
+        vm::{AuraChange, AuraSource},
+        wire::Value,
+    };
+
+    const ZARYA: u32 = 0xa000_0301;
+    const BARRIER: u32 = 0x8f00_0042;
+    const FORWARDED: u64 = 0x0240_0000_0000_0055;
+    let scene = scene();
+    let card = PlayerCard::default();
+    let viewer = viewer(&card);
+    let mut world = spawned(&scene, &viewer);
+    let body = world.current_body().unwrap();
+    world.change_aura(&AuraChange::Apply {
+        source: Some(AuraSource {
+            entity: ZARYA,
+            instance: 1,
+            state: 18,
+            activation: 1,
+        }),
+        target: body,
+        aura: 0x04a0_0000_0000_00a2,
+        instigator: ZARYA,
+        creator: ZARYA,
+        parameters: vec![(0x0a40_0000_0000_032b, Value::Entity(BARRIER))],
+    });
+    world.take_messages();
+    world.set_invincible(&Arc::from([body]));
+    assert_eq!(
+        world.damage_body(&scene, &hit(body, 50.0), FIRST_TICK, Duration::ZERO),
+        None
+    );
+    assert_eq!(world.health_share(), Some(1.0));
+    let forwarded: Vec<_> = world
+        .take_messages()
+        .into_iter()
+        .filter(|message| message.message == FORWARDED)
+        .map(|message| {
+            (
+                message.target,
+                [0x2a, 0x12, 0x3d].map(|id| message.parameters.get(&id).cloned()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        forwarded,
+        [(
+            BARRIER,
+            [
+                Some(Value::Float(50.0)),
+                Some(Value::Entity(0xa000_0201)),
+                Some(Value::Array(Vec::new())),
+            ]
+        )]
+    );
+
+    world.set_invincible(&Arc::from([]));
+    let damage = world
+        .damage_body(&scene, &hit(body, 50.0), FIRST_TICK, Duration::ZERO)
+        .unwrap();
+    assert_eq!((damage.taken, damage.dealt), (50.0, 50.0));
+    assert!(world.health_share().unwrap() < 1.0);
+}
