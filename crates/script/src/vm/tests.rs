@@ -369,7 +369,7 @@ fn movement_camera_registration_is_strict_and_projects_until_its_graph_ends_it()
         for view in [View::Owner, View::Observer] {
             let projected = encoder.project(snapshot, view).unwrap();
             if view == View::Owner {
-                assert!(projected.state(1, 0).is_some());
+                assert!(projected.state(1, 0).unwrap().is_active());
                 assert!(projected.state_payload(1, 0).unwrap().is_empty());
             } else {
                 // The native marker has no remote-sync slot.
@@ -383,11 +383,15 @@ fn movement_camera_registration_is_strict_and_projects_until_its_graph_ends_it()
     assert!(!snapshot.instances[&1].states[&0].active);
     assert!(snapshot.diagnostics.is_empty());
     assert!(snapshot.assumptions.is_empty());
-    for view in [View::Owner, View::Observer] {
-        let projected = encoder.project(snapshot, view).unwrap();
-        assert!(projected.state(1, 0).is_none());
-        encoder.full(&projected).unwrap();
-    }
+    // An activated state keeps an explicit off row for its owner (main's
+    // stopped-row projection, 1b40f8e5); observers never had a slot.
+    let projected = encoder.project(snapshot, View::Owner).unwrap();
+    assert!(!projected.state(1, 0).unwrap().is_active());
+    assert!(projected.state_payload(1, 0).unwrap().is_empty());
+    encoder.full(&projected).unwrap();
+    let projected = encoder.project(snapshot, View::Observer).unwrap();
+    assert!(projected.state(1, 0).is_none());
+    encoder.full(&projected).unwrap();
 }
 
 #[test]
