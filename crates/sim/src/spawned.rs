@@ -234,15 +234,20 @@ impl SpawnedEntities {
         Some(self.spawned.remove(index).actor)
     }
 
-    /// Apply native damage (the caller's: with its death, or held at an
-    /// Unkillable floor), then deliver the ordinary graph damage/death
-    /// messages on this exact component. What its graph removes or makes
+    /// Apply native damage (the caller's: with its death, held at an
+    /// Unkillable floor, or none while an Invincible state holds it), then
+    /// deliver the ordinary graph damage/contact/death messages on this
+    /// exact component (`0011.025` when its pools took some, `00C8.025`
+    /// with `taken`, what the hit brought, always: as a body takes them,
+    /// [`crate::combat::hit_messages`]). What its graph removes or makes
     /// in answer (`0096` rid0 removes a dead barrier) happens at once, so
     /// no later shot of the tick meets a retired actor.
+    #[allow(clippy::too_many_arguments)]
     pub fn damage_actor(
         &mut self,
         entity: u32,
         source: lucy_script::vitals::Death,
+        taken: f64,
         tags: lucy_script::weapons::DamageTags,
         direction: Option<[f64; 3]>,
         loadout: Option<u64>,
@@ -254,11 +259,18 @@ impl SpawnedEntities {
             .find(|item| item.actor.entity == entity)?
             .actor;
         let damage = apply(&mut actor.world.vitals);
-        if damage.dealt <= 0.0 {
-            return Some(damage);
-        }
+        let hurt = damage.dealt > 0.0;
+        tracing::debug!(
+            target: "lucy::hits",
+            "actor {entity:08X} took {:.3} of {taken:.3} from {:08X}, {:.3} left{}",
+            damage.dealt,
+            source.killer,
+            actor.world.vitals.total(),
+            if damage.killed { ", killed" } else { "" }
+        );
         let (message, mut parameters) =
             crate::combat::damage_message(source.killer, damage.dealt, tags, direction);
+        let contact = crate::combat::contact_message(source.killer, taken, tags, direction);
         let death = damage
             .killed
             .then(|| crate::combat::death_message(source.killer, false, loadout, tags, &[], None));
@@ -266,6 +278,11 @@ impl SpawnedEntities {
             parameters.extend(death.clone());
         }
         let result = actor.run(&mut self.candidates, |component, world| {
+            if !hurt {
+                let (contact, parameters) = contact;
+                component.receive_message(source.killer, contact, parameters, world)?;
+                return Ok(());
+            }
             for (id, value) in [
                 (253, world.vitals.total()),
                 (1732, world.vitals.total()),
@@ -279,6 +296,8 @@ impl SpawnedEntities {
                 world,
             )?;
             component.receive_message(source.killer, message, parameters, world)?;
+            let (contact, parameters) = contact;
+            component.receive_message(source.killer, contact, parameters, world)?;
             if let Some((message, parameters)) = death {
                 component.receive_message(source.killer, message, parameters, world)?;
             }
@@ -622,6 +641,15 @@ impl SpawnedEntities {
         std::mem::take(&mut self.auras)
     }
     pub fn take_messages(&mut self) -> (Vec<GameMessage>, Vec<MessageEnd>) {
+        for message in &self.messages {
+            tracing::debug!(
+                target: "lucy::hits",
+                "actor message {:016X} from {:08X} to {:08X}",
+                message.message,
+                message.sender,
+                message.target
+            );
+        }
         (
             std::mem::take(&mut self.messages),
             std::mem::take(&mut self.message_ends),
@@ -765,6 +793,15 @@ impl SpawnedEntities {
     pub fn receive_message(&mut self, message: &GameMessage) {
         for item in &mut self.spawned {
             if message.target == item.actor.entity || message.target == EVERY_ENTITY {
+                if message.target != EVERY_ENTITY {
+                    tracing::debug!(
+                        target: "lucy::hits",
+                        "actor {:08X} received {:016X} from {:08X}",
+                        item.actor.entity,
+                        message.message,
+                        message.sender
+                    );
+                }
                 if let Err(error) = item.actor.receive(&mut self.candidates, message) {
                     eprintln!(
                         "spawned actor {:08X} message failed: {error}",
@@ -1155,6 +1192,163 @@ mod tests {
         let health = spawned.take_health_updates();
         assert_eq!(health.len(), 1);
         assert_eq!(health[0].entity, ACTOR);
+    }
+
+    /// Zarya's Projected Barrier: `025C` rid24 creates `03DA` and rid25
+    /// plays `0256` on it with `00F3` the ally (#2390) and `002B` its time.
+    /// Its pool is 200 (rid0, no AI controller); rid8 holds it 1.0 ×
+    /// `STU_FDBB0B67(#2390)` (the ally's scale, read through the world)
+    /// above the ally's root, so a shot along the ally meets its sphere
+    /// (`10D7`, radius 1.5) before the ally's body. The ally's aura `025D`
+    /// forwards blocked damage as `0055.025`: rid19 → rid20 takes it from
+    /// the barrier itself. Its own damage (`0011.025`) goes to Zarya (#27)
+    /// as `0146.025` (rid9 → rid10: her energy, `0242`). At zero it dies
+    /// natively, rid2 sends `0053` to #40 and rid7 removes it.
+    #[test]
+    #[ignore = "requires the derived 104319 data"]
+    fn zaryas_projected_barrier_holds_the_ally_converts_damage_and_breaks() {
+        use lucy_script::{vitals::Death, vm::GameMessage, weapons::DamageTags};
+
+        const ZARYA: u32 = 0xa000_0101;
+        const ALLY: u32 = 0xa000_0201;
+        const ENEMY: u32 = 0xa000_0301;
+        const BARRIER: u32 = 0x8f00_0042;
+        const DEFINITION: u64 = 0x0400_0000_0000_03da;
+        const FORWARDED: u64 = 0x0240_0000_0000_0055;
+        const ENERGY: u64 = 0x0240_0000_0000_0146;
+        const RETIRED: u64 = 0x0240_0000_0000_0053;
+        let data = lucy_testkit::runtime_dir().join("data");
+        let graphs = Arc::new(GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap());
+        let geometry = Arc::new(
+            crate::spawn_geometry::SpawnGeometry::load(data.join(crate::spawn_geometry::FILE))
+                .unwrap(),
+        );
+        let mut spawned = SpawnedEntities::new(graphs, Arc::clone(&geometry), 0, 0, 0.0, None);
+        let site = Site {
+            entity: ZARYA,
+            instance: 1,
+            graph: 0x025c,
+            node: Some(24),
+        };
+        let bodies = || {
+            vec![
+                body(ZARYA, 0, [0.0, 1.0, 0.0]),
+                body(ALLY, 0, [2.0, 1.0, 3.0]),
+            ]
+        };
+        spawned.change_entities(
+            0,
+            [EntityChange::Create {
+                entity: BARRIER,
+                source: site,
+                creation: EntityCreation {
+                    definition: DEFINITION,
+                    position: Some([2.0, 1.0, 3.0]),
+                    ..EntityCreation::default()
+                },
+                hero: 0x02e0_0000_0000_0068,
+                team: 0,
+                owner: ZARYA & !0xff,
+            }],
+        );
+        // The match's bodies, as the tick before Zarya's PlayScript listed
+        // them (the protected body is #2390).
+        spawned.advance(0, bodies(), [], &[]);
+        assert!(spawned.play_script(
+            &PlayRequest {
+                target: BARRIER,
+                graph: 0x0256,
+                variables: Variables::new(),
+                parameters: vec![
+                    (0x0a40_0000_0000_00f3, Value::Entity(ALLY)),
+                    (0x0a40_0000_0000_002b, Value::Float(2.0)),
+                ],
+                creator: ZARYA,
+                caller: ZARYA,
+                policy: 0,
+                site,
+            },
+            0
+        ));
+        spawned.advance(1, bodies(), [], &[]);
+        let actor = spawned.actors().next().unwrap();
+        assert_eq!(actor.world.vitals.total(), 200.0);
+        let frame = actor.model_frame();
+        assert_eq!(frame.translation, [2.0, 2.0, 3.0]);
+        assert_ne!(actor.world.body_filter & 0x1_0000, 0);
+        // Along +z at the ally's chest height: the sphere 1.5 before its
+        // centre, 8.5 m out; the ally's 0.4 m capsule would be 9.6 m.
+        let hit = geometry
+            .cast(
+                DEFINITION,
+                frame.translation,
+                actor.create.rotation.map(f64::from),
+                [2.0, 2.0, -7.0],
+                [0.0, 0.0, 1.0],
+                20.0,
+                0.0,
+                None,
+                0x1081,
+                true,
+                true,
+            )
+            .unwrap();
+        assert_eq!(hit.distance, 8.5);
+
+        // The ally's aura forwards 30 an enemy brought it.
+        let tags = DamageTags::NONE;
+        spawned.receive_message(&GameMessage {
+            sender: ALLY,
+            target: BARRIER,
+            message: FORWARDED,
+            parameters: Variables::from([
+                (0x002a, Value::Float(30.0)),
+                (0x0012, Value::Entity(ENEMY)),
+                (0x003d, tags.to_value()),
+            ]),
+        });
+        let changes: Vec<_> = spawned
+            .take_health_changes()
+            .into_iter()
+            .map(|change| (change.target, change.instigator, change.amount, change.heal))
+            .collect();
+        assert_eq!(changes, [(BARRIER, ENEMY, 30.0, false)]);
+
+        let death = Death {
+            time: 0.1,
+            frame: 1,
+            killer: ENEMY,
+        };
+        let energy = |spawned: &mut SpawnedEntities| {
+            spawned
+                .take_messages()
+                .0
+                .into_iter()
+                .filter(|message| message.message == ENERGY)
+                .map(|message| (message.target, message.parameters.get(&0x2a).cloned()))
+                .collect::<Vec<_>>()
+        };
+        spawned.damage_actor(BARRIER, death, 30.0, tags, None, None, |vitals| {
+            vitals.damage_with_floor(30.0, death, None)
+        });
+        assert_eq!(energy(&mut spawned), [(ZARYA, Some(Value::Float(30.0)))]);
+        assert_eq!(spawned.actors().next().unwrap().world.vitals.total(), 170.0);
+
+        // The rest breaks it: native death, 0053 to its owner, removal.
+        let broken = spawned
+            .damage_actor(BARRIER, death, 170.0, tags, None, None, |vitals| {
+                vitals.damage_with_floor(170.0, death, None)
+            })
+            .unwrap();
+        assert!(broken.killed);
+        let (messages, _) = spawned.take_messages();
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.message == RETIRED && message.target == ZARYA),
+            "{messages:?}"
+        );
+        assert!(spawned.entities().is_empty());
     }
 
     /// Soldier: 76's Biotic Field on its graph `0258`: at its opening it

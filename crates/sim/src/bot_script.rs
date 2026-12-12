@@ -18,7 +18,8 @@ use crate::{
     bots::BOT_EYE,
     bots::Bot,
     combat::{
-        BotDamage, BotDeath, PosedProjectile, damage_direction, damage_message, death_message,
+        BotDamage, BotDeath, PosedProjectile, contact_message, damage_direction, damage_message,
+        death_message,
     },
     projectiles::{
         DELIVERY_GRACE, ObservedOut, ObservedProjectile, predicted_sync, projectiles_per_shot,
@@ -501,10 +502,17 @@ impl BotScripts {
             death_message(killer, death.critical, death.loadout, death.tags, &[], None);
         let (_, mut damage) = damage_message(killer, death.dealt, death.tags, direction);
         damage.extend(parameters.clone());
+        let (contact, contact_parameters) =
+            contact_message(killer, death.taken, death.tags, direction);
         let result = script
             .body
             .health_changed()
             .and_then(|()| script.body.take_damage(tick, damage))
+            .and_then(|_| {
+                script
+                    .body
+                    .receive_message(tick, 0, contact, contact_parameters)
+            })
             .and_then(|_| {
                 let frame = tick.max(script.body.frame());
                 script.body.die(frame, parameters)
@@ -609,26 +617,39 @@ impl BotScripts {
 
     /// A hit the bot survived reaches its script: `0011.025` with the
     /// damage's tags, source, amount and direction
-    /// ([`crate::combat::damage_message`]); the changed frame (its flinch)
-    /// goes to the clients as a live frame.
+    /// ([`crate::combat::damage_message`]) when its pools took some, then
+    /// the contact message `00C8.025` with what the hit brought
+    /// ([`crate::combat::contact_message`]); the changed frame (its
+    /// flinch) goes to the clients as a live frame.
     pub(crate) fn hurt(&mut self, entity: u32, damage: &BotDamage, bots: &[Bot]) {
         let Some(slot) = self.slot(entity) else {
             return;
         };
         let direction = self.hit_direction(damage.source, slot, bots);
         let (_, parameters) = damage_message(damage.source, damage.dealt, damage.tags, direction);
+        let (contact, contact_parameters) =
+            contact_message(damage.source, damage.taken, damage.tags, direction);
         let script = self.slots[slot].as_mut().expect("a running bot script");
-        let result = script
-            .body
-            .take_damage(damage.tick, parameters)
-            .map_err(|error| error.to_string())
-            .and_then(|took| {
-                if took {
-                    self.publish_live(slot)
-                } else {
-                    Ok(())
-                }
-            });
+        let result = (if damage.dealt > 0.0 {
+            script.body.take_damage(damage.tick, parameters)
+        } else {
+            Ok(false)
+        })
+        .and_then(|hurt| {
+            let touched =
+                script
+                    .body
+                    .receive_message(damage.tick, 0, contact, contact_parameters)?;
+            Ok(hurt || touched)
+        })
+        .map_err(|error| error.to_string())
+        .and_then(|took| {
+            if took {
+                self.publish_live(slot)
+            } else {
+                Ok(())
+            }
+        });
         if let Err(reason) = result {
             eprintln!("bot {entity:08X}'s body script failed on its damage ({reason})");
             self.slots[slot] = None;

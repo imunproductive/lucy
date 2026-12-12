@@ -291,6 +291,37 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         Ok(true)
     }
 
+    /// `STU_757BBC46` began (server-only: no registration of its own; every
+    /// barrier and wall actor runs one on itself from its start: Reinhardt
+    /// `0096` rid43, Winston `00FC` rid31, Zarya `0256` rid40, Mei `0636`
+    /// rid67, Orisa `0BD8` rid35, Brigitte `0EE4` rid64, Sigma `1A2A` rid93;
+    /// `refs/reports/BarrierHeroes.md` §3): while it runs, its target's
+    /// uniform scale is `m_40AF7E2D`, the CreateEntity scale field
+    /// (`valueOr(#27.#31296, 1) × STU_FDBB0B67(...)`: the Workshop's Start
+    /// Scaling Barriers times the owner's or protected body's scale,
+    /// inference). The server's actor shapes and creates have scale 1, so
+    /// a scale of 1 (ordinary play) is the state's whole effect; another
+    /// scale, or another target, is refused (not applied).
+    pub(super) fn begin_uniform_scale(&mut self, key: StateKey, node: &Node) {
+        let id = key.instance;
+        let site = self.site(id, node);
+        let own = match field(&node.fields, "m_target") {
+            Json::Null => false,
+            target => {
+                self.evaluate(id, node, target, Some(key))
+                    .and_then(|target| expr::to_entity(&target))
+                    == Some(site.entity)
+            }
+        };
+        let scale = self
+            .evaluate(id, node, field(&node.fields, "m_40AF7E2D"), Some(key))
+            .map(|scale| expr::to_float(&scale) as f32);
+        // The client's create takes fmaxf(scale, 0.001) (0x7FF789809ED0).
+        if !own || scale.map(|scale| scale.max(0.001)) != Some(1.0) {
+            self.report(site, Issue::UnsupportedField("uniform scale other than 1"));
+        }
+    }
+
     /// `STUStatescriptStateCreateEntity` (`STU_BB1054F4`) begins (slot 23
     /// `0x7FF7897FAC30`): as the action, the client makes the entity itself
     /// only for an instance it runs on its own or a client-only node

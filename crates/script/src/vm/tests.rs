@@ -5755,6 +5755,65 @@ fn body(entity: u32, team: u8, feet: [f64; 3]) -> TargetCandidate {
     }
 }
 
+/// `STU_FDBB0B67` of another entity, read on a body that lists it (Zarya's
+/// bubble `0256`, run on the bubble, reads the protected body's #2390:
+/// rid8/rid39 place the bubble 1.0 or 1.5 × it above its root, rid40 sizes
+/// it): 1 for a listed body without the Workshop's scale override
+/// (`#31210e`, read from its published variables); its override, which the
+/// server doesn't model, and an entity it doesn't list refuse.
+#[test]
+fn the_scale_of_a_listed_body_is_its_own_read_through_the_world() {
+    let read = graph(
+        42,
+        vec![
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({"m_outPlug":plug(&[(1, "m_inPlug")], &[])}),
+            ),
+            node(
+                1,
+                "STUStatescriptActionSetVar",
+                None,
+                json!({"m_out_Var":var(200, false),
+                    "m_value":{"$":"STU_FDBB0B67","m_entity":var(400, true)}}),
+            ),
+        ],
+        json!([]),
+        json!([0]),
+    );
+    let scale = |target: u32, scale_override: Value| {
+        let graphs = Arc::new(store(vec![read.clone()]));
+        let mut world = PlayerWorld::new(Arc::clone(&graphs), 0xa000_0100, SEARCHER, 0x41, 0, 0);
+        world.targets = Some(vec![
+            body(SEARCHER, 0, [0.0; 3]),
+            body(ALLY, 0, [2.0, 0.0, 0.0]),
+        ]);
+        let published: Arc<[(u32, Variables)]> =
+            Arc::from([(ALLY, Variables::from([(31_210, scale_override)]))]);
+        world.install_foreign_snapshot(&published);
+        let component = Component::start(
+            graphs,
+            SEARCHER,
+            Variables::from([(400, Value::Entity(target))]),
+            vec![Root::new(1, 42)],
+            0,
+            &mut world,
+            MAX_INIT_WORK,
+        )
+        .unwrap();
+        component.snapshot().unwrap().instances[&1]
+            .variables
+            .get(&200)
+            .cloned()
+    };
+    assert_eq!(scale(ALLY, Value::Null), Some(Value::Float(1.0)));
+    assert_eq!(scale(ALLY, Value::Integer(1)), Some(Value::Float(1.0)));
+    assert_eq!(scale(ALLY, Value::Float(1.25)), None);
+    assert_eq!(scale(FAR_ALLY, Value::Null), None);
+}
+
 /// `STU_BD2D717B` in a world that lists the match's bodies: the bodies a
 /// participant (a player or an AI hero) possesses, in the listed order; a
 /// training bot is no participant. A world that lists none can't tell.
@@ -7447,6 +7506,10 @@ impl World for Aurad {
         self.effects.set_unkillable(site, fraction)
     }
 
+    fn set_invincible(&mut self, site: Site, target: Option<u32>) -> bool {
+        self.effects.set_invincible(site, target)
+    }
+
     fn combat_mod(&mut self, site: Site, modifier: Option<CombatMod>) -> bool {
         self.effects.combat_mod(site, modifier)
     }
@@ -7469,9 +7532,11 @@ impl World for Aurad {
 
 /// An aura (`053:0001`, 0.1 s) whose graph 50 takes the instigator into
 /// #40 at its "aura applied" entry, then holds a status of type 0, a
-/// healing modifier ×0 (Biotic Grenade's `0C72` st8) and an Unkillable
+/// healing modifier ×0 (Biotic Grenade's `0C72` st8), an Unkillable
 /// state at 0.1 of the maximum (Baptiste's Immortality Field `1763` rid1)
-/// and deals 60 to its body from #40, until a 4 s wait ends the instance.
+/// and two Invincible states, on itself (Zarya's `0244` rid19) and on #40
+/// (her Projected Barrier's `025C` rid37 holds `#536`), and deals 60 to
+/// its body from #40, until a 4 s wait ends the instance.
 #[test]
 fn an_aura_runs_its_graph_on_the_body_until_its_instance_ends() {
     const AURA: u64 = 0x0530_0000_0000_0001;
@@ -7491,7 +7556,7 @@ fn an_aura_runs_its_graph_on_the_body_until_its_instance_ends() {
                 "STUStatescriptStateWait",
                 Some(0),
                 json!({"m_timeout":{"$":"STUConfigVarInt","m_value":4},
-                    "m_subgraphPlug":plug(&[(2, "m_beginPlug"), (3, "m_beginPlug"), (4, "m_beginPlug"), (6, "m_beginPlug")], &[1, 2, 3, 4]),
+                    "m_subgraphPlug":plug(&[(2, "m_beginPlug"), (3, "m_beginPlug"), (4, "m_beginPlug"), (6, "m_beginPlug"), (7, "m_beginPlug"), (8, "m_beginPlug")], &[1, 2, 3, 4, 5, 6]),
                     "m_onEndPlug":plug(&[(5, "m_inPlug")], &[])}),
             ),
             node(2, "STU_9028E035", Some(1), json!({"m_type":0})),
@@ -7519,8 +7584,20 @@ fn an_aura_runs_its_graph_on_the_body_until_its_instance_ends() {
                 json!({"m_target":{"$":"STU_B5A0CAF0"},
                     "m_9516110B":{"$":"STUConfigVarFloat","m_value":0.1}}),
             ),
+            node(
+                7,
+                "STU_D07EBF01",
+                Some(5),
+                json!({"m_target":{"$":"STU_B5A0CAF0"}}),
+            ),
+            node(
+                8,
+                "STU_D07EBF01",
+                Some(6),
+                json!({"m_target":var(40, false)}),
+            ),
         ],
-        json!([1, 2, 3, 4, 6]),
+        json!([1, 2, 3, 4, 6, 7, 8]),
         json!([0]),
     );
     let idle = graph(
@@ -7576,6 +7653,11 @@ fn an_aura_runs_its_graph_on_the_body_until_its_instance_ends() {
     assert_eq!(healing(&world.effects), 0.0);
     // The config's float is the authored f32 0.1.
     assert_eq!(world.effects.unkillable(), Some(f64::from(0.1_f32)));
+    assert!(world.effects.invincible(SEARCHER) && world.effects.invincible(ENEMY));
+    assert_eq!(
+        world.effects.invincible_targets().collect::<Vec<_>>(),
+        [SEARCHER, ENEMY]
+    );
     // 4 s (250 frames of 16 ms) later the wait ends, the instance exits
     // and its states let go.
     for frame in 1..=251 {
@@ -7585,6 +7667,7 @@ fn an_aura_runs_its_graph_on_the_body_until_its_instance_ends() {
     assert!(!world.effects.invulnerable());
     assert_eq!(healing(&world.effects), 1.0);
     assert_eq!(world.effects.unkillable(), None);
+    assert_eq!(world.effects.invincible_targets().count(), 0);
     assert!(component.snapshot().unwrap().initialization_complete());
 }
 

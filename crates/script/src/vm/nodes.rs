@@ -208,14 +208,9 @@ const ASSUMED_INERT_STATES: &[&str] = &[
 /// Meteor Strike's (`0C51`, Doomfist.md §24): `STU_3BC72DE1` (st26, the
 /// view: its begin and end `0x7FF7898267C0` set component 43's camera
 /// configs) and `STU_582E0D5F` (st20, a runtime of its own, slots 17 and
-/// 36, 25 view fields) are the client's to run from their remote states;
-/// `STU_D07EBF01` (st76 with `m_69603948` true, st78 without; 23 nodes in
-/// 19 graphs, among them Reinhardt's Charge `1537`, D.Va `026A`, the
-/// Biotic Field `017B` and the 9999 kill volumes `09BB`, always naming the
-/// owner) has no client registration: server-only, its meaning unknown
-/// (an inference from its users: a native exemption for a body the
-/// ability moves in ways a walk can't, such as the retail server's
-/// movement checks; the server has none to exempt).
+/// 36, 25 view fields) are the client's to run from their remote states
+/// (its `STU_D07EBF01` st76/st78 is the Workshop's Invincible, which the
+/// server runs: `vm/statuses.rs`).
 /// And the Workshop chase helpers' `STU_F89A564A` (Chase Player / Global
 /// Variable At Rate's `1CCF`/`1CD0` st2: `m_entity` the owner,
 /// `m_B3867877` the chased variable's index; the base state on the
@@ -231,7 +226,6 @@ const ASSUMED_PLAIN_STATES: &[&str] = &[
     "STU_54BBC96C",
     "STU_3BC72DE1",
     "STU_582E0D5F",
-    "STU_D07EBF01",
     "STU_F89A564A",
 ];
 
@@ -1393,8 +1387,9 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             }
             "STUStatescriptStateModifyHealth" => StateKind::ModifyHealth { last_ms: 0 },
             "STU_9028E035" => StateKind::Status,
-            // The Workshop's Unkillable (`vm/statuses.rs`).
+            // The Workshop's Unkillable and Invincible (`vm/statuses.rs`).
             "STU_61FE0F01" => StateKind::Unkillable,
+            "STU_D07EBF01" => StateKind::Invincible,
             "STUStatescriptStateCombatModFilter" => StateKind::CombatMod,
             "STU_431F3FCC" => StateKind::ApplyAura,
             // The assist credit (`vm/statuses.rs`): Biotic Grenade's
@@ -1447,6 +1442,8 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             }
             // A wait the server ends (`begin_server_wait`, `end_wind_up`).
             "STU_54FEB21C" => StateKind::Plain,
+            // An actor's uniform scale (`begin_uniform_scale`).
+            "STU_757BBC46" => StateKind::Plain,
             class if ASSUMED_PLAIN_STATES.contains(&class) => StateKind::Plain,
             class if ASSUMED_INERT_STATES.contains(&class) => StateKind::Plain,
             // Scope states (`vm/scopes.rs`): a scope instance per target
@@ -1601,6 +1598,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             StateKind::ModifyHealth { .. } => self.begin_modify_health(key, node)?,
             StateKind::Status => self.begin_status(key, node),
             StateKind::Unkillable => self.begin_unkillable(key, node),
+            StateKind::Invincible => self.begin_invincible(key, node),
             StateKind::ProjectileSpeed => self.begin_projectile_speed(key, node),
             StateKind::CombatMod => self.begin_combat_mod(key, node),
             StateKind::Assist => self.begin_assist(key, node),
@@ -1651,6 +1649,9 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             }
             StateKind::Plain if node.class == "STU_54FEB21C" => {
                 self.begin_server_wait(key, node)?;
+            }
+            StateKind::Plain if node.class == "STU_757BBC46" => {
+                self.begin_uniform_scale(key, node);
             }
             StateKind::Plain if ASSUMED_PLAIN_STATES.contains(&node.class.as_str()) => {
                 self.assume(self.site(id, node), &node.class, "plain state");

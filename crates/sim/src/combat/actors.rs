@@ -26,7 +26,7 @@ pub(super) struct ModelQuery {
 /// Ownership is a relation, not a fabricated living-body candidate. The
 /// component26 word supplies the actor's team; component72 supplies its owner.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct ActorParty {
+pub(super) struct ActorParty {
     entity: u32,
     team: i64,
 }
@@ -44,7 +44,7 @@ impl ActorParty {
     }
 }
 
-fn body_party(players: &[PlayerSlot], bots: &[Bot], entity: u32) -> Option<ActorParty> {
+pub(super) fn body_party(players: &[PlayerSlot], bots: &[Bot], entity: u32) -> Option<ActorParty> {
     if let Some(slot) = players.iter().find(|slot| {
         slot.target.body == entity
             || slot.target.body & !0xff == entity
@@ -79,7 +79,7 @@ fn actor_party(actor: &Actor, resolve: &impl Fn(u32) -> Option<ActorParty>) -> A
 }
 
 #[allow(clippy::too_many_arguments)]
-fn query_actors(
+pub(super) fn query_actors(
     spawned: &mut SpawnedEntities,
     geometry: &SpawnGeometry,
     request: &ModelQuery,
@@ -133,6 +133,7 @@ fn query_actors(
 fn apply_actor_health(
     spawned: &mut SpawnedEntities,
     modified: &mut Vec<GameMessage>,
+    held_invincible: &[u32],
     source: Death,
     impact: &Impact,
     heal: bool,
@@ -140,9 +141,11 @@ fn apply_actor_health(
     mut tags: DamageTags,
     direction: Option<Vec3>,
 ) {
-    let (invulnerable, unkillable, scaled) = spawned
+    let (invulnerable, invincible, unkillable, scaled) = spawned
         .with_actor(impact.entity, |actor| {
             let invulnerable = actor.world.effects.invulnerable();
+            let invincible = held_invincible.contains(&actor.entity)
+                || actor.world.effects.invincible(actor.entity);
             let scaled = actor.combat_scale(
                 if heal { HEALING_TAKEN } else { DAMAGE_TAKEN },
                 &mut tags,
@@ -151,24 +154,40 @@ fn apply_actor_health(
             if heal {
                 actor.world.vitals.heal(scaled.apply(amount));
             }
-            (invulnerable, actor.world.effects.unkillable(), scaled)
+            (
+                invulnerable,
+                invincible,
+                actor.world.effects.unkillable(),
+                scaled,
+            )
         })
         .expect("actor health target was resolved before dealt modifiers");
-    modified.extend(scaled.notices(amount, source.killer));
+    if heal || !invincible {
+        modified.extend(scaled.notices(amount, source.killer));
+    }
     if !heal && !invulnerable {
         let amount = scaled.apply(amount);
         // An actor dies natively at zero, as a body does: Reinhardt's
         // `0096` rid0, Zarya's `0256` rid2 and Mei's `0636` rid5 retire
         // theirs on its own #478e. Unless an Unkillable state (`61FE0F01`,
         // Brigitte's `0EE4` rid34, Sigma's `1A2A` rid36) holds it at its
-        // floor: then its graph breaks and regenerates it.
+        // floor: then its graph breaks and regenerates it. An Invincible
+        // state (`D07EBF01`: Brigitte's `0EE4` rid61, Sigma's recalled
+        // `1A2A` rid77) keeps it whole: the hit is a contact only.
         spawned.damage_actor(
             impact.entity,
             source,
+            amount,
             tags,
             direction,
             impact.loadout,
-            |vitals| vitals.damage_with_floor(amount, source, unkillable),
+            |vitals| {
+                if invincible {
+                    lucy_script::vitals::Damage::default()
+                } else {
+                    vitals.damage_with_floor(amount, source, unkillable)
+                }
+            },
         );
     }
 }
@@ -215,6 +234,7 @@ impl Combat {
         apply_actor_health(
             &mut self.spawned,
             &mut self.modified,
+            &self.invincible,
             Death {
                 time: context.now.as_secs_f64(),
                 frame: world_tick.unwrap_or(context.tick),
@@ -229,7 +249,7 @@ impl Combat {
         true
     }
 
-    fn actor_source_party(&self, scene: &PreparedScene, entity: u32) -> ActorParty {
+    pub(super) fn actor_source_party(&self, scene: &PreparedScene, entity: u32) -> ActorParty {
         if let Some(party) = body_party(&self.players, scene.bots(), entity) {
             return party;
         }
@@ -292,7 +312,8 @@ mod tests {
         // A barrier's graph as Reinhardt's `0096`: the victim's 0011 into
         // #900e, and rid0's switch on its own #478e whose subgraph removes
         // it (rid1 `STU_523EE38D`); with `unkillable`, also Brigitte's
-        // `0EE4` rid34 Unkillable state on itself.
+        // `0EE4` rid34 Unkillable state on itself; last, the contact
+        // `00C8` into #901e.
         let barrier = |index: u32, unkillable: bool| {
             let mut nodes = vec![
                 json!({
@@ -336,10 +357,19 @@ mod tests {
                     }
                 }));
             }
+            let contact = nodes.len();
+            nodes.push(json!({
+                "pos":contact,"class":"STUStatescriptEntryGameMessage","uid":contact,"rid":contact,
+                "remote":-1,"state":null,"client_only":false,"server_only":false,"fields":{
+                    "m_gameMessage":{"m_gameMessage":"0x02400000000000C8"},
+                    "m_params":[{"m_B5051BCE":"0x0A40000000000013",
+                        "m_out_Var":{"$":"STUConfigVarDynamic","m_identifier":901,"m_60DB8F99":true}}]
+                }
+            }));
             json!({
                 "index":index,"items":nodes.len(),
                 "states":if unkillable { json!([2, 4]) } else { json!([2]) },
-                "entries":[0, 1],"remote":[],"sync_vars":[],
+                "entries":[0, 1, contact],"remote":[],"sync_vars":[],
                 "containers":{},"unknown_nodes":[],"fields":{},"nodes":nodes,
                 "header":{"m_nodesBitCount":3,"m_statesBitCount":1,
                     "m_remoteSyncNodesBitCount":1,"m_syncVarsBitCount":1}
@@ -845,6 +875,7 @@ mod tests {
             apply_actor_health(
                 spawned,
                 notices,
+                &[],
                 source,
                 &impact(damage),
                 false,
@@ -863,12 +894,15 @@ mod tests {
         assert_eq!(variables[&1737], Value::Float(100.0));
         assert_eq!(variables[&478], Value::Bool(false));
         assert_eq!(variables[&900], Value::Float(50.0));
+        // Its contact after its damage, with the same amount.
+        assert_eq!(variables[&901], Value::Float(50.0));
         // The taken modifier's part of the change: 100 → 50.
         assert_eq!(notices[0].target, OTHER);
         assert_eq!(notices[0].parameters[&0x74d], Value::Float(-50.0));
         apply_actor_health(
             &mut spawned,
             &mut notices,
+            &[],
             source,
             &impact(0.0),
             true,
@@ -891,6 +925,46 @@ mod tests {
         assert_eq!(actor_vitals(&spawned, entity).total(), 60.0);
         assert_eq!(actor_variables(&spawned, entity)[&900], Value::Float(50.0));
         set_status(&mut spawned, None);
+        // An Invincible state on itself (Sigma's recalled barrier, `1A2A`
+        // rid77) keeps its pools whole: no 0011, its contact with what the
+        // hit brought (30 ×2 ×0.5), and its modifier credits no one.
+        spawned
+            .actors_mut()
+            .find(|actor| actor.entity == entity)
+            .unwrap()
+            .world
+            .effects
+            .set_invincible(site, Some(entity));
+        let credited = notices.len();
+        hit(&mut spawned, &mut notices, 30.0);
+        assert_eq!(actor_vitals(&spawned, entity).total(), 60.0);
+        let variables = actor_variables(&spawned, entity);
+        assert_eq!(variables[&900], Value::Float(50.0));
+        assert_eq!(variables[&901], Value::Float(30.0));
+        assert_eq!(notices.len(), credited);
+        spawned
+            .actors_mut()
+            .find(|actor| actor.entity == entity)
+            .unwrap()
+            .world
+            .effects
+            .set_invincible(site, None);
+        // Another's graph holds it (the match's set): the same.
+        let mut tags = DamageTags::NONE;
+        let amount = combat_scale([&dealt], DAMAGE_DEALT, &mut tags, &[]).apply(10.0);
+        apply_actor_health(
+            &mut spawned,
+            &mut notices,
+            &[entity],
+            source,
+            &impact(10.0),
+            false,
+            amount,
+            tags,
+            None,
+        );
+        assert_eq!(actor_vitals(&spawned, entity).total(), 60.0);
+        assert_eq!(actor_variables(&spawned, entity)[&901], Value::Float(10.0));
         // 500 ×2 ×0.5 takes the last 60: the actor dies, and its graph's
         // switch on #478e removes it at once.
         hit(&mut spawned, &mut notices, 500.0);
@@ -926,6 +1000,7 @@ mod tests {
             apply_actor_health(
                 spawned,
                 &mut Vec::new(),
+                &[],
                 source,
                 &Impact {
                     knockback: None,
@@ -1014,6 +1089,7 @@ mod tests {
         apply_actor_health(
             &mut spawned,
             &mut notices,
+            &[],
             source,
             &impact,
             false,
@@ -1034,6 +1110,7 @@ mod tests {
         apply_actor_health(
             &mut spawned,
             &mut notices,
+            &[],
             Death {
                 killer: OTHER,
                 ..source

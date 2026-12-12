@@ -73,8 +73,8 @@ pub use scopes::{ParentWrite, ScopeChange, ScopeHit, ScopeLink, ScopeSource};
 use serde_json::Value as Json;
 pub use statuses::{
     ASSIST_DEFENSIVE, ASSIST_OFFENSIVE, AssistLink, BodyEffects, CombatMod, DAMAGE_DEALT,
-    DAMAGE_TAKEN, HEALING_DEALT, HEALING_TAKEN, INVULNERABLE, MODIFIED, PHASED_OUT, PartyFilter,
-    REDUCTION_CAP, Scaled, combat_scale,
+    DAMAGE_TAKEN, HEALING_DEALT, HEALING_TAKEN, MODIFIED, PHASED_OUT, PartyFilter, REDUCTION_CAP,
+    Scaled, UNTOUCHABLE, combat_scale,
 };
 pub(crate) use targets::DEAD as DEAD_FILTER_BIT;
 pub use timers::{AnimationEvent, AnimationRequest};
@@ -1432,6 +1432,12 @@ pub trait World {
         false
     }
 
+    /// An Invincible state (`STU_D07EBF01`, `vm/statuses.rs`) began holding
+    /// `target` (Some) or ended (None). False: this world keeps none.
+    fn set_invincible(&mut self, _site: Site, _target: Option<u32>) -> bool {
+        false
+    }
+
     /// A projectile's speed scale state (`STU_D3F71FCF`) began with its
     /// scale (Some) or ended (None, back to 1). False: this entity is no
     /// projectile the world flies.
@@ -1906,6 +1912,9 @@ pub enum StateKind {
     /// A health floor on the entity while active (`STU_61FE0F01`, the
     /// Workshop's Unkillable, `vm/statuses.rs`).
     Unkillable,
+    /// No damage to its target while active (`STU_D07EBF01`, the
+    /// Workshop's Invincible, `vm/statuses.rs`).
+    Invincible,
     /// A projectile's speed scale while active (`STU_D3F71FCF`,
     /// `vm/statuses.rs`).
     ProjectileSpeed,
@@ -3129,6 +3138,13 @@ impl Component {
         }
         if membership_changed {
             self.natives_changed(&["STU_E72F6348"], world)?;
+            let known = |snapshot: &[(u32, Variables)], entity| {
+                snapshot.iter().any(|(other, _)| *other == entity)
+            };
+            let erased = erase(world);
+            self.run(erased, |vm| {
+                vm.end_retired_pets(|entity| known(previous, entity) && !known(current, entity))
+            })?;
         }
         self.run_now(world)
     }
