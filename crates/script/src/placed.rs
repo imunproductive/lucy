@@ -562,11 +562,15 @@ impl World for EntityWorld<'_, '_> {
         effect.entity == self.entity && self.target_tags.set(effect, active)
     }
 
-    /// Itself, the players, the map's tagged placeables and the entities
-    /// the graphs made.
+    /// Itself, the mode entity, the players, the map's tagged placeables
+    /// and the entities the graphs made. A Workshop effect's scope on its
+    /// entity (Create Effect `1CE8` rid46) removes the effect when the
+    /// entity that made it, the mode entity, is gone
+    /// (`STU_E72F6348(parentEntity1)`).
     fn entity_exists(&self, _site: Site, entity: u32) -> Option<bool> {
         Some(
             entity == self.entity
+                || entity == GAME_MODE_ENTITY
                 || self
                     .shared
                     .players

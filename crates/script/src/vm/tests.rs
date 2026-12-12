@@ -4415,8 +4415,14 @@ fn disabled_button_brings_held_buttons_up_and_drops_presses_until_it_ends() {
     );
 }
 
+/// The held-button states take their entity's logical button down while
+/// they run and up at their end: `AIFireWeapon` its slot's button, the
+/// Workshop's Start Holding / Press Button (`STU_D3CDCF04`, `1D4F` rid15,
+/// `1381` rid2) the button it names on its owner. The entity's
+/// LogicalButton for that button goes down with it (its down subgraph
+/// st1 begins) and comes up at the end.
 #[test]
-fn ai_fire_holds_its_slot_button_until_it_ends() {
+fn held_button_states_hold_their_button_until_they_end() {
     struct Buttons(Option<u8>);
     impl World for Buttons {
         fn ai_weapon_button(&mut self, slot: i64) -> Option<u8> {
@@ -4424,39 +4430,62 @@ fn ai_fire_holds_its_slot_button_until_it_ends() {
             self.0
         }
     }
-    let mut fixture = graph(
-        42,
-        vec![
-            entry(&[(1, "m_beginPlug")]),
-            node(
-                1,
-                "STUStatescriptStateLogicalButton",
-                Some(0),
-                json!({
-                    "m_logicalButton":{"$":"STUConfigVarInt","m_value":42},
-                    "m_80AF45FB":plug(&[(2,"m_beginPlug")], &[1]),
-                }),
-            ),
-            node(2, "STUStatescriptState", Some(1), json!({})),
-            node(
-                3,
-                "STU_D7F9E1C3",
-                Some(2),
-                json!({
-                    "m_14EDDDA7":{"$":"STU_B5A0CAF0"},
-                    "m_20BCEE62":{"$":"STUConfigVarBool","m_value":1},
-                    "m_A60150E2":{"$":"STUConfigVarInt","m_value":3},
-                }),
-            ),
-            on_message(4, 1, 3, "m_beginPlug"),
-            on_message(5, 2, 3, ABORT_PLUG),
-        ],
-        json!([1, 2, 3]),
-        json!([0, 4, 5]),
-    );
-    fixture["fields"]["m_680A2CB2"] = json!([0]);
-    let graphs = Arc::new(store(vec![fixture]));
-    for button in [Some(42), None] {
+    let fixture = |holder: Json| {
+        let mut fixture = graph(
+            42,
+            vec![
+                entry(&[(1, "m_beginPlug")]),
+                node(
+                    1,
+                    "STUStatescriptStateLogicalButton",
+                    Some(0),
+                    json!({
+                        "m_logicalButton":{"$":"STUConfigVarInt","m_value":42},
+                        "m_80AF45FB":plug(&[(2,"m_beginPlug")], &[1]),
+                    }),
+                ),
+                node(2, "STUStatescriptState", Some(1), json!({})),
+                holder,
+                on_message(4, 1, 3, "m_beginPlug"),
+                on_message(5, 2, 3, ABORT_PLUG),
+            ],
+            json!([1, 2, 3]),
+            json!([0, 4, 5]),
+        );
+        fixture["fields"]["m_680A2CB2"] = json!([0]);
+        Arc::new(store(vec![fixture]))
+    };
+    let ai_fire = fixture(node(
+        3,
+        "STU_D7F9E1C3",
+        Some(2),
+        json!({
+            "m_14EDDDA7":{"$":"STU_B5A0CAF0"},
+            "m_20BCEE62":{"$":"STUConfigVarBool","m_value":1},
+            "m_A60150E2":{"$":"STUConfigVarInt","m_value":3},
+        }),
+    ));
+    // As `1D4F` rid15 has it (its button the `#465` of the Workshop
+    // button, here 42 itself).
+    let workshop = |button: i64| {
+        fixture(node(
+            3,
+            "STU_D3CDCF04",
+            Some(2),
+            json!({
+                "m_7E2A700B":{"$":"STUConfigVarInt","m_value":button},
+                "m_14EDDDA7":{"$":"STU_B5A0CAF0"},
+                "m_5E1D2E9C":{"$":"STUConfigVarBool","m_value":0},
+            }),
+        ))
+    };
+    for (graphs, button, held) in [
+        (Arc::clone(&ai_fire), Some(42), Some(42)),
+        (ai_fire, None, None),
+        (workshop(42), None, Some(42)),
+        // Another button: held, but not the LogicalButton's.
+        (workshop(20), None, Some(20)),
+    ] {
         let mut world = Buttons(button);
         let mut component = start(Arc::clone(&graphs), 100, &mut world);
         message(&mut component, 1, &mut world);
@@ -4468,11 +4497,11 @@ fn ai_fire_holds_its_slot_button_until_it_ends() {
         );
         assert_eq!(
             snapshot.instances[&1].states[&2].kind,
-            StateKind::AiFire { button }
+            StateKind::HeldButton { button: held }
         );
         assert_eq!(
             active(snapshot, 1),
-            if button.is_some() {
+            if held == Some(42) {
                 vec![0, 2, 1]
             } else {
                 vec![0, 2]
@@ -4483,7 +4512,7 @@ fn ai_fire_holds_its_slot_button_until_it_ends() {
         assert_eq!(active(snapshot, 1), [0]);
         assert_eq!(
             snapshot.instances[&1].states[&2].kind,
-            StateKind::AiFire { button: None }
+            StateKind::HeldButton { button: None }
         );
     }
 }

@@ -1,6 +1,9 @@
 use super::*;
 use crate::instance::TOURNAMENT_QUANTA;
-use lucy_physics::mover::{modifiers::Operation, sample_movement_flags};
+use lucy_physics::mover::{
+    modifiers::{JUMP_INTENT, Operation},
+    sample_movement_flags,
+};
 use lucy_physics::{
     collision::index::TriangleIndex, contact::world::ContactWorld, mover::settings::MoverSettings,
 };
@@ -3902,6 +3905,96 @@ fn an_ai_hero_deals_his_difficulty_profile_s_damage() {
     assert_eq!(damage(Some(EASY)), [4.0, 8.0, 16.0]);
     assert_eq!(damage(Some(MEDIUM)), [10.0, 20.0, 40.0]);
     assert_eq!(damage(Some(HARD)), [20.0, 40.0, 80.0]);
+}
+
+/// The Workshop's Press Button plays `1381` on the target's body
+/// (`1380` rid1, `STU_00707E1E`): its `STU_D3CDCF04` holds the button for
+/// one server frame (st1 `WaitForServerFrames`), and the body's own
+/// weapon graph takes it as his input's: Soldier: 76's rifle (`0254`
+/// st10) fires one volley with no button in his commands, along his
+/// view. Press Button(Jump) hands the mover `1381`'s jump intent
+/// (MovementMod st2, `m_A9561CA0` 20 set to 1) at once, between two
+/// commands, for its next frame (`WorldDelivery::play_on_body`).
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog"]
+fn workshop_press_button_fires_the_weapon_and_hands_over_the_jump_intent() {
+    use lucy_script::vm::PlayRequest;
+
+    const PRESS: u32 = 0x1381;
+    const BUTTON: u64 = 0x0a40_0000_0000_071e;
+    const PRIMARY_FIRE: u64 = 0x0d80_0000_0000_4a3a;
+    const JUMP: u64 = 0x0d80_0000_0000_4a3f;
+    let (mut runtime, spawn) = hero_body(SOLDIER, None, None);
+    let mover = Mover::new(
+        MoverSettings::default(),
+        Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+        spawn.pose.position,
+        0,
+        0x18,
+    )
+    .unwrap();
+    let mut frame = spawn.frame;
+    // His rifle's volleys over `frames` neutral commands.
+    let mut run = |runtime: &mut PlayerBodyRuntime, frames: u32| {
+        let mut volleys = Vec::new();
+        for _ in 0..frames {
+            frame += 1;
+            let command = Command {
+                frame,
+                ..Command::default()
+            };
+            runtime.advance(command, &mover, BodyStep::Posed).unwrap();
+            for shot in runtime.take_shots(Some(command), &mover) {
+                let PosedShot::Hitscan(shot) = shot else {
+                    panic!("a rifle volley");
+                };
+                volleys.push((frame, shot.direction));
+            }
+        }
+        volleys
+    };
+    // Drawn and ready.
+    assert_eq!(run(&mut runtime, 120), []);
+    let press = |button| PlayRequest {
+        target: spawn.entity,
+        graph: PRESS,
+        variables: Variables::new(),
+        creator: GAME_MODE_ENTITY,
+        parameters: vec![(BUTTON, Value::Asset(button))],
+        policy: 1,
+        caller: GAME_MODE_ENTITY,
+        site: Site {
+            entity: GAME_MODE_ENTITY,
+            instance: 1,
+            graph: 0x1380,
+            node: Some(1),
+        },
+    };
+    assert!(runtime.play_script(&press(PRIMARY_FIRE)).unwrap());
+    // Pressed after the 120 frames above: the volley on the next command.
+    let pressed = spawn.frame + 120;
+    assert_eq!(run(&mut runtime, 60), [(pressed + 1, [0.0, 0.0, 1.0])]);
+    let snapshot = runtime.snapshot().unwrap();
+    assert!(
+        snapshot.diagnostics.is_empty() && !snapshot.instances.values().any(|i| i.graph == PRESS),
+        "{:?}",
+        snapshot.diagnostics
+    );
+    assert!(runtime.play_script(&press(JUMP)).unwrap());
+    let jump = |runtime: &PlayerBodyRuntime| {
+        runtime
+            .movement_modifiers()
+            .unwrap()
+            .scalars
+            .values()
+            .filter(|modifier| modifier.index == JUMP_INTENT)
+            .map(|modifier| (modifier.operation, modifier.value))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(jump(&runtime), [(Operation::Set, 1.0)]);
+    // Gone with `1381` after its server frame.
+    assert_eq!(run(&mut runtime, 1), []);
+    assert_eq!(jump(&runtime), []);
 }
 
 /// Every hero's `0033` asks a health pack for its heal: while the body is

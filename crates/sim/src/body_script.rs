@@ -868,6 +868,12 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         self.component
             .play_script(request, &mut self.world)
             .map_err(unsupported)?;
+        // The played graph's movement mods (Press Button `1381`'s jump
+        // intent) for the mover (`WorldDelivery::play_on_body`).
+        self.modifiers = self
+            .component
+            .movement_modifiers(&mut self.world)
+            .map_err(unsupported)?;
         self.log_assumptions();
         Ok(true)
     }

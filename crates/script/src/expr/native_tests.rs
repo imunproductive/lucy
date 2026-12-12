@@ -1020,6 +1020,26 @@ fn yaw_and_pitch_in_degrees_make_a_direction_and_back() {
         evaluate(&direction(float(yaw), float(pitch)), &mut world),
         start,
     );
+
+    // `Eval_STU_9B5656C5` (0x7FF789BDC8E0): the turn from one direction
+    // to another, the yaw wrapped to ±180 (0x7FF78A75AEC0). Set Facing
+    // `1DB2` rid16 measures from (0, 0, 1).
+    let turn = |from: [f64; 3], to: [f64; 3]| json!({"$":"STU_9B5656C5","m_5E57229B":vector(from),"m_794397AC":vector(to),"m_EE729DCB":0});
+    close(
+        evaluate(&turn([0.0, 0.0, 1.0], start), &mut world),
+        [30.0, -20.0, 0.0],
+    );
+    // From 150° to −150°: 60° on, not 300° back.
+    let behind = |degrees: f64| forward(degrees.to_radians(), 0.0);
+    close(
+        evaluate(&turn(behind(150.0), behind(-150.0)), &mut world),
+        [60.0, 0.0, 0.0],
+    );
+    close(
+        evaluate(&turn(behind(-150.0), behind(150.0)), &mut world),
+        [-60.0, 0.0, 0.0],
+    );
+    close(evaluate(&turn([0.0; 3], start), &mut world), [0.0; 3]);
 }
 
 /// `Eval_STU_6EDA44A7`: points in the entity's frame (side, up, forward),
