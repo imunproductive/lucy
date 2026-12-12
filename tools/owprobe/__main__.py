@@ -214,19 +214,19 @@ CORRECTION_HOOKS = (
 
 
 def trace(p, seconds, out, every=1, reads=(), input_text=None, log=print, scripts=(), camera=True,
-          corrections=False, names=True):
+          corrections=False, names=True, hooks=()):
     """Record frame samples (and any hook records) for `seconds` into a JSONL file; with `input_text` the input
     script starts with the trace; `scripts` graphs are recorded each frame (Probe.sampler); `corrections` hooks
-    the client's correction points for the trace (`compare`). With `names` the file ends with a `names` record
-    (the recorded states' classes and variables' names). Returns (frames, hits)."""
+    the client's correction points for the trace (`compare`); `hooks` are more (name, address, Probe.hook options)
+    for the trace. Each hook's id and name go into the file as a "hook <id> <name>" note. With `names` the file
+    ends with a `names` record (the recorded states' classes and variables' names). Returns (frames, hits)."""
     p.sampler(every=every, reads=list(reads), scripts=list(scripts), camera=camera)
     seq = p.note(f"trace starts ({seconds} s)")
-    hooks = []
-    if corrections:
-        for role, address, options in CORRECTION_HOOKS:
-            hook = p.hook(address, name=role, **options)
-            hooks.append(hook["id"])
-            p.note(f"hook {hook['id']} {role}")
+    installed = []
+    for role, address, options in (*(CORRECTION_HOOKS if corrections else ()), *hooks):
+        hook = p.hook(address, name=role, **options)
+        installed.append(hook["id"])
+        p.note(f"hook {hook['id']} {role}")
     if input_text:
         p.input(script.parse(input_text), clear=True)
     frames = hits = 0
@@ -248,7 +248,7 @@ def trace(p, seconds, out, every=1, reads=(), input_text=None, log=print, script
                 f.write(json.dumps({"kind": "names", "scripts": [
                     {"entity": e, "graph": g, "instance": i, **v} for (e, g, i), v in named.items()]}) + "\n")
     finally:
-        for hook in hooks:
+        for hook in installed:
             p.unhook(hook)
         p.sampler(every=0)
     log(f"{frames} frame samples ({frames / seconds:.1f}/s), {hits} hook hits in {seconds} s -> {out}")
