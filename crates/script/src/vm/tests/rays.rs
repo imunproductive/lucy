@@ -303,6 +303,48 @@ fn authored_screen_scores_use_native_orthographic_projection() {
     );
 }
 
+/// Order 3 (`m_43478CAD`, `0x7FF789BB9570` case 3; Roadhog's Chain Hook
+/// `01C8` st10): nearest to the crosshair on the searcher's orthographic
+/// view first, depth included, a body behind the view last. The eye is
+/// at (0, 1.5, 0) looking along +x (right −z), so a body's middle
+/// (feet + 0.9) projects to x = 0.5 − z/2, y = 0.8, depth (d − 0.1) /
+/// 1999.9; the crosshair, 10 m ahead, to (0.5, 0.5, 9.9 / 1999.9):
+/// the second enemy (25, 0, 0.4) measures 0.04 + 0.09 + (15 / 1999.9)²,
+/// the enemy (5, 0, 0.5) 0.0625 + 0.09 + (5 / 1999.9)², the far one
+/// (1000, 0, 0) 0.09 + (990 / 1999.9)² (first without the depth), the one
+/// behind (−3, 0, 0) `f32::MAX`. The nearest to the centre would be the
+/// enemy.
+#[test]
+fn the_view_order_puts_the_body_nearest_the_crosshair_first() {
+    const FAR_ENEMY: u32 = 0xa000_0303;
+    const BEHIND_ENEMY: u32 = 0xa000_0304;
+    let mut world = Range::new(None);
+    world.bodies[2].feet = [5.0, 0.0, 0.5];
+    world.bodies.push(body(BEHIND_ENEMY, 1, [-3.0, 0.0, 0.0]));
+    world.bodies.push(body(FAR_ENEMY, 1, [1000.0, 0.0, 0.0]));
+    world.bodies.push(body(SECOND_ENEMY, 1, [25.0, 0.0, 0.4]));
+    let fields = json!({
+        "m_05BE62DD":vec3(0.0, 1.5, 0.0),
+        "m_radius":{"$":"STUConfigVarInt","m_value":1001},
+        "m_filter":body_enemies(), "m_8A2905A0":var(30, false),
+        "m_43478CAD":3,
+    });
+    let component = start(
+        one_node("STUStatescriptStateTrackTargets", true, fields),
+        &mut world,
+    );
+    assert_eq!(
+        component.snapshot().unwrap().instances[&1]
+            .variables
+            .get(&30),
+        Some(&Value::Array(
+            [SECOND_ENEMY, ENEMY, FAR_ENEMY, BEHIND_ENEMY]
+                .map(Value::Entity)
+                .to_vec()
+        ))
+    );
+}
+
 /// A body-search predicate, deliberately without a ray-cast profile.
 fn body_enemies() -> Json {
     json!({"$":"STUConfigVarFilter","m_84065FD1":1,"m_1E14CCA8":0,"m_4EA686DB":16,
@@ -444,19 +486,27 @@ fn close(value: &Value, expected: [f64; 3]) -> bool {
 /// The action meets the enemy's capsule before the wall, passing the
 /// caster and the ally its filter leaves out; with masks of zero, or a ray
 /// profile that meets no body, it meets the wall, which has no entity. The
-/// filter's ray profile reaches the map.
+/// filter's ray profile reaches the map. Component-128 hit rules
+/// (`m_93FA1642`, Roadhog's Chain Hook `01C8` rid92) meet no listed body:
+/// the same enemy is met.
 #[test]
 fn the_cast_action_meets_the_nearest_body_its_filter_passes_or_the_map() {
-    let mut world = Range::new(Some(8.0));
-    let component = start(
-        one_node("STU_08D6BA6E", false, cast_fields(enemies())),
-        &mut world,
-    );
-    let values = outputs(&component, &[10, 11, 12, 13]);
-    assert_eq!(values[..2], [Value::Bool(true), Value::Entity(ENEMY)]);
-    assert!(close(&values[2], [4.6, 1.0, 0.0]), "{values:?}");
-    assert!(close(&values[3], [-1.0, 0.0, 0.0]), "{values:?}");
-    assert_eq!(*world.profiles.lock().unwrap(), [Some(PROFILE)]);
+    let mut hook_rules = enemies();
+    hook_rules["m_93FA1642"] = json!([{"$":"STU_1E8E0BC3","m_B5051BCE":{
+        "$":"STU_ABCB02A5","m_DEB2C67E":128,"m_E7094A1D":0,"m_1C0BC578":1,
+        "m_ECAEDBE2":2,"m_BE02E348":0,"m_283D5F20":1}}]);
+    for filter in [enemies(), hook_rules] {
+        let mut world = Range::new(Some(8.0));
+        let component = start(
+            one_node("STU_08D6BA6E", false, cast_fields(filter)),
+            &mut world,
+        );
+        let values = outputs(&component, &[10, 11, 12, 13]);
+        assert_eq!(values[..2], [Value::Bool(true), Value::Entity(ENEMY)]);
+        assert!(close(&values[2], [4.6, 1.0, 0.0]), "{values:?}");
+        assert!(close(&values[3], [-1.0, 0.0, 0.0]), "{values:?}");
+        assert_eq!(*world.profiles.lock().unwrap(), [Some(PROFILE)]);
+    }
 
     let mut world = Range::new(Some(8.0));
     let component = start(
