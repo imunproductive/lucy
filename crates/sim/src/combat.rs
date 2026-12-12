@@ -2181,7 +2181,11 @@ impl Combat {
             tick: world_tick.unwrap_or(context.tick),
         };
         if invincible && !invulnerable {
-            if scene.bots().iter().any(|bot| !bot.dead && bot.entity == impact.entity) {
+            if scene
+                .bots()
+                .iter()
+                .any(|bot| !bot.dead && bot.entity == impact.entity)
+            {
                 scene.bot_hurt(impact.entity, &contact);
             }
             return None;

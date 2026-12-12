@@ -394,10 +394,18 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
             return;
         };
         if !field(&node.fields, "m_69603948").is_null() {
-            self.assume(site, &node.class, "m_69603948 not applied (meaning unknown)");
+            self.assume(
+                site,
+                &node.class,
+                "m_69603948 not applied (meaning unknown)",
+            );
         }
         if !self.world.set_invincible(site, Some(target)) {
-            self.assume(site, &node.class, "no effect (the world keeps no invincible)");
+            self.assume(
+                site,
+                &node.class,
+                "no effect (the world keeps no invincible)",
+            );
         }
     }
 

@@ -307,10 +307,11 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         let site = self.site(id, node);
         let own = match field(&node.fields, "m_target") {
             Json::Null => false,
-            target => self
-                .evaluate(id, node, target, Some(key))
-                .and_then(|target| expr::to_entity(&target))
-                == Some(site.entity),
+            target => {
+                self.evaluate(id, node, target, Some(key))
+                    .and_then(|target| expr::to_entity(&target))
+                    == Some(site.entity)
+            }
         };
         let scale = self
             .evaluate(id, node, field(&node.fields, "m_40AF7E2D"), Some(key))

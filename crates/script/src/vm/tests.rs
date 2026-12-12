@@ -5702,7 +5702,10 @@ fn the_scale_of_a_listed_body_is_its_own_read_through_the_world() {
     let scale = |target: u32, scale_override: Value| {
         let graphs = Arc::new(store(vec![read.clone()]));
         let mut world = PlayerWorld::new(Arc::clone(&graphs), 0xa000_0100, SEARCHER, 0x41, 0, 0);
-        world.targets = Some(vec![body(SEARCHER, 0, [0.0; 3]), body(ALLY, 0, [2.0, 0.0, 0.0])]);
+        world.targets = Some(vec![
+            body(SEARCHER, 0, [0.0; 3]),
+            body(ALLY, 0, [2.0, 0.0, 0.0]),
+        ]);
         let published: Arc<[(u32, Variables)]> =
             Arc::from([(ALLY, Variables::from([(31_210, scale_override)]))]);
         world.install_foreign_snapshot(&published);
@@ -7497,8 +7500,18 @@ fn an_aura_runs_its_graph_on_the_body_until_its_instance_ends() {
                 json!({"m_target":{"$":"STU_B5A0CAF0"},
                     "m_9516110B":{"$":"STUConfigVarFloat","m_value":0.1}}),
             ),
-            node(7, "STU_D07EBF01", Some(5), json!({"m_target":{"$":"STU_B5A0CAF0"}})),
-            node(8, "STU_D07EBF01", Some(6), json!({"m_target":var(40, false)})),
+            node(
+                7,
+                "STU_D07EBF01",
+                Some(5),
+                json!({"m_target":{"$":"STU_B5A0CAF0"}}),
+            ),
+            node(
+                8,
+                "STU_D07EBF01",
+                Some(6),
+                json!({"m_target":var(40, false)}),
+            ),
         ],
         json!([1, 2, 3, 4, 6, 7, 8]),
         json!([0]),

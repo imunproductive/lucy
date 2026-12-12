@@ -461,7 +461,10 @@ fn a_killing_hit_sends_its_damage_message_before_the_death_message() {
         position: [0.0; 3],
     });
     let damage = damage_message(SHOOTER.source, 75.0, splash, hit.direction);
-    let contact = (CONTACT, damage_message(SHOOTER.source, 120.0, splash, hit.direction).1);
+    let contact = (
+        CONTACT,
+        damage_message(SHOOTER.source, 120.0, splash, hit.direction).1,
+    );
     assert_eq!(
         hit_messages(&hit, hit.tags, (120.0, 75.0), None, camera),
         [damage.clone(), contact.clone()]

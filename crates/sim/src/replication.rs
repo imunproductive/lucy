@@ -5219,7 +5219,11 @@ impl WorldDelivery {
                 .body_effects()
                 .is_some_and(|effects| effects.invincible(body.id.entity));
         if invincible {
-            let amount = match self.body_script.as_mut().filter(|script| script.id == body.id) {
+            let amount = match self
+                .body_script
+                .as_mut()
+                .filter(|script| script.id == body.id)
+            {
                 Some(script) => script
                     .runtime
                     .combat_scale(DAMAGE_TAKEN, &mut tags, hit.shooter.source)

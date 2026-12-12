@@ -507,7 +507,11 @@ impl BotScripts {
             .body
             .health_changed()
             .and_then(|()| script.body.take_damage(tick, damage))
-            .and_then(|_| script.body.receive_message(tick, 0, contact, contact_parameters))
+            .and_then(|_| {
+                script
+                    .body
+                    .receive_message(tick, 0, contact, contact_parameters)
+            })
             .and_then(|_| {
                 let frame = tick.max(script.body.frame());
                 script.body.die(frame, parameters)

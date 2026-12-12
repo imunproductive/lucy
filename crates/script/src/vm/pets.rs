@@ -44,7 +44,10 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
     /// takes the bubble's `0053`); Reinhardt's barrier going down when it
     /// breaks is the same (`0095` pos51). Inference: the class has no client
     /// code (`refs/reports/BarrierHeroes.md` "ZaryaBarrier").
-    pub(super) fn end_retired_pets(&mut self, retired: impl Fn(u32) -> bool) -> Result<(), InitFault> {
+    pub(super) fn end_retired_pets(
+        &mut self,
+        retired: impl Fn(u32) -> bool,
+    ) -> Result<(), InitFault> {
         let retired = &retired;
         let keys: Vec<StateKey> = self
             .machine
@@ -52,12 +55,15 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             .instances
             .iter()
             .flat_map(|(&instance, snapshot)| {
-                snapshot.states.iter().filter_map(move |(&raw, state)| match state.kind {
-                    StateKind::CreateEntity {
-                        entity: Some(entity),
-                    } if state.active && retired(entity) => Some(StateKey { instance, raw }),
-                    _ => None,
-                })
+                snapshot
+                    .states
+                    .iter()
+                    .filter_map(move |(&raw, state)| match state.kind {
+                        StateKind::CreateEntity {
+                            entity: Some(entity),
+                        } if state.active && retired(entity) => Some(StateKey { instance, raw }),
+                        _ => None,
+                    })
             })
             .collect();
         for key in keys {
