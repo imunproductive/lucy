@@ -3918,7 +3918,8 @@ fn workshop_press_button_fires_the_weapon_and_hands_over_the_jump_intent() {
         },
     };
     assert!(runtime.play_script(&press(PRIMARY_FIRE)).unwrap());
-    let pressed = frame;
+    // Pressed after the 120 frames above: the volley on the next command.
+    let pressed = spawn.frame + 120;
     assert_eq!(run(&mut runtime, 60), [(pressed + 1, [0.0, 0.0, 1.0])]);
     let snapshot = runtime.snapshot().unwrap();
     assert!(
