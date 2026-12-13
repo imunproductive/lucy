@@ -27,6 +27,18 @@ Before you report, run `just test-affected <install>`: every test, game-install 
 
 Do not run the full game-install suites (`just test-game`, `just test-slow`) for a feature. The integrator (whoever merges) runs them once, after a batch of merges. An agent does not run them before it reports.
 
+## Merging
+
+The integrator lands agent branches with `tools/integrate.py`, from any checkout (it works on the main one):
+
+| Command | What it does |
+| --- | --- |
+| `python tools/integrate.py land <branch>...` | For each branch in turn: merge it into `main` (`--no-ff`), run `fmt-check`, `lint`, `test` and `test-game`, push `main`. A conflict aborts the merge and stops; a failed check stops with the merge commit unpushed on `main`. |
+| `python tools/integrate.py check` | The same checks on `main` as it is (after a merge made by hand). |
+| `python tools/integrate.py batch` | `test-slow` and `test-dpk` on `main`, once after a batch of merges. |
+
+It builds into `../lucy-wt/target-mainline`, which only it uses: an agent's build into that folder once left a stale `lucy-wire` artifact that failed the DPK tier. `test` runs without `LUCY_GAME_DIR`, so a game-install test that lacks its `#[ignore]` fails there. Logs go to `D:/Temp/lucy-integrate` (`LUCY_INTEGRATE_LOGS`), named by `main`'s commit. Settings: `LUCY_GAME`, `LUCY_DPK_ARCHIVE`, `LUCY_INTEGRATE_JOBS` (default 6). Remove a merged agent's worktree with `python tools/wt.py remove <name>` (`--unlink` first removes the links inside it, each link only).
+
 ## Adding a test
 
 - Think carefully before you add a test. Add only tests that you are sure are useful.
