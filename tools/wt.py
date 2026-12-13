@@ -2,13 +2,14 @@
 
     python tools/wt.py new <name> [--base main]   # ../lucy-wt/<name> on branch day/<name>
     python tools/wt.py list
-    python tools/wt.py remove <name> [--force]    # refuses unmerged branches and linked folders
+    python tools/wt.py remove <name> [--force] [--unlink]   # refuses unmerged branches and linked folders
 
 `new` prints the environment the agent must use (its own target folder, the
 build and test caps). `remove` deletes the worktree and its target folder, but
 first refuses when any folder inside the worktree is a junction or symlink:
 `git worktree remove` follows a junction to `research/out` and wiped the main
-checkout's copy twice (2026-11-18, 2026-11-19).
+checkout's copy twice (2026-11-18, 2026-11-19). `--unlink` removes those links first, each link
+itself only (never what it points to).
 """
 
 from __future__ import annotations
@@ -132,10 +133,10 @@ def remove(args: argparse.Namespace) -> None:
     if not path.exists():
         sys.exit(f"no worktree {path}")
     links = links_inside(path)
-    if links:
+    if links and not args.unlink:
         sys.exit(
             "refusing: these folders are links; remove the links themselves first "
-            "(rmdir, not a recursive delete):\n  " + "\n  ".join(map(str, links))
+            "(--unlink, or rmdir; not a recursive delete):\n  " + "\n  ".join(map(str, links))
         )
     branch = dict((p.name, b) for p, b in worktrees()).get(args.name)
     if not args.force:
@@ -145,6 +146,10 @@ def remove(args: argparse.Namespace) -> None:
             sys.exit("refusing: a detached worktree (benchmarks, integration) may be in use (use --force)")
         if branch and not merged(branch):
             sys.exit(f"refusing: {branch} is not merged into main (use --force)")
+    for link in links:
+        # os.rmdir removes a junction or a directory symlink itself, never its target's content.
+        os.rmdir(link)
+        print(f"unlinked {link}")
     git("worktree", "remove", "--force", str(path))
     target = target_dir(args.name)
     if target.exists():
@@ -166,6 +171,7 @@ def main() -> None:
     command = commands.add_parser("remove", help="remove a worktree and its target folder")
     command.add_argument("name")
     command.add_argument("--force", action="store_true")
+    command.add_argument("--unlink", action="store_true", help="remove the links inside first (links only)")
     command.set_defaults(run=remove)
     args = parser.parse_args()
     args.run(args)

@@ -41,7 +41,7 @@ Run these, and nothing more:
 
    If you changed only the dashboard (`web/dashboard`), run `just dashboard-build` (commit `web/dashboard/dist/` with the source), `just dashboard-test`, and `cargo nextest run -p lucy-server --locked dashboard` (the server embeds the build) instead of steps 1-4.
 
-Do not run `just test-game` or `just test-slow` while you work on a feature. They take many minutes and check areas you did not touch. The integrator (whoever merges) runs them once after a batch of merges.
+Do not run `just test-game` or `just test-slow` while you work on a feature. They take many minutes and check areas you did not touch. The integrator (whoever merges) runs them once after a batch of merges, with `python tools/integrate.py` ([testing.md](docs/dev/testing.md#merging)).
 
 ## Game checks
 
@@ -59,6 +59,7 @@ Research is expensive; never let it get lost, and never do it twice.
   - What our own server does (behaviour, assumptions) still goes in `docs/notes/behavior.md`; the report holds the research behind it.
   - If your tools can't write files, put the full report in your final answer, and the integrator saves it.
   - After you write a report or the index, read the file back to check the write landed: appends from a copied shell have failed silently before.
+- **Keep the evidence a report cites** in `D:/Work/Coding/refs/evidence/<YourName>/`, trimmed to what it shows: a `summary.json`, a few screenshots, the lines of a log or a decompilation you quote. A report never cites a `D:/Temp` path. `D:/Temp` is for scratch (game session folders, seeds, build logs) and may be wiped at any time. A Workshop scenario worth running again goes in the repo, in `tools/owprobe/scenarios/`.
 - **Never run an `lucy` binary with the user's state folder** (the default, `C:/Users/imunp/AppData/Roaming/lucy`): give `--state <a temp folder of yours>` to `script query` and other commands. Two agents' queries once broke the user's game data cache there.
 
 ## Leftovers
