@@ -244,7 +244,9 @@ pub(crate) fn map_shapes(
     let mut models: Vec<ModelShapes> = Vec::new();
     // Geometry is shared only by an identical model and effective look.
     let mut index: HashMap<(u64, u64), Option<usize>> = HashMap::new();
-    let mut roots: HashMap<u64, Option<(u64, u64)>> = HashMap::new();
+    // Each definition's root model, its look, and whether that is the model
+    // whose zones break.
+    let mut roots: HashMap<u64, Option<(u64, u64, bool)>> = HashMap::new();
     let mut placed = Vec::new();
     for entity in entities(&data)? {
         if entity.client_id == 0 {
@@ -253,15 +255,22 @@ pub(crate) fn map_shapes(
         let model = match roots.get(&entity.definition) {
             Some(model) => *model,
             None => {
-                let model = root_model(install, entity.definition);
+                let model = match root_model(install, entity.definition) {
+                    Some((model, look)) => {
+                        let first = breakable_model(install, entity.definition)?;
+                        let breaks = first.is_some_and(|first| !first.client_only);
+                        Some((model, look, breaks))
+                    }
+                    None => None,
+                };
                 roots.insert(entity.definition, model);
                 model
             }
         };
-        let Some((model, look)) = model else { continue };
-        if entity.zone_count != 0
-            && breakable_model(install, entity.definition)?.is_some_and(|found| !found.client_only)
-        {
+        let Some((model, look, breaks)) = model else {
+            continue;
+        };
+        if breaks && entity.zone_count != 0 {
             continue;
         }
         let look = model_look_override(&entity).unwrap_or(look);

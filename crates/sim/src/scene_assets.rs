@@ -2317,6 +2317,8 @@ pub(crate) fn install_collision_build(install: PathBuf) -> Arc<CollisionBuild> {
 }
 
 #[cfg(test)]
+mod breakable_tests;
+#[cfg(test)]
 mod ported_tests;
 
 #[cfg(test)]

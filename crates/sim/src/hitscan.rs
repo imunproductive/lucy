@@ -368,15 +368,6 @@ impl PlaceableRays {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn parts_of(&self, entity: u32) -> Vec<(usize, u32)> {
-        self.models
-            .iter()
-            .filter(|part| part.entity == entity)
-            .map(|part| (part.group, part.part))
-            .collect()
-    }
-
     /// Enable or disable one registered query part without changing its
     /// stable ID, pose, or the actual frames of its entity and siblings.
     /// Unknown keys are ignored; the switched group must also be enabled.
