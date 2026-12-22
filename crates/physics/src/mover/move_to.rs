@@ -167,7 +167,7 @@ pub struct MoveKey {
     pub node_rid: u16,
     /// VM callback slot, not part of the native packed identity.
     pub raw_state: u16,
-    pub activation: u16,
+    pub activation: u32,
 }
 
 /// How a move ended: the state finishes or aborts.

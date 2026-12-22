@@ -254,7 +254,7 @@ fn hover_blocks_distinguish_absent_damping_from_an_empty_value() {
 }
 
 #[test]
-fn blink_action_is_delivered_once_without_a_retired_state_row() {
+fn blink_action_bakes_all_configs_and_uses_the_full_owner_frame_without_a_retired_state_row() {
     let graphs = store(vec![graph(
         42,
         vec![
@@ -264,28 +264,42 @@ fn blink_action_is_delivered_once_without_a_retired_state_row() {
                 "STU_A807207A",
                 None,
                 json!({
-                    "m_6A79BD98":float(7.5),
-                    "m_162A28FA":float(0.1),
+                    "m_6A79BD98":float(7.5), "m_CAE7FC6F":float(0.7),
+                    "m_162A28FA":float(0.1), "m_98CE4314":float(1.0),
+                    "m_497165F8":float(1.5), "m_F2FDABB5":float(2.0),
+                    "m_C4B960C1":float(3.0), "m_2F9E2B3B":float(4.0),
+                    "m_8428D2D5":float(5.0), "m_3562DEDE":vector([3.0,4.0,5.0]),
+                    "m_49FEF066":float(90.0),
                 }),
             ),
         ],
         json!([]),
         json!([0]),
     )]);
-    let mut component = start(Arc::new(graphs), 5970, &mut EmptyWorld);
-    // STU float configs are authored binary32, then widened by the VM.
+    let mut component = start(Arc::new(graphs), 0x1234_5678, &mut EmptyWorld);
     assert_eq!(
         component.take_motions(),
-        [Motion::Dash {
-            distance: 7.5,
-            seconds: f64::from(0.1_f32)
+        [Motion::Blink {
+            key: lucy_physics::mover::MoveKey {
+                instance: 1,
+                raw_state: 0,
+                node_rid: 1,
+                activation: 0x1234_5679,
+            },
+            start_frame: 0x1234_5679,
+            config: lucy_physics::mover::blink::Blink {
+                values: [7.5, 0.7, 0.1, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0],
+                target: Some([3.0, 4.0, 5.0]),
+                heading: Some(90.0_f32 * 0.017_453_292),
+            },
         }]
     );
     assert!(component.take_motions().is_empty());
-    assert!(component.take_move_requests(5970).is_empty());
-    for frame in [5971, 5972] {
+    assert!(component.take_move_requests(0x1234_5678).is_empty());
+    for frame in [0x1234_5679, 0x1234_567a] {
         component.advance_frame(frame, &mut EmptyWorld).unwrap();
         assert!(component.take_motions().is_empty());
         assert!(component.take_move_requests(frame).is_empty());
     }
+    assert!(component.snapshot().unwrap().diagnostics.is_empty());
 }

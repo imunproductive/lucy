@@ -67,6 +67,7 @@ impl Machine {
             grapples: BTreeMap::new(),
             ai_moves: BTreeMap::new(),
             hero_selects: BTreeMap::new(),
+            recorders: BTreeMap::new(),
             motions: Vec::new(),
             applied_auras: BTreeMap::new(),
             aura_instances: BTreeMap::new(),

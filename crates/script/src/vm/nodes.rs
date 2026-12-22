@@ -488,7 +488,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 Ok(true)
             }
             "STU_A807207A" => {
-                if !self.dash(id, node)? {
+                if !self.blink(id, node)? {
                     return Ok(false);
                 }
                 self.follow(id, node, "m_outPlug", None, depth)?;
@@ -1322,6 +1322,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 end_ms: 0,
                 frames: 0,
             },
+            "STU_CF950CB5" => StateKind::Recorder,
             "STU_D74D4F47" => StateKind::WaitFrames { target: 0 },
             "STU_91EF24A9" => StateKind::AiCandidate { selected: false },
             "STUStatescriptStateLogicalButton" => StateKind::LogicalButton { down: false },
@@ -1554,6 +1555,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 self.register_tick(key, self.machine.now_ms);
             }
             StateKind::AiMove => self.resolve_ai_move(key, node),
+            StateKind::Recorder => self.begin_recorder(key, node, depth)?,
             StateKind::Rewind { .. } => self.begin_rewind(key, node)?,
             StateKind::WaitFrames { .. } => self.arm_frame_wait(key, node)?,
             StateKind::AiCandidate { .. } => {

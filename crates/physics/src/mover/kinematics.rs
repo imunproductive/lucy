@@ -204,7 +204,7 @@ impl MotionInput {
 }
 
 /// Radians back to s16 turn units, rounded half away from zero.
-fn units(radians: f32) -> i32 {
+pub(super) fn units(radians: f32) -> i32 {
     let scaled = radians * PITCH_UNITS;
     let rounded = if scaled < 0.0 {
         scaled - 0.5

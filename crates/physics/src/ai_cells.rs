@@ -805,6 +805,7 @@ fn invalid(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Er
 
 mod ledge;
 mod query;
+mod ray;
 mod walk;
 
 pub(crate) use ledge::mantle_path;
@@ -812,6 +813,7 @@ pub use ledge::{
     LedgePath, Refusal, START_SEARCH, ledge_path, lift, lift_goal, mode_one, polyline,
 };
 pub use query::{End, Step, client_path};
+pub use ray::WalkRay;
 pub use walk::WalkSearch;
 
 #[cfg(test)]

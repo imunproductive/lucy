@@ -212,9 +212,9 @@ fn horizontal(a: [f64; 3], b: [f64; 3]) -> f64 {
     (a[0] - b[0]).hypot(a[2] - b[2])
 }
 
-/// How far a dash of 7.5 m in 0.1 s gets from the settled spawn facing
-/// `yaw`, run on the mover alone.
-fn mover_dash(scene: &PreparedScene, yaw: i32) -> f64 {
+/// Native kind4 from the settled spawn: C3C810 schedules one slot16 pose;
+/// `.1` is an input threshold, not seven frames of dashing.
+fn mover_blink(scene: &PreparedScene, yaw: i32) -> f64 {
     let hero = scene.heroes().get(TRACER).unwrap();
     let mut mover = scene
         .player_spawn_mover(hero.body, 0, 0, lucy_content::maps::SpawnChoice::First)
@@ -229,12 +229,22 @@ fn mover_dash(scene: &PreparedScene, yaw: i32) -> f64 {
         mover.step_pose_to(rays, command(frame), DT, None).unwrap();
     }
     let start = mover.pose().position;
-    mover.dash(7.5, 0.1);
-    let mut frame = 61;
-    while mover.authored_motion() {
-        frame += 1;
-        mover.step_pose_to(rays, command(frame), DT, None).unwrap();
-    }
+    mover.blink(
+        lucy_physics::mover::MoveKey {
+            instance: 1,
+            raw_state: 0,
+            node_rid: 3,
+            activation: 62,
+        },
+        62,
+        lucy_physics::mover::blink::Blink {
+            values: [7.5, 0.7, 0.1, 1.0, 1.5, 1.0, 1.0, 1.0, 1.0],
+            target: None,
+            heading: None,
+        },
+    );
+    let mut frame = 62;
+    mover.step_pose_to(rays, command(frame), DT, None).unwrap();
     for _ in 0..30 {
         frame += 1;
         mover.step_pose_to(rays, command(frame), DT, None).unwrap();
@@ -242,12 +252,12 @@ fn mover_dash(scene: &PreparedScene, yaw: i32) -> f64 {
     horizontal(start, mover.pose().position)
 }
 
-/// A yaw (in 1/65536 turns) where a dash from the spawn runs its full 7.5 m
+/// A yaw (in 1/65536 turns) where a Blink from spawn reaches its 7.5 m
 /// and one where a wall stops it short.
 fn open_and_walled(scene: &PreparedScene) -> (i32, i32) {
     let reached: Vec<(i32, f64)> = (0..16)
         .map(|eighth| eighth * 4096)
-        .map(|yaw| (yaw, mover_dash(scene, yaw)))
+        .map(|yaw| (yaw, mover_blink(scene, yaw)))
         .collect();
     let open = reached
         .iter()
@@ -309,18 +319,15 @@ fn tracer_blinks_spends_charges_and_recalls() {
     assert_eq!(tracer.charges(), 2);
 
     // Walk back for a second, then Recall.
-    let mut path = BTreeMap::new();
     for _ in 0..60 {
         tracer.step(Command {
             yaw: open,
             forward: -127,
             ..Command::default()
         });
-        path.insert(tracer.frame, tracer.position());
     }
     for _ in 0..140 {
         tracer.idle(1, open);
-        path.insert(tracer.frame, tracer.position());
     }
     let walked = tracer.position();
     let mut began = None;
@@ -330,6 +337,12 @@ fn tracer_blinks_spends_charges_and_recalls() {
         ..Command::default()
     });
     let press = tracer.frame;
+    let then = {
+        let recorder = tracer.world.mover.as_ref().unwrap().recorder().unwrap();
+        recorder.samples()[recorder.cursor(3.0).unwrap()]
+            .movement
+            .position
+    };
     for _ in 0..120 {
         if began.is_none() {
             began = tracer
@@ -342,21 +355,18 @@ fn tracer_blinks_spends_charges_and_recalls() {
     let (frame, start_ms, kind) = began.unwrap();
     assert_eq!(frame, press);
     assert!(tracer.rewind().is_none());
-    // Its frames carry its end, 0.9 s after its begin, and its 3 s of
-    // history in frames, rounded up (`begin_rewind`).
+    // Zero selects the observed normal owner no-copy path. The real 10 Hz
+    // recorder, not a rounded command-frame window, supplies the target.
     assert_eq!(
         kind,
         StateKind::Rewind {
             end_ms: start_ms + 900,
-            frames: 188
+            frames: 0
         }
     );
-    // The rewind starts from the pose of the press and goes 3 s (188 poses
-    // of 16 ms) back, which is 12 poses into the walk.
-    let then = path[&(press - 188)];
     let back = tracer.position();
     assert!(horizontal(back, walked) > 1.0);
-    assert!(horizontal(back, then) < 0.001, "{back:?} vs {then:?}");
+    assert_eq!([back[0], back[2]], [then[0], then[2]]);
 }
 
 /// Blink stops at the wall the mover meets, short of 7.5 m.
@@ -365,7 +375,7 @@ fn tracer_blinks_spends_charges_and_recalls() {
 fn tracer_blink_stops_at_a_wall() {
     let mut tracer = Player::spawn(TRACER);
     let (_, walled) = open_and_walled(&tracer.scene);
-    let expected = mover_dash(&tracer.scene, walled);
+    let expected = mover_blink(&tracer.scene, walled);
     let start = tracer.position();
     tracer.press(BLINK, walled);
     tracer.idle(30, walled);
@@ -3056,5 +3066,72 @@ fn mercy_valkyrie_and_guardian_angel_keep_both_authored_flight_rows() {
     assert!(
         mercy.graph_state(0x10da, 33),
         "Valkyrie remains active after Guardian Angel"
+    );
+}
+
+#[test]
+#[ignore = "requires the derived 104319 game graphs and Practice Range movement collision"]
+fn tracer_recall_restores_authoritative_health_and_the_authored_pre_post_variables_observe_it() {
+    let mut tracer = Player::spawn(TRACER);
+    tracer.idle(200, 0);
+    let frame = tracer.frame;
+    let script = tracer.world.body_script.as_mut().unwrap();
+    let vitals = script.runtime.vitals_mut().unwrap();
+    assert_eq!(vitals.total(), 150.0);
+    vitals.damage(
+        70.0,
+        lucy_script::vitals::Death {
+            time: f64::from(frame) * DT,
+            frame,
+            killer: 0xA000_0301,
+        },
+    );
+    assert_eq!(vitals.total(), 80.0);
+    tracer.press(RECALL, 0);
+    assert!(tracer.rewind().is_some());
+    assert_eq!(
+        tracer
+            .world
+            .body_script
+            .as_ref()
+            .unwrap()
+            .runtime
+            .vitals()
+            .unwrap()
+            .total(),
+        150.0
+    );
+    let variables = &tracer
+        .snapshot()
+        .instances
+        .values()
+        .find(|instance| instance.graph == 0x001a)
+        .unwrap()
+        .variables;
+    // Authored node47 executes before native restore; node48 executes on
+    // rewind end. These IDs are decimal m_identifier values, not stat GUIDs.
+    assert_eq!(variables.get(&1932), Some(&ScriptValue::Float(80.0)));
+    // 0.9 s / .016 s = 56.25 commands, so the timer ends at the57th.
+    tracer.idle(57, 0);
+    assert!(tracer.rewind().is_none());
+    let variables = &tracer
+        .snapshot()
+        .instances
+        .values()
+        .find(|instance| instance.graph == 0x001a)
+        .unwrap()
+        .variables;
+    assert_eq!(variables.get(&7109), Some(&ScriptValue::Float(150.0)));
+    assert_eq!(
+        tracer
+            .world
+            .body_script
+            .as_ref()
+            .unwrap()
+            .runtime
+            .vitals()
+            .unwrap()
+            .total(),
+        150.0
     );
 }

@@ -252,6 +252,11 @@ const RECORD_TAIL_MS: u32 = 250;
 /// actual modifier projection, not a hero, ability flag, graph membership
 /// or guessed timer: Charge's fire-and-forget ability already has no running
 /// flag while its authored wind-up still replaces movement input.
+///
+/// A movement recorder (`STU_CF950CB5`, Recall's `001A` st4) samples the
+/// movement time of component 28, which his client's prediction does not
+/// advance: without records Recall has no path to go back along
+/// (TracerMovement.md).
 pub(crate) fn server_shows_owner_movement(
     snapshot: &Snapshot,
     graphs: &GraphStore,
@@ -261,7 +266,7 @@ pub(crate) fn server_shows_owner_movement(
     if modifiers.is_some_and(|modifiers| modifiers.scalars.values().any(Modifier::replaces_input)) {
         return true;
     }
-    const REGISTRATION: &str = "STU_4773DA56";
+    const READERS: [&str; 2] = ["STU_4773DA56", "STU_CF950CB5"];
     snapshot.instances.values().any(|instance| {
         let Some(graph) = graphs.graph(instance.graph) else {
             return false;
@@ -273,7 +278,7 @@ pub(crate) fn server_shows_owner_movement(
             .any(|(&raw, _)| {
                 graph
                     .state(usize::from(raw))
-                    .is_some_and(|node| node.class == REGISTRATION)
+                    .is_some_and(|node| READERS.contains(&node.class.as_str()))
             })
     })
 }
@@ -7418,7 +7423,7 @@ impl WorldDelivery {
                             instance: request.instance,
                             raw_state: request.raw_state,
                             node_rid: request.node_rid,
-                            activation: request.activation,
+                            activation: u32::from(request.activation),
                         },
                         priority: request.priority,
                         start_frame: Some(request.start_frame),
@@ -7434,7 +7439,7 @@ impl WorldDelivery {
                         request.instance == key.instance
                             && request.raw_state == key.raw_state
                             && request.node_rid == key.node_rid
-                            && request.activation == key.activation
+                            && u32::from(request.activation) == key.activation
                     })
                     .expect("a native completion belongs to a held state");
                 // Retired rows may still produce native hook results.
@@ -7933,16 +7938,22 @@ fn hero_vitals(scene: &PreparedScene, hero: u64) -> Vitals {
         .vitals()
 }
 
-/// Hand a body's new dashes, rewinds and velocity actions to its mover;
-/// they run from the next pose on (`lucy_physics::mover::motion`,
+/// Hand a body's new Blinks, recorders, rewinds and velocity actions to its
+/// mover; they run from the next pose on (`lucy_physics::mover::motion`,
 /// [`Mover::act_on_velocity`]). Players', AI heroes' and training bots'
 /// bodies alike ([`crate::bots::Bot::start_motions`]).
 pub(crate) fn start_motions(mover: &mut Mover, motions: Vec<Motion>, dt: f64) {
     for motion in motions {
         match motion {
-            Motion::Dash { distance, seconds } => mover.dash(distance, seconds),
-            Motion::Rewind { seconds, duration } => mover.rewind(seconds, duration, dt),
-            Motion::EndRewind { finished } => mover.end_rewind(finished),
+            Motion::Blink {
+                key,
+                start_frame,
+                config,
+            } => mover.blink(key, start_frame, config),
+            Motion::Record { key, config } => mover.start_recording(key, config, dt),
+            Motion::EndRecord { key } => mover.end_recording(key),
+            Motion::Rewind { key, config } => mover.rewind(key, config, dt),
+            Motion::EndRewind { seconds } => mover.end_rewind(seconds),
             Motion::Velocity(element) => mover.act_on_velocity(element),
         }
     }

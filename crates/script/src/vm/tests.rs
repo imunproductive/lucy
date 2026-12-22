@@ -19,6 +19,7 @@ mod motions;
 mod move_to;
 mod placement;
 mod rays;
+mod recall;
 mod track;
 
 /// Quick Draw's actual emote pose channels drive `023A`'s Watch nodes,

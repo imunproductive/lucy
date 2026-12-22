@@ -3060,6 +3060,7 @@ fn state_payload(
             // reader and property block are all 0x7FF78ABF5640: no targets,
             // colours, priorities, renderer handles or binding payload.
             | StateKind::LookModifier
+            | StateKind::Recorder
             | StateKind::Watch
             | StateKind::FilterArray
             | StateKind::Switch { .. }

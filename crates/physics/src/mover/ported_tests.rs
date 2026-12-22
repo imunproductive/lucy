@@ -13,7 +13,7 @@ use std::{
 use lucy_wire::commands::{CROUCH, Command, JUMP};
 
 use super::{
-    Mover, STEP,
+    Mover,
     ground::standing_capsule,
     posture::{Posture, snap},
     settings::MoverSettings,
@@ -64,6 +64,8 @@ pub(super) fn python_mover_records() -> BTreeMap<String, serde_json::Value> {
         .collect()
 }
 
+/// Positions and velocities use the reference mover's exact 1/1024 grid.
+const STEP: f64 = 1.0 / lucy_wire::entity::POSITION_UNITS;
 const TICK: f64 = 0.016;
 /// The team proxy categories (`MOVER` in `ow174/game/collision.py`).
 const MOVER: u16 = 0x18;
@@ -1794,6 +1796,8 @@ fn flight_rows_preserve_hook_propagation_and_settle_the_default_spring() {
     assert_eq!(body.velocity()[1], 2.799_804_687_5);
 
     // An earlier kind3 must really acquire and claim slot8 before kind16.
+    // Native wall and ordinary capsule casts use the owner's geometry mask;
+    // the wall's scene-admission flags0x1081 are a separate query-header word.
     // Both leave slot10 unhandled: B4B1D0 settles once, not once inside
     // Wall's ordinary posture transition and again after Flight's hold.
     let wall = Behaviour::WallClimb(super::wall_climb::WallClimb {
@@ -1871,4 +1875,94 @@ fn flight_rows_preserve_hook_propagation_and_settle_the_default_spring() {
     // above: retain the independently derived native f32/grid result.
     assert_eq!(climbing.posture.spring_offset().to_bits(), 0x3ebf_a400);
     assert_eq!(f64::from(climbing.posture.spring_speed()), -7.854_492_187_5);
+}
+
+/// Raw B61930 entry/return lanes from the locked Tracer native capture.
+/// Includes the identical rollback replay, jumping, a short wall result,
+/// and a diagonal ground result. These are native float bits, not a
+/// tolerance against an approximate dash or an all32 acceptance claim.
+#[test]
+#[ignore = "requires derived 104319 Practice Range movement collision and AI cells"]
+fn tracer_blink_solver_matches_the_captured_native_float_lanes() {
+    let map = Map::practice_range();
+    let cells = crate::ai_cells::AiCells::load(crate::ai_cells::file(
+        &lucy_testkit::runtime_dir(),
+        0x0800_0000_0000_0688,
+    ))
+    .unwrap();
+    let cases = [
+        (
+            [0x425a4300, 0x3fc00100, 0x42289700],
+            [0x425a4300, 0x3f7fffec, 0x42289700],
+            [0xbe2bc675, 0x00000000, 0xbf7c5f56],
+            [0x00000000, 0x00000000, 0x80000000],
+            16777216,
+            [0x42553ab0, 0x3f7fffea, 0x420b03d4],
+        ),
+        (
+            [0x425a4300, 0x3fc00100, 0x42289700],
+            [0x425a4300, 0x3f7fffec, 0x42289700],
+            [0xbe2bc675, 0x00000000, 0xbf7c5f56],
+            [0x00000000, 0x00000000, 0x80000000],
+            16777216,
+            [0x42553ab0, 0x3f7fffea, 0x420b03d4],
+        ),
+        (
+            [0x42553b00, 0x3fcbc100, 0x420b0600],
+            [0x42553b00, 0x3f8bc000, 0x420b0600],
+            [0x34222169, 0x00000000, 0xbf800000],
+            [0x00000000, 0x00000000, 0x00000000],
+            16778245,
+            [0x42553b00, 0x3f83230e, 0x41da0c00],
+        ),
+        (
+            [0x42553b00, 0x401ec080, 0x41da0a00],
+            [0x42553b00, 0x3ffd8000, 0x41da0a00],
+            [0x3f800000, 0x00000000, 0xb42eef4c],
+            [0x00000000, 0x00000000, 0x00000000],
+            16778245,
+            [0x425f836a, 0x3ffd7ffe, 0x41ddcc5b],
+        ),
+        (
+            [0x42553b00, 0x3fbf5200, 0x419e0800],
+            [0x42553b00, 0x3f80000c, 0x419e0800],
+            [0x3f3504f3, 0x00000000, 0x3f3504f4],
+            [0x00000000, 0x00000000, 0x00000000],
+            16778240,
+            [0x426a7194, 0x3f8c0037, 0x41c87529],
+        ),
+    ];
+    for (origin, feet, forward, throttle, flags, expected) in cases {
+        let body = CharacterBody::new(
+            Arc::clone(&map.contacts),
+            CapsulePose {
+                position: origin.map(f32::from_bits),
+                radius: 0.5,
+                top: 1.0,
+            },
+            0x08,
+        );
+        let actual = super::blink::solve(
+            &body,
+            Some(&cells),
+            super::blink::Blink {
+                values: [7.5, 0.7, 0.1, 1.0, 1.5, 1.0, 1.0, 1.0, 1.0],
+                target: None,
+                heading: None,
+            },
+            super::blink::Frame {
+                feet: feet.map(f32::from_bits),
+                flags,
+                query_category: 8,
+                forward: forward.map(f32::from_bits),
+                throttle: throttle.map(f32::from_bits),
+                stand_height: 2.0,
+                circle_radius: 0.45,
+                circle_rays: 8,
+                slope_degrees: 45.0,
+            },
+        )
+        .unwrap();
+        assert_eq!(actual.map(f32::to_bits), expected);
+    }
 }

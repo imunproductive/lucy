@@ -137,7 +137,8 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             StateKind::HeroSelect => {
                 self.machine.hero_selects.remove(&key);
             }
-            StateKind::Rewind { .. } => self.machine.motions.push(Motion::EndRewind { finished }),
+            StateKind::Rewind { .. } => self.end_rewind(id, node),
+            StateKind::Recorder => self.end_recorder(key, depth + 1)?,
             StateKind::Status => {
                 self.world.set_status(self.site(id, node), None);
             }
@@ -335,6 +336,8 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 } else if matches!(kind, StateKind::Ability { .. }) {
                     self.unlink_ability_stack(key, 0)?;
                     self.finish_cooldown(key)?;
+                } else if kind == StateKind::Recorder {
+                    self.end_recorder(key, 0)?;
                 } else {
                     self.unlink_single_output(key, 0)?;
                 }
@@ -352,14 +355,18 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                     _ => None,
                 })
                 .collect();
-            if self.machine.snapshot.instances[&id]
+            let rewinds: Vec<_> = self.machine.snapshot.instances[&id]
                 .states
-                .values()
-                .any(|state| state.active && matches!(state.kind, StateKind::Rewind { .. }))
-            {
-                self.machine
-                    .motions
-                    .push(Motion::EndRewind { finished: false });
+                .iter()
+                .filter(|(_, state)| state.active && matches!(state.kind, StateKind::Rewind { .. }))
+                .map(|(&raw, _)| raw)
+                .collect();
+            for raw in rewinds {
+                let node = self
+                    .graph(id)
+                    .state(usize::from(raw))
+                    .expect("active rewind");
+                self.end_rewind(id, node);
             }
             // Its persistent senders let their message go
             // ([`Self::end_send_state`]).

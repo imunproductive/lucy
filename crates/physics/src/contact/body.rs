@@ -145,6 +145,12 @@ impl CharacterBody {
         self.pose.radius
     }
 
+    /// ADAA70's actual 8/16/24 mover category. Blink's sphere queries use
+    /// this value; its separate triangle helper uses fixed category 64.
+    pub fn category(&self) -> u16 {
+        self.category
+    }
+
     pub fn world(&self) -> &ContactWorld {
         &self.world
     }
