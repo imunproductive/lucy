@@ -1,6 +1,8 @@
 //! The map derivations (`game_maps`, `ai_spawners`, the collision caches)
 //! against the runtime pack.
 
+use std::{collections::BTreeSet, path::Path};
+
 use lucy_assets::{DERIVATIONS, Difference, Install, diff};
 
 #[path = "support/collision_legacy.rs"]
@@ -79,6 +81,35 @@ fn ai_spawners_matches_the_pack() {
     check("ai_spawners");
 }
 
+/// Where `map`'s props stand that the server breaks and that stop a mover
+/// while whole, in the map's order, each with its model and look.
+fn breakable_props(install: &Install, pack: &Path, map: &str) -> Vec<([f32; 3], String)> {
+    let derivation = DERIVATIONS
+        .iter()
+        .find(|derivation| derivation.name == "game_map_breakables")
+        .unwrap();
+    let outputs = (derivation.derive)(install, pack).unwrap();
+    let list: serde_json::Value = serde_json::from_slice(&outputs[0].bytes).unwrap();
+    let stops = |part: &serde_json::Value| {
+        part["stands"] != "once_broken"
+            && part["category"].as_u64().unwrap() & 0x1081 != 0
+            && part["mask"].as_u64().unwrap() & 0x18 != 0
+    };
+    let props = list["maps"][map].as_array().unwrap().iter();
+    props
+        .filter(|prop| prop["client_only"] == false)
+        .filter_map(|prop| {
+            let model = prop["model"].as_str().unwrap();
+            let parts = list["models"][model]["parts"].as_array().unwrap();
+            let position = |axis: usize| prop["position"][axis].as_f64().unwrap() as f32;
+            parts
+                .iter()
+                .any(stops)
+                .then(|| (std::array::from_fn(position), model.to_owned()))
+        })
+        .collect()
+}
+
 /// The Practice Range's collision cache against the pack's `0688.col`.
 ///
 /// Known difference: the pack's cache came from a prop catalogue whose tool
@@ -95,9 +126,11 @@ fn ai_spawners_matches_the_pack() {
 /// all geometric/header/placement comparisons remain exact.
 ///
 /// Known difference since format 9: the props that break aren't in the
-/// cache (`game_map_breakables` has them). On the Range those are the 7 of
-/// definition 04D0, 2 of 0572 and 3 of 04AB, and their models 10C6, 1104
-/// and 1102, which nothing else on it has: 12 placements and 3 models fewer.
+/// cache but in `game_map_breakables`, which says here which of the pack's
+/// placements and models are missing. This has not run against the Python
+/// pack yet, which wasn't at hand (2026-12-23), only against a stand-in
+/// made from the format 8 cache of Lucy itself: that shows that format 9 is
+/// format 8 without those props, not that it matches the pack.
 #[test]
 #[ignore = "requires an Overwatch 1.74 install and a runtime pack (just test-assets <install> <pack>)"]
 fn collision_matches_the_pack() {
@@ -120,13 +153,18 @@ fn collision_matches_the_pack() {
 
     let derived = collision_legacy::Geometry::from(read_cache(output.bytes.as_slice()).unwrap());
     let mut oracle = collision_legacy::read(&std::fs::read(pack.join(&output.path)).unwrap());
+    let breakable = breakable_props(&install, &pack, "0x0800000000000688");
+    let breakable_models: BTreeSet<_> = breakable.iter().map(|(_, model)| model).collect();
+    assert!(!breakable.is_empty());
     let mut header = derived.header.clone();
-    assert_eq!((header.models, oracle.header.models), (38, 33));
+    assert_eq!(header.models + breakable_models.len(), 41);
+    assert_eq!(oracle.header.models, 33);
     header.models = oracle.header.models;
-    assert_eq!((header.placements, oracle.header.placements), (163, 175));
+    assert_eq!(oracle.header.placements, 175);
+    assert_eq!(header.placements + breakable.len(), 175);
     header.placements = oracle.header.placements;
     let props = header.source.insert("props".into(), 175.into());
-    assert_eq!(props, Some(163.into()));
+    assert_eq!(props, Some((175 - breakable.len()).into()));
     assert_eq!(header, oracle.header);
     assert_eq!(derived.meshes, oracle.meshes);
     assert_eq!(derived.hulls, oracle.hulls);
@@ -149,22 +187,26 @@ fn collision_matches_the_pack() {
         assert_eq!(triangle.surface, 0);
         triangle.surface = 1;
     }
-    let breaks: Vec<_> = oracle
-        .models
-        .iter()
-        .map(|model| !derived.models.contains(model))
-        .collect();
-    let broken: Vec<_> = (0..breaks.len())
-        .filter(|&model| breaks[model])
-        .map(|model| {
-            let of = oracle.placements.iter().map(|placed| placed.model as usize);
-            of.filter(|&placed| placed == model).count()
-        })
-        .collect();
-    assert_eq!(broken, [7, 2, 3]);
-    oracle
-        .placements
-        .retain(|placement| !breaks[placement.model as usize]);
+    let (broken, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut oracle.placements)
+        .into_iter()
+        .partition(|placement| {
+            breakable
+                .iter()
+                .any(|(position, _)| *position == placement.translation)
+        });
+    let places: Vec<_> = broken.iter().map(|placed| placed.translation).collect();
+    let listed: Vec<_> = breakable.iter().map(|(position, _)| *position).collect();
+    assert_eq!(places, listed);
+    let mut breaks = vec![false; oracle.models.len()];
+    for placement in &broken {
+        breaks[placement.model as usize] = true;
+    }
+    assert_eq!(
+        breaks.iter().filter(|&&breaks| breaks).count(),
+        breakable_models.len()
+    );
+    assert!(kept.iter().all(|placed| !breaks[placed.model as usize]));
+    oracle.placements = kept;
     for placement in &mut oracle.placements {
         let before = &breaks[..placement.model as usize];
         placement.model -= before.iter().filter(|&&breaks| breaks).count() as u32;
