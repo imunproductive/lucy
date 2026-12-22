@@ -301,11 +301,7 @@ impl SpawnedEntities {
                 component.receive_message(source.killer, contact, parameters, world)?;
                 return Ok(());
             }
-            for (id, value) in [
-                (253, world.vitals.total()),
-                (1732, world.vitals.total()),
-                (1737, world.vitals.maximum()),
-            ] {
+            for (id, value) in world.vitals.health_variables() {
                 component.set_entity_variable(id, lucy_script::wire::Value::Float(value), world)?;
             }
             component.set_entity_variable(
@@ -904,6 +900,110 @@ mod tests {
             model_frames: None,
             spawned: Vec::new(),
             movement_parent: None,
+        }
+    }
+
+    /// An attached actor (`STU_72DDE005`) stands where its parent takes it,
+    /// whatever its definition. Its create gives the client a movement state
+    /// only for an entity with component 28: with one for another entity the
+    /// client leaves the match (Moira's Fade, `1ED3`).
+    #[test]
+    fn an_attached_actor_follows_its_parent_with_or_without_a_movement_state() {
+        use lucy_wire::entity::MovementParent;
+        const PARENT: u32 = 0xa000_0101;
+        const ATTACH: u64 = 0x0240_0000_0000_0003;
+        for movement in [true, false] {
+            let graphs = GraphStore::from_json(
+                &serde_json::to_vec(&serde_json::json!({
+                    "version": 1, "bodies": {}, "missing": [],
+                    "entities": { "0x0400000000001234": {
+                        "hero": null, "name": "attached", "manager": null, "weapons": [],
+                        "graphs": [{"graph": 42, "m_1EB5A024": null, "m_75408640": 0}],
+                        "movement": movement, "target_tags": []
+                    }},
+                    "graphs": [{
+                        "index": 42, "items": 2, "states": [0], "entries": [1], "remote": [],
+                        "sync_vars": [], "containers": {}, "unknown_nodes": [], "fields": {},
+                        "header": {"m_nodesBitCount": 1, "m_statesBitCount": 1,
+                            "m_remoteSyncNodesBitCount": 1, "m_syncVarsBitCount": 1},
+                        "nodes": [
+                            {"pos": 0, "class": "STU_72DDE005", "uid": 0, "rid": 0,
+                             "remote": -1, "state": 0, "client_only": false,
+                             "server_only": false, "fields": {
+                                "m_2BBEEAB8": true, "m_ADEB6E05": false,
+                                "m_3E3E203A": {"$": "STUConfigVarDynamic",
+                                    "m_identifier": 10, "m_60DB8F99": 1},
+                                "m_4B679A9F": {"$": "STUConfigVarVec3",
+                                    "m_value": {"X": 0.5, "Y": 1.0, "Z": 2.0}}}},
+                            {"pos": 1, "class": "STUStatescriptEntryGameMessage", "uid": 1,
+                             "rid": 1, "remote": -1, "state": null, "client_only": false,
+                             "server_only": false, "fields": {
+                                "m_gameMessage": {"m_gameMessage": "0x0240000000000003"},
+                                "m_outPlug": {"$": "Plug", "links": [[0, "m_beginPlug"]]}}}
+                        ]
+                    }]
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            let mut candidates = vec![body(PARENT, 0, [10.0, 0.0, 0.0])];
+            let mut actor = Actor::start(
+                Arc::new(graphs),
+                0x8f00_0042,
+                Site {
+                    entity: PARENT,
+                    instance: 1,
+                    graph: 1,
+                    node: None,
+                },
+                EntityCreation {
+                    definition: 0x0400_0000_0000_1234,
+                    position: Some([1.0, 2.0, 3.0]),
+                    ..EntityCreation::default()
+                },
+                0,
+                0,
+                PARENT & !0xff,
+                0,
+                0,
+                42,
+                0.0,
+                None,
+                &Arc::from([]),
+                0,
+                false,
+                &mut candidates,
+            )
+            .unwrap();
+            assert_eq!(actor.create.movement.is_some(), movement);
+            assert_eq!(actor.create.position, [1.0, 2.0, 3.0]);
+            actor
+                .run(&mut candidates, |component, world| {
+                    component.set_entity_variable(10, Value::Entity(PARENT), world)?;
+                    component.receive_message(0, ATTACH, Variables::new(), world)?;
+                    Ok(())
+                })
+                .unwrap();
+            for (frame, x) in [(43, 10.0), (44, 20.0)] {
+                candidates[0].feet = [x, 0.0, 0.0];
+                actor.advance_frame(frame, &mut candidates).unwrap();
+                assert_eq!(actor.world.position, [x + 0.5, 1.0, 2.0]);
+                assert_eq!(actor.model_frame().translation, actor.world.position);
+                assert_eq!(actor.create.position, [x as f32 + 0.5, 1.0, 2.0]);
+                let sent = actor
+                    .create
+                    .movement
+                    .map(|sent| (sent.parent, sent.position));
+                let local = MovementParent {
+                    entity: PARENT,
+                    node: 0,
+                };
+                assert_eq!(
+                    sent,
+                    movement.then_some((Some(local), [0.5, 1.0, 2.0])),
+                    "frame {frame}"
+                );
+            }
         }
     }
 

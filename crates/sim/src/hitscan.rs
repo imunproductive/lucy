@@ -37,6 +37,7 @@ use lucy_physics::{
 };
 use lucy_script::{
     expr::EntityTransform,
+    vitals::HealedPools,
     vm::{MapHit, MapRays},
     weapons::{ActorRadii, DamageTags, HitDefinition},
 };
@@ -1346,6 +1347,8 @@ pub struct Impact {
     /// What the body takes as healing when it is an ally the hit strikes
     /// ([`HitDefinition::ally_heal`]); 0: an ally takes nothing.
     pub heal: f64,
+    /// The pools a heal fills.
+    pub pools: HealedPools,
     /// The direct ModifyHealth force, not an explosion's separately handled push.
     pub knockback: Option<std::sync::Arc<lucy_script::weapons::DirectHitForce>>,
 }
@@ -1420,6 +1423,7 @@ impl HitscanShot {
             loadout: self.hit.loadout,
             tags: self.hit.tags,
             heal: self.hit.ally_heal(),
+            pools: HealedPools::ALL,
             knockback: self.hit.knockback.clone(),
         }))
     }
@@ -1545,6 +1549,7 @@ mod tests {
                 loadout: RIFLE.loadout,
                 tags: RIFLE.tags,
                 heal: 0.0,
+                pools: HealedPools::ALL,
                 knockback: None,
             }
         );
