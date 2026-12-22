@@ -1672,6 +1672,8 @@ mod tests {
             0,
             0,
         );
+        // A spawned actor starts possessed by nobody.
+        world.bodies = None;
         world.projectile_shooter = Some(SHOOTER);
         world.targets = Some(vec![TargetCandidate {
             controller: Some(CASTER_CONTROLLER),

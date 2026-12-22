@@ -1188,10 +1188,13 @@ mod tests {
         assert_eq!(read(&script, 604), Value::Integer(333));
         // What the current body's script holds now goes before the
         // snapshot of the tick before, and only for the current body.
+        // The states that read it re-evaluate with the script's next run.
         script.sync_body_variables(|_| Value::Integer(555)).unwrap();
+        script.component.run_now(&mut script.world).unwrap();
         assert_eq!(read(&script, 603), Value::Integer(555));
         assert_eq!(read(&script, 604), Value::Integer(333));
         script.sync_body_variables(|_| Value::Integer(444)).unwrap();
+        script.component.run_now(&mut script.world).unwrap();
         script
             .possessed(BodyPossession::same(Some(MECH)), SOLDIER)
             .unwrap();
@@ -1201,6 +1204,7 @@ mod tests {
         let empty: Arc<[(u32, Variables)]> = Arc::from([]);
         script.set_map_variables(&empty).unwrap();
         script.sync_body_variables(|_| Value::Null).unwrap();
+        script.component.run_now(&mut script.world).unwrap();
         assert_eq!(read(&script, 603), Value::Null);
         assert_eq!(read(&script, 604), Value::Null);
     }

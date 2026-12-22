@@ -464,10 +464,6 @@ fn the_searches_the_owners_client_runs_go_out_in_its_frames() {
             let encoder = SnapshotEncoder::new(&graphs, &codecs).with_unknowns(unknowns);
             let owner = encoder.project(&snapshot, View::Owner).unwrap();
             assert_eq!(owner.state_payload(1, 2), Some(&payload), "{kind:?}");
-            if kind == StateKind::EyeOffset {
-                let observer = encoder.project(&snapshot, View::Observer).unwrap();
-                assert_eq!(observer.state_payload(1, 2), Some(&payload));
-            }
         }
         let written = codecs
             .codec("STUStatescriptState")

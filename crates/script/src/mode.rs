@@ -1783,10 +1783,11 @@ mod tests {
                 );
             }
         }
+        // A controller is its own only once it has a body.
         world.players[0].bodies = BodyPossession::default();
         assert_eq!(
             world.related_entity(mode_site(), EntityRelation::Controller, 0x100),
-            Some(0x100)
+            Some(0)
         );
     }
 

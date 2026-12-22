@@ -635,7 +635,7 @@ fn adopting_an_actor_retains_its_live_instances_variables_and_health() {
     let mut mode_graph = graph.clone();
     mode_graph["index"] = json!(43);
     mode_graph["entries"] = json!([]);
-    let native = json!({"hero":null,"name":"Native",
+    let native = json!({"hero":null,"name":"Native","pet":true,
         "graphs":[{"graph":42,"m_75408640":0}],"manager":42,"weapons":[null,42]});
     let mut copied = native.clone();
     copied["hero"] = json!(format!("0x{COPIED_HERO:016X}"));
