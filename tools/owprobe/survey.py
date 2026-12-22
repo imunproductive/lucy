@@ -11,14 +11,17 @@ holds one rule per ability. The runner presses Interact to run the next one: it 
 scenario, puts the player back at `at` with full health, no cooldowns and full ultimate charge, and makes this
 scenario's dummies. The recording starts once they stand there.
 
-`<out>/voice.json` has the voice lines from the join to the first scenario (VoiceLog). `<out>/memory.jsonl` has the PC's and the server's memory, once a second. Out, per ability in `<out>/<n>-<ability>/`: events.jsonl (the trace), server.log (the server's lines of that time),
-watch.json (health, place and auras of every body and spawned entity, as the client has them, 3-5 times a
-second), the screenshots, and result.json: `began` (the states of the hero's graphs that began on the client and on
-the server), `health`, `spawned`, `moved`, `auras`, `shots` (what every hitscan shot met, on
-the client and on the server), `control` and `void` (whether the
-dummies' shots hurt the player before his input: without that nothing is said of a barrier), the player's feet on
-both sides, the accepted corrections and
-the graph content the server skipped or assumed. `<out>/survey.json` has them all.
+Out, for the match: `<out>/survey.json` (every result), voice.json (the voice lines the client got or started, from
+the join on: VoiceLog) and memory.jsonl (the PC's and the server's memory, once a second).
+Out, per ability in `<out>/<n>-<ability>/`: events.jsonl (the trace), server.log (the server's lines of that time),
+watch.json (health, place and auras of every body and spawned entity, as the client has them, 3-5 times a second),
+the screenshots, and result.json:
+- `began`: the states of the hero's graphs that began on the client and on the server;
+- `health`, `spawned`, `moved`, `auras`; the player's feet on both sides and the accepted corrections;
+- `shots`: what every hitscan shot met, on the client and on the server;
+- `control`, `void`: whether the dummies' shots hurt the player before his input. Without that nothing is said of a
+  barrier;
+- the graph content the server skipped or assumed.
 """
 import argparse
 import json
@@ -124,7 +127,9 @@ def survey_script(abilities, at=AT, facing=FACING, map="Hanamura", mode="Assault
         for bot in bots:
             if bot.fire:
                 who = f"Players In Slot({bot.slot}, Team {bot.team})"
-                lines.append(f"Start Facing({who}, Direction Towards(Eye Position({who}), Eye Position(Event Player)), "
+                # At the chest: head shots, twice the damage, killed him before some abilities had worked.
+                lines.append(f"Start Facing({who}, Direction Towards(Eye Position({who}), "
+                             f"Add(Position Of(Event Player), {vector((0.0, ground.CHEST, 0.0))})), "
                              "360, To World, Direction And Turn Rate);")
                 lines.append(f"Start Holding Button({who}, Button(Primary Fire));")
         if any(bot.fire for bot in bots):
@@ -456,31 +461,32 @@ def shots_met(events, log):
 
 
 class VoiceLog:
-    """The voice lines the client gets or starts from the join to the first scenario: `start` is open_match's
-    `joined`, `finish` writes voice.json. message: a line the server sent (27500: speaker, stimulus, line); play: a
-    line the client chose and played itself; state: a VoiceStimulus state beginning on the client. These are
-    receipts and starts: whether a line was heard is not measured."""
+    """The voice lines the client gets or starts, from the join to the match's end: `start` is open_match's `joined`,
+    `collect` reads the new records (often enough that the ring keeps them), `finish` writes voice.json. message: a
+    line the server sent (27500: speaker, stimulus, line); play: a line the client chose and played itself; state: a
+    VoiceStimulus state beginning on the client. These are receipts and starts: whether a line was heard is not
+    measured."""
     HOOKS = (("message", 0x7FF789A22CD0, ["[r8+0x78]:u32", "[r8+0x88]:u64", "[r8+0x90]:u64"]),
              ("play", 0x7FF78990DEB0, ["rcx", "rdx", "r8", "r9"]),
              ("state", 0x7FF789C53F70, ["rcx", "rdx", "r8", "r9"]))
 
     def start(self, s):
         p = s.probe
-        self.seq = p.note("voice log")
+        self.at, self.records = max(p.note("voice log") - 1, 0), []
         self.began = datetime.now(timezone.utc)
         self.hooks = {p.hook(address, name="voice-" + name, reads=reads, stack=6)["id"]: name
                       for name, address, reads in self.HOOKS}
 
-    def finish(self, s, path):
-        p, seq, records = s.probe, self.seq - 1, []
+    def collect(self, p):
         while True:
-            got = p.fetch(max(seq, 0), ("hit", "text"), ())
-            records += got["records"]
-            if got["next"] == seq or not got["records"]:
-                break
-            seq = got["next"]
-        for ident in self.hooks:
-            p.unhook(ident)
+            got = p.fetch(self.at, ("hit", "text"), ())
+            self.records += [r for r in got["records"] if r.get("hook") in self.hooks or r.get("text") == "voice log"]
+            if got["next"] == self.at or not got["records"]:
+                return
+            self.at = got["next"]
+
+    def finish(self, s, path):
+        p, records = s.probe, self.records
         t0 = next((r["t"] for r in records if r.get("text") == "voice log"), None)
         log = re.sub(r"\x1b\[[0-9;]*m", "", _tail(s.state / "play.log", 0))
         time_of = lambda line: datetime.fromisoformat(line[:26] + "+00:00")
@@ -521,8 +527,6 @@ def run(lucy, hero, abilities, graphs, out, at=AT, facing=FACING, rust_log=None,
                 open_match(lucy, hero, script, out, at=at, rust_log=rust_log, owner=owner, game=game, log=log,
                            joined=voice.start) as (s, _):
             log(f"[survey] {hero} ready after {time.monotonic() - began:.0f} s")
-            for line in voice.finish(s, out / "voice.json"):
-                log(f"[voice] {line}")
             for index, ability in enumerate(abilities, 1):
                 folder = out / f"{index:02}-{slug(ability['name'])}"
                 folder.mkdir(exist_ok=True)
@@ -539,6 +543,8 @@ def run(lucy, hero, abilities, graphs, out, at=AT, facing=FACING, rust_log=None,
                         log(f"[survey] the match is lost: {len(abilities) - index} scenarios left")
                         break
                 (folder / "result.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
+                voice.collect(s.probe)
+                voice.finish(s, out / "voice.json")
     finally:
         (out / "survey.json").write_text(json.dumps({"hero": hero, "abilities": results}, indent=1), encoding="utf-8")
     return results
