@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .__main__ import CORRECTION_HOOKS, trace
-from .compare import ANSI, POSE, _floats, compare
+from .compare import ANSI, POSE, _floats, compare, trace_bodies
 from .screenshot import screenshot
 
 POSE_LOG = "info,lucy::pose=debug"
@@ -145,6 +145,8 @@ def summarize(events, server_log):
       those that took a server record differing from the prediction (`rax & 0xFF == 1`);
     - position: the body's feet, client (its mover after the frame) against server (`lucy::pose`) at the same
       command frame: the first and last frame both have, the farthest apart, and how many frames both have;
+    - bodies: the same for each body the player possessed, in order, when there was more than one (`position` is
+      the first's);
     - hooks: hits of each --hook, with how often each set of reads came;
     - workshop: the server's `[WS]` lines (the script read, settings not applied); assumptions: graph content the
       server skipped (`statescript graph … -> …`)."""
@@ -164,12 +166,13 @@ def summarize(events, server_log):
         entry = hooks.setdefault(name, {"hits": 0, "reads": Counter()})
         entry["hits"] += 1
         entry["reads"][" ".join(str(v) for v in r.get("reads") or ())] += 1
-    body, rows, _ = compare(server_log, events)
-    position = None
-    if rows:
-        worst = max(rows, key=lambda row: row["distance"])
-        position = {"body": body, "frames": len(rows), "first": _point(rows[0]), "last": _point(rows[-1]),
-                    "max": _point(worst)}
+    positions = []
+    for possessed in trace_bodies(events) or [None]:
+        body, rows, _ = compare(server_log, events, possessed)
+        if rows:
+            worst = max(rows, key=lambda row: row["distance"])
+            positions.append({"body": body, "frames": len(rows), "first": _point(rows[0]), "last": _point(rows[-1]),
+                              "max": _point(worst)})
     log = Path(server_log).read_text("utf-8", "replace")
     plain = re.sub(r"\x1b\[[0-9;]*m", "", log).splitlines()
     return {
@@ -177,7 +180,8 @@ def summarize(events, server_log):
         "lost": sum(r.get("count", 0) for r in records if r.get("kind") == "lost"),
         "correction_returns": len(returns),
         "accepted_corrections": sum(1 for r in returns if r.get("rax", 0) & 0xFF == 1),
-        "position": position,
+        "position": positions[0] if positions else None,
+        **({"bodies": positions} if len(positions) > 1 else {}),
         "hooks": {name: {"hits": e["hits"], "reads": dict(e["reads"].most_common(10))} for name, e in hooks.items()},
         "workshop": [line[line.index("[WS]"):] for line in plain if "[WS]" in line],
         "assumptions": [line[line.index("statescript graph"):] for line in plain
