@@ -1033,6 +1033,12 @@ pub trait World {
             .eye_position
     }
 
+    /// Set the target mover's additional eye offset (`STU_64CFBC4E`,
+    /// component 31 `+0xD30`). Ending the state writes zero.
+    fn set_eye_offset(&mut self, _site: Site, _entity: u32, _offset: f64) -> bool {
+        false
+    }
+
     /// A body's yaw alone (its facing along the ground): the facing's, else
     /// a listed body's.
     fn entity_yaw(&self, site: Site, entity: u32) -> Option<i32> {
@@ -1837,6 +1843,9 @@ pub enum StateKind {
     },
     MovementMod,
     MovementSample(u16),
+    /// The target mover's eye offset (`STU_64CFBC4E`), evaluated at begin,
+    /// each frame and on a watched change; ending writes zero.
+    EyeOffset,
     Anim,
     /// An emote's blend tree (`STU_A875CA49`, `vm/timers.rs`
     /// `begin_blend_tree`): the blend tree set its begin read
@@ -2040,6 +2049,7 @@ impl StateKind {
                 | Self::FilterArray
                 | Self::HeroSelect
                 | Self::ViewLimits { .. }
+                | Self::EyeOffset
         )
     }
 }

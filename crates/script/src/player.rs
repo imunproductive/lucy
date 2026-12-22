@@ -122,6 +122,8 @@ pub struct PlayerWorld {
     /// The body's base eye height above its feet (crouched or not), before
     /// the graph's additional offset; none when the match doesn't say.
     pub eye_height: Option<f64>,
+    /// Additional mover eye offset (`STU_64CFBC4E`, component 31 `+0xD30`).
+    pub eye_offset: f64,
     pub movement: Movement,
     /// `movement` came from this frame's move (not retained over a command
     /// gap or a timer advance).
@@ -930,11 +932,19 @@ impl World for PlayerWorld {
         }
         if entity == self.entity {
             let [x, y, z] = self.position;
-            let eye = self.eye_height?;
+            let eye = self.eye_height? + self.eye_offset;
             return Some(([x, y + eye, z], [self.movement.yaw, self.movement.pitch]));
         }
         let body = self.listed(entity)?;
         Some((body.eye_position?, [body.yaw_units(), 0]))
+    }
+
+    fn set_eye_offset(&mut self, site: Site, entity: u32, offset: f64) -> bool {
+        if !self.is_player_site(site) || entity != self.entity {
+            return false;
+        }
+        self.eye_offset = offset;
+        true
     }
 
     /// The body's own mover's, as the match gives it each move.
@@ -1311,6 +1321,7 @@ impl PlayerWorld {
             model_lift: 0.0,
             model_transform: None,
             eye_height: None,
+            eye_offset: 0.0,
             movement: Movement::default(),
             movement_fresh: false,
             speed_scale: None,
@@ -1817,6 +1828,25 @@ mod tests {
             world.parent_translation_velocity(site, BODY),
             Some([0.0; 3])
         );
+        assert_eq!(world.eye(site, BODY), None);
+        world.eye_height = Some(1.75);
+        for offset in [0.0, -0.5, -0.75, 0.0] {
+            assert!(world.set_eye_offset(site, BODY, offset));
+            let eye = [1.0, 3.75 + offset, 3.0];
+            assert_eq!(world.eye(site, BODY), Some((eye, [16384, -100])));
+            assert_eq!(world.entity_eye_position(site, BODY), Some(eye));
+            assert_eq!(world.eye(site, 0xa000_0102), None);
+        }
+        assert!(!world.set_eye_offset(site, 0xa000_0102, -1.0));
+        assert!(!world.set_eye_offset(
+            Site {
+                entity: CONTROLLER,
+                ..site
+            },
+            BODY,
+            -1.0,
+        ));
+        assert_eq!(world.eye_offset, 0.0);
         world.movement.parent = Some(lucy_wire::entity::MovementParent {
             entity: 0x8000_0011,
             node: 0,

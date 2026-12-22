@@ -34,6 +34,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             StateKind::MovementSample(previous) => {
                 self.update_movement_sample(key, node, previous, false)?;
             }
+            StateKind::EyeOffset => self.apply_eye_offset(key, node, true),
             StateKind::TargetTag {
                 effect: Some(effect),
             } => {

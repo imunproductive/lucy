@@ -2674,6 +2674,38 @@ fn wrecking_balls_roll_selects_and_releases_its_authored_mover_profile() {
     assert!(runtime.movement_modifiers().unwrap().profiles.is_empty());
 }
 
+/// 012F st93 writes #1165 into mover eye offset; the graph chases it
+/// from0 to-.5 in Sentry and back to0 in Recon.
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog"]
+fn bastions_configuration_graph_drives_and_restores_its_eye_offset() {
+    const BASTION: u64 = 0x02e0_0000_0000_0015;
+    let (mut runtime, spawn) = charge_body(BASTION, None);
+    let mover = Mover::new(
+        MoverSettings::default(),
+        Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+        spawn.pose.position,
+        0,
+        0x18,
+    ).unwrap();
+    run_frames(&mut runtime, spawn, 64);
+    assert_eq!(runtime.world.eye_offset, 0.0);
+    for (start, end, offset) in [(65, 160, -0.5), (161, 256, 0.0)] {
+        for frame in start..=end {
+            runtime.advance(Command {
+                frame: spawn.frame + frame,
+                buttons: if frame == start { 8 } else { 0 },
+                ..Command::default()
+            }, &mover, BodyStep::Posed).unwrap();
+        }
+        assert_eq!(runtime.world.eye_offset, offset);
+        let snapshot = runtime.component.snapshot().unwrap();
+        assert!(snapshot.initialization_complete(), "{:?}", snapshot.diagnostics);
+        runtime.encoder().project(snapshot, View::Owner).unwrap();
+        runtime.encoder().project(snapshot, View::Observer).unwrap();
+    }
+}
+
 /// Storm Bow `00B9` st7 chases #677 toward 1 at 1.375/s; release captures
 /// it in #18954 before st4 fires at 25 + 85 * charge metres per second.
 #[test]

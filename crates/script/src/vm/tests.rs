@@ -4177,6 +4177,94 @@ fn message(component: &mut Component, message: u64, world: &mut impl World) {
     component.run_now(world).unwrap();
 }
 
+/// The eye offset reads the graph's value at begin and slot15, and native
+/// inputs again each frame. End ignores the authored third field and
+/// writes zero, rather than restoring it or continuing to poll.
+#[test]
+fn eye_offset_tracks_evaluated_values_and_clears_on_end() {
+    for (config, native) in [
+        (var(1165, true), false),
+        (
+            json!({"$":"STU_ED807E07", "m_entity":{"$":"STU_B5A0CAF0"}}),
+            true,
+        ),
+    ] {
+        let graphs = Arc::new(store(vec![graph(
+            42,
+            vec![
+                entry(&[(1, "m_beginPlug")]),
+                node(
+                    1,
+                    "STU_64CFBC4E",
+                    Some(0),
+                    json!({
+                        "m_target":{"$":"STU_B5A0CAF0"},
+                        "m_F35B6FEA":config,
+                        "m_D94084AF":{"$":"STUConfigVarFloat","m_value":7.0},
+                    }),
+                ),
+                on_message(2, 1, 1, ABORT_PLUG),
+            ],
+            json!([1]),
+            json!([0, 2]),
+        )]));
+        let mut world = PlayerWorld::new(
+            Arc::clone(&graphs), 0xa000_0100, 0xa000_0101, 0, 0, 0,
+        );
+        world.speed_scale = Some(-0.25);
+        let mut component = start_with(
+            graphs,
+            Variables::from([(1165, Value::Float(-0.25))]),
+            100,
+            &mut world,
+        );
+        assert_eq!(world.eye_offset, -0.25);
+        for (frame, offset) in [(101, -0.5), (102, -0.8), (103, 0.0)] {
+            if native {
+                // A world-native input changes without a VM variable
+                // notification: the per-frame update must read it again.
+                world.speed_scale = Some(offset);
+            } else {
+                component
+                    .set_entity_variable(1165, Value::Float(offset), &mut world)
+                    .unwrap();
+                component.run_now(&mut world).unwrap();
+                assert_eq!(world.eye_offset, f64::from(offset as f32));
+            }
+            component.advance_frame(frame, &mut world).unwrap();
+            assert_eq!(world.eye_offset, f64::from(offset as f32));
+        }
+        // End while nonzero, so the reset cannot be mistaken for a
+        // retained zero value or the authored end field (7).
+        world.speed_scale = Some(-0.5);
+        component
+            .set_entity_variable(1165, Value::Float(-0.5), &mut world)
+            .unwrap();
+        component.advance_frame(104, &mut world).unwrap();
+        assert_eq!(world.eye_offset, -0.5);
+        message(&mut component, 1, &mut world);
+        assert_eq!(world.eye_offset, 0.0);
+        world.speed_scale = Some(-0.8);
+        component
+            .set_entity_variable(1165, Value::Float(-0.8), &mut world)
+            .unwrap();
+        component.advance_frame(105, &mut world).unwrap();
+        assert_eq!(world.eye_offset, 0.0);
+        let snapshot = component.snapshot().unwrap();
+        assert!(!snapshot.instances[&1].states[&0].active);
+        assert!(
+            snapshot.initialization_complete(),
+            "{:?}",
+            snapshot.diagnostics
+        );
+        assert!(
+            snapshot.assumptions.is_empty(),
+            "{:?}",
+            snapshot.assumptions
+        );
+    }
+}
+
 #[test]
 fn defer_runs_its_plugs_highest_priority_first_and_once() {
     let defer = |position, state, priority: f64, out: u16, sub: u16| {

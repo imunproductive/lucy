@@ -398,6 +398,7 @@ fn the_searches_the_owners_client_runs_go_out_in_its_frames() {
     let limits = [90.0_f32, 0.0, -60.0, -30.0, 60.0, 30.0].map(|degrees| degrees * 0.017_453_292);
     for (kind, codec, layout, payload, bits) in [
         (StateKind::Ray, "none", json!([]), StatePayload::new(), 0),
+        (StateKind::EyeOffset, "none", json!([]), StatePayload::new(), 0),
         (
             StateKind::WallCheck,
             "none",
@@ -457,6 +458,10 @@ fn the_searches_the_owners_client_runs_go_out_in_its_frames() {
             let encoder = SnapshotEncoder::new(&graphs, &codecs).with_unknowns(unknowns);
             let owner = encoder.project(&snapshot, View::Owner).unwrap();
             assert_eq!(owner.state_payload(1, 2), Some(&payload), "{kind:?}");
+            if kind == StateKind::EyeOffset {
+                let observer = encoder.project(&snapshot, View::Observer).unwrap();
+                assert_eq!(observer.state_payload(1, 2), Some(&payload));
+            }
         }
         let written = codecs
             .codec("STUStatescriptState")

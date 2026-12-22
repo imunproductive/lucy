@@ -3054,6 +3054,9 @@ fn state_payload(
             | StateKind::Wait
             | StateKind::AiCandidate { .. }
             | StateKind::MovementMod
+            // The eye-offset state has the base nullsub reader: clients
+            // run its camera write themselves from the active bare state.
+            | StateKind::EyeOffset
             | StateKind::CosmeticEntity
             // Component 83's look stacks are rebuilt by the client from
             // the authored graph and its variables. Record 741's writer,

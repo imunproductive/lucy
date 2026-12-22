@@ -182,6 +182,10 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                             .expect("movement sample");
                         self.update_movement_sample(key, node, previous, true)?;
                     }
+                    Some(StateKind::EyeOffset) => {
+                        let node = self.graph(id).state(usize::from(raw)).expect("eye offset");
+                        self.apply_eye_offset(key, node, false);
+                    }
                     Some(StateKind::Switch { .. }) => self.post(id, Event::Reevaluate(raw))?,
                     Some(StateKind::Ability { .. }) => self.activate_ability(key, 0)?,
                     Some(StateKind::ChaseVar) => self.tick_chase(key)?,
