@@ -1,0 +1,89 @@
+{
+ "hero": "Moira",
+ "graphs": [
+  "0F76",
+  "0F7C",
+  "1007",
+  "10E4",
+  "1166"
+ ],
+ "abilities": [
+  {
+   "name": "Biotic Grasp heal",
+   "input": "wait 500ms; fire 1500ms; wait 1s",
+   "seconds": 4,
+   "bots": [
+    "Roadhog; 5.5,0.2,1.922; team 1; slot 1"
+   ],
+   "actions": [
+    "Damage(Players In Slot(1, Team 1), Null, 300);"
+   ],
+   "shots": [
+    1.2
+   ]
+  },
+  {
+   "name": "Biotic Grasp drain",
+   "input": "wait 500ms; fire2 2s; wait 500ms",
+   "seconds": 4,
+   "bots": [
+    "Roadhog; 5.5,0.2,4.922; team 2; slot 5"
+   ],
+   "actions": [
+    "Damage(Event Player, Null, 100);"
+   ],
+   "shots": [
+    1.5
+   ]
+  },
+  {
+   "name": "Fade",
+   "input": "wait 500ms; press ability1; walk 200ms; release ability1; walk 1s; wait 1s",
+   "seconds": 4,
+   "shots": [
+    1.1
+   ]
+  },
+  {
+   "name": "Biotic Orb heal",
+   "input": "wait 500ms; ability2 100ms; wait 500ms; fire 100ms; wait 4s",
+   "seconds": 6,
+   "bots": [
+    "Roadhog; 5.5,0.2,1.922; team 1; slot 1"
+   ],
+   "actions": [
+    "Damage(Players In Slot(1, Team 1), Null, 300);"
+   ],
+   "shots": [
+    1.8
+   ]
+  },
+  {
+   "name": "Biotic Orb damage",
+   "input": "wait 500ms; ability2 100ms; wait 500ms; fire2 100ms; wait 4s",
+   "seconds": 6,
+   "bots": [
+    "Roadhog; 5.5,0.2,1.922; team 2; slot 5"
+   ],
+   "shots": [
+    1.8
+   ]
+  },
+  {
+   "name": "Coalescence",
+   "input": "wait 500ms; ultimate 100ms; wait 5s",
+   "seconds": 7,
+   "bots": [
+    "Roadhog; 5.5,0.2,1.922; team 1; slot 1",
+    "Roadhog; 5.5,0.2,6.922; team 2; slot 5"
+   ],
+   "actions": [
+    "Damage(Players In Slot(1, Team 1), Null, 300);",
+    "Damage(Event Player, Null, 100);"
+   ],
+   "shots": [
+    2.5
+   ]
+  }
+ ]
+}

@@ -1,0 +1,90 @@
+{
+ "hero": "Ashe",
+ "graphs": [
+  "14FC",
+  "14FD",
+  "14FF",
+  "1513",
+  "1536",
+  "1537"
+ ],
+ "abilities": [
+  {
+   "name": "Viper hip fire",
+   "input": "wait 500ms; fire 1s",
+   "seconds": 3,
+   "bots": [
+    "Roadhog; 5.5,0.2,4.922; team 2; slot 5"
+   ],
+   "shots": [
+    1.2
+   ]
+  },
+  {
+   "name": "Viper aimed",
+   "input": "press fire2; wait 700ms; press fire; wait 1500ms; release fire; release fire2; wait 500ms",
+   "seconds": 4,
+   "bots": [
+    "Roadhog; 5.5,0.2,4.922; team 2; slot 5"
+   ],
+   "shots": [
+    1.8
+   ]
+  },
+  {
+   "name": "Reload",
+   "input": "wait 300ms; fire 1500ms; reload 100ms; wait 4s",
+   "seconds": 7,
+   "shots": [
+    4.0
+   ]
+  },
+  {
+   "name": "Coach Gun",
+   "input": "wait 500ms; ability1 100ms; wait 2s",
+   "seconds": 4,
+   "bots": [
+    "Roadhog; 5.5,0.2,0.922; team 2; slot 5"
+   ],
+   "shots": [
+    0.8
+   ]
+  },
+  {
+   "name": "Dynamite",
+   "input": "wait 500ms; ability2 100ms; wait 7s",
+   "seconds": 9,
+   "bots": [
+    "Roadhog; 5.5,0.2,4.922; team 2; slot 5"
+   ],
+   "shots": [
+    1.2,
+    6.5
+   ]
+  },
+  {
+   "name": "Dynamite shot",
+   "input": "wait 500ms; ability2 100ms; wait 1s; look 0 12; wait 100ms; fire 1500ms; wait 3s",
+   "seconds": 7,
+   "bots": [
+    "Roadhog; 5.5,0.2,4.922; team 2; slot 5"
+   ],
+   "shots": [
+    2.0
+   ]
+  },
+  {
+   "name": "B.O.B.",
+   "input": "wait 500ms; ultimate 100ms; wait 11s",
+   "seconds": 13,
+   "bots": [
+    "Roadhog; 5.5,0.2,6.922; team 2; slot 5"
+   ],
+   "shots": [
+    2.0,
+    4.0,
+    8.0
+   ]
+  }
+ ]
+}

@@ -1,0 +1,49 @@
+{
+ "hero": "Tracer",
+ "graphs": [
+  "0016",
+  "001A",
+  "0024",
+  "0034"
+ ],
+ "abilities": [
+  {
+   "name": "Pulse Pistols",
+   "input": "wait 500ms; fire 1s",
+   "seconds": 3,
+   "bots": [
+    "Roadhog; 5.5,0.2,2.922; team 2; slot 5"
+   ],
+   "shots": [
+    1.0
+   ]
+  },
+  {
+   "name": "Blink",
+   "input": "wait 500ms; walk 200ms; walk+ability1 50ms; wait 1500ms",
+   "seconds": 3,
+   "shots": [
+    1.0
+   ]
+  },
+  {
+   "name": "Recall",
+   "input": "walk 1s; wait 500ms; ability2 100ms; wait 2500ms",
+   "seconds": 5,
+   "shots": [
+    2.2
+   ]
+  },
+  {
+   "name": "Pulse Bomb",
+   "input": "wait 500ms; ultimate 100ms; wait 2500ms",
+   "seconds": 4.5,
+   "bots": [
+    "Roadhog; 5.5,0.2,1.922; team 2; slot 5"
+   ],
+   "shots": [
+    1.2
+   ]
+  }
+ ]
+}

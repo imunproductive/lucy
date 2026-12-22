@@ -28,6 +28,7 @@ import shutil
 import sys
 import time
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -223,9 +224,9 @@ def unsettled(mover, dead, bodies, player_body, at=None, bots=()):
     return problems
 
 
-def _settle(s, at, bots, out, timeout=20.0):
+def settle(s, at, bots, out, timeout=20.0, since=0):
     """Wait until the player (and each bot) is alive and grounded at the scenario point; RuntimeError after
-    `timeout` s, with not-ready.png."""
+    `timeout` s, with not-ready.png. `since`: the byte of the server's log from which on the bots' poses count."""
     from .statescript import entity_vars
     p = s.probe
     end = time.monotonic() + timeout
@@ -233,7 +234,9 @@ def _settle(s, at, bots, out, timeout=20.0):
         last = p.frame().get("last") or {}
         body = last.get("body") or p.info().get("body")
         dead = bool(body) and entity_vars(p, body, {DEAD}).get(DEAD) is True
-        log = (s.state / "play.log").read_text("utf-8", "replace")
+        with open(s.state / "play.log", "rb") as f:
+            f.seek(since)
+            log = f.read().decode("utf-8", "replace")
         problems = unsettled(last.get("mover"), dead, server_bodies(log), f"{body or 0:08X}", at, bots)
         if not problems:
             return
@@ -261,10 +264,11 @@ def _pick(s, hero, out):
     return picked
 
 
-def run(lucy, hero, script, input_text, out, seconds=10.0, at=None, bots=(), hooks=(), scripts=(), reads=(),
-        camera=True, rust_log=None, owner=None, game=None, log=print):
-    """One scenario (see the module's doc); returns the summary, also written to `out`/summary.json. `at` and
-    `bots`: where the script puts the player and the dummy bots, checked before the input (`unsettled`)."""
+@contextmanager
+def open_match(lucy, hero, script, out, at=None, bots=(), rust_log=None, owner=None, game=None, log=print):
+    """A session in the Workshop match of `script` (copied to `out`/scenario.workshop) with `hero` picked and
+    everyone standing at his point (`unsettled`): yields (session, the hero's GUID). It holds the agents' game
+    lock until it ends; the server's finished log is then `out`/play.log."""
     from .session import Session
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -278,17 +282,27 @@ def run(lucy, hero, script, input_text, out, seconds=10.0, at=None, bots=(), hoo
     try:
         with session as s:
             picked = _pick(s, hero, out)
-            _settle(s, at, bots, out)
-            body = s.probe.info()["body"]
-            trace(s.probe, seconds, out / "events.jsonl", reads=reads, input_text=input_text, log=log,
-                  scripts=scripts, camera=camera, corrections=True, hooks=hooks)
-            screenshot(s.pid, out / "screenshot.png")
+            settle(s, at, bots, out)
+            yield s, picked
     finally:
         # The state is kept past the session's end for its finished play.log, then removed.
         if session.state is not None:
             if (session.state / "play.log").is_file():
                 shutil.copy2(session.state / "play.log", out / "play.log")
             shutil.rmtree(session.state, ignore_errors=True)
+
+
+def run(lucy, hero, script, input_text, out, seconds=10.0, at=None, bots=(), hooks=(), scripts=(), reads=(),
+        camera=True, rust_log=None, owner=None, game=None, log=print):
+    """One scenario (see the module's doc); returns the summary, also written to `out`/summary.json. `at` and
+    `bots`: where the script puts the player and the dummy bots, checked before the input (`unsettled`)."""
+    out = Path(out)
+    with open_match(lucy, hero, script, out, at=at, bots=bots, rust_log=rust_log, owner=owner, game=game,
+                    log=log) as (s, picked):
+        body = s.probe.info()["body"]
+        trace(s.probe, seconds, out / "events.jsonl", reads=reads, input_text=input_text, log=log,
+              scripts=scripts, camera=camera, corrections=True, hooks=hooks)
+        screenshot(s.pid, out / "screenshot.png")
     result = {"hero": f"{picked:016X}", "body": f"{body:08X}", **summarize(out / "events.jsonl", out / "play.log")}
     (out / "summary.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
     return result

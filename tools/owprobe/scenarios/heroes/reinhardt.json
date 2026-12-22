@@ -1,0 +1,70 @@
+{
+ "hero": "Reinhardt",
+ "graphs": [
+  "0048",
+  "007D",
+  "0095",
+  "0096",
+  "00BE",
+  "00E2"
+ ],
+ "abilities": [
+  {
+   "name": "Rocket Hammer",
+   "input": "wait 500ms; fire 2s",
+   "seconds": 4,
+   "bots": [
+    "Roadhog; 5.5,0.2,-0.078; team 2; slot 5"
+   ],
+   "shots": [
+    1.2
+   ]
+  },
+  {
+   "name": "Barrier Field",
+   "input": "press fire2; wait 2s; release fire2; wait 1s",
+   "seconds": 4,
+   "bots": [
+    "Soldier: 76; 5.5,0.2,5.922; team 2; slot 5; fire"
+   ],
+   "shots": [
+    1.2
+   ]
+  },
+  {
+   "name": "Fire Strike",
+   "input": "wait 500ms; ability2 100ms; wait 2s",
+   "seconds": 4,
+   "bots": [
+    "Roadhog; 5.5,0.2,2.922; team 2; slot 5",
+    "Roadhog; 5.5,0.2,6.922; team 2; slot 4"
+   ],
+   "shots": [
+    1.2
+   ]
+  },
+  {
+   "name": "Charge",
+   "input": "wait 500ms; ability1 100ms; wait 3s",
+   "seconds": 5,
+   "bots": [
+    "Roadhog; 5.5,0.2,1.922; team 2; slot 5"
+   ],
+   "shots": [
+    1.5
+   ]
+  },
+  {
+   "name": "Earthshatter",
+   "input": "wait 500ms; ultimate 100ms; wait 3s",
+   "seconds": 5,
+   "bots": [
+    "Roadhog; 5.5,0.2,2.922; team 2; slot 5"
+   ],
+   "shots": [
+    1.2,
+    2.0
+   ]
+  }
+ ]
+}

@@ -1,0 +1,94 @@
+{
+ "hero": "D.Va",
+ "graphs": [
+  "02B8",
+  "026A",
+  "0B49",
+  "0276",
+  "02CC",
+  "047E",
+  "0B2F",
+  "02B7"
+ ],
+ "abilities": [
+  {
+   "name": "Fusion Cannons",
+   "input": "wait 500ms; fire 1s",
+   "seconds": 3,
+   "bots": [
+    "Roadhog; 5.5,0.2,1.922; team 2; slot 5"
+   ],
+   "shots": [
+    1.0
+   ]
+  },
+  {
+   "name": "Defense Matrix",
+   "input": "press fire2; wait 1500ms; release fire2; wait 500ms",
+   "seconds": 3.5,
+   "bots": [
+    "Soldier: 76; 5.5,0.2,4.922; team 2; slot 5; fire"
+   ],
+   "shots": [
+    1.2
+   ]
+  },
+  {
+   "name": "Boosters",
+   "input": "wait 300ms; ability1 100ms; wait 2500ms",
+   "seconds": 4,
+   "bots": [
+    "Roadhog; 5.5,0.2,4.922; team 2; slot 5"
+   ],
+   "shots": [
+    1.0
+   ]
+  },
+  {
+   "name": "Micro Missiles",
+   "input": "wait 500ms; ability2 100ms; wait 2500ms",
+   "seconds": 4,
+   "bots": [
+    "Roadhog; 5.5,0.2,4.922; team 2; slot 5"
+   ],
+   "shots": [
+    1.5
+   ]
+  },
+  {
+   "name": "Self-Destruct",
+   "input": "wait 500ms; ultimate 100ms; wait 6s",
+   "seconds": 9,
+   "bots": [
+    "Roadhog; 5.5,0.2,4.922; team 2; slot 5"
+   ],
+   "shots": [
+    1.5,
+    4.5
+   ]
+  },
+  {
+   "name": "Light Gun",
+   "input": "wait 500ms; fire 1s",
+   "seconds": 3,
+   "bots": [
+    "Roadhog; 5.5,0.2,4.922; team 2; slot 5"
+   ],
+   "shots": [
+    1.0
+   ]
+  },
+  {
+   "name": "Call Mech",
+   "input": "wait 500ms; ultimate 100ms; wait 4s",
+   "seconds": 6,
+   "bots": [
+    "Roadhog; 5.5,0.2,-0.078; team 2; slot 5"
+   ],
+   "shots": [
+    2.0,
+    4.5
+   ]
+  }
+ ]
+}

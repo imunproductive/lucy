@@ -1,0 +1,80 @@
+{
+ "hero": "Sombra",
+ "graphs": [
+  "0B1B",
+  "0B1A",
+  "0B31",
+  "0C19",
+  "0C9B"
+ ],
+ "abilities": [
+  {
+   "name": "Machine Pistol",
+   "input": "wait 500ms; fire 1s",
+   "seconds": 3,
+   "bots": [
+    "Roadhog; 5.5,0.2,4.922; team 2; slot 5"
+   ],
+   "shots": [
+    1.0
+   ]
+  },
+  {
+   "name": "Hack",
+   "input": "wait 500ms; fire2 1600ms; wait 1s",
+   "seconds": 5,
+   "bots": [
+    "Roadhog; 5.5,0.2,4.922; team 2; slot 5"
+   ],
+   "shots": [
+    1.0,
+    2.5
+   ]
+  },
+  {
+   "name": "Hack past an ally",
+   "input": "wait 500ms; fire2 1600ms; wait 1s",
+   "seconds": 5,
+   "bots": [
+    "Roadhog; 6.4,0.2,1.922; team 1; slot 1",
+    "Roadhog; 5.5,0.2,4.922; team 2; slot 5"
+   ],
+   "shots": [
+    1.0,
+    2.5
+   ]
+  },
+  {
+   "name": "Stealth",
+   "input": "wait 500ms; ability1 100ms; wait 1s; walk 1s; wait 500ms; ability1 100ms",
+   "seconds": 5,
+   "shots": [
+    1.5,
+    4.0
+   ]
+  },
+  {
+   "name": "Translocator",
+   "input": "wait 500ms; ability2 100ms; wait 1500ms; ability2 100ms; wait 1s",
+   "seconds": 5,
+   "shots": [
+    1.5,
+    3.0
+   ]
+  },
+  {
+   "name": "EMP",
+   "input": "wait 500ms; ultimate 100ms; wait 3s",
+   "seconds": 5,
+   "bots": [
+    "Roadhog; 3.5,0.2,1.922; team 1; slot 1",
+    "Roadhog; 5.5,0.2,4.922; team 2; slot 5",
+    "Zenyatta; 7.5,0.2,1.922; team 2; slot 4"
+   ],
+   "shots": [
+    1.0,
+    2.0
+   ]
+  }
+ ]
+}

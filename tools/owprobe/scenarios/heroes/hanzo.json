@@ -1,0 +1,77 @@
+{
+ "hero": "Hanzo",
+ "graphs": [
+  "00B9",
+  "00C1",
+  "146A",
+  "010C",
+  "0101",
+  "0BAC"
+ ],
+ "abilities": [
+  {
+   "name": "Storm Bow full charge",
+   "input": "wait 300ms; fire 1500ms; wait 1s",
+   "seconds": 4,
+   "bots": [
+    "Roadhog; 5.5,0.2,4.922; team 2; slot 5"
+   ],
+   "shots": [
+    1.4
+   ]
+  },
+  {
+   "name": "Storm Bow quick shot",
+   "input": "wait 300ms; fire 200ms; wait 1500ms",
+   "seconds": 3,
+   "bots": [
+    "Roadhog; 5.5,0.2,4.922; team 2; slot 5"
+   ],
+   "shots": [
+    0.8
+   ]
+  },
+  {
+   "name": "Storm Arrows",
+   "input": "wait 300ms; ability2 100ms; wait 400ms; fire 2500ms; wait 1s",
+   "seconds": 5.5,
+   "bots": [
+    "Roadhog; 5.5,0.2,4.922; team 2; slot 5"
+   ],
+   "shots": [
+    2.0
+   ]
+  },
+  {
+   "name": "Sonic Arrow",
+   "input": "wait 300ms; ability1 100ms; wait 300ms; fire 1s; wait 2s",
+   "seconds": 5,
+   "bots": [
+    "Roadhog; 5.5,0.2,4.922; team 2; slot 5"
+   ],
+   "shots": [
+    2.8
+   ]
+  },
+  {
+   "name": "Lunge",
+   "input": "wait 300ms; walk+jump 50ms; walk 300ms; walk+jump 50ms; walk 400ms; wait 1s",
+   "seconds": 3.5,
+   "shots": [
+    1.0
+   ]
+  },
+  {
+   "name": "Dragonstrike",
+   "input": "wait 500ms; ultimate 100ms; wait 1200ms; fire 200ms; wait 5s",
+   "seconds": 8,
+   "bots": [
+    "Roadhog; 5.5,0.2,8.922; team 2; slot 5"
+   ],
+   "shots": [
+    2.0,
+    4.0
+   ]
+  }
+ ]
+}
