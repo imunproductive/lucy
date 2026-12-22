@@ -144,10 +144,6 @@ pub const DERIVATIONS: &[Derivation] = &[
         derive: ai_spawners::derive,
     },
     Derivation {
-        name: "game_anim_lengths",
-        derive: anim_lengths::derive,
-    },
-    Derivation {
         name: "game_stats",
         derive: heroes::stats::derive,
     },
@@ -168,7 +164,11 @@ pub const DERIVATIONS: &[Derivation] = &[
         name: "graphs",
         derive: graphs::derive,
     },
-    // Physical catalogs also read the graph bundle's created-entity definitions.
+    // These catalogs also read the graph bundle's created-entity definitions.
+    Derivation {
+        name: "game_anim_lengths",
+        derive: anim_lengths::derive,
+    },
     Derivation {
         name: "hitboxes",
         derive: hitboxes::derive,

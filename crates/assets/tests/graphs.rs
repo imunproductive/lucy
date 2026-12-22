@@ -6,7 +6,12 @@ use lucy_assets::{DERIVATIONS, Install, Output, first_difference};
 use serde_json::Value;
 
 #[test]
-fn graph_backed_physical_catalogs_follow_their_inputs() {
+fn graph_backed_catalogs_follow_their_inputs_and_each_derivation_runs_once() {
+    let names: std::collections::BTreeSet<_> = DERIVATIONS
+        .iter()
+        .map(|derivation| derivation.name)
+        .collect();
+    assert_eq!(names.len(), DERIVATIONS.len());
     let position = |name| {
         DERIVATIONS
             .iter()
@@ -20,7 +25,12 @@ fn graph_backed_physical_catalogs_follow_their_inputs() {
             "{input} must be derived before graphs"
         );
     }
-    for catalog in ["hitboxes", "game_movers", "game_body_data"] {
+    for catalog in [
+        "hitboxes",
+        "game_movers",
+        "game_body_data",
+        "game_anim_lengths",
+    ] {
         assert!(
             graphs < position(catalog),
             "{catalog} needs the completed graph bundle"
@@ -111,12 +121,18 @@ fn keeps_the_pack(path: &str, equal: &[&str]) -> std::collections::BTreeMap<u64,
             entity.as_object_mut().unwrap().remove("target_tags");
         }
     }
-    // The legacy oracle predates this native capability. Keep every
-    // historical field exact; the three-definition test checks pet values.
+    // The legacy oracle predates these two markers. Keep every historical
+    // field exact; the derivation's own tests check the markers' values.
     for table in ["bodies", "entities"] {
         for definition in derived[table].as_object_mut().unwrap().values_mut() {
             let pet = definition.as_object_mut().unwrap().remove("pet").unwrap();
             assert!(pet.is_boolean());
+            let hero = definition
+                .as_object_mut()
+                .unwrap()
+                .remove("hero_body")
+                .unwrap();
+            assert!(hero.is_boolean());
         }
     }
     let pack = json(&std::fs::read(lucy_testkit::oracle_pack().join(path)).unwrap());

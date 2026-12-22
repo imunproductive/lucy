@@ -94,7 +94,7 @@ use crate::{
     Install, Output, Result, asset_error,
     blend_trees::{ALIASES, ITEMS, field, keys},
     guid_hex,
-    heroes::{Assets, bodies, movers::float, parse_guid},
+    heroes::{Assets, bodies, movers::float, parse_guid, referenced_bodies},
 };
 
 #[path = "anim_events.rs"]
@@ -592,11 +592,20 @@ fn body_set(body: &Asset) -> Option<u64> {
 pub(crate) fn derive(install: &Install, out: &Path) -> Result<Vec<Output>> {
     let assets = Assets::of(install, ENTITY);
     let mut bodies_table = BTreeMap::new();
-    for record in bodies(out)? {
-        let key = record
+    let bodies = bodies(out)?;
+    let referenced = referenced_bodies(out)?;
+    let primary = bodies.iter().map(|record| {
+        record
             .get("body")
             .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| asset_error(format!("a hero without a body: {record}")))?;
+            .ok_or_else(|| asset_error(format!("a hero without a body: {record}")))
+    });
+    let created = referenced.keys().map(|key| Ok(key.as_str()));
+    for key in primary.chain(created) {
+        let key = key?;
+        if bodies_table.contains_key(key) {
+            continue;
+        }
         let Some(asset) = assets.read(install, parse_guid(key)?)? else {
             continue;
         };

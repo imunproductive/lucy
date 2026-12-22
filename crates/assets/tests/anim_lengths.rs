@@ -1,6 +1,8 @@
 //! The animation lengths derived from the install
 //! (`data/game_anim_lengths_174.json`).
 
+use std::collections::BTreeSet;
+
 use serde_json::{Value, json};
 
 fn derived() -> Value {
@@ -11,15 +13,17 @@ fn derived() -> Value {
     lucy_testkit::runtime_json("data/game_anim_lengths_174.json")
 }
 
-/// Every hero and bot body names one blend tree set, whose every alias is
-/// listed (empty when its length can't be read). The common graph `02C5`
+/// Every hero and bot body, and every body a graph creates that has a
+/// model with one, names one blend tree set, whose every alias is listed
+/// (empty when its length can't be read). The common graph `02C5`
 /// (node 51) plays alias `0C8:043C` with no authored length: on Reaper
 /// (`0022.003`, set `0007.021`) a leaf of 4.77 s for every category, while
 /// Soldier: 76's set (`011C.021`) doesn't list the alias.
 /// The Training Bot's alias `0451` (graph `0BA8`'s reset) is 2.67 s
 /// through a selector that inherits, so it is listed for no category and
-/// for each category of the install, without `any`. The bodies' eight
-/// authored scalar tracks are constant 0; absent tracks mean native 0.
+/// for each category of the install, without `any`. The hero and bot
+/// bodies' eight authored scalar tracks are constant 0; absent tracks mean
+/// native 0.
 /// The 292 emotes' sets are listed too (none is a
 /// body's): Soldier: 76's default emote (`0250.0904`) plays `045C` from
 /// `06AD.021` for 5 s.
@@ -63,8 +67,21 @@ fn the_bodies_aliases_have_their_lengths() {
     assert!(!reset.contains_key("any"));
     assert!(reset.values().all(|seconds| *seconds == json!(2.6666667)));
     assert_eq!(reset["0x0000000000000000"], json!(2.6666667));
-    let samples: Vec<_> = bodies
+    // D.Va's mech has a set of its own, not her pilot's (048A).
+    assert_eq!(bodies["0x0400000000000407"], json!("0x0040000000000282"));
+    let heroes = lucy_testkit::runtime_json("data/game_heroes_174.json");
+    let bots = lucy_testkit::runtime_json("data/ai_spawners_174.json");
+    let own: BTreeSet<_> = heroes
+        .as_object()
+        .unwrap()
         .values()
+        .chain(bots["heroes"].as_object().unwrap().values())
+        .map(|body| body["body"].as_str().unwrap())
+        .collect();
+    assert_eq!(own.len(), 38);
+    let samples: Vec<_> = own
+        .iter()
+        .map(|body| &bodies[*body])
         .flat_map(|set| sets[set.as_str().unwrap()].as_object().unwrap().values())
         .filter_map(|alias| alias.get("samples"))
         .flat_map(|samples| samples.as_object().unwrap().values())

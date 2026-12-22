@@ -1151,6 +1151,22 @@ fn graph_ref(object: &Object, name: &str) -> Json {
     }
 }
 
+/// Whether a definition is a hero's body or one of his forms: `004B` among
+/// its graphs, the hero weapon manager `0015` and at least one weapon.
+/// [INFERENCE] `004B` alone also belongs to RIP-Tire and old bot bodies;
+/// all three pick out 35 of the install's 3528 definitions, the 32 playable
+/// heroes with D.Va's mech `0407` and two old bodies
+/// (refs/reports/HeroForms.md "Authored role provenance").
+fn hero_body_contract(graphs: &[Json], manager: Option<u64>, weapons: &[Json]) -> bool {
+    graphs
+        .iter()
+        .any(|root| root["graph"].as_u64() == Some(0x004b))
+        && manager == Some(0x0015)
+        && weapons
+            .iter()
+            .any(|weapon| weapon.as_u64().is_some_and(|graph| graph != 0))
+}
+
 /// A body definition (`003`): its statescript component's initial graphs in
 /// order, with their schema overrides, and its weapon component's scripts;
 /// and the graphs it uses.
@@ -1194,12 +1210,14 @@ fn body_record(asset: &Asset, hero: Json, name: Json) -> Result<(Map<String, Jso
         .collect();
     used.extend(manager.as_u64());
     used.extend(weapons.iter().filter_map(Json::as_u64));
+    let hero_body = hero_body_contract(&graphs, manager.as_u64(), &weapons);
     let mut record = Map::new();
     record.insert("hero".into(), hero);
     record.insert("name".into(), name);
     record.insert("graphs".into(), Json::Array(graphs));
     record.insert("manager".into(), manager);
     record.insert("weapons".into(), Json::Array(weapons));
+    record.insert("hero_body".into(), hero_body.into());
     record.insert(
         "pet".into(),
         component(asset, "STUPetComponent")?.is_some().into(),
@@ -1674,6 +1692,53 @@ fn ai_graph_roots(path: &Path) -> Result<BTreeSet<u64>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hero_body_contract_requires_the_complete_authored_framework() {
+        let roots = [json!({"graph": 0x004b})];
+        let weapons = [json!(0x0257)];
+        assert!(hero_body_contract(&roots, Some(0x0015), &weapons));
+        assert!(!hero_body_contract(&[], Some(0x0015), &weapons));
+        assert!(!hero_body_contract(&roots, None, &weapons));
+        assert!(!hero_body_contract(&roots, Some(0x0016), &weapons));
+        assert!(!hero_body_contract(&roots, Some(0x0015), &[]));
+        assert!(!hero_body_contract(
+            &roots,
+            Some(0x0015),
+            &[Json::Null, json!(0)]
+        ));
+    }
+
+    #[test]
+    #[ignore = "requires an Overwatch 1.74 install"]
+    fn hero_body_metadata_selects_exactly_35_of_the_installs_3528_definitions() {
+        let install = Install::open(&lucy_testkit::game_dir(), "enUS").unwrap();
+        // The 32 playable heroes' bodies, D.Va's mech 0407 and the old
+        // bodies 020F (Symmetra) and 350B (Tracer).
+        let expected: BTreeSet<u64> = [
+            0x0001, 0x001c, 0x0022, 0x0024, 0x0032, 0x00e4, 0x0141, 0x01c0, 0x01fd, 0x020f, 0x0216,
+            0x0225, 0x028f, 0x02a3, 0x0380, 0x03bf, 0x03cf, 0x03fc, 0x0407, 0x040a, 0x08ba, 0x121c,
+            0x1235, 0x1424, 0x1498, 0x1b1b, 0x1c46, 0x200b, 0x251c, 0x2593, 0x26f0, 0x28b6, 0x29a6,
+            0x2ab1, 0x350b,
+        ]
+        .into_iter()
+        .map(|index| 0x0400_0000_0000_0000 | index)
+        .collect();
+        let definitions: Vec<_> = install
+            .guids(ENTITY)
+            .into_iter()
+            .filter(|&guid| install.game().is_stored(guid))
+            .collect();
+        assert_eq!(definitions.len(), 3528);
+        let mut found = BTreeSet::new();
+        for (guid, asset) in install.stu_all(&definitions) {
+            let (record, _) = body_record(&asset.unwrap(), Json::Null, Json::Null).unwrap();
+            if record["hero_body"].as_bool().unwrap() {
+                found.insert(guid);
+            }
+        }
+        assert_eq!(found, expected);
+    }
 
     #[test]
     fn created_definitions_include_native_pets_and_both_volley_outcomes() {
