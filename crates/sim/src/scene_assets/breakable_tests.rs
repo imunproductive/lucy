@@ -370,6 +370,15 @@ fn a_broken_rail_leaves_a_kerb() {
     let mut leaning = range.body(0.0, 0.0);
     assert_eq!(range.run(&mut leaning, 127, 60), (1484, -1));
     eprintln!("LEANS {:?}", range.run(&mut leaning, 0, 30));
+    let started = std::time::Instant::now();
+    (0..10).for_each(|_| drop(range.walk()));
+    let walked = started.elapsed() / 600;
+    let started = std::time::Instant::now();
+    (0..1000).for_each(|_| drop(range.ray(0.5)));
+    eprintln!(
+        "TIMES a command {walked:?} a shot {:?}",
+        started.elapsed() / 1000
+    );
     let mut atop = range.body(2.0, 0.95);
     eprintln!("ATOP {:?}", range.run(&mut atop, 0, 60));
     for _ in 0..3 {

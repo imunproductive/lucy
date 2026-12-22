@@ -768,7 +768,8 @@ pub struct ContactWorld {
     /// The moving shapes ([`StaticShape::moving`]), out of the grid: every
     /// query looks at each where it stands now.
     moving: Vec<u32>,
-    /// The shapes with ground triangles ([`StaticShape::with_ground`]).
+    /// The moving shapes with ground triangles ([`StaticShape::with_ground`]);
+    /// the fixed ones are in the grid.
     grounded: Vec<u32>,
     /// Whether each switched group is on.
     switches: Box<[AtomicBool]>,
@@ -799,11 +800,11 @@ impl ContactWorld {
                 }
                 range.end = id + 1;
             }
-            if shape.ground.is_some() {
-                grounded.push(id);
-            }
             if shape.is_moving() {
                 moving.push(id);
+                if shape.ground.is_some() {
+                    grounded.push(id);
+                }
                 continue;
             }
             let Some(bounds) = shape.placed.fat else {
@@ -943,33 +944,28 @@ impl ContactWorld {
         category: u16,
     ) -> Option<(GroundHit, u32)> {
         let mut best: Option<(GroundHit, u32)> = None;
-        for &id in &self.grounded {
+        // Of equal heights, the first shape's.
+        let mut consider = |id: u32| {
             let shape = &self.shapes[id as usize];
             let Some(ground) = shape
                 .ground
                 .as_ref()
                 .filter(|_| self.shape_enabled(id) && shape.filter.body & MOVER_BODIES != 0)
             else {
-                continue;
+                return;
             };
-            // Hundreds of map props are here: most stand elsewhere.
-            let away = |bounds: ContactBounds| {
-                x < f64::from(bounds.low[0])
-                    || x > f64::from(bounds.high[0])
-                    || z < f64::from(bounds.low[2])
-                    || z > f64::from(bounds.high[2])
-            };
-            if !shape.is_moving() && shape.placed.fat.is_some_and(away) {
-                continue;
-            }
             let index = Arc::clone(&ground.placed.read().unwrap_or_else(PoisonError::into_inner));
             let Some(hit) = index.ground(x, z, top, bottom, category) else {
-                continue;
+                return;
             };
-            if best.is_none_or(|(best, _)| hit.y > best.y) {
+            if best.is_none_or(|(best, first)| hit.y > best.y || hit.y == best.y && id < first) {
                 best = Some((hit, id));
             }
+        };
+        if let Some(column) = columns([x, 0.0, z], [x, 0.0, z]) {
+            self.grid.visit(column, &mut consider);
         }
+        self.grounded.iter().copied().for_each(consider);
         best
     }
 
