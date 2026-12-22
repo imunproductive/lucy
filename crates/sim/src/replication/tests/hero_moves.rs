@@ -2916,6 +2916,60 @@ fn echo_flight_runs_the_authored_native_request_and_ends_with_its_graph() {
     );
 }
 
+/// Gravitic Flux `1E41`: Sigma's flight (rid30/st14) holds his flying mover
+/// (rid29/st13) in its subgraph: no gravity (mod 11 set to 0) and 7.15 m/s
+/// each way, where he walks at 5.5.
+#[test]
+#[ignore = "requires the derived 104319 data and the Practice Range collision"]
+fn sigmas_gravitic_flux_flies_with_its_authored_mover() {
+    use lucy_physics::mover::{Behaviour, flight::Flight, modifiers::Operation};
+    const SIGMA: u64 = 0x02e0_0000_0000_023b;
+    let mut assets = SceneAssets::load(lucy_testkit::runtime_dir()).unwrap();
+    assets.set_player_unknowns(Unknowns::Tolerate);
+    assets.set_ult_generation(lucy_script::wire::Variables::from([(
+        13024,
+        ScriptValue::Bool(true),
+    )]));
+    let scene = assets.prepare(GameMap::practice_range()).unwrap();
+    let mut sigma = Player::spawn_on(SIGMA, scene, WorldDelivery::new(OWNER).unbuffered());
+    sigma.idle(1, 0);
+    sigma.press(0x20, 0);
+    for _ in 0..125 {
+        if sigma.graph_state(0x1e41, 14) {
+            break;
+        }
+        sigma.idle(1, 0);
+    }
+    assert!(sigma.graph_state(0x1e41, 14), "Gravitic Flux's flight");
+    assert!(sigma.graph_state(0x1e41, 13), "Gravitic Flux's mover");
+    let runtime = &mut sigma.world.body_script.as_mut().unwrap().runtime;
+    let modifiers = runtime.movement_modifiers().unwrap();
+    let gravity: Vec<_> = modifiers
+        .scalars
+        .iter()
+        .filter(|(key, modifier)| key.state == 13 && modifier.index == 11)
+        .map(|(_, modifier)| (modifier.operation, modifier.value))
+        .collect();
+    assert_eq!(gravity, [(Operation::Set, 0.0)]);
+    assert_eq!(modifiers.profiles.len(), 1);
+    let settings = &modifiers.profiles.values().next().unwrap().settings;
+    assert_eq!(
+        [
+            settings.run_forward,
+            settings.run_backward,
+            settings.run_strafe
+        ],
+        [7.15; 3]
+    );
+    assert!(
+        runtime
+            .take_move_requests(sigma.frame)
+            .iter()
+            .any(|request| request.node_rid == 30
+                && request.params == Behaviour::Flight(Flight { control: 1.0 }))
+    );
+}
+
 #[test]
 #[ignore = "requires the derived 104319 data and the Practice Range collision"]
 fn mercy_valkyrie_and_guardian_angel_keep_both_authored_flight_rows() {
@@ -2998,7 +3052,9 @@ fn mercy_valkyrie_and_guardian_angel_keep_both_authored_flight_rows() {
         candidate(OWNER | 1, [x, y, z]),
         candidate(ALLY, [x, y, z - 10.0]),
     ]);
-    mercy.idle(12, 32768);
+    // The cast's 0.5 s Wait (10DA rid18) holds the ability slot #33 (rid19),
+    // so no ability starts before 0.5 / 0.016 = 31.25 frames.
+    mercy.idle(32, 32768);
     mercy.press(BLINK, 32768);
     let mut pulled = false;
     let mut coexisted = false;

@@ -1,0 +1,67 @@
+{
+ "hero": "Zarya",
+ "graphs": [
+  "0241",
+  "0244",
+  "025C",
+  "025F"
+ ],
+ "abilities": [
+  {
+   "name": "Particle Cannon beam",
+   "input": "wait 500ms; fire 1500ms",
+   "seconds": 3,
+   "bots": [
+    "Roadhog; 24,0.1,-1; team 2; slot 5"
+   ],
+   "shots": [
+    1.2
+   ]
+  },
+  {
+   "name": "Particle Cannon explosive",
+   "input": "wait 500ms; fire2 100ms; wait 1500ms",
+   "seconds": 3,
+   "bots": [
+    "Roadhog; 24,0.1,0; team 2; slot 5"
+   ],
+   "shots": [
+    0.9
+   ]
+  },
+  {
+   "name": "Particle Barrier",
+   "input": "wait 300ms; ability1 100ms; wait 2500ms",
+   "seconds": 4,
+   "bots": [
+    "Soldier: 76; 24,0.1,2; team 2; slot 5; fire"
+   ],
+   "shots": [
+    1.0
+   ]
+  },
+  {
+   "name": "Projected Barrier",
+   "input": "wait 500ms; ability2 100ms; wait 2500ms",
+   "seconds": 4,
+   "bots": [
+    "Roadhog; 24,0.1,-1; team 1; slot 1"
+   ],
+   "shots": [
+    1.0
+   ]
+  },
+  {
+   "name": "Graviton Surge",
+   "input": "wait 500ms; ultimate 100ms; wait 5s",
+   "seconds": 7,
+   "bots": [
+    "Roadhog; 24,0.1,0; team 2; slot 5",
+    "Zenyatta; 22,0.1,0; team 2; slot 4"
+   ],
+   "shots": [
+    2.0
+   ]
+  }
+ ]
+}
