@@ -431,6 +431,8 @@ impl<W: World + ?Sized> Context for InstanceContext<'_, W> {
         let classes: &[&str] = match relation {
             EntityRelation::Owner => &["STU_F76C486C"],
             EntityRelation::CurrentPossessor => &["STU_F7262B36"],
+            // Their other reader, the hero body of `STU_0165541D` and
+            // `STU_CF348C08`, looks at the current one first.
             EntityRelation::PossessedBody => &["STU_0AC15F78", "STU_69DBE90D"],
             EntityRelation::CurrentBody => &["STU_00707E1E", "STU_69DBE90D"],
             EntityRelation::Controller => &["STU_DB742151"],

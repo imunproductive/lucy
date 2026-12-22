@@ -16,8 +16,7 @@ use lucy_script::{
     wire::Value,
 };
 use lucy_wire::entity::{
-    Component as WireComponent, ComponentValue, Create, CreateFrame, FRAME_ZERO_BACK, Movement,
-    MovementParent,
+    ComponentValue, Create, CreateFrame, FRAME_ZERO_BACK, Movement, MovementParent,
 };
 
 use crate::{
@@ -208,12 +207,7 @@ impl Actor {
             team_bit
         }));
         if pet {
-            components.push(WireComponent {
-                index: 72,
-                fields: vec![Some(ComponentValue::Entity(
-                    creation.owner.unwrap_or(owner),
-                ))],
-            });
+            components.push(crate::body::pet_owner(creation.owner.unwrap_or(owner)));
         }
         if health {
             components.push(world.vitals.component());
@@ -241,6 +235,15 @@ impl Actor {
         actor.log_content_gaps();
         actor.run(candidates, |_, _| Ok(()))?;
         Ok(actor)
+    }
+
+    /// Whom its create names as a pet's owner (component 72).
+    pub(crate) fn pet_owner(&self) -> Option<u32> {
+        let owner = self.create.components.iter().find(|c| c.index == 72)?;
+        match owner.fields.first() {
+            Some(Some(ComponentValue::Entity(owner))) => Some(*owner),
+            _ => None,
+        }
     }
 
     /// The candidate list is lent to one component at a time, rather than

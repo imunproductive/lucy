@@ -1726,8 +1726,10 @@ mod tests {
             for (class, field, entity, expected) in [
                 ("STU_00707E1E", "m_00903303", 0x100, current.unwrap_or(0)),
                 ("STU_0AC15F78", "m_entity", 0x100, 0x200),
-                ("STU_0165541D", "m_entity", 0x100, 0x200),
-                ("STU_CF348C08", "m_entity", 0x100, 0x200),
+                // The current body first, the primary one without it.
+                ("STU_0165541D", "m_entity", 0x100, current.unwrap_or(0x200)),
+                ("STU_CF348C08", "m_entity", 0x100, current.unwrap_or(0x200)),
+                ("STU_0165541D", "m_entity", 0x200, 0x200),
                 ("STU_DB742151", "m_entity", 0x100, 0x100),
                 ("STU_DB742151", "m_entity", 0x200, 0x100),
                 (

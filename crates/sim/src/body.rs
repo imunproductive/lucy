@@ -27,6 +27,7 @@ pub struct BodyCreate<'a> {
     /// The entity definition, independent of its hero identity and pools.
     pub definition: u64,
     pub hero: &'a Hero,
+    pub birth: Birth,
     /// Component123 resource actually published at birth, not pool context.
     pub hero_resource: Option<u64>,
     /// The body's filter bits (component 26, `scene::body_filter`): its
@@ -42,6 +43,19 @@ pub struct BodyCreate<'a> {
     /// reads a create's components with its update reader once the entity
     /// is built (`0x7FF78969C360` → `0x7FF78969E5D0`).
     pub tags: Option<Component>,
+}
+
+/// How a player's body came: it decides the components of its create, so
+/// that a client which gets it late has the entity the others got at its
+/// birth.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Birth {
+    /// Its hero's spawn made it.
+    #[default]
+    Spawn,
+    /// A graph made it as an entity of its own (`spawned::Actor`: D.Va's
+    /// mech) before he possessed it, a pet of `owner` (component 72).
+    Actor { owner: Option<u32> },
 }
 
 pub enum BodyView<'a> {
@@ -123,22 +137,42 @@ pub fn yaw_rotation(yaw: f64) -> [f32; 4] {
     [0.0, sin as f32, 0.0, cos as f32]
 }
 
+/// Component 72: whom a pet was made for.
+pub(crate) fn pet_owner(owner: u32) -> Component {
+    Component {
+        index: 72,
+        fields: vec![Some(ComponentValue::Entity(owner))],
+    }
+}
+
 /// Capture the ordered components, skin and pose once so budget probes and
 /// reliable retries serialize the same entity lifetime.
 pub fn body_create(input: BodyCreate<'_>, view: BodyView<'_>, pools: &PoolCatalog) -> EntityUpdate {
     let health = input
         .health
         .unwrap_or_else(|| pools.body_pools(input.hero.guid).vitals().component());
+    let owner = match input.birth {
+        Birth::Actor { owner } => owner,
+        Birth::Spawn => None,
+    };
     let mut components = Vec::with_capacity(
-        2 + usize::from(input.hero_resource.is_some())
+        2 + usize::from(owner.is_some())
+            + usize::from(input.hero_resource.is_some())
             + usize::from(input.tags.is_some())
             + usize::from(matches!(&view, BodyView::Owner { leases, .. } if !leases.is_empty())),
     );
-    components.push(health);
-    components.push(Component {
+    let filter = Component {
         index: 26,
         fields: vec![Some(ComponentValue::Id(input.filter))],
-    });
+    };
+    if input.birth == Birth::Spawn {
+        components.push(health);
+        components.push(filter);
+    } else {
+        components.push(filter);
+        components.extend(owner.map(pet_owner));
+        components.push(health);
+    }
     if let Some(hero) = input.hero_resource {
         components.push(Component {
             index: 123,
@@ -284,6 +318,7 @@ mod tests {
                 entity: BODY,
                 definition: hero.body,
                 hero: &hero,
+                birth: Birth::Spawn,
                 hero_resource: Some(hero.guid),
                 filter: TEAM_BIT << 1,
                 position: [54.56507, 1.0, 42.14788],
@@ -450,6 +485,7 @@ mod tests {
                 entity: 0xa000_0201,
                 definition: hero.body,
                 hero: &hero,
+                birth: Birth::Spawn,
                 hero_resource: Some(hero.guid),
                 filter: TEAM_BIT,
                 position: pose.position,
@@ -578,12 +614,13 @@ mod tests {
         };
         let native = 0x0400_0000_0000_0407;
         let pools = PoolCatalog::default();
-        let create_for = |hero_resource| {
+        let create_for = |birth, hero_resource| {
             body_create(
                 BodyCreate {
                     entity: BODY,
                     definition: native,
                     hero: &hero,
+                    birth,
                     hero_resource,
                     filter: TEAM_BIT,
                     position: [0.0; 3],
@@ -599,7 +636,7 @@ mod tests {
                 &pools,
             )
         };
-        let update = create_for(Some(hero.guid));
+        let update = create_for(Birth::Spawn, Some(hero.guid));
         let create = definition(&update);
         assert_ne!(native, hero.body);
         assert_eq!(create.definition, native);
@@ -611,10 +648,31 @@ mod tests {
             create.components[2].fields,
             [Some(ComponentValue::Id(hero.guid))]
         );
-        let unbound = create_for(None);
+        let unbound = create_for(Birth::Spawn, None);
         let unbound = definition(&unbound);
         assert_eq!(unbound.definition, native);
         assert_eq!(unbound.components, create.components[..2]);
+        // An adopted actor's late create has its own birth's components in
+        // their order (`spawned::Actor::start`: 26, 72 for a pet, 51).
+        for (owner, hero_resource, indexes) in [
+            (Some(0xa000_0100), None, &[26, 72, 51][..]),
+            (Some(0xa000_0100), Some(hero.guid), &[26, 72, 51, 123]),
+            (None, None, &[26, 51]),
+        ] {
+            let update = create_for(Birth::Actor { owner }, hero_resource);
+            let actor = definition(&update);
+            assert!(
+                actor
+                    .components
+                    .iter()
+                    .map(|c| c.index)
+                    .eq(indexes.iter().copied()),
+                "{owner:?}"
+            );
+            if let Some(owner) = owner {
+                assert_eq!(actor.components[1], pet_owner(owner));
+            }
+        }
     }
 
     #[test]
@@ -667,6 +725,7 @@ mod tests {
                         entity: BODY,
                         definition: hero.body,
                         hero,
+                        birth: Birth::Spawn,
                         hero_resource: Some(hero.guid),
                         filter: TEAM_BIT << (index % 2),
                         position: pose.position,

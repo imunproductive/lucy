@@ -366,6 +366,9 @@ impl WorldDelivery {
                     id: BodyId { entity, generation },
                     hero: hero_guid,
                     definition,
+                    birth: Birth::Actor {
+                        owner: actor.pet_owner(),
+                    },
                     hero_resource: actor
                         .create
                         .components
@@ -515,6 +518,7 @@ impl WorldDelivery {
                 entity: body.id.entity,
                 definition: body.definition,
                 hero,
+                birth: body.birth,
                 hero_resource: body.hero_resource,
                 filter: script.runtime.filter_word().unwrap_or(body.filter),
                 position: mover.pose().position,
@@ -729,6 +733,7 @@ impl<'a> BodyParts<'a> {
         Some(RemoteBody {
             id: body.id,
             definition: body.definition,
+            birth: body.birth,
             hero_resource: body.hero_resource,
             filter: self.filter_word()?,
             hero: scene.heroes().get(body.hero)?,
@@ -1120,6 +1125,7 @@ mod context_tests {
                 | lucy_script::vm::body_category_bits(lucy_script::vm::BodyRole::Hero),
             hero: 7,
             definition: 0,
+            birth: Birth::Spawn,
             hero_resource: Some(7),
             skin: SkinTheme::default(),
             team_bit: 1,

@@ -329,7 +329,7 @@ impl RoomState {
             match peers
                 .iter_mut()
                 .flatten()
-                .find(|peer| peer.world.current_body() == Some(body_move.body))
+                .find(|peer| peer.world.owns_body(body_move.body))
             {
                 Some(peer) => {
                     peer.world.apply_body_move(&body_move);

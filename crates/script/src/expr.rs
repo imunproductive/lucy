@@ -3346,19 +3346,46 @@ impl Evaluator<'_> {
                 }
                 Value::Bool(false)
             }
-            // `STU_0165541D` (`Eval_STU_0165541D` 0x7FF789BF3A40, which
-            // looks up the entity's component 44): the Workshop actions'
+            // A controller's hero body (`0x7FF789CB6C30`): the current one
+            // when its filter word has the hero category 0x40000, else the
+            // primary one when that has it, else none. `STU_0165541D`
+            // (`Eval_STU_0165541D` 0x7FF789BF3A40) is the Workshop actions'
             // body of a target player (Teleport `1D45`, Set Ability
-            // Cooldown `2735`). Assumption: the possessed body, as
-            // `STU_0AC15F78`; its other paths are not traced.
-            // `STU_CF348C08` (STUConfigVarEntityID, `Eval_STU_CF348C08`
-            // 0x7FF789BD90F0: component 44, then `0x7FF789CB6C30`, the
-            // possessed entity whose component 25 has `+88` bit 0x40000,
-            // else another of component 44's): the Workshop's Kill `1482`
-            // takes its target players' bodies and its killer's body with
-            // it. Assumption: the possessed body too.
-            "STU_F76C486C" | "STU_F7262B36" | "STU_0AC15F78" | "STU_DB742151" | "STU_0165541D"
-            | "STU_CF348C08" | "STU_42259244" => {
+            // Cooldown `2735`), and an entity without component 44 is its
+            // own; `STU_CF348C08` (STUConfigVarEntityID, `Eval_STU_CF348C08`
+            // 0x7FF789BD90F0) names the bodies of the Workshop's Kill `1482`.
+            // A world that keeps no filter words (the mode's) takes the
+            // current body (assumption).
+            "STU_0165541D" | "STU_CF348C08" if native_shape(config, class, Some("m_entity")) => {
+                const HERO: u64 = 0x4_0000;
+                let entity = to_entity(&self.config(child(config, "m_entity"), context, nested)?)
+                    .unwrap_or(0);
+                if !valid_entity(entity) {
+                    return Ok(Value::Entity(0));
+                }
+                let unsupported = || EvalError::UnsupportedConfig(class.into());
+                if class == "STU_0165541D"
+                    && context
+                        .related_entity(EntityRelation::Controller, entity)
+                        .is_some_and(|controller| controller != entity)
+                {
+                    return Ok(Value::Entity(entity));
+                }
+                for relation in [EntityRelation::CurrentBody, EntityRelation::PossessedBody] {
+                    let body = context
+                        .related_entity(relation, entity)
+                        .ok_or_else(unsupported)?;
+                    if valid_entity(body)
+                        && context
+                            .entity_filter_flags(body)
+                            .is_none_or(|flags| flags & HERO != 0)
+                    {
+                        return Ok(Value::Entity(body));
+                    }
+                }
+                Value::Entity(0)
+            }
+            "STU_F76C486C" | "STU_F7262B36" | "STU_0AC15F78" | "STU_DB742151" | "STU_42259244" => {
                 let (relation, operand) = match class {
                     "STU_F76C486C" => (EntityRelation::Owner, "m_D63CBEC2"),
                     "STU_F7262B36" => (EntityRelation::CurrentPossessor, "m_801B298F"),
@@ -3375,8 +3402,8 @@ impl Evaluator<'_> {
                 // (0x7FF78C151288, 0); a failed operand evaluation takes
                 // that id too. Every evaluator of this arm does so
                 // (0x7FF789BEBDE0, 0x7FF789BF2CF0, 0x7FF789BFDBD0,
-                // 0x7FF789BE1940, 0x7FF789BF3A40, 0x7FF789BD90F0,
-                // 0x7FF789BE5950): a PlayScript's parameters are arrays
+                // 0x7FF789BE1940, 0x7FF789BE5950), and the two above
+                // (0x7FF789BF3A40, 0x7FF789BD90F0): a PlayScript's parameters are arrays
                 // (`0C72`'s instigator `#40`), and `01CB` rid13 sends `0077`
                 // to `STU_F7262B36(#769)`, which rid14 left an empty list.
                 let entity =

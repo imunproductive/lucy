@@ -504,6 +504,46 @@ fn entity_world_position_reads_the_entity_or_its_anchor() {
     );
 }
 
+/// `STU_0165541D` and `STU_CF348C08` of a controller (0x7FF789CB6C30): the
+/// current body with the hero category 0x40000 (D.Va's mech), else the
+/// primary one with it (Junkrat while he drives his tire), else none.
+#[test]
+fn a_controllers_hero_body_is_the_current_one_only_if_it_is_a_hero() {
+    const CONTROLLER: u32 = 0xa000_0100;
+    struct Bodies([u64; 2]);
+    impl Context for Bodies {
+        fn owner(&mut self) -> Value {
+            Value::Entity(CONTROLLER)
+        }
+        fn related_entity(&mut self, relation: EntityRelation, entity: u32) -> Option<u32> {
+            assert_eq!(entity, CONTROLLER);
+            Some(match relation {
+                EntityRelation::CurrentBody => OTHER,
+                EntityRelation::PossessedBody => BODY,
+                EntityRelation::Controller => CONTROLLER,
+                relation => panic!("{relation:?}"),
+            })
+        }
+        fn entity_filter_flags(&mut self, entity: u32) -> Option<u64> {
+            Some(self.0[usize::from(entity == BODY)])
+        }
+    }
+    for class in ["STU_0165541D", "STU_CF348C08"] {
+        let config = query(class, "m_entity", json!({"$":"STU_B5A0CAF0"}));
+        for (current, primary, body) in [
+            (0x5_4041, 0x5_4041, OTHER),
+            (0x1_0000, 0x5_4041, BODY),
+            (0x1_0000, 0x1_0000, 0),
+        ] {
+            assert_eq!(
+                evaluate(&config, &mut Bodies([current, primary])),
+                Ok(Value::Entity(body)),
+                "{class}"
+            );
+        }
+    }
+}
+
 /// `driver.py` (2200A66D, 021D01CD, C8C4C20D): the aim, the direction
 /// along the ground and the heading in degrees, atan2(x, z); 66F3B89E the
 /// side axis of the body's world matrix (0x7FF789C2B5E0).

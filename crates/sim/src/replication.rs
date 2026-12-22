@@ -10,7 +10,7 @@ use std::{
 };
 
 use crate::{
-    body::{BodyCreate, BodyView, body_create, owner_pose},
+    body::{Birth, BodyCreate, BodyView, body_create, owner_pose},
     body_script::OwnerBodySpawn,
     bot_script::{BotEvent, BotViewContext, BotViews, SeenDelivery, SeenRocket},
     bots::BOT_RECORD_DELAY,
@@ -385,6 +385,7 @@ struct Body {
     id: BodyId,
     hero: u64,
     definition: u64,
+    birth: Birth,
     /// Explicit component123 resource in this lifetime's birth create.
     hero_resource: Option<u64>,
     /// Frozen full creation word, used when there is no native VM.
@@ -4987,11 +4988,11 @@ impl WorldDelivery {
         self.invincible = Arc::clone(invincible);
     }
 
-    /// The entities the current body's graphs hold Invincible, its own or
+    /// The entities his bodies' graphs hold Invincible, their own or
     /// another's ([`Self::set_invincible`] tells the match's worlds).
     pub fn invincible_targets(&self) -> impl Iterator<Item = u32> + '_ {
-        self.body_effects()
-            .into_iter()
+        self.scripts()
+            .filter_map(|script| script.runtime.effects())
             .flat_map(BodyEffects::invincible_targets)
     }
 
@@ -5661,6 +5662,9 @@ impl WorldDelivery {
     /// Both paths refuse protected or killed bodies and credit only an
     /// accepted push to `by` ([`Self::knocked_by`]).
     pub fn knock(&mut self, body: u32, push: [f64; 3], by: Shooter, now: Duration) -> bool {
+        if let Some(knocked) = self.on_retained(body, |world| world.knock(body, push, by, now)) {
+            return knocked;
+        }
         if self.current_body() != Some(body) || self.death.is_some() || !self.can_be_damaged() {
             return false;
         }
@@ -5682,6 +5686,11 @@ impl WorldDelivery {
         by: Shooter,
         now: Duration,
     ) -> bool {
+        if let Some(knocked) = self.on_retained(body, |world| {
+            world.knock_force(body, push, speed_cap, by, now)
+        }) {
+            return knocked;
+        }
         if self.current_body() != Some(body) || self.death.is_some() || !self.can_be_damaged() {
             return false;
         }
@@ -5729,6 +5738,12 @@ impl WorldDelivery {
     /// A graph named who an environment kill of the player's living body
     /// `body` credits at `now` ([`KnockCredit::named`]).
     pub fn credit_environment(&mut self, body: u32, by: Option<Shooter>, now: Duration) {
+        if self
+            .on_retained(body, |world| world.credit_environment(body, by, now))
+            .is_some()
+        {
+            return;
+        }
         if self.current_body() == Some(body) && self.death.is_none() {
             self.knocks.named(body, by, now);
         }
@@ -5737,6 +5752,12 @@ impl WorldDelivery {
     /// An aura comes on the player's living body (Biotic Grenade's
     /// explosion, an ApplyAura) or goes off it.
     pub fn change_aura(&mut self, change: &AuraChange) {
+        if self
+            .on_retained(change.target(), |world| world.change_aura(change))
+            .is_some()
+        {
+            return;
+        }
         if self.death.is_some() && matches!(change, AuraChange::Apply { .. }) {
             return;
         }
@@ -5760,6 +5781,9 @@ impl WorldDelivery {
     /// failure stops that script.
     pub fn change_scope(&mut self, tick: u32, change: &ScopeChange) -> Option<u16> {
         let target = change.target();
+        if let Some(opened) = self.on_retained(target, |world| world.change_scope(tick, change)) {
+            return opened;
+        }
         if self.takes_body_message(target) {
             let script = self.body_script.as_mut()?;
             return match script.runtime.change_scope(change) {
@@ -6019,16 +6043,19 @@ impl WorldDelivery {
         self.body_outputs(|runtime| runtime.take_knockbacks())
     }
 
-    /// Body placements requested by the current body's graphs since the last call.
+    /// Body placements requested by his bodies' graphs since the last call.
     pub fn take_body_moves(&mut self) -> Vec<BodyMove> {
-        self.body_script
-            .as_mut()
-            .map_or_else(Vec::new, |script| script.runtime.take_body_moves())
+        self.body_outputs(|runtime| runtime.take_body_moves())
     }
 
-    /// Apply a graph's placement only to the living body this player owns now.
+    /// Apply a graph's placement only to a living body this player owns now.
     /// Retired body identities cannot move the replacement.
     pub fn apply_body_move(&mut self, body_move: &BodyMove) -> bool {
+        if let Some(moved) =
+            self.on_retained(body_move.body, |world| world.apply_body_move(body_move))
+        {
+            return moved;
+        }
         if !self.world_started()
             || self.current_body() != Some(body_move.body)
             || self.death.is_some()
@@ -7540,6 +7567,7 @@ impl WorldDelivery {
             id,
             hero: hero.guid,
             definition: hero.body,
+            birth: Birth::Spawn,
             hero_resource: Some(hero.guid),
             filter: body_filter,
             skin,
@@ -7602,6 +7630,7 @@ impl WorldDelivery {
                 entity,
                 hero,
                 definition: hero.body,
+                birth: body.birth,
                 hero_resource: body.hero_resource,
                 filter: body_filter,
                 position: pose.position,

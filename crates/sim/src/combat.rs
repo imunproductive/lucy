@@ -3089,7 +3089,7 @@ pub fn apply_player_pushes(
             player
                 .world
                 .as_deref()
-                .is_some_and(|world| world.current_body() == Some(push.body))
+                .is_some_and(|world| world.owns_body(push.body))
         }) else {
             continue;
         };

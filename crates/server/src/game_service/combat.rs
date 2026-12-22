@@ -473,7 +473,7 @@ impl RoomState {
             } else if let Some(peer) = peers
                 .iter_mut()
                 .flatten()
-                .find(|peer| peer.world.current_body() == Some(target))
+                .find(|peer| peer.world.owns_body(target))
             {
                 peer.world.change_aura(change);
             }
@@ -498,7 +498,7 @@ impl RoomState {
             let shooter = self
                 .peers
                 .iter()
-                .find(|(_, peer)| peer.world.current_body() == Some(change.instigator))
+                .find(|(_, peer)| peer.world.owns_body(change.instigator))
                 .map(|(&connection, _)| connection);
             if let Some(hit) = combat.modify_health(&mut world.scene, &change, context, |_| true) {
                 struck.push((shooter, hit));

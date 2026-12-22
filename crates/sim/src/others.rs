@@ -44,7 +44,7 @@ use std::{
 };
 
 use crate::{
-    body::{BodyCreate, BodyView, body_create, remote_movement},
+    body::{Birth, BodyCreate, BodyView, body_create, remote_movement},
     notices::{Switch, card_message, card_record, joined_message, left_message},
     placed_script::PlacedFrame,
     pools::PoolCatalog,
@@ -186,6 +186,7 @@ impl<'a> PlayerView<'a> {
 pub(crate) struct RemoteBody<'a> {
     pub id: BodyId,
     pub definition: u64,
+    pub birth: Birth,
     pub hero_resource: Option<u64>,
     pub filter: u64,
     pub hero: &'a Hero,
@@ -1382,6 +1383,7 @@ impl Others {
                 entity: body.id.entity,
                 definition: body.definition,
                 hero: body.hero,
+                birth: body.birth,
                 hero_resource: body.hero_resource,
                 filter: body.filter,
                 position: body.pose.position,
@@ -2037,6 +2039,7 @@ mod tests {
                 generation,
             },
             definition: hero.body,
+            birth: Birth::Spawn,
             hero_resource: Some(hero.guid),
             hero,
             filter: crate::scene::body_filter(

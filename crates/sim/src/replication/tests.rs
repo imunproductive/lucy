@@ -1017,6 +1017,7 @@ fn body(id: BodyId) -> Body {
         hero: 7,
         // Stream-only fixture, not an asset-backed creation.
         definition: 0,
+        birth: Birth::Spawn,
         hero_resource: Some(7),
         filter: crate::scene::body_filter(lucy_script::vm::BodyRole::Hero, 0x80_0000, false),
         skin: SkinTheme::default(),
