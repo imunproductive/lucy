@@ -128,6 +128,7 @@ impl Actor {
             ))
         })?;
         let pet = definition.pet;
+        let moves = definition.movement;
         let tags = definition.target_tags.clone();
         let roots = player_roots(definition, &graphs).map_err(io::Error::other)?;
         let variables = player_entity_variables(definition, 0.0, 0.0);
@@ -186,11 +187,7 @@ impl Actor {
         .and_then(|mut component| {
             component.advance_frame(tick, &mut world)?;
             if world.vitals.maximum() > 0.0 {
-                for (id, value) in [
-                    (253, world.vitals.total()),
-                    (1732, world.vitals.total()),
-                    (1737, world.vitals.maximum()),
-                ] {
+                for (id, value) in world.vitals.health_variables() {
                     component.set_entity_variable(id, Value::Float(value), &mut world)?;
                 }
             }
@@ -216,7 +213,7 @@ impl Actor {
         create.position = initial.frame.translation.map(|part| part as f32);
         create.rotation = initial.rotation;
         // Keep flags0: native orientation is parent * stored local quaternion.
-        create.movement = Some(initial.movement);
+        create.movement = moves.then_some(initial.movement);
         create.frame = CreateFrame::Back(FRAME_ZERO_BACK);
         world.vitals.clear_changed();
         let mut actor = Self {
@@ -355,7 +352,7 @@ impl Actor {
     /// Called while the shared candidate vector is lent to this world, even
     /// when no graph state changed: the parent can move every simulation tick.
     fn update_attachment(&mut self) -> io::Result<()> {
-        let movement = self.create.movement.expect("actor movement is initialized");
+        let movement = self.world.movement;
         let action = self.component.native_attachment().copied();
         let selected = if let Some(action) = action {
             Attachment::validate(&action)?;
@@ -438,7 +435,10 @@ impl Actor {
         self.world.movement = pose.movement;
         self.create.position = pose.frame.translation.map(|part| part as f32);
         self.create.rotation = pose.rotation;
-        self.create.movement = Some(pose.movement);
+        // Component 28's state, for the definitions that have one.
+        if let Some(movement) = &mut self.create.movement {
+            *movement = pose.movement;
+        }
         Ok(())
     }
 
@@ -482,11 +482,7 @@ impl Actor {
     /// Changed pools reach its graphs, then its create.
     fn publish_health(&mut self, candidates: &mut Vec<TargetCandidate>) -> io::Result<()> {
         self.run(candidates, |component, world| {
-            for (id, value) in [
-                (253, world.vitals.total()),
-                (1732, world.vitals.total()),
-                (1737, world.vitals.maximum()),
-            ] {
+            for (id, value) in world.vitals.health_variables() {
                 component.set_entity_variable(id, Value::Float(value), world)?;
             }
             component.set_entity_variable(
@@ -521,15 +517,9 @@ impl Actor {
         {
             return Ok(());
         }
-        let bits = encoder.full(&projected).map_err(io::Error::other)?;
         let serial = self.frame.as_ref().map_or(1, |(_, frame)| frame.serial + 1);
-        self.frame = Some((
-            projected,
-            PlacedFrame {
-                serial,
-                bits: Arc::new(bits),
-            },
-        ));
+        let frame = PlacedFrame::new(encoder, &projected, serial).map_err(io::Error::other)?;
+        self.frame = Some((projected, frame));
         Ok(())
     }
 

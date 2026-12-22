@@ -55,14 +55,8 @@ use lucy_wire::{
     entity::{Component as EntityComponent, GAME_MODE_ENTITY, Movement, MovementParent},
 };
 
-/// The owner's health for the graphs, and the HUD panel's current and
-/// maximum health: entity variables no graph writes (driver.py
-/// `OWNER_HEALTH`, `HUD_HEALTH`, `HUD_MAX_HEALTH`).
-const OWNER_HEALTH: u32 = 253;
 /// The body's dead flag (`lucy_script::bot::DEAD_FLAG`, entity variable #478).
 const DEAD_FLAG: u32 = lucy_script::bot::DEAD_FLAG;
-const HUD_HEALTH: u32 = 1732;
-const HUD_MAX_HEALTH: u32 = 1737;
 /// The native that answers the body's move-speed scale.
 const SPEED_SCALE: &str = "STU_ED807E07";
 
@@ -772,26 +766,21 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         Some(&mut self.world.vitals)
     }
 
-    /// driver.py `BodyScript.set_health`: #253 for the graphs, #1732 and
-    /// #1737 for the HUD's number, and a body with nothing left is dead to
-    /// its own script (the client's LogicalButton takes no presses). A body
+    /// driver.py `BodyScript.set_health`: the pools' entity variables
+    /// ([`lucy_script::vitals::HEALTH_VARIABLES`]), and a body with nothing
+    /// left is dead to its own script (the client's LogicalButton takes no presses). A body
     /// that dies also raises its dead flag #478: no graph writes it, and
     /// the graphs that show a body to others read it (`0D24`'s health bar
     /// and name tag, `01CF`), so the server sets it as it does for a dying
     /// bot. Clearing it on revival lets `01CB` end its death-camera subgraph
     /// and `0C8E` return to its living path, on the existing instances.
     fn health_changed(&mut self) -> io::Result<()> {
-        let (total, maximum) = (self.world.vitals.total(), self.world.vitals.maximum());
-        for (variable, value) in [
-            (OWNER_HEALTH, total),
-            (HUD_HEALTH, total),
-            (HUD_MAX_HEALTH, maximum),
-        ] {
+        for (variable, value) in self.world.vitals.health_variables() {
             self.component
                 .set_entity_variable(variable, Value::Float(value), &mut self.world)
                 .map_err(unsupported)?;
         }
-        let dead = total <= 0.0;
+        let dead = self.world.vitals.total() <= 0.0;
         if dead || self.component.owner_dead() {
             self.component
                 .set_entity_variable(DEAD_FLAG, Value::Bool(dead), &mut self.world)
