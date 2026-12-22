@@ -1,6 +1,6 @@
-//! Real breakable props, before and after their break, for a shot, a
+//! Real breakable props before and after their break, for a shot, a
 //! projectile and a player's body: one that goes, one whose stand is left
-//! over, and one that leaves a stump that wasn't there.
+//! over, and one that leaves a stump which wasn't there before.
 
 use std::cell::Cell;
 
@@ -10,7 +10,7 @@ use lucy_wire::commands::Command;
 
 use super::*;
 use crate::{
-    combat::{Combat, ShotContext, Shooter},
+    combat::{Combat, Shooter, ShotContext},
     instance::RETAIL_QUANTA,
     projectile_flight::ProjectileFlight,
 };
@@ -26,6 +26,9 @@ const RIFLE: PhysicalImpact = PhysicalImpact {
     magnitude: 10.0,
     severity: 2,
 };
+/// How far a projectile of [`Range::projectile`] flies when nothing stops
+/// it: 60 m/s for its 0.1 s less the frame it is made in.
+const FREE: i64 = 5040;
 
 fn context(tick: u32) -> ShotContext {
     ShotContext {
@@ -67,6 +70,16 @@ struct Range {
 }
 
 impl Range {
+    fn new(scene: PreparedScene, feet: [f64; 3], yaw: i32) -> Self {
+        Self {
+            combat: Combat::new(&scene),
+            scene,
+            feet,
+            yaw,
+            frame: Cell::new(1000),
+        }
+    }
+
     fn direction(&self) -> [f64; 3] {
         let (x, z) = (f64::from(self.yaw) / 65_536.0 * std::f64::consts::TAU).sin_cos();
         [x, 0.0, z]
@@ -81,7 +94,7 @@ impl Range {
         mm((point[0] - self.feet[0]) * x + (point[2] - self.feet[2]) * z)
     }
 
-    /// What a level ray `height` over his feet meets within 6 m: how far,
+    /// What a level shot `height` over his feet meets within 6 m: how far,
     /// whose shape and on which node.
     fn ray(&self, height: f64) -> Option<(i64, u32, u32)> {
         self.scene
@@ -96,7 +109,7 @@ impl Range {
             .map(|hit| (mm(hit.distance), hit.entity, hit.node))
     }
 
-    /// How far a level projectile that breaks nothing gets, of 6 m.
+    /// How far a level projectile that breaks nothing gets.
     fn projectile(&mut self, height: f64) -> i64 {
         let ballistics = ProjectileBallistics {
             speed: 60.0,
@@ -140,6 +153,7 @@ impl Range {
         self.along(end.point)
     }
 
+    /// One rifle shot, level, `height` over his feet.
     fn shoot(&mut self, height: f64) {
         let (origin, direction) = (self.origin(height), self.direction());
         self.combat
@@ -159,22 +173,27 @@ impl Range {
             .unwrap();
     }
 
-    fn body(&self) -> Mover {
+    /// Soldier: 76's body, made now `ahead` of the feet and `up` over them.
+    fn body(&self, ahead: f64, up: f64) -> Mover {
         let body = self.scene.heroes().get(SOLDIER).unwrap().body;
+        let [x, _, z] = self.direction();
         Mover::new(
             *self.scene.movers.for_body(Some(body)),
             Arc::clone(self.scene.contacts.as_ref().unwrap()),
-            self.feet,
+            [
+                self.feet[0] + ahead * x,
+                self.feet[1] + up,
+                self.feet[2] + ahead * z,
+            ],
             self.yaw,
             0x08,
         )
         .unwrap()
     }
 
-    /// `body` runs ahead (or stands) for `frames`; how far it is then, and
-    /// how high over the start, now and at most.
-    fn run(&self, body: &mut Mover, forward: i8, frames: u32) -> (i64, i64, i64) {
-        let mut top = f64::MIN;
+    /// `body` runs ahead (or stands) for `frames`: how far from the feet and
+    /// how high over them it is then.
+    fn run(&self, body: &mut Mover, forward: i8, frames: u32) -> (i64, i64) {
         for _ in 0..frames {
             let command = Command {
                 frame: self.frame.replace(self.frame.get() + 1),
@@ -184,71 +203,20 @@ impl Range {
             };
             body.step(self.scene.movement_index(), command, TICK, |_, _| {})
                 .unwrap();
-            top = top.max(body.pose().position[1]);
         }
         let at = body.pose().position;
-        (
-            self.along(at),
-            mm(at[1] - self.feet[1]),
-            mm(top - self.feet[1]),
-        )
+        (self.along(at), mm(at[1] - self.feet[1]))
+    }
+
+    /// Where a new body gets in a second's run.
+    fn walk(&self) -> (i64, i64) {
+        self.run(&mut self.body(0.0, 0.0), 127, 60)
     }
 
     fn alive(&self, bit: usize) -> bool {
         let bytes = self.scene.map_bits().unwrap().bytes;
         bytes[bit / 8].value & 1 << (bit % 8) != 0
     }
-}
-
-fn range(scene: PreparedScene, entity: u32, offset: f64) -> Option<Range> {
-    let combat = Combat::new(&scene);
-    let mut range = Range {
-        scene,
-        combat,
-        feet: [0.0; 3],
-        yaw: 0,
-        frame: Cell::new(1000),
-    };
-    let (at, turn) = {
-        let prop = range
-            .scene
-            .breakables
-            .client_made()
-            .find(|prop| prop.entity == entity)
-            .unwrap();
-        (
-            prop.frame.translation.map(f64::from),
-            prop.frame.rotation.map(f64::from),
-        )
-    };
-    let x = crate::bot_animation::rotate(turn, [1.0, 0.0, 0.0]);
-    let base = (x[0].atan2(x[2]) / std::f64::consts::TAU * 65_536.0).round() as i32;
-    let mut found = Vec::new();
-    for quarter in 0..4 {
-        range.yaw = (base + quarter * 16_384) as i16 as i32;
-        let [dx, _, dz] = range.direction();
-        range.feet = [
-            at[0] + offset * x[0] - 2.0 * dx,
-            at[1] + 0.02,
-            at[2] + offset * x[2] - 2.0 * dz,
-        ];
-        let mut body = range.body();
-        let still = range.run(&mut body, 0, 20);
-        let walked = range.run(&mut body, 127, 60);
-        eprintln!(
-            "FOUND {entity:08X} quarter {quarter} yaw {} feet {:?} still {still:?} walked {walked:?} rays {:?} {:?} {:?}",
-            range.yaw,
-            range.feet,
-            range.ray(0.12),
-            range.ray(0.5),
-            range.ray(1.5),
-        );
-        if still.0.abs() < 20 && still.1.abs() < 60 && walked.0 < 2000 && walked.1.abs() < 60 {
-            found.push((range.feet, range.yaw));
-        }
-    }
-    (range.feet, range.yaw) = *found.first()?;
-    Some(range)
 }
 
 fn practice_range() -> PreparedScene {
@@ -258,51 +226,117 @@ fn practice_range() -> PreparedScene {
         .unwrap()
 }
 
-/// The Range's `C0000053` (definition `04D0`, bit 15, durability 15): it
-/// goes whole at the second shot.
+/// The Range's `C0000053` (definition `04D0`, bit 15, durability 15, 1.75 m
+/// high) goes whole at the second shot. A body made after the break, as a
+/// late joiner's, meets what the others meet.
 #[test]
 #[ignore = "requires the derived 104319 data"]
 fn a_prop_that_goes_lets_shots_projectiles_and_players_pass() {
-    let mut range = range(practice_range(), 0xC000_0053, 0.0).unwrap();
-    for shots in 0..4 {
-        eprintln!(
-            "GOES {shots} alive {} ray {:?} projectile {} walk {:?}",
-            range.alive(15),
-            range.ray(1.0),
-            range.projectile(1.0),
-            range.run(&mut range.body(), 127, 60),
-        );
+    const PROP: u32 = 0xC000_0053;
+    let feet = [45.768_998_420_777_19, 7.02, 33.690_158_569_346_906];
+    let mut range = Range::new(practice_range(), feet, 18_142);
+    for _ in 0..2 {
+        assert!(range.alive(15));
+        assert_eq!(range.ray(1.0), Some((1611, PROP, 2)));
+        assert_eq!(range.projectile(1.0), 1606);
+        assert_eq!(range.walk(), (1066, -20));
         range.shoot(1.0);
     }
-    panic!("pin");
+    assert!(!range.alive(15));
+    assert_eq!(range.ray(1.0), None);
+    assert_eq!(range.projectile(1.0), FREE);
+    // Through where it stood, up to the player clip behind it.
+    assert_eq!(range.walk(), (2234, -4));
 }
 
-/// The Range's console `C0000099` (definition `04AB`, bit 31, durability
-/// 25): its screen goes at the third shot, its stand stays.
+/// The Range's console (definition `04AB`, durability 25): its screen goes
+/// at the third shot, its stand stays.
 #[test]
 #[ignore = "requires the derived 104319 data"]
 fn a_console_loses_its_screen_and_keeps_its_stand() {
-    let mut range = range(practice_range(), 0xC000_0099, 0.0).unwrap();
+    let mut range = Range::new(practice_range(), [0.0; 3], 0);
+    let props: Vec<_> = range
+        .scene
+        .breakables
+        .client_made()
+        .filter(|prop| {
+            prop.parts()
+                .iter()
+                .any(|part| part.stands == Stands::Always)
+                && prop
+                    .parts()
+                    .iter()
+                    .any(|part| part.stands == Stands::UntilBroken)
+        })
+        .map(|prop| {
+            (
+                prop.entity,
+                prop.frame.translation.map(f64::from),
+                prop.frame.rotation.map(f64::from),
+            )
+        })
+        .collect();
+    let mut found = Vec::new();
+    for (entity, at, turn) in props {
+        let x = crate::bot_animation::rotate(turn, [1.0, 0.0, 0.0]);
+        let base = (x[0].atan2(x[2]) / std::f64::consts::TAU * 65_536.0).round() as i32;
+        for quarter in 0..4 {
+            for (away, offset) in [2.0, 1.6, 1.3]
+                .into_iter()
+                .flat_map(|away| [0.0, 0.4, -0.4].map(|offset| (away, offset)))
+            {
+                range.yaw = (base + quarter * 16_384) as i16 as i32;
+                let [dx, _, dz] = range.direction();
+                range.feet = [
+                    at[0] - away * dx + offset * dz,
+                    at[1] + 0.02,
+                    at[2] - away * dz - offset * dx,
+                ];
+                let mut body = range.body(0.0, 0.0);
+                let still = range.run(&mut body, 0, 20);
+                let walked = range.run(&mut body, 127, 60);
+                let (low, high) = (range.ray(0.5), range.ray(1.5));
+                if still.0.abs() < 20
+                    && still.1.abs() < 60
+                    && low.is_some_and(|hit| hit.1 == entity)
+                    && high.is_some_and(|hit| hit.1 == entity)
+                {
+                    eprintln!(
+                        "FOUND {entity:08X} yaw {} feet {:?} away {away} offset {offset} walked {walked:?} {low:?} {high:?}",
+                        range.yaw, range.feet
+                    );
+                    if walked.0 < 2000 {
+                        found.push((range.feet, range.yaw));
+                    }
+                }
+            }
+        }
+    }
+    (range.feet, range.yaw) = found[0];
     for shots in 0..5 {
         eprintln!(
-            "STAND {shots} alive {} screen {:?} {} stand {:?} {} walk {:?}",
-            range.alive(31),
+            "STAND {shots} screen {:?} {} stand {:?} {} walk {:?}",
             range.ray(1.5),
             range.projectile(1.5),
             range.ray(0.5),
             range.projectile(0.5),
-            range.run(&mut range.body(), 127, 60),
+            range.walk(),
         );
         range.shoot(1.5);
     }
     panic!("pin");
 }
 
-/// Paris's rail (model `8564`, durability 25) leaves a 0.24 m stump, which
-/// is 0.1 m deeper than the rail on each side.
+/// Paris's rail `C000004C` (definition model `8564`, bit 22, durability 25,
+/// 0.87 m high) leaves a kerb that wasn't there: 0.13 m high in the rail's
+/// middle and 0.1 m deeper than the rail on each side. Shots and
+/// projectiles over it pass, those at it stop, and a player runs over it.
+/// Whoever leans on the rail as it breaks stays where he is, and whoever
+/// stands on it falls onto the kerb.
 #[test]
 #[ignore = "builds Paris's collision; requires an Overwatch 1.74 install (LUCY_GAME_DIR)"]
-fn a_broken_rail_leaves_a_stump() {
+fn a_broken_rail_leaves_a_kerb() {
+    const RAIL: u32 = 0xC000_004C;
     let runtime = lucy_testkit::runtime_dir();
     let folder = tempfile::tempdir().unwrap();
     let assets = SceneAssets::load(&runtime)
@@ -327,53 +361,43 @@ fn a_broken_rail_leaves_a_stump() {
             &[6, 6],
         )
         .unwrap();
-    let scene = assets.prepare(map.clone()).unwrap();
-    let rails: Vec<_> = scene
-        .breakables
-        .client_made()
-        .filter(|prop| {
-            prop.parts().len() == 3
-                && prop
-                    .parts()
-                    .iter()
-                    .any(|part| part.stands == Stands::OnceBroken && part.node == 116)
-        })
-        .map(|prop| prop.entity)
-        .collect();
-    eprintln!("RAILS {rails:08X?}");
-    let mut done = 0;
-    for rail in rails.into_iter().take(16) {
-        if done == 3 {
-            break;
-        }
-        let started = std::time::Instant::now();
-        let scene = assets.prepare(map.clone()).unwrap();
-        eprintln!("PREPARED {:?}", started.elapsed());
-        let Some(mut range) = range(scene, rail, 1.0) else {
-            continue;
-        };
-        done += 1;
-        let mut leaning = range.body();
-        eprintln!("LEAN {:?}", range.run(&mut leaning, 127, 60));
-        for shots in 0..5 {
-            eprintln!(
-                "RAIL {rail:08X} {shots} high {:?} {} low {:?} {} walk {:?} leaning {:?}",
-                range.ray(0.5),
-                range.projectile(0.5),
-                range.ray(0.12),
-                range.projectile(0.12),
-                range.run(&mut range.body(), 127, 60),
-                (0..5)
-                    .map(|_| range.run(&mut leaning, 0, 1))
-                    .collect::<Vec<_>>(),
-            );
-            if let Some((_, entity, _)) = range.ray(0.5) {
-                if entity == rail {
-                    range.shoot(0.5);
-                }
-            }
-        }
-        eprintln!("ON {:?}", range.run(&mut leaning, 127, 60));
+    let feet = [
+        -49.483_738_603_704_566,
+        14.010_550_994_873_046,
+        -10.781_528_446_452_842,
+    ];
+    let mut range = Range::new(assets.prepare(map).unwrap(), feet, -24_576);
+    let mut leaning = range.body(0.0, 0.0);
+    assert_eq!(range.run(&mut leaning, 127, 60), (1484, -1));
+    eprintln!("LEANS {:?}", range.run(&mut leaning, 0, 30));
+    let mut atop = range.body(2.0, 0.95);
+    eprintln!("ATOP {:?}", range.run(&mut atop, 0, 60));
+    for _ in 0..3 {
+        assert!(range.alive(22));
+        assert_eq!(range.ray(0.5), Some((1967, RAIL, 1)));
+        assert_eq!(range.projectile(0.5), 1962);
+        assert_eq!(range.walk(), (1484, -1));
+        eprintln!("LOW {:?} {}", range.ray(0.05), range.projectile(0.05));
+        range.shoot(0.5);
+    }
+    assert!(!range.alive(22));
+    assert_eq!(range.ray(0.5), None);
+    assert_eq!(range.projectile(0.5), FREE);
+    eprintln!("KERB {:?} {}", range.ray(0.05), range.projectile(0.05));
+    assert_eq!(range.walk(), (5223, -1636));
+    for frame in [1, 1, 1, 60] {
+        eprintln!(
+            "LEANING {:?} ATOP {:?}",
+            range.run(&mut leaning, 0, frame),
+            range.run(&mut atop, 0, frame)
+        );
+    }
+    for _ in 0..6 {
+        eprintln!(
+            "ON LEANING {:?} ATOP {:?}",
+            range.run(&mut leaning, 127, 10),
+            range.run(&mut atop, 127, 10)
+        );
     }
     panic!("pin");
 }

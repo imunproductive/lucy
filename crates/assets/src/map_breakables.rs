@@ -361,9 +361,11 @@ mod tests {
         let placed = catalog
             .map(&install, &map_chunks(&install, &chunks, 0x2AF))
             .unwrap();
-        for (placeable, definition, client, bit, health, threshold) in [
-            (1073, 0x12C6, 803, 319, 200, 11),
-            (891, 0x1CE6, 0x26D, 252, 25, 0),
+        // The hydrant stays solid once broken; the cabinet loses its screen.
+        let stays = json!("always");
+        for (placeable, definition, client, bit, health, threshold, stands) in [
+            (1073, 0x12C6, 803, 319, 200, 11, vec![stays.clone()]),
+            (891, 0x1CE6, 0x26D, 252, 25, 0, vec![Json::Null, stays]),
         ] {
             let prop = placed
                 .iter()
@@ -380,10 +382,9 @@ mod tests {
             assert_eq!(model["zones"][0]["health"], health);
             assert_eq!(model["zones"][0]["threshold"], threshold);
             assert_eq!(model["zones"].as_array().unwrap().len(), 1);
-            // Both stay solid once broken (`m_48462362` 3).
             let parts = model["parts"].as_array().unwrap();
-            assert!(!parts.is_empty());
-            assert!(parts.iter().all(|part| part["stands"] == "always"));
+            let found: Vec<_> = parts.iter().map(|part| part["stands"].clone()).collect();
+            assert_eq!(found, stands);
         }
     }
 }

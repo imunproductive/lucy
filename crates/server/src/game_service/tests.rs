@@ -2178,8 +2178,8 @@ fn a_late_joiner_gets_the_props_a_rifle_broke() {
     let map = GameMap {
         spawns: vec![lucy_content::maps::Spawn {
             team: None,
-            position: [0.0; 3],
-            yaw: 0.0,
+            position: [45.769, 7.02, 33.69],
+            yaw: 99.657,
         }],
         ..GameMap::practice_range()
     };
@@ -2241,6 +2241,7 @@ fn a_late_joiner_gets_the_props_a_rifle_broke() {
     assert_eq!(late.alive, broken);
     server.stop().unwrap();
 }
+
 /// Two clients in one Practice Range see each other, in the order of
 /// ow174/game/match.py: the other's card and controller entity, his team
 /// list entry once the entity arrived, his body, his possession once the
