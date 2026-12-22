@@ -683,7 +683,7 @@ impl Bot {
                         instance: request.instance,
                         raw_state: request.raw_state,
                         node_rid: request.node_rid,
-                        activation: request.activation,
+                        activation: u32::from(request.activation),
                     },
                     priority: request.priority,
                     start_frame: Some(request.start_frame),

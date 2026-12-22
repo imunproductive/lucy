@@ -1033,7 +1033,7 @@ impl BotScripts {
             request.instance == key.instance
                 && request.raw_state == key.raw_state
                 && request.node_rid == key.node_rid
-                && request.activation == key.activation
+                && u32::from(request.activation) == key.activation
                 && request.end_frame.is_none()
         }) else {
             return;
