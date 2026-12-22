@@ -351,12 +351,11 @@ impl WorldDelivery {
                     .heroes()
                     .get(hero_guid)
                     .ok_or_else(|| invalid("possession definition has no hero context"))?;
-                let movement = actor.create.movement.unwrap_or_default();
                 let mover = scene.player_mover_at(
                     definition,
                     viewer.team,
                     actor.world.position,
-                    movement.yaw,
+                    actor.world.movement.yaw,
                 )?;
                 let generation = self
                     .generation
