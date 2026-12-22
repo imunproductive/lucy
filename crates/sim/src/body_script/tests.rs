@@ -4105,6 +4105,122 @@ fn a_hurt_body_on_a_health_pack_asks_it_for_its_heal() {
     );
 }
 
+/// `0033` regenerates shields 3 s after the last hit, not the first: each
+/// damage message (`0011.025`) passes rid6 (`#1764e > 0`) and ends the
+/// delayed switch rid52, whose end begins it, and its wait, again. That
+/// holds with the shields already empty. Then st2 fills the shields alone,
+/// 30 a second; health stays hurt. Temporary shields (Sound Barrier's) are
+/// not refilled, and don't turn it into a heal of the health under them.
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog"]
+fn shields_regenerate_three_seconds_after_the_last_hit() {
+    use lucy_content::heroes::SOLDIER;
+    use lucy_script::{
+        vitals::{Death, PoolKind},
+        weapons::DamageTags,
+    };
+
+    const ZARYA: u64 = 0x02e0_0000_0000_0068;
+    const ENEMY: u32 = 0xa000_0301;
+    let mover = |spawn: &OwnerBodySpawn| {
+        Mover::new(
+            MoverSettings::default(),
+            Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+            spawn.pose.position,
+            0,
+            0x18,
+        )
+        .unwrap()
+    };
+    // The match's part of a hit: the pools, their variables, the message.
+    let hit = |runtime: &mut PlayerBodyRuntime, amount: f64| {
+        let source = Death {
+            time: 0.0,
+            frame: 0,
+            killer: ENEMY,
+        };
+        let damage = runtime.vitals_mut().unwrap().damage(amount, source);
+        assert_eq!(damage.dealt, amount);
+        runtime.health_changed().unwrap();
+        let (message, parameters) =
+            crate::combat::damage_message(ENEMY, damage.dealt, DamageTags::NONE, None);
+        runtime.receive_message(0, message, parameters).unwrap();
+    };
+    // Runs `frames` frames, applying the body's heals as the match does:
+    // the frames (from 1) that filled a pool, and by how much in all.
+    let run = |runtime: &mut PlayerBodyRuntime, mover: &Mover, frame: &mut u32, frames: u32| {
+        let mut healed = Vec::new();
+        for step in 1..=frames {
+            let mut filled = 0.0;
+            *frame += 1;
+            runtime
+                .advance(
+                    Command {
+                        frame: *frame,
+                        ..Command::default()
+                    },
+                    mover,
+                    BodyStep::Posed,
+                )
+                .unwrap();
+            for change in runtime.world.take_health_changes() {
+                assert!(change.heal, "{change:?}");
+                let vitals = runtime.vitals_mut().unwrap();
+                let given = vitals.heal_pools(change.amount, change.pools);
+                if given > 0.0 {
+                    filled += given;
+                    runtime.health_changed().unwrap();
+                }
+            }
+            if filled > 0.0 {
+                healed.push((step, filled));
+            }
+        }
+        healed
+    };
+    let pools = |runtime: &PlayerBodyRuntime| {
+        [PoolKind::Health, PoolKind::Shields]
+            .map(|kind| runtime.vitals().unwrap().amount(Some(kind), false))
+    };
+
+    let (mut runtime, spawn) = hero_body(ZARYA, None, None);
+    let zarya = mover(&spawn);
+    let mut frame = spawn.frame;
+    run(&mut runtime, &zarya, &mut frame, 10);
+    hit(&mut runtime, 250.0);
+    assert_eq!(pools(&runtime), [150.0, 0.0]);
+    // 125 frames of 16 ms: 2 s.
+    assert_eq!(run(&mut runtime, &zarya, &mut frame, 125), []);
+    hit(&mut runtime, 10.0);
+    // 3 s are 187.5 frames: the wait ends halfway through the 188th, whose
+    // last 8 ms give 30 × 0.008, and each later frame gives 30 × 0.016.
+    let healed = run(&mut runtime, &zarya, &mut frame, 190);
+    let frames: Vec<_> = healed.iter().map(|&(step, _)| step).collect();
+    assert_eq!(frames, [188, 189, 190]);
+    for (given, expected) in healed
+        .iter()
+        .map(|&(_, given)| given)
+        .zip([0.24, 0.48, 0.48])
+    {
+        assert!((given - expected).abs() < 1e-6, "{healed:?}");
+    }
+    let [health, shields] = pools(&runtime);
+    assert_eq!(health, 140.0);
+    assert!((shields - 1.2).abs() < 1e-6, "{shields}");
+
+    let (mut runtime, spawn) = hero_body(SOLDIER, None, None);
+    let soldier = mover(&spawn);
+    let mut frame = spawn.frame;
+    hit(&mut runtime, 50.0);
+    let vitals = runtime.vitals_mut().unwrap();
+    vitals
+        .add_temporary_pool(PoolKind::Shields, 750.0, 700.0, None)
+        .unwrap();
+    runtime.health_changed().unwrap();
+    assert_eq!(run(&mut runtime, &soldier, &mut frame, 250), []);
+    assert_eq!(pools(&runtime), [150.0, 700.0]);
+}
+
 /// Soldier: 76's Tactical Visor aims his rifle on the server as on his
 /// client: with a full meter, ABILITY_3 begins `0259`'s ultimate, whose
 /// search st7 (a 45° cone, 45 m, hostile heroes and bots) puts the enemy
