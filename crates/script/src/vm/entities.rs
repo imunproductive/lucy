@@ -655,15 +655,11 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         Ok(true)
     }
 
-    /// `STU_621AF478` (server-only: no registration of its own; revive):
-    /// the mode body script `0C8E` revives its own dead body with it on the
-    /// Workshop's Resurrect (`1481` → `0A21`, rid76) and on `0686` (rid10);
-    /// the controller `0C90` (node 4) on its respawn. The world revives
-    /// the bodies `m_targets` names ([`World::revive`]); where it doesn't
-    /// (the controller's respawn, made in Rust), the action is handled as
-    /// one without a model ([`Self::unhandled_action`]). Not read:
-    /// `m_16432044`, `m_6447237A` (`0C90`'s spawn point and facing),
-    /// `m_DB744C76` and `m_B384134B` (`0C8E` gives true and false).
+    /// `STU_621AF478` (server-only): revive each target with the optional
+    /// position `m_16432044` and heading `m_6447237A` (degrees). This is the
+    /// Training Bot's saved-spawn revival as well as the Workshop's revival
+    /// and the controller's respawn. A world may decline the request. The
+    /// flags `m_DB744C76` and `m_B384134B` remain unread.
     pub(super) fn revive_bodies(
         &mut self,
         id: u16,
@@ -675,9 +671,32 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             .evaluate_quietly(id, node, field(&node.fields, "m_targets"))
             .map(|targets| entities(&targets))
             .unwrap_or_default();
+        let position = if field(&node.fields, "m_16432044").is_null() {
+            None
+        } else {
+            let Some(position) = self
+                .evaluate(id, node, field(&node.fields, "m_16432044"), None)
+                .as_ref()
+                .and_then(first_vector)
+            else {
+                return self.unhandled_action(id, node, depth);
+            };
+            Some(position)
+        };
+        let heading = if field(&node.fields, "m_6447237A").is_null() {
+            None
+        } else {
+            let Some(value @ (Value::Float(_) | Value::Integer(_))) =
+                self.evaluate(id, node, field(&node.fields, "m_6447237A"), None)
+            else {
+                return self.unhandled_action(id, node, depth);
+            };
+            Some(expr::to_float(&value))
+        };
+        let placement = RevivePlacement { position, heading };
         let mut revived = !bodies.is_empty();
         for body in bodies {
-            revived &= self.world.revive(site, body);
+            revived &= self.world.revive(site, body, placement);
         }
         if !revived {
             return self.unhandled_action(id, node, depth);

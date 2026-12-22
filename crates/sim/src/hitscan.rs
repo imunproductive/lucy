@@ -1149,6 +1149,12 @@ impl TargetHistory {
         self.poses.push_back((tick, pose));
     }
 
+    /// A retained body moved discontinuously into its next life. Keep the
+    /// history storage, but never interpolate or hit across that boundary.
+    pub fn discontinue(&mut self, tick: u32) {
+        self.replacement = Some(tick);
+    }
+
     /// The body as a view saw it: its feet and facing between the two
     /// retained poses around the view's time, the posture (height, eye) and
     /// shapes of the nearer one (a bot's shapes are posed each tick,

@@ -530,3 +530,102 @@ fn native_creation_keeps_unknown_options_visible_and_does_not_continue_on_refusa
         );
     }
 }
+
+#[test]
+fn native_revival_evaluates_optional_position_and_heading_for_each_target() {
+    #[derive(Default)]
+    struct Revivals(Vec<(u32, RevivePlacement)>);
+    impl World for Revivals {
+        fn revive(&mut self, _site: Site, body: u32, placement: RevivePlacement) -> bool {
+            self.0.push((body, placement));
+            true
+        }
+    }
+    for (position, heading, expected) in [
+        (Json::Null, Json::Null, RevivePlacement::default()),
+        (
+            var(21, true),
+            Json::Null,
+            RevivePlacement {
+                position: Some([12.0, 3.0, -7.0]),
+                heading: None,
+            },
+        ),
+        (
+            Json::Null,
+            var(22, true),
+            RevivePlacement {
+                position: None,
+                heading: Some(90.0),
+            },
+        ),
+        (
+            var(21, true),
+            var(22, true),
+            RevivePlacement {
+                position: Some([12.0, 3.0, -7.0]),
+                heading: Some(90.0),
+            },
+        ),
+    ] {
+        let graphs = Arc::new(store(vec![graph(
+            42,
+            vec![
+                node(
+                    0,
+                    "STUStatescriptEntry",
+                    None,
+                    json!({"m_outPlug":plug(&[(1, "m_inPlug")], &[])}),
+                ),
+                node(
+                    1,
+                    "STU_621AF478",
+                    None,
+                    json!({
+                        "m_targets":var(20, true),
+                        "m_16432044":position,
+                        "m_6447237A":heading,
+                        "m_outPlug":plug(&[(2, "m_inPlug")], &[]),
+                    }),
+                ),
+                node(
+                    2,
+                    "STUStatescriptActionSetVar",
+                    None,
+                    json!({"m_out_Var":var(12, false), "m_value":true}),
+                ),
+            ],
+            json!([]),
+            json!([0]),
+        )]));
+        let mut world = Revivals::default();
+        let variables = Variables::from([
+            (20, Value::Array(vec![Value::Entity(42), Value::Entity(43)])),
+            (21, Value::Vector([12.0, 3.0, -7.0])),
+            (22, Value::Float(90.0)),
+        ]);
+        let component = Component::start(
+            graphs,
+            42,
+            variables,
+            vec![Root::new(1, 42)],
+            0,
+            &mut world,
+            MAX_INIT_WORK,
+        )
+        .unwrap();
+        assert!(component.snapshot().unwrap().initialization_complete());
+        assert_eq!(variable(&component, 12), Value::Bool(true));
+        assert_eq!(world.0, [(42, expected), (43, expected)]);
+    }
+    assert!(!EmptyWorld.revive(
+        Site {
+            entity: 42,
+            instance: 1,
+            graph: 42,
+            node: None,
+        },
+        42,
+        RevivePlacement::default()
+    ));
+}

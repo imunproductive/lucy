@@ -3,10 +3,10 @@ use std::{borrow::Borrow, time::Duration};
 use super::*;
 use crate::{
     bots::BOT_ENTITY,
-    combat::BotReplacement,
+    combat::Combat,
     egress::{DeliveryReport, PacketDelivery, RecordSource},
-    replication::WorldDelivery,
-    scene::{PlayerAppearance, PlayerCard, bot_create},
+    replication::{Record, WorldDelivery},
+    scene::{PlayerAppearance, PlayerCard},
     scene_assets::{PreparedScene, SceneAssets},
 };
 use lucy_core::tick::FIRST_TICK;
@@ -82,8 +82,8 @@ fn a_landed_legacy_bot_rocket_keeps_its_single_explosion_release() {
     );
 }
 
-/// Send everything the client may get now and let all of it arrive.
-fn deliver(world: &mut WorldDelivery) -> Vec<EntityUpdate> {
+/// Send everything the client may get now, leaving its ACK to the caller.
+fn send_pending(world: &mut WorldDelivery) -> (Vec<EntityUpdate>, Vec<Arc<Record>>) {
     let ready = world.ready();
     let updates: Vec<EntityUpdate> = ready
         .iter()
@@ -94,17 +94,27 @@ fn deliver(world: &mut WorldDelivery) -> Vec<EntityUpdate> {
     let indexes = WorldDelivery::sent_indices(&ready, &sources);
     drop(ready);
     world.sent(&indexes);
+    (updates, records)
+}
+
+fn acknowledge(world: &mut WorldDelivery, records: Vec<Arc<Record>>, arrived: bool) {
     world.acknowledge(
         DeliveryReport {
             requeued_reliable: 0,
             packets: vec![PacketDelivery {
                 sequence: 0,
-                arrived: true,
+                arrived,
                 records,
             }],
         },
         Duration::ZERO,
     );
+}
+
+/// Send everything the client may get now and let all of it arrive.
+fn deliver(world: &mut WorldDelivery) -> Vec<EntityUpdate> {
+    let (updates, records) = send_pending(world);
+    acknowledge(world, records, true);
     updates
 }
 
@@ -267,7 +277,7 @@ fn practice_bots_start_one_script_per_update_and_the_firing_bots_shoot() {
 /// nameplate until the mode UI has arrived, then the
 /// nameplate alone, with the bot's name as its text; a surviving hit's
 /// pools without a frame, its flinch's live frame; a death's frames with
-/// the dead flag; and the respawned bot's new script.
+/// the dead flag; and the same bot's retained script after native revival.
 #[test]
 #[ignore = "requires the derived 104319 data with its bot graph bundle"]
 fn a_client_gets_the_bots_frames_nameplates_death_and_respawn() {
@@ -277,6 +287,7 @@ fn a_client_gets_the_bots_frames_nameplates_death_and_respawn() {
         scene.step_bots(tick, &[]);
         tick += 1;
     }
+    let mut combat = Combat::new(&scene);
     let card = PlayerCard::default();
     let viewer = PlayerAppearance {
         entity: OWNER,
@@ -290,6 +301,13 @@ fn a_client_gets_the_bots_frames_nameplates_death_and_respawn() {
     world.start(&scene, &viewer, tick).unwrap();
     world.update_bots(&scene, &[], tick);
     let entities: BTreeSet<u32> = scene.bots().iter().map(|bot| bot.entity).collect();
+    // Another client's initial create/frame datagram is delayed across
+    // the bot's entire death and revival. Its full frame stays pending,
+    // rather than being discarded for a newly allocated body.
+    let mut late = WorldDelivery::new(OWNER);
+    late.start(&scene, &viewer, tick).unwrap();
+    late.update_bots(&scene, &[], tick);
+    let (late_initial, late_records) = send_pending(&mut late);
     // Each bot's first frame goes with its create, after it.
     let first = deliver(&mut world);
     let full = script_chunks(&first);
@@ -396,6 +414,8 @@ fn a_client_gets_the_bots_frames_nameplates_death_and_respawn() {
         .position(|bot| !bot.spawn.firing && bot.spawn.team != viewer.team && bot.entity != hit)
         .unwrap();
     let victim = scene.bots()[slot].entity;
+    let controller = crate::scene::bot_controller_entity(slot).unwrap();
+    assert!(world.identity_ready(controller));
     tick += 1;
     scene.bots()[slot].vitals.lock().unwrap().damage(
         50.0,
@@ -426,6 +446,7 @@ fn a_client_gets_the_bots_frames_nameplates_death_and_respawn() {
         [BotEvent::Live { entity, .. }] if *entity == victim
     ));
     world.update_bots(&scene, &events, tick);
+    late.update_bots(&scene, &events, tick);
     tick += 1;
     scene.bots_mut()[slot].died();
     scene.bot_died(&BotDeath {
@@ -444,9 +465,10 @@ fn a_client_gets_the_bots_frames_nameplates_death_and_respawn() {
         [BotEvent::Death { entity, frame: Some(_) }] if *entity == victim
     ));
     world.update_bots(&scene, &events, tick);
-    assert!(world.bot_frames_pending(victim));
+    late.update_bots(&scene, &events, tick);
+    assert!(world.bot_stream(victim).unwrap().pending().next().is_some());
     assert_eq!(script_chunks(&deliver(&mut world)), [victim, victim]);
-    assert!(!world.bot_frames_pending(victim));
+    assert!(world.bot_stream(victim).unwrap().pending().next().is_none());
     // Its acknowledged frame has the dead flag up.
     let dead = |world: &WorldDelivery| {
         world
@@ -474,25 +496,173 @@ fn a_client_gets_the_bots_frames_nameplates_death_and_respawn() {
         base.instance_variable(feed, 1821).cloned()
     };
     assert_eq!(crit(&world, victim), Some(Value::Bool(true)));
+    let death_tick = tick;
+    let initial_last = late.bot_stream(victim).unwrap().pending().next().unwrap().0;
+    assert!(late.bot_stream(victim).unwrap().base().is_none());
+    assert!(!late.identity_ready(victim));
+    let no_lifetime_change = |updates: &[EntityUpdate]| {
+        assert!(updates.iter().all(|update| {
+            !matches!(
+                update.operation,
+                Some(Operation::Create(_) | Operation::Destroy)
+            ) && !(crate::bots::BOT_CONTROLLER_ENTITY..BOT_ENTITY).contains(&update.entity)
+        }));
+    };
     let mut updates = 0;
-    // The death script runs for its lifetime, 187 frames.
-    for _ in 0..200 {
-        tick += 1;
+    let mut lost_death_records = Vec::new();
+    // 0BA8's 3 s countdown starts at the end of the death frame:
+    // (death * 16 + 15 + 3000) / 16 = death + 188. The old 187-frame
+    // lifetime must neither halt the retained script nor cause a revival.
+    for next in death_tick + 1..=death_tick + 187 {
+        tick = next;
         scene.advance_bot_deaths(tick);
+        assert!(
+            combat
+                .revive_bots(&mut scene, tick, Duration::ZERO)
+                .unwrap()
+                .is_empty()
+        );
         let events = scene.take_bot_events();
         updates += events.len();
         assert!(events.iter().all(
             |event| matches!(event, BotEvent::DeathUpdate { entity, .. } if *entity == victim)
         ));
         world.update_bots(&scene, &events, tick);
-        assert!(
-            script_chunks(&deliver(&mut world))
-                .iter()
-                .all(|&entity| entity == victim)
-        );
+        late.update_bots(&scene, &events, tick);
+        let (sent, records) = send_pending(&mut world);
+        no_lifetime_change(&sent);
+        let chunks = script_chunks(&sent);
+        assert!(chunks.iter().all(|&entity| entity == victim));
+        if lost_death_records.is_empty() && !chunks.is_empty() {
+            // Keep one corpse frame in flight through the new life.
+            lost_death_records = records;
+        } else {
+            acknowledge(&mut world, records, true);
+        }
     }
     assert!(updates > 0);
+    assert!(!lost_death_records.is_empty());
     assert_eq!(dead(&world), Some(Value::Bool(true)));
+    assert!(scene.bots()[slot].dead);
+    let (base_last, base) = world.bot_stream(victim).unwrap().base().unwrap();
+    let base = base.clone();
+    let pending_death: Vec<_> = world
+        .bot_stream(victim)
+        .unwrap()
+        .pending()
+        .map(|(last, _, _)| last)
+        .collect();
+    assert!(!pending_death.is_empty());
+
+    tick = death_tick + 188;
+    scene.advance_bot_deaths(tick);
+    let restored = combat
+        .revive_bots(&mut scene, tick, Duration::ZERO)
+        .unwrap();
+    assert_eq!(restored.len(), 1);
+    assert_eq!(restored[0].entity, victim);
+    assert!(!scene.bots()[slot].dead);
+    assert_eq!(scene.bots()[slot].entity, victim);
+    assert_eq!(
+        scene
+            .bots()
+            .iter()
+            .map(|bot| bot.entity)
+            .collect::<BTreeSet<_>>(),
+        entities
+    );
+    let events = scene.take_bot_events();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(
+                event, BotEvent::Revive { entity, .. } if *entity == victim
+            ))
+            .count(),
+        1
+    );
+    for peer in [&mut world, &mut late] {
+        peer.queue_health(restored[0].clone());
+        peer.update_bots(&scene, &events, tick);
+    }
+    // Native revival keeps both the acknowledged baseline and old
+    // in-flight chunks; the alive update is cumulative on that baseline.
+    assert_eq!(
+        world.bot_stream(victim).unwrap().base(),
+        Some((base_last, &base))
+    );
+    for last in pending_death {
+        assert!(
+            world
+                .bot_stream(victim)
+                .unwrap()
+                .pending()
+                .any(|(pending, _, _)| pending == last)
+        );
+    }
+    assert_eq!(
+        world
+            .bot_stream(victim)
+            .unwrap()
+            .latest_snapshot()
+            .unwrap()
+            .entity_variable(DEAD_FLAG),
+        Some(&Value::Bool(false))
+    );
+    assert!(late.bot_stream(victim).unwrap().base().is_none());
+    assert_eq!(
+        late.bot_stream(victim).unwrap().pending().next().unwrap().0,
+        initial_last
+    );
+    assert!(!late.identity_ready(victim));
+
+    // The alive script arrives while the health/filter record is lost.
+    // It must not wait for the old corpse frame or reset its chunk numbers.
+    let (revived, records) = send_pending(&mut world);
+    no_lifetime_change(&revived);
+    assert_eq!(script_chunks(&revived), [victim]);
+    assert!(revived.contains(&restored[0]));
+    for (update, record) in revived.iter().zip(records) {
+        acknowledge(&mut world, vec![record], update != &restored[0]);
+    }
+    assert!(world.health_pending(victim));
+    assert!(world.bot_stream(victim).unwrap().base().unwrap().0 > base_last);
+    assert_eq!(dead(&world), Some(Value::Bool(false)));
+    assert!(nameplate(&scene, &world, victim).is_some());
+    // A loss report from the previous life cannot reinstall its death
+    // state after the cumulative alive frame has been acknowledged.
+    acknowledge(&mut world, lost_death_records, false);
+    let retried = deliver(&mut world);
+    no_lifetime_change(&retried);
+    assert_eq!(retried, restored);
+    assert!(!world.health_pending(victim));
+    assert!(world.bot_stream(victim).unwrap().pending().next().is_none());
+    assert_eq!(dead(&world), Some(Value::Bool(false)));
+    assert!(world.identity_ready(victim));
+    assert!(world.identity_ready(controller));
+
+    // The delayed original create/frame ACK still establishes the same
+    // stream. Its next delta must be the latest live frame, not a corpse
+    // from the old life or another create/controller link.
+    assert!(late_initial.iter().any(|update| {
+        update.entity == victim && matches!(update.operation, Some(Operation::Create(_)))
+    }));
+    acknowledge(&mut late, late_records, true);
+    assert!(late.identity_ready(victim));
+    assert!(late.identity_ready(controller));
+    assert_eq!(
+        late.bot_stream(victim).unwrap().base().unwrap().0,
+        initial_last
+    );
+    late.update_bots(&scene, &[], tick);
+    let caught_up = deliver(&mut late);
+    no_lifetime_change(&caught_up);
+    assert_eq!(script_chunks(&caught_up), [victim]);
+    assert!(caught_up.contains(&restored[0]));
+    assert!(late.bot_stream(victim).unwrap().base().unwrap().0 > initial_last);
+    assert_eq!(dead(&late), Some(Value::Bool(false)));
+    assert!(!late.health_pending(victim));
+    assert!(late.bot_stream(victim).unwrap().pending().next().is_none());
 
     // A firing bot dies while its rocket's copy still waits for its launch
     // (the launch needs the shot's volley in the client's acknowledged
@@ -572,33 +742,68 @@ fn a_client_gets_the_bots_frames_nameplates_death_and_respawn() {
     }
     assert_eq!(dead_flag(&world), Some(Value::Bool(true)));
 
-    // The respawn: a new script under the new entity, in its create's
-    // datagram (after the old bot's destroy and the create).
-    let fresh = scene.bots()[slot].respawned(BOT_ENTITY + 15, tick + 8);
-    let created = bot_create(&fresh).unwrap();
-    scene.bots_mut()[slot] = fresh;
-    scene.prepare_respawned_bots(tick);
-    assert!(scene.bot_scripts().latest(BOT_ENTITY + 15).is_some());
-    assert!(scene.bot_scripts().latest(victim).is_none());
-    world.replace_bot(BotReplacement {
-        retired: victim,
-        created,
-        link: None,
-    });
-    assert!(world.bot_stream(victim).is_none());
-    world.update_bots(&scene, &[], tick);
-    assert_eq!(script_chunks(&deliver(&mut world)), [BOT_ENTITY + 15]);
-    assert!(nameplate(&scene, &world, BOT_ENTITY + 15).is_some());
-    // The replacement starts alive: no dead flag.
-    assert_eq!(
-        world
-            .bot_stream(BOT_ENTITY + 15)
-            .and_then(|stream| stream.base())
-            .unwrap()
-            .1
-            .entity_variable(DEAD_FLAG),
-        None
+    assert_eq!(scene.bots()[slot].entity, victim);
+    assert!(scene.bot_scripts().latest(victim).is_some());
+    assert!(world.bot_stream(victim).is_some());
+    assert_eq!(dead(&world), Some(Value::Bool(false)));
+    assert!(nameplate(&scene, &world, victim).is_some());
+
+    let killed = scene.bots()[shooter].vitals.lock().unwrap().damage(
+        200.0,
+        lucy_script::vitals::Death {
+            time: 5.0,
+            frame: tick,
+            killer: OWNER | 1,
+        },
     );
+    assert!(killed.killed);
+    // While its script runs, only `0BA8` may bring the dead shooter back.
+    assert!(
+        combat
+            .revive_bots(&mut scene, tick, Duration::from_secs(1000))
+            .unwrap()
+            .is_empty()
+    );
+    // Its script stops while it is dead. No `0BA8` counts any more, so the
+    // Range's 3 s from its death at 5 s bring the same body back, with a new
+    // script that goes on in the client's stream.
+    scene.bot_scripts_mut().slots[shooter] = None;
+    let due = Duration::from_secs(8);
+    let early = due - Duration::from_millis(1);
+    assert!(
+        combat
+            .revive_bots(&mut scene, tick, early)
+            .unwrap()
+            .is_empty()
+    );
+    let restored = combat.revive_bots(&mut scene, tick, due).unwrap();
+    assert_eq!(restored.len(), 1);
+    assert_eq!(restored[0].entity, source);
+    assert_eq!(scene.bots()[shooter].entity, source);
+    assert!(!scene.bots()[shooter].dead);
+    let vitals = Arc::clone(&scene.bots()[shooter].vitals);
+    assert_eq!(vitals.lock().unwrap().total(), 200.0);
+    assert!(scene.bot_scripts().latest(source).is_some());
+    world.queue_health(restored[0].clone());
+    let events = scene.take_bot_events();
+    world.update_bots(&scene, &events, tick);
+    let back = deliver(&mut world);
+    no_lifetime_change(&back);
+    assert_eq!(script_chunks(&back), [source]);
+    // The new script never set the flag; its delta unsets the client's.
+    assert_eq!(dead_flag(&world), None);
+    // The timer revived it once.
+    for _ in 0..2 * 188 {
+        tick += 1;
+        scene.step_bots(tick, &[]);
+        scene.advance_bot_deaths(tick);
+        assert!(
+            combat
+                .revive_bots(&mut scene, tick, Duration::from_secs(1000))
+                .unwrap()
+                .is_empty()
+        );
+    }
 }
 
 /// A bot's killing hit reaches its script as a player's does
