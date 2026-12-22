@@ -389,7 +389,18 @@ pub struct PoseTick<'a> {
     pub terrain: terrain::MovementInput,
     pub scene: Option<&'a ContactWorld>,
     pub events: &'a [lucy_script::vm::AnimationEvent],
+    /// The three animation categories the body's graphs hold for native
+    /// code ([`CATEGORY_VARIABLES`]), this command frame.
+    pub categories: [u64; 3],
 }
+
+/// The entity variables whose categories model component 39 takes into its
+/// three auxiliary category cells (comp39 +2080/+2088/+2096): `B26A00` reads
+/// the ForCode identifiers `04CA`, `04F9` and `19A9` (graph `004B` registers
+/// `#1226e`, `#1273e`, `#6569e` under them) through `AC90F0` slots 0..2, and
+/// `B1CD30` answers them as keys 228, 229 and 1411. Graphs hold a pose there
+/// through a state (Brigitte's raised barrier: `0EE3` `#1273` = `00CA`).
+pub const CATEGORY_VARIABLES: [u32; 3] = [1226, 1273, 6569];
 
 /// One body's pose runtime.
 pub struct BodyPose {
@@ -555,6 +566,7 @@ impl BodyPose {
     /// One command frame: request admissions, the native tick, the updater,
     /// then evaluation and publication.
     pub fn tick(&mut self, tick: PoseTick<'_>) -> Arc<ModelFrames> {
+        self.aux.categories = tick.categories;
         for event in tick.events {
             let result = self.apply(event);
             tracing::debug!(target: "lucy::pose", ?event, ?result, "pose request");

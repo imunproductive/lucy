@@ -2991,6 +2991,18 @@ impl Component {
         evaluate(node, &mut context)
     }
 
+    /// Entity variable `id` as the asset it holds (a category, an alias), as
+    /// its links resolve it now; 0 when it holds none.
+    pub fn entity_asset(&self, id: u32) -> u64 {
+        if self.halted {
+            return 0;
+        }
+        match &*self.machine.value_ref(VarKey::Entity(id), None) {
+            Value::Asset(asset) => *asset,
+            _ => 0,
+        }
+    }
+
     pub fn resolved_variable(&self, instance: u16, variable: Variable) -> Option<Value> {
         (!self.halted).then(|| self.machine.value(source_key(instance, variable), None))
     }

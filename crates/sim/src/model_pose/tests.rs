@@ -75,6 +75,7 @@ fn tick(pose: &mut BodyPose, frame: u32, events: &[AnimationEvent]) {
         terrain,
         scene: None,
         events,
+        categories: [0; 3],
     });
 }
 
@@ -297,4 +298,51 @@ fn the_render_rule_keeps_the_held_request_s_prefix() {
         evaluate(&catalog, &HOLD_LEVEL, RenderRules::NATIVE).1,
         evaluate(&catalog, &HOLD_LEVEL, keep).1
     );
+}
+
+#[test]
+#[ignore = "scratch"]
+fn scratch_brigitte_category() {
+    const BRIGITTE_BODY: u64 = 0x0400_0000_0000_1B1B;
+    let data = lucy_testkit::runtime_dir().join("data");
+    let catalog = Arc::new(PoseCatalog::load(data.join(PACK)).unwrap());
+    let pose = catalog.body(BRIGITTE_BODY).unwrap();
+    let compiled = pose.set.compiled.as_ref().unwrap();
+    println!(
+        "DECL {:?}",
+        compiled
+            .parameters
+            .iter()
+            .map(|p| p & 0x7fff_ffff)
+            .collect::<Vec<_>>()
+    );
+    println!("BONES {:?}", compiled.skeleton.bones);
+    let rest = crate::hitboxes::HitboxCatalog::load(data.join("game_hitboxes_174.json"))
+        .unwrap()
+        .model_frames(BRIGITTE_BODY)
+        .unwrap();
+    for categories in [[0; 3], [0, 0x0280_0000_0000_00CA, 0]] {
+        let mut body =
+            BodyPose::new(Arc::clone(&catalog), Arc::clone(&pose), &rest, 4, NATIVE_SWITCHES)
+                .unwrap();
+        for frame in 1..40 {
+            let (movement, terrain) = standing(frame);
+            body.tick(PoseTick {
+                frame,
+                movement,
+                terrain,
+                scene: None,
+                events: &[],
+                categories,
+            });
+        }
+        let at = body
+            .frames()
+            .frame(lucy_script::expr::EntityTransform::IDENTITY, Some(44), None);
+        println!(
+            "CAT {categories:x?} cells {:?} bone44 {:?}",
+            body.cells(),
+            at.map(|f| (f.rows, f.translation))
+        );
+    }
 }
