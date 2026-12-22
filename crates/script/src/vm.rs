@@ -32,6 +32,7 @@ mod pickups;
 pub mod placement;
 mod play;
 mod pools;
+mod possession;
 mod presenter;
 mod rays;
 mod residency;
@@ -293,6 +294,15 @@ pub struct Site {
     pub instance: u16,
     pub graph: u32,
     pub node: Option<u16>,
+}
+
+/// A graph-held controller possession (`STU_5AFB02C7`). `Some(body)`
+/// pushes the named body; `None` releases this site's hold.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PossessionChange {
+    pub site: Site,
+    pub controller: u32,
+    pub body: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1073,6 +1083,14 @@ pub trait World {
     /// placed transforms overrides this with their actual rotation.
     fn entity_up(&self, site: Site, entity: u32) -> Option<[f64; 3]> {
         self.entity_yaw(site, entity).map(|_| [0.0, 1.0, 0.0])
+    }
+
+    /// `STU_5AFB02C7` is server-only. [INFERENCE] It holds a controller's
+    /// possession from the state's begin to its end, which gives back the
+    /// body possessed before (D.Va `026A`, RIP-Tire `0232`, Echo's
+    /// Duplicate `19EB`).
+    fn set_possession(&mut self, _change: PossessionChange) -> bool {
+        false
     }
 
     /// The move-speed scale `entity`'s mover keeps (component 31 `+0x4D8`,
@@ -1871,6 +1889,9 @@ pub enum StateKind {
     /// HeroSelect (`STU_0E913A0B`, `vm/hero_select.rs`): it keeps the
     /// controller's hero limits while it runs.
     HeroSelect,
+    Possession {
+        controller: Option<u32>,
+    },
     /// A target search (`vm/targets.rs`): the bodies it finds while active
     /// are [`State::tracked`]. Forms the server can't run find nothing
     /// (an assumption, as in the Python reference).

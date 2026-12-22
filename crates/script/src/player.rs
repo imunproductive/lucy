@@ -31,9 +31,9 @@ use crate::{
     vm::{
         AssistLink, AuraChange, BodyEffects, BodyMove, CombatMod, DEAD_FILTER_BIT, DummyBot,
         EntityCreation, EnvironmentCredit, GameMessage, HealthChange, Knockback, MapRays,
-        MessageEnd, ParentWrite, Pickup, PlayRequest, RaisedCriteria, ScopeChange, SeenBodies,
-        SeenBody, Site, TargetCandidate, TargetTagEffect, TrackedStat, Unknowns, VoiceRequest,
-        World,
+        MessageEnd, ParentWrite, Pickup, PlayRequest, PossessionChange, RaisedCriteria,
+        ScopeChange, SeenBodies, SeenBody, Site, TargetCandidate, TargetTagEffect, TrackedStat,
+        Unknowns, VoiceRequest, World,
     },
     wheel::{Cosmetic, Cosmetics},
     wire::{Value, Variables},
@@ -226,6 +226,8 @@ pub struct PlayerWorld {
     /// A graph revived the body (`0C8E`'s `STU_621AF478` on the
     /// Workshop's Resurrect), for the match to bring it back.
     revive: bool,
+    /// Controller possession holds requested by the body's graphs.
+    possessions: Vec<PossessionChange>,
     /// The player and first body the next dummy bot the body's graphs make
     /// gets (the Training Partner console's scope 12 on this body makes
     /// one on a re-pick, `265F` node 30); none: they make none now.
@@ -947,6 +949,14 @@ impl World for PlayerWorld {
         true
     }
 
+    fn set_possession(&mut self, change: PossessionChange) -> bool {
+        if !self.is_player_site(change.site) || change.controller != self.controller {
+            return false;
+        }
+        self.possessions.push(change);
+        true
+    }
+
     /// The body's own mover's, as the match gives it each move.
     fn speed_scale(&self, site: Site, entity: u32) -> Option<f64> {
         (self.is_player_site(site) && entity == self.entity)
@@ -1360,6 +1370,7 @@ impl PlayerWorld {
             tracked_stats: Vec::new(),
             environment_credits: Vec::new(),
             revive: false,
+            possessions: Vec::new(),
             next_dummy: None,
             dummies: Vec::new(),
             scopes: Vec::new(),
@@ -1396,6 +1407,11 @@ impl PlayerWorld {
     /// order.
     pub fn take_aura_changes(&mut self) -> Vec<AuraChange> {
         std::mem::take(&mut self.aura_changes)
+    }
+
+    /// Possession pushes and releases since the last call, in graph order.
+    pub fn take_possession_changes(&mut self) -> Vec<PossessionChange> {
+        std::mem::take(&mut self.possessions)
     }
 
     /// The stats the body's graphs counted since the last call, in order.

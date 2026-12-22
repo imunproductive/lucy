@@ -2687,20 +2687,31 @@ fn bastions_configuration_graph_drives_and_restores_its_eye_offset() {
         spawn.pose.position,
         0,
         0x18,
-    ).unwrap();
+    )
+    .unwrap();
     run_frames(&mut runtime, spawn, 64);
     assert_eq!(runtime.world.eye_offset, 0.0);
     for (start, end, offset) in [(65, 160, -0.5), (161, 256, 0.0)] {
         for frame in start..=end {
-            runtime.advance(Command {
-                frame: spawn.frame + frame,
-                buttons: if frame == start { 8 } else { 0 },
-                ..Command::default()
-            }, &mover, BodyStep::Posed).unwrap();
+            runtime
+                .advance(
+                    Command {
+                        frame: spawn.frame + frame,
+                        buttons: if frame == start { 8 } else { 0 },
+                        ..Command::default()
+                    },
+                    &mover,
+                    BodyStep::Posed,
+                )
+                .unwrap();
         }
         assert_eq!(runtime.world.eye_offset, offset);
         let snapshot = runtime.component.snapshot().unwrap();
-        assert!(snapshot.initialization_complete(), "{:?}", snapshot.diagnostics);
+        assert!(
+            snapshot.initialization_complete(),
+            "{:?}",
+            snapshot.diagnostics
+        );
         runtime.encoder().project(snapshot, View::Owner).unwrap();
         runtime.encoder().project(snapshot, View::Observer).unwrap();
     }

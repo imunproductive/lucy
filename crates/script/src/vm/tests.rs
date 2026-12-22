@@ -4208,9 +4208,7 @@ fn eye_offset_tracks_evaluated_values_and_clears_on_end() {
             json!([1]),
             json!([0, 2]),
         )]));
-        let mut world = PlayerWorld::new(
-            Arc::clone(&graphs), 0xa000_0100, 0xa000_0101, 0, 0, 0,
-        );
+        let mut world = PlayerWorld::new(Arc::clone(&graphs), 0xa000_0100, 0xa000_0101, 0, 0, 0);
         world.speed_scale = Some(-0.25);
         let mut component = start_with(
             graphs,
@@ -8993,4 +8991,104 @@ fn a_computed_target_eye_reads_the_explicit_point_through_the_vm() {
     world.0[0].entity = SEARCHER;
     world.0[0].eye_position = Some(eye);
     assert_eq!(world.entity_eye_position(site, SEARCHER), None);
+}
+
+/// D.Va's `026A` st7, RIP-Tire's `0232` st23 and Duplicate's `19EB` st3
+/// name the controller and the created body #38.
+#[test]
+fn form_graph_possession_holds_and_releases_the_same_controller() {
+    const CONTROLLER: u32 = 0xa000_0100;
+    const BODY: u32 = 0xa000_0101;
+    const CREATED: u32 = 0xa000_0102;
+    for (index, controller) in [
+        (
+            0x026a,
+            json!({"$":"STU_DB742151","m_entity":{"$":"STU_B5A0CAF0"}}),
+        ),
+        (
+            0x0232,
+            json!({"$":"STU_DB742151","m_entity":{"$":"STU_B5A0CAF0"}}),
+        ),
+        (0x19eb, var(9737, true)),
+    ] {
+        let graphs = Arc::new(store(vec![graph(
+            index,
+            vec![
+                entry(&[(1, "m_beginPlug")]),
+                node(
+                    1,
+                    "STU_5AFB02C7",
+                    Some(0),
+                    json!({
+                        "m_F3E612FD":controller,
+                        "m_50D63347":var(38, true),
+                    }),
+                ),
+                on_message(2, 1, 1, ABORT_PLUG),
+            ],
+            json!([1]),
+            json!([0, 2]),
+        )]));
+        let mut world = PlayerWorld::new(Arc::clone(&graphs), CONTROLLER, BODY, 0, 0, 0);
+        let mut component = Component::start(
+            graphs,
+            BODY,
+            Variables::from([
+                (38, Value::Entity(CREATED)),
+                (9737, Value::Entity(CONTROLLER)),
+            ]),
+            vec![Root::new(1, index)],
+            100,
+            &mut world,
+            MAX_INIT_WORK,
+        )
+        .unwrap();
+        let site = Site {
+            entity: BODY,
+            instance: 1,
+            graph: index,
+            node: Some(1),
+        };
+        assert_eq!(
+            world.take_possession_changes(),
+            [PossessionChange {
+                site,
+                controller: CONTROLLER,
+                body: Some(CREATED),
+            }],
+            "{index:X}"
+        );
+        component.advance_frame(101, &mut world).unwrap();
+        assert!(
+            world.take_possession_changes().is_empty(),
+            "{index:X}: hold repeats"
+        );
+        // Ending must release the originally held controller, even if the
+        // authored config's entity variable has since changed.
+        component
+            .set_entity_variable(9737, Value::Entity(0xa000_0103), &mut world)
+            .unwrap();
+        component.run_now(&mut world).unwrap();
+        message(&mut component, 1, &mut world);
+        assert_eq!(
+            world.take_possession_changes(),
+            [PossessionChange {
+                site,
+                controller: CONTROLLER,
+                body: None,
+            }],
+            "{index:X}"
+        );
+        let snapshot = component.snapshot().unwrap();
+        assert!(
+            snapshot.initialization_complete(),
+            "{:?}",
+            snapshot.diagnostics
+        );
+        assert!(
+            snapshot.assumptions.is_empty(),
+            "{:?}",
+            snapshot.assumptions
+        );
+    }
 }

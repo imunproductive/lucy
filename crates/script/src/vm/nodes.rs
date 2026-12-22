@@ -1331,6 +1331,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             "STUStatescriptStateAbility" => StateKind::Ability { flags: 0 },
             "STU_316CFEF2" => StateKind::MovementMod,
             "STU_64CFBC4E" => StateKind::EyeOffset,
+            "STU_5AFB02C7" => StateKind::Possession { controller: None },
             "STU_96F1DBCF" if is_owner_movement_sampler(node) => {
                 match self.state(key).map(|state| state.kind) {
                     Some(kind @ StateKind::MovementSample(_)) => kind,
@@ -1580,6 +1581,11 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             StateKind::EyeOffset => {
                 self.register_tick(key, self.machine.now_ms);
                 self.apply_eye_offset(key, node, false);
+            }
+            StateKind::Possession { .. } => {
+                let controller = self.begin_possession(key, node);
+                self.state_mut(key).expect("active possession").kind =
+                    StateKind::Possession { controller };
             }
             StateKind::Anim => self.arm_animation(key, node, depth)?,
             StateKind::BlendTree { .. } => self.begin_blend_tree(key, node),
