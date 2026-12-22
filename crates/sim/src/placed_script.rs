@@ -108,6 +108,9 @@ pub struct PlacedScripts {
     /// The complete scripts' messages and ends for the match to route.
     messages: Vec<GameMessage>,
     ends: Vec<MessageEnd>,
+    /// The running scripts' held sends' new parameters for the match to
+    /// route.
+    updates: Vec<GameMessage>,
     /// The last projection and frame of each complete script.
     frames: BTreeMap<u32, (ProjectedSnapshot, PlacedFrame)>,
     /// The same for the entities the graphs made.
@@ -151,6 +154,7 @@ impl PlacedScripts {
             held: BTreeMap::new(),
             messages: Vec::new(),
             ends: Vec::new(),
+            updates: Vec::new(),
             frames: BTreeMap::new(),
             made_frames: BTreeMap::new(),
             next_dummy: None,
@@ -240,6 +244,12 @@ impl PlacedScripts {
         let ends = world.take_message_ends();
         self.ends
             .extend(ends.into_iter().filter(|end| running(world, end.sender)));
+        let updates = world.take_message_updates();
+        self.updates.extend(
+            updates
+                .into_iter()
+                .filter(|update| running(world, update.sender)),
+        );
         self.take_dummies();
         // The placeables that removed themselves (a health pack the
         // ruleset turns off): their graphs ended, and they send no more.
@@ -401,6 +411,13 @@ impl PlacedScripts {
             std::mem::take(&mut self.messages),
             std::mem::take(&mut self.ends),
         )
+    }
+
+    /// The running scripts' held sends' new parameters since the last call,
+    /// for the match to route after its messages
+    /// ([`crate::messages::deliver_updates`]).
+    pub fn take_message_updates(&mut self) -> Vec<GameMessage> {
+        std::mem::take(&mut self.updates)
     }
 
     /// The player and first body the next dummy bot the scripts make gets

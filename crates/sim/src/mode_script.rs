@@ -566,6 +566,19 @@ impl ModeRunner {
         }
     }
 
+    /// A persistent sender that the mode entity holds changed its
+    /// parameters (`update.parameters`).
+    pub fn update_message(&mut self, update: &GameMessage) {
+        let Self::Graph { script, .. } = self else {
+            return;
+        };
+        if let Err(error) =
+            script.update_message(update.sender, update.message, update.parameters.clone())
+        {
+            self.stop(&error);
+        }
+    }
+
     fn stop(&mut self, error: &InitFault) {
         eprintln!("the mode graph stopped ({error}); the match flow drives the mode entity");
         *self = Self::HandBuilt {

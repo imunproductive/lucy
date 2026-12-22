@@ -311,6 +311,9 @@ struct Outputs {
     /// maker) since the match last looked.
     destroyed: Vec<u32>,
     ends: Vec<MessageEnd>,
+    /// The new parameters of the scripts' held sends
+    /// ([`World::update_message`]).
+    updates: Vec<GameMessage>,
     /// The stats the spawned entities counted ([`World::track_stat`]).
     tracked_stats: Vec<TrackedStat>,
     /// The scope instances the scope states opened or closed on their
@@ -834,6 +837,17 @@ impl World for EntityWorld<'_, '_> {
             message,
         });
         true
+    }
+
+    /// The payload holds `097B` with the gates to open and to close to the
+    /// mode entity (`1225` st101), and changes both lists at a checkpoint.
+    fn update_message(&mut self, _source: Site, target: u32, message: u64, parameters: &Variables) {
+        self.shared.out.updates.push(GameMessage {
+            sender: self.entity,
+            target,
+            message,
+            parameters: parameters.clone(),
+        });
     }
 
     /// A scope state's instances on its targets go to the match, which
@@ -1563,6 +1577,13 @@ impl MapEntityWorld {
         std::mem::take(&mut self.out.ends)
     }
 
+    /// The new parameters of the scripts' persistent sends that other
+    /// entities still hold ([`World::update_message`]), since the last
+    /// call, for the match to route.
+    pub fn take_message_updates(&mut self) -> Vec<GameMessage> {
+        std::mem::take(&mut self.out.updates)
+    }
+
     /// The stats the spawned entities counted since the last call, for the
     /// match to credit to their targets' players.
     pub fn take_tracked_stats(&mut self) -> Vec<TrackedStat> {
@@ -1953,7 +1974,8 @@ mod tests {
 
     /// A placed root starts with its graph's public schema defaults under
     /// its bindings: Gibraltar's first checkpoint binds no objective order
-    /// (#10548) for its `0F4C`, so the default 0 stands; a bound one wins.
+    /// (#10548) for its `0F4C`, so the default 0 stands; a bound one wins,
+    /// over a default that has no value too (`1241`'s entity, #2012).
     #[test]
     fn a_placed_root_starts_with_its_graphs_public_schema_defaults() {
         let entry = |id: &str, value: i64| {
@@ -1963,13 +1985,18 @@ mod tests {
                 "m_value": {"$": "STUConfigVarInt", "m_value": value, "m_EE729DCB": 0},
             })
         };
+        let entity = |definition: Json| json!({"$": "STU_8556841E", "m_entityDef": definition, "m_resourceKey": null, "m_EE729DCB": 0});
         let graph = json!({
             "index": 0x0f4c, "items": 0, "nodes": [], "states": [],
             "entries": [], "remote": [], "sync_vars": [], "containers": {},
             "unknown_nodes": [],
             "fields": {"m_publicSchema": {
                 "$": "STUStatescriptSchema",
-                "m_entries": [entry("0x0D80000000002934", 0), entry("0x0D80000000002A33", 240)],
+                "m_entries": [entry("0x0D80000000002934", 0), entry("0x0D80000000002A33", 240), {
+                    "$": "STUStatescriptSchemaEntry",
+                    "m_0D09D2D9": "0x0D800000000007DC",
+                    "m_value": entity(Json::Null),
+                }],
             }},
             "header": {
                 "m_nodesBitCount": 4, "m_statesBitCount": 4,
@@ -1985,7 +2012,10 @@ mod tests {
         .unwrap();
         let extra = [GraphBinding {
             graph: Some(0x0f4c),
-            sync: Some(vec![entry("0x0D80000000002A33", 300)]),
+            sync: Some(vec![
+                entry("0x0D80000000002A33", 300),
+                json!({"m_0D09D2D9": "0x0D800000000007DC", "m_value": entity(json!("0x04000000000004D3"))}),
+            ]),
             flags: 0,
         }];
         let roots = placed_roots(
@@ -2003,6 +2033,10 @@ mod tests {
         assert_eq!(roots.len(), 1);
         assert_eq!(roots[0].variables.get(&0x2934), Some(&Value::Integer(0)));
         assert_eq!(roots[0].variables.get(&0x2A33), Some(&Value::Integer(300)));
+        assert_eq!(
+            roots[0].variables.get(&0x07DC),
+            Some(&Value::Asset(0x0400_0000_0000_04d3))
+        );
     }
 
     /// A spawn marker's `01CE` st1 (`STU_E56BA8D8`) gives the marker tag

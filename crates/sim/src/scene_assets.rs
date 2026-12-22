@@ -1409,6 +1409,12 @@ impl PreparedScene {
         self.placed_scripts.take_messages()
     }
 
+    /// The placed scripts' held sends' new parameters since the last call
+    /// ([`crate::messages::deliver_updates`]).
+    pub fn take_placed_message_updates(&mut self) -> Vec<GameMessage> {
+        self.placed_scripts.take_message_updates()
+    }
+
     /// The player and first body the next dummy bot the placed scripts
     /// make gets ([`PlacedScripts::set_next_dummy`]).
     pub fn set_next_dummy(&mut self, next: Option<NextDummy>) {
@@ -2256,34 +2262,49 @@ mod tests {
         let slope = climb(steepest);
         assert!(slope > 0.05, "the track climbs: {slope}");
         let body = scene.heroes().get(SOLDIER).unwrap().body;
-        for z in -8..=8 {
-            for x in -2..=2 {
-                let place = place(75.0);
-                scene.moving_bodies.record_place(payload, 1.0, place);
-                let at = place.frame().place([x as f32, 6.0, z as f32 * 0.5]);
-                scene.pose_moving_at(2.0, 2.0);
-                let mut mover = scene
-                    .player_mover_at(body, 1, at.map(f64::from), 0)
-                    .unwrap();
-                for frame in 100..300 {
-                    mover
-                        .step(
-                            scene.ground.triangles(),
-                            Command {
-                                frame,
-                                ..Command::default()
-                            },
-                            STEP,
-                            |_, _| {},
-                        )
-                        .unwrap();
+        // TEMPORARY: where he lands and how he keeps his place, by spot.
+        for along in [1.5, -1.5, -1.0, -2.0, -3.0] {
+            let start = place(steepest);
+            let mut time = 1.0;
+            let scene = assets.prepare(scene.map().clone()).unwrap();
+            scene.moving_bodies.record_place(payload, time, start);
+            let above = start.frame().place([0.0, 4.0, along as f32]);
+            let mut mover = scene
+                .player_mover_at(body, 1, above.map(f64::from), 0)
+                .unwrap();
+            let mut distance = steepest;
+            let mut last = [0.0; 3];
+            for tick in 0..240 {
+                time += STEP;
+                if tick >= 125 {
+                    distance += SPEED * STEP;
                 }
-                println!(
-                    "deck {x} {}: {:?} parent {:?}",
-                    f64::from(z) * 0.5,
-                    mover.record().position,
-                    mover.record().parent.map(|parent| parent.node)
-                );
+                scene
+                    .moving_bodies
+                    .record_place(payload, time, place(distance));
+                scene.pose_moving_at(time as f32, time);
+                mover
+                    .step(
+                        scene.ground.triangles(),
+                        Command {
+                            frame: 101 + tick,
+                            ..Command::default()
+                        },
+                        STEP,
+                        |_, _| {},
+                    )
+                    .unwrap();
+                let record = mover.record();
+                if record.position != last {
+                    println!(
+                        "spot {along} tick {tick}: {:?} parent {:?} velocity {:?} world {:?}",
+                        record.position,
+                        record.parent.map(|parent| parent.node),
+                        record.velocity,
+                        mover.pose().position
+                    );
+                    last = record.position;
+                }
             }
         }
         // Two bodies on the deck, 1.5 m before and behind its middle, set

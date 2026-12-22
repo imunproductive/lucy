@@ -255,12 +255,6 @@ pub(crate) fn placed_track(
         }
     }
     if !waypoints.contains_key(&destination) || loops(&waypoints, destination) {
-        if loops(&waypoints, destination) {
-            eprintln!(
-                "LOOP {:016X} waypoint {}",
-                placed.entity.definition, waypoints[&destination].placeable
-            );
-        }
         return Ok(None);
     }
     track(&waypoints, destination)

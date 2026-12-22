@@ -19,7 +19,7 @@ use lucy_script::{
 };
 use lucy_sim::{
     match_flow::{ESCORT, HYBRID, MatchState, Phase, SET_MATCH_TIME_MESSAGE},
-    messages::{Backlog, HeldReach, Recipients, deliver, deliver_held},
+    messages::{Backlog, HeldReach, Recipients, deliver, deliver_held, deliver_updates},
     mode_script::{ModeRunner, held},
     scene::body_filter,
     scene_assets::{PreparedScene, SceneAssets},
@@ -135,6 +135,8 @@ impl Bench {
         let (placed, mut ends) = self.scene.take_placed_messages();
         messages.extend(placed);
         ends.extend(self.mode.take_message_ends());
+        let mut updates = self.scene.take_placed_message_updates();
+        updates.extend(self.mode.take_message_updates());
         self.health.extend(
             self.scene
                 .take_placed_health_changes()
@@ -149,6 +151,7 @@ impl Bench {
         let mut recipients: Vec<&mut dyn Recipients> = vec![&mut bots, placed, &mut self.mode];
         deliver_held(&holding, &mut self.reach, &mut recipients);
         deliver(&mut self.backlog, messages, ends, &mut recipients);
+        deliver_updates(&mut self.backlog, updates, &mut recipients);
         let payload = self.payload();
         assert!(
             payload.complete(),
@@ -404,6 +407,19 @@ fn slow_a_payload_waits_rolls_back_heals_and_is_contested() {
     assert!((bench.payload_value(BEST) - best).abs() < 1e-3);
 }
 
+/// TEMPORARY: the gap at tick 3675 of the old bench run, past checkpoint 1.
+#[test]
+#[ignore = "temporary"]
+fn slow_an_escort_match_temporary_gap() {
+    let mut bench = Bench::start(GIBRALTAR, ESCORT, &[ATTACKERS, DEFENDERS]);
+    bench.into_round();
+    let took = bench.until("past checkpoint 1", 120.0, |bench| {
+        bench.beside_payload(0);
+        bench.distance() > 92.0
+    });
+    println!("past checkpoint 1 in {took} s, tick {}", bench.tick);
+}
+
 /// A lone attacker's push along a map's track whose factor is `factor`, in
 /// a match that drew `random` (`1225` rid4: `#7779 · min(2, 1.5 + 0.25
 /// (attackers - 1)) · ((1 - 0.1) + 2 · 0.1 · draw) · #9671`).
@@ -499,7 +515,7 @@ rule("Place {index}")
         let logic = Arc::new(lucy_workshop::parse(&rules, &catalog).unwrap().logic);
 
         let schemas = Arc::new(Schemas::game(&runtime).unwrap());
-        let mut server = Lockstep::new(Arc::clone(&schemas)).unwrap();
+        let server = Lockstep::new(Arc::clone(&schemas)).unwrap();
         let prepare = {
             let (assets, map) = (Arc::clone(&assets), map.clone());
             Box::new(move || assets.prepare(map))

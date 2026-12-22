@@ -67,6 +67,7 @@ impl RoomState {
             messages.append(&mut room.mail);
             let (placed, mut ends) = world.scene.take_placed_messages();
             messages.extend(placed);
+            updates.extend(world.scene.take_placed_message_updates());
             ends.extend(player_ends);
             if let Some(mode) = &mut room.mode {
                 ends.extend(mode.take_message_ends());
@@ -98,7 +99,7 @@ impl RoomState {
             }
             deliver_held(&held, &mut room.held_reach, &mut recipients);
             deliver(&mut room.backlog, messages, ends, &mut recipients);
-            deliver_updates(&updates, &mut recipients);
+            deliver_updates(&mut room.backlog, updates, &mut recipients);
             let mut changes = world.scene.take_dummy_changes();
             drop(players);
             let mut opened = Vec::new();

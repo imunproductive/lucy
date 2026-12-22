@@ -188,10 +188,6 @@ pub fn bind_values<'a>(
     context: &mut impl Context,
 ) -> Result<(), InitFault> {
     for field in entries {
-        let key = field
-            .get("m_0D09D2D9")
-            .and_then(asset_guid)
-            .map_or(0, |guid| guid as u16);
         let value = expr::evaluate(field.get("m_value").unwrap_or(&Json::Null), context).map_err(
             |error| InitFault::RootBinding {
                 id: root.id,
@@ -199,7 +195,7 @@ pub fn bind_values<'a>(
                 error,
             },
         )?;
-        root.variables.insert(u32::from(key), value);
+        root.variables.insert(schema_variable(field), value);
     }
     Ok(())
 }
@@ -208,23 +204,27 @@ pub fn bind_values<'a>(
 /// into the root for the variables no binding set: a binding names only
 /// what it changes. Hero bodies: `004B` declares the emote camera's
 /// distance #2286 3.0, height #2287 0.25 and bone #2296 `0003`, which
-/// Soldier: 76's binding leaves out (EmoteWalk, refs `Emotes.md`).
+/// Soldier: 76's binding leaves out (EmoteWalk, refs `Emotes.md`). A
+/// default a binding replaces isn't read: `1241`'s entity to make (#2012)
+/// is null there, and each of its placeables names one.
 pub fn bind_defaults(root: &mut Root, graph: &Graph) -> Result<(), InitFault> {
     let entries = graph
         .fields
         .get("m_publicSchema")
         .and_then(|schema| schema.get("m_entries"))
         .and_then(Json::as_array);
-    let mut defaults = Root::new(root.id, root.graph);
-    bind_values(
-        &mut defaults,
-        entries.into_iter().flatten(),
-        &mut EmptyContext,
-    )?;
-    for (key, value) in defaults.variables {
-        root.variables.entry(key).or_insert(value);
-    }
-    Ok(())
+    let unbound: Vec<&Json> = entries
+        .into_iter()
+        .flatten()
+        .filter(|entry| !root.variables.contains_key(&schema_variable(entry)))
+        .collect();
+    bind_values(root, unbound, &mut EmptyContext)
+}
+
+/// The variable a schema entry names.
+fn schema_variable(entry: &Json) -> u32 {
+    let guid = entry.get("m_0D09D2D9").and_then(asset_guid);
+    u32::from(guid.map_or(0, |guid| guid as u16))
 }
 
 /// [`bind_defaults`] for each of a body's roots whose graph is known.
