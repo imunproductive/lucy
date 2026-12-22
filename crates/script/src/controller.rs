@@ -415,13 +415,9 @@ impl World for ControllerWorld {
             EntityRelation::CurrentBody if entity == self.entity => {
                 Some(self.bodies.current().unwrap_or(0))
             }
-            EntityRelation::Controller if entity == self.entity => Some(
-                if self.bodies.current().is_some() || self.bodies.primary().is_some() {
-                    self.entity
-                } else {
-                    0
-                },
-            ),
+            // It has component 44, so it is its own, with or without a body
+            // (`0x7FF789AE7F10`).
+            EntityRelation::Controller if entity == self.entity => Some(self.entity),
             EntityRelation::Controller if self.has_body(entity) => {
                 Some(if self.bodies.primary() == Some(entity) {
                     self.entity

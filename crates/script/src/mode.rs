@@ -326,8 +326,10 @@ impl World for ModeWorld {
 
     /// Component 44's +D0 and +D8 are distinct body relations. Its reverse
     /// primary lookup (`DB742151`) and current-possession lookup
-    /// (`F7262B36`) must not give a retained body the other's relation. A
-    /// controller is its own controller once it has a body. The Workshop's
+    /// (`F7262B36`) must not give a retained body the other's relation.
+    /// `DB742151` of an entity with component 44 is that entity, before any
+    /// reverse lookup (`0x7FF789AE7F10`): a controller is its own, with or
+    /// without a body. The Workshop's
     /// Respawn `1383` sends `06B6` to `STU_0AC15F78` of each player, a dead
     /// body included. Others: unknown.
     fn related_entity(
@@ -343,9 +345,7 @@ impl World for ModeWorld {
             return match relation {
                 EntityRelation::CurrentBody => Some(current.unwrap_or(0)),
                 EntityRelation::PossessedBody => Some(primary.unwrap_or(0)),
-                EntityRelation::Controller => {
-                    Some(current.or(primary).map_or(0, |_| player.controller))
-                }
+                EntityRelation::Controller => Some(player.controller),
                 _ => None,
             };
         }
@@ -1783,11 +1783,11 @@ mod tests {
                 );
             }
         }
-        // A controller is its own only once it has a body.
+        // A controller is its own without a body too: it has component 44.
         world.players[0].bodies = BodyPossession::default();
         assert_eq!(
             world.related_entity(mode_site(), EntityRelation::Controller, 0x100),
-            Some(0)
+            Some(0x100)
         );
     }
 

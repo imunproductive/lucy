@@ -475,6 +475,57 @@ fn the_searches_the_owners_client_runs_go_out_in_its_frames() {
     }
 }
 
+/// An observer gets the eye offset's bare state where its graph lists the
+/// node to sync (Bastion's `012F` st93 is in its list) and nothing where
+/// it doesn't; the owner gets it either way.
+#[test]
+fn an_observer_gets_a_bare_state_only_if_its_node_is_remote_synced() {
+    let codecs = CodecTable::from_json(CODECS).unwrap();
+    for (remote, observed) in [
+        (json!([1]), Some(StatePayload::new())),
+        (json!([null]), None),
+    ] {
+        let root = graph(
+            42,
+            vec![
+                node(
+                    0,
+                    "STUStatescriptEntry",
+                    None,
+                    json!({"m_outPlug":{"$":"Plug","links":[[1,"m_beginPlug"]],"m_FF3DAF1E":[]}}),
+                ),
+                node(1, "STUStatescriptState", Some(0), json!({})),
+            ],
+            json!([1]),
+            json!([0]),
+            remote,
+            json!([]),
+        );
+        let graphs = GraphStore::from_json(
+            &serde_json::to_vec(&json!({
+                "version":1, "graphs":[root], "bodies":{}, "missing":[]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut snapshot = initialize(
+            &graphs,
+            ENTITY,
+            Variables::new(),
+            vec![Root::new(1, 42)],
+            &mut EmptyWorld,
+            MAX_INIT_WORK,
+        )
+        .unwrap();
+        snapshot.instances[&1].states.get_mut(&0).unwrap().kind = StateKind::EyeOffset;
+        let encoder = SnapshotEncoder::new(&graphs, &codecs);
+        let owner = encoder.project(&snapshot, View::Owner).unwrap();
+        assert_eq!(owner.state_payload(1, 0), Some(&StatePayload::new()));
+        let observer = encoder.project(&snapshot, View::Observer).unwrap();
+        assert_eq!(observer.state_payload(1, 0), observed.as_ref());
+    }
+}
+
 #[test]
 fn stack_projection_rejects_missing_values_and_invalid_owner_binding_sources() {
     let (graphs, mut snapshot) = fixture();
