@@ -49,7 +49,7 @@ START = "interact 250ms; "  # the dummies' cue to fire (`survey_script`)
 SHOT = ("shot-result", 0x7FF789C85F81, {"reads": ["[[r13+0x20]+0xB0]:u32"], "entry": False, "max_hits": 50000})
 # Why the client leaves a match: its one abort routine (ecx the code, rdx the reason as text), the function that
 # sends "Leaving the game", and the snapshot applier, whose return 0 is good (IdaAnswers).
-ABORT = ("abort", 0x7FF789A74AF0, {"reads": ["ecx", *(f"[rdx+{8 * i}]:u64" for i in range(12))], "stack": 8})
+ABORT = ("abort", 0x7FF789A74AF0, {"reads": ["rcx", *(f"[rdx+{8 * i}]:u64" for i in range(12))], "stack": 8})
 LEAVE = ("leave", 0x7FF7896831A0, {"stack": 8})
 SNAPSHOT = ("snapshot", 0x7FF78969DD60, {"ret": True, "max_hits": 50000})
 SNAPSHOT_GOOD = (0, 0x40137)
@@ -423,7 +423,7 @@ def client_reason(events):
             name, at = names.get(r.get("hook")), round(r.get("t", 0), 3)
             if name == "abort" and r["kind"] == "hit":
                 raw = b"".join(v.to_bytes(8, "little") for v in r["reads"][1:] if isinstance(v, int))
-                out.append(f"abort {r['reads'][0]} {raw.split(bytes(1))[0].decode('utf-8', 'replace')!r} at {at}, "
+                out.append(f"abort {r['reads'][0] & 0xFFFFFFFF:#x} {raw.split(bytes(1))[0].decode('utf-8', 'replace')!r} at {at}, "
                            f"callers {r['stack']}")
             elif name == "leave" and r["kind"] == "hit":
                 out.append(f"leave at {at}, callers {r['stack']}")
