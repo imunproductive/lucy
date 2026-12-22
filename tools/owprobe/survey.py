@@ -530,10 +530,12 @@ def run(lucy, hero, abilities, graphs, out, at=AT, facing=FACING, rust_log=None,
                 results.append(result)
                 try:
                     result.update(_one(s, ability, graphs, folder, at, log))
-                except (ProbeError, RuntimeError) as error:
-                    result["error"] = f"{type(error).__name__}: {error}"
+                except (ProbeError, RuntimeError, OSError) as error:
+                    code = s.proc.poll()
+                    result["error"] = f"{type(error).__name__}: {error}" + (
+                        f"; lucy ended ({code})" if code is not None else "")
                     log(f"[survey] {ability['name']}: {result['error']}")
-                    if s.match_lost or s.proc.poll() is not None or left_match(_tail(s.state / "play.log", 0)):
+                    if isinstance(error, OSError) or s.match_lost or code is not None or left_match(_tail(s.state / "play.log", 0)):
                         log(f"[survey] the match is lost: {len(abilities) - index} scenarios left")
                         break
                 (folder / "result.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
