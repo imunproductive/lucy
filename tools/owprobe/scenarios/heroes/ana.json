@@ -1,0 +1,88 @@
+{
+ "hero": "Ana",
+ "graphs": [
+  "0B94",
+  "0B97",
+  "0B9E",
+  "0BDD"
+ ],
+ "abilities": [
+  {
+   "name": "Biotic Rifle on an enemy",
+   "input": "wait 500ms; fire 1500ms",
+   "seconds": 3,
+   "bots": [
+    "Roadhog; 24,0.1,1; team 2; slot 5"
+   ],
+   "shots": [
+    1.2
+   ]
+  },
+  {
+   "name": "Biotic Rifle on an ally",
+   "input": "wait 500ms; fire 1500ms",
+   "seconds": 3,
+   "bots": [
+    "Roadhog; 24,0.1,1; team 1; slot 1"
+   ],
+   "actions": [
+    "Damage(Players In Slot(1, Team 1), Null, 300);"
+   ],
+   "shots": [
+    1.2
+   ]
+  },
+  {
+   "name": "Biotic Rifle scoped",
+   "input": "press fire2; wait 800ms; press fire; wait 1200ms; release fire; release fire2; wait 300ms",
+   "seconds": 3.5,
+   "bots": [
+    "Roadhog; 24,0.1,1; team 2; slot 5"
+   ],
+   "shots": [
+    1.4
+   ]
+  },
+  {
+   "name": "Sleep Dart",
+   "input": "wait 500ms; ability1 100ms; wait 3s",
+   "seconds": 5,
+   "bots": [
+    "Soldier: 76; 24,0.1,1; team 2; slot 5; fire"
+   ],
+   "shots": [
+    2.0
+   ]
+  },
+  {
+   "name": "Biotic Grenade",
+   "input": "wait 500ms; ability2 100ms; wait 2500ms",
+   "seconds": 4.5,
+   "bots": [
+    "Roadhog; 23,0.1,-1; team 1; slot 1",
+    "Roadhog; 25,0.1,-1; team 2; slot 5"
+   ],
+   "actions": [
+    "Damage(Players In Slot(1, Team 1), Null, 300);",
+    "Damage(Event Player, Null, 60);"
+   ],
+   "shots": [
+    1.3
+   ]
+  },
+  {
+   "name": "Nano Boost",
+   "input": "wait 500ms; ultimate 100ms; wait 2s",
+   "seconds": 4,
+   "bots": [
+    "Roadhog; 24,0.1,1; team 1; slot 1"
+   ],
+   "actions": [
+    "Damage(Players In Slot(1, Team 1), Null, 300);"
+   ],
+   "shots": [
+    1.5
+   ]
+  }
+ ]
+}

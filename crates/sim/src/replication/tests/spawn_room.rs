@@ -759,8 +759,30 @@ fn a_fall_onto_the_catch_floor_kills_and_respawns_after_the_delay() {
     // input runs the body's frames in order, one a tick, whatever the
     // commands' frames.
     let mut tick = FIRST_TICK + 20;
+    // Say his last pose alive went to him. His dead body's mover stands
+    // while its script runs his commands: no pose follows, and the ack
+    // follows the commands run (the newest waits a tick in the buffer),
+    // not the sent pose.
+    let script = world.body_script.as_mut().unwrap();
+    let corrections = script.corrections.as_mut().unwrap();
+    corrections.record(Movement {
+        frame: Some(FIRST_TICK),
+        ..Movement::default()
+    });
+    let last = corrections.candidate(FIRST_TICK, true).unwrap();
+    assert!(corrections.sent(&last));
     assert_eq!(
-        respawn_frame(&mut world, &scene, &viewer, &mut tick, 400),
+        respawn_frame(&mut world, &scene, &viewer, &mut tick, 20),
+        None
+    );
+    let run = world.command_ack(tick);
+    assert_eq!(run, tick - 1);
+    let script = world.body_script.as_ref().unwrap();
+    let corrections = script.corrections.as_ref().unwrap();
+    assert!(corrections.candidate(tick, true).is_none());
+    assert_eq!(corrections.command_ack(tick, Some(run), None), run);
+    assert_eq!(
+        respawn_frame(&mut world, &scene, &viewer, &mut tick, 380),
         Some(FIRST_TICK + 188)
     );
     // The same possessed body keeps the 300 granted and the 5 of each

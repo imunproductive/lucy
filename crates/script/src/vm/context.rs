@@ -407,6 +407,25 @@ impl<W: World + ?Sized> Context for InstanceContext<'_, W> {
         self.world.map_rays()?.scene_point(start, end, filter)
     }
 
+    fn map_point(
+        &mut self,
+        start: [f32; 3],
+        end: [f32; 3],
+        profile: Option<u64>,
+    ) -> Option<Option<[f32; 3]>> {
+        self.read_native = true;
+        let rays = self.world.map_rays()?;
+        let origin = start.map(f64::from);
+        let offset: [f64; 3] = std::array::from_fn(|axis| f64::from(end[axis]) - origin[axis]);
+        let reach = offset.iter().map(|part| part * part).sum::<f64>().sqrt();
+        if reach == 0.0 {
+            return Some(None);
+        }
+        let direction = offset.map(|part| part / reach);
+        let hit = rays.cast(Some(self.site.entity), origin, direction, reach, profile)?;
+        Some(hit.map(|hit| hit.point.map(|part| part as f32)))
+    }
+
     fn map_supports_mode(&mut self, mode: u64) -> Option<bool> {
         self.read_native = true;
         self.world.map_supports_mode(self.site, mode)

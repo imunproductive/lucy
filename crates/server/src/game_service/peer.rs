@@ -251,7 +251,7 @@ impl Peer {
                     self.ownership = Some(self.reliable(schemas, ownership(player.entity))?);
                 }
                 MapReadyStep::Game => {
-                    self.reliable(schemas, room.message(slot, false))?;
+                    self.reliable(schemas, room.message(schemas, slot, false)?)?;
                 }
                 MapReadyStep::World => {
                     let world = room.world.as_ref().expect("map-entry prerequisites");
