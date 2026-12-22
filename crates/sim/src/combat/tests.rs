@@ -9,6 +9,97 @@ const SHOOTER: Shooter = Shooter {
     bot: false,
 };
 
+/// A created entity's graphs find its creator's body in their birth frame,
+/// though the match has not recorded that body yet: the twelve
+/// definitions with `25B4` (node 4 reads the hero of the owner's body),
+/// turrets and the RIP-Tire among them. They started with the bodies of
+/// the tick before and read none.
+#[test]
+#[ignore = "requires a derived 104319 Practice Range scene"]
+fn created_entities_find_their_creators_body_at_birth() {
+    use lucy_script::{player::EntityChange, vm::EntityCreation};
+
+    const CREATOR: u32 = 0xa000_0101;
+    const CONTROLLER: u32 = 0xa000_0100;
+    let mut assets = SceneAssets::load(lucy_testkit::runtime_dir()).unwrap();
+    assets.set_player_unknowns(lucy_script::vm::Unknowns::Tolerate);
+    let scene = assets.prepare(GameMap::practice_range()).unwrap();
+    let mut combat = Combat::new(&scene);
+    let creator = PlayerTarget {
+        body: CREATOR,
+        owner: CONTROLLER,
+        possession: BodyPossession::same(Some(CREATOR)),
+        published_hero: Some(Some(lucy_content::heroes::SOLDIER)),
+        velocity: None,
+        team: 0,
+        filter: crate::scene::body_filter(lucy_script::vm::BodyRole::Hero, 0x80_0000, false),
+        pose: TargetPose {
+            feet: [1.0, 2.0, 3.0],
+            height: 1.8,
+            radius: 0.4,
+            eye: 1.55,
+            yaw: 0.0,
+            shapes: None,
+        },
+        eye_position: None,
+        dead: false,
+        health: None,
+        hardpoints: None,
+        model_frames: None,
+        tags: None,
+        ai: None,
+        dealt: Vec::new(),
+        movement_parent: None,
+    };
+    for definition in [
+        0x00ae, 0x011a, 0x039c, 0x0932, 0x103a, 0x14a1, 0x174e, 0x25c3, 0x26f2, 0x272d, 0x28b7,
+        0x29a9,
+    ] {
+        let entity = 0x8f00_0000 | definition;
+        combat.change_entities(
+            &scene,
+            std::slice::from_ref(&creator),
+            1000,
+            vec![EntityChange::Create {
+                entity,
+                source: Site {
+                    entity: CREATOR,
+                    instance: 1,
+                    graph: 1,
+                    node: None,
+                },
+                creation: EntityCreation {
+                    definition: 0x0400_0000_0000_0000 | u64::from(definition),
+                    position: Some([1.0, 2.0, 3.0]),
+                    ..EntityCreation::default()
+                },
+                hero: lucy_content::heroes::SOLDIER,
+                team: 0,
+                owner: CONTROLLER,
+            }],
+        );
+        let actor = combat
+            .spawned_mut()
+            .take_actor(entity)
+            .unwrap_or_else(|| panic!("{definition:04X} did not start"));
+        let (component, _) = actor.into_parts();
+        let snapshot = component.snapshot().unwrap();
+        assert!(
+            snapshot
+                .instances
+                .values()
+                .any(|instance| instance.graph == 0x25b4),
+            "{definition:04X}"
+        );
+        let lost: Vec<_> = snapshot
+            .assumptions
+            .iter()
+            .filter(|item| item.class == "STU_0AC15F78")
+            .collect();
+        assert!(lost.is_empty(), "{definition:04X}: {lost:?}");
+    }
+}
+
 #[test]
 #[ignore = "requires a derived 104319 Practice Range scene"]
 fn repeated_rifle_hits_retire_and_respawn_only_the_hit_bot() {

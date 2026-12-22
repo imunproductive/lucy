@@ -8,7 +8,7 @@ use lucy_wire::{
     link::{ACK, FIN, KIND_CONTROL, KIND_FRAME, Packet, SYN},
     messages::{encode, read_channel, write_channel},
 };
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 const MATCH: MatchId = [5, 8];
 /// The match tests' scene seed (`SceneAssets::with_seed`): the same mode
