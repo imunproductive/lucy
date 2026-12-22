@@ -15,9 +15,8 @@ use crate::{
     bot_script::{BotEvent, BotViewContext, BotViews, SeenDelivery, SeenRocket},
     bots::BOT_RECORD_DELAY,
     combat::{
-        BotReplacement, Combat, DEAD, DeathCamera, KnockCredit, PlayerHit, PlayerTarget,
-        PosedProjectile, PosedShot, RESPAWN_RETRY, Shooter, TargetRewind, credits_damage,
-        hit_messages,
+        Combat, DEAD, DeathCamera, KnockCredit, PlayerHit, PlayerTarget, PosedProjectile,
+        PosedShot, RESPAWN_RETRY, Shooter, TargetRewind, credits_damage, hit_messages,
     },
     controller::ControllerFrame,
     egress::{
@@ -72,6 +71,7 @@ use lucy_script::{
     placed::{DummyChange, NextDummy},
     snapshot::{ProjectedSnapshot, ProjectionCache, SnapshotEncoder, View},
     stream::{BodyStream, ChangeKey, DeltaKind, ScriptChunk},
+    timeline::FRAME_MS,
     vitals::{Death, Vitals},
     vm::{
         AssistLink, AuraChange, BodyEffects, BodyMove, BodyRole, DAMAGE_DEALT, DAMAGE_TAKEN,
@@ -1392,9 +1392,7 @@ enum MadeBy {
 #[derive(Clone, Copy)]
 enum Delivery {
     Baseline,
-    BotCreate {
-        after: Option<u32>,
-    },
+    BotCreate,
     Health {
         revision: u64,
     },
@@ -1407,7 +1405,6 @@ enum Delivery {
     Board {
         revision: u64,
     },
-    BotDestroy,
     CreateBody(BodyId),
     Possession(BodyId),
     DestroyBody(BodyId),
@@ -1464,12 +1461,6 @@ enum Delivery {
     ModeEntity {
         destroy: bool,
     },
-    /// A respawned bot's stand-in controller now controls `body`, its new
-    /// body (`scene.rs` `bot_controller_link`): it goes with or after the
-    /// body's create, and a newer respawn's link supersedes it.
-    BotLink {
-        body: u32,
-    },
     /// The player's spawn room flag (component 74 field 6, `scene.rs`
     /// `spawn_room_flag`); a newer one supersedes it.
     SpawnFlag {
@@ -1492,12 +1483,6 @@ enum BotSight {
     Arrived,
     /// Drawn for commands after this frame (none: all of them).
     Shown(Option<u32>),
-}
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum BotLifetime {
-    Live,
-    Retiring,
 }
 
 pub struct Record {
@@ -2182,15 +2167,15 @@ pub struct WorldDelivery {
     /// The queued records in parts (`parts.rs`).
     parts: Parts,
     created: HashSet<u32>,
-    bots: HashMap<u32, BotLifetime>,
-    /// Each live bot's way onto this client's screen (`bot_shown`).
+    bots: HashSet<u32>,
+    /// Each bot's way onto this client's screen (`bot_shown`).
     bot_sights: HashMap<u32, BotSight>,
     health_updates: HashMap<u32, u64>,
     health_revision: u64,
     /// The target tag updates of the current body and the bots this client
     /// doesn't have yet, by entity: the revision of the newest.
     tag_updates: HashMap<u32, u64>,
-    /// The revision of each live bot's target tags this client was given,
+    /// The revision of each bot's target tags this client was given,
     /// in its create or an update ([`crate::bot_script::BotScripts::tags`]).
     bot_tags: HashMap<u32, u64>,
     started: Option<u32>,
@@ -2489,7 +2474,7 @@ impl WorldDelivery {
             queued: Vec::new(),
             parts: Parts::default(),
             created: HashSet::new(),
-            bots: HashMap::new(),
+            bots: HashSet::new(),
             bot_sights: HashMap::new(),
             health_updates: HashMap::new(),
             health_revision: 0,
@@ -2657,8 +2642,8 @@ impl WorldDelivery {
             );
         }
         // What a client would get arrives at once: every bot it has is drawn.
-        for (&entity, &lifetime) in &self.bots {
-            if lifetime == BotLifetime::Live && self.created.contains(&entity) {
+        for &entity in &self.bots {
+            if self.created.contains(&entity) {
                 self.bot_sights.insert(entity, BotSight::Shown(None));
             }
         }
@@ -3259,6 +3244,14 @@ impl WorldDelivery {
         self.started.is_some()
     }
 
+    /// When this client came to the match, as the scripts' clock has it
+    /// (the start of its world's first tick): a pulse from then on is new
+    /// to it, an older one isn't ([`lucy_script::snapshot::Seen`]).
+    fn watched_from_ms(&self) -> u64 {
+        self.started
+            .map_or(u64::MAX, |tick| u64::from(tick) * FRAME_MS)
+    }
+
     pub fn identity_ready(&self, entity: u32) -> bool {
         self.world_started() && self.created.contains(&entity)
     }
@@ -3319,13 +3312,14 @@ impl WorldDelivery {
         self.mode.arrived()
     }
 
+    #[cfg(test)]
     pub fn health_pending(&self, entity: u32) -> bool {
         self.health_updates.contains_key(&entity)
     }
 
     pub fn queue_health(&mut self, update: EntityUpdate) {
         let entity = update.entity;
-        let live_bot = self.bots.get(&entity) == Some(&BotLifetime::Live);
+        let live_bot = self.bots.contains(&entity);
         let live_body = self.body.is_some_and(|body| {
             body.id.entity == entity
                 && self.bodies.get(&entity) == Some(&(body.id.generation, Lifetime::Live))
@@ -3344,7 +3338,7 @@ impl WorldDelivery {
     /// this client, superseding the ones not yet delivered; they wait for
     /// the entity's create.
     fn queue_tags(&mut self, entity: u32, revision: u64, tags: WorldComponent) {
-        let live_bot = self.bots.get(&entity) == Some(&BotLifetime::Live);
+        let live_bot = self.bots.contains(&entity);
         let live_body = self.body.is_some_and(|body| {
             body.id.entity == entity
                 && self.bodies.get(&entity) == Some(&(body.id.generation, Lifetime::Live))
@@ -3397,10 +3391,12 @@ impl WorldDelivery {
             self.remove_stale();
         }
         let created = |entity| self.created.contains(&entity);
-        let chunks = match self
-            .placed_views
-            .update(scene.placed_scripts().frames(), created)
-        {
+        let watched_from_ms = self.watched_from_ms();
+        let chunks = match self.placed_views.update(
+            scene.placed_scripts().frames(),
+            created,
+            watched_from_ms,
+        ) {
             Ok(chunks) => chunks,
             Err(error) => {
                 eprintln!("a placed entity's frame failed ({error})");
@@ -3525,7 +3521,8 @@ impl WorldDelivery {
         let frames = made
             .iter()
             .filter_map(|made| Some((made.entity, made.frame?)));
-        let chunks = match self.placed_views.update(frames, created) {
+        let watched_from_ms = self.watched_from_ms();
+        let chunks = match self.placed_views.update(frames, created, watched_from_ms) {
             Ok(chunks) => chunks,
             Err(error) => {
                 eprintln!("a made entity's frame failed ({error})");
@@ -3540,9 +3537,9 @@ impl WorldDelivery {
         }
     }
 
-    /// The training bots' statescript on this client this tick: new bot
-    /// lifetimes' first frames, the room's live and death frames, what this
-    /// client's ACKs made due and the practice nameplates
+    /// The training bots' statescript on this client this tick: their first
+    /// frames, the room's live, death and revive frames, what this client's
+    /// ACKs made due and the practice nameplates
     /// (server.py `queue_bot_live`, `queue_bot_death`, `_flush_bot_frames`,
     /// `_flush_bot_nameplates`); then each bot's target tags (component 76)
     /// that changed since this client was given them, as for a player's
@@ -3551,12 +3548,7 @@ impl WorldDelivery {
         if self.started.is_none() {
             return;
         }
-        let live: Vec<u32> = self
-            .bots
-            .iter()
-            .filter(|&(_, lifetime)| *lifetime == BotLifetime::Live)
-            .map(|(&entity, _)| entity)
-            .collect();
+        let live: Vec<u32> = self.bots.iter().copied().collect();
         let mut views = std::mem::take(&mut self.bot_views);
         let identity = |entity: u32| self.combat_identity_ready(entity);
         let context = BotViewContext {
@@ -3564,9 +3556,10 @@ impl WorldDelivery {
             mode_ready: self.mode_ready(),
             identity: &identity,
             live: &live,
+            watched_from_ms: self.watched_from_ms(),
         };
         let chunks = views.update(scene.bot_scripts(), events, &context);
-        // A lifetime registered after its create already arrived (a fast
+        // A bot registered after its create already arrived (a fast
         // ACK between ticks) may send its first frame at once.
         for &entity in live.iter().filter(|&entity| self.created.contains(entity)) {
             views.create_arrived(entity);
@@ -3588,56 +3581,10 @@ impl WorldDelivery {
         }
     }
 
-    /// This bot's statescript frames still owed to this client: its
-    /// replacement waits (server.py `_body_destroy_pending`).
-    pub fn bot_frames_pending(&self, entity: u32) -> bool {
-        self.created.contains(&entity)
-            && self.bot_views.pending(entity, self.health_pending(entity))
-    }
-
-    /// The bot's replacement waits for this client (server.py
-    /// `_hold_body_destroy`): its held rocket volleys stop advancing its
-    /// frames.
-    pub fn hold_bot_destroy(&mut self, entity: u32) {
-        self.bot_views.hold_destroy(entity);
-    }
-
-    /// The client's statescript stream of the bot's current lifetime, even
-    /// before its baseline arrived (server.py `bot_stream`).
+    /// The client's retained statescript stream of the bot, even before
+    /// its baseline arrived (server.py `bot_stream`).
     pub fn bot_stream(&self, entity: u32) -> Option<&BodyStream<ProjectedSnapshot>> {
         self.bot_views.stream(entity)
-    }
-
-    pub fn replace_bot(&mut self, replacement: BotReplacement) {
-        let old = replacement.retired;
-        let new = replacement.created.entity;
-        if self.bots.get(&old) != Some(&BotLifetime::Live) || self.bots.contains_key(&new) {
-            return;
-        }
-        self.bots.insert(old, BotLifetime::Retiring);
-        self.bot_views.forget(old);
-        self.bots.insert(new, BotLifetime::Live);
-        self.created.remove(&old);
-        self.bot_sights.remove(&old);
-        self.health_updates.remove(&old);
-        self.tag_updates.remove(&old);
-        self.bot_tags.remove(&old);
-        self.remove_stale();
-        self.push(Record::new(
-            EntityUpdate {
-                entity: old,
-                operation: Some(Operation::Destroy),
-                ..EntityUpdate::default()
-            },
-            Delivery::BotDestroy,
-        ));
-        self.push(Record::new(
-            replacement.created,
-            Delivery::BotCreate { after: Some(old) },
-        ));
-        if let Some(link) = replacement.link {
-            self.push(Record::new(link, Delivery::BotLink { body: new }));
-        }
     }
 
     fn current(&self, record: &Record) -> bool {
@@ -3651,9 +3598,7 @@ impl WorldDelivery {
         match record.delivery {
             Delivery::Baseline => !self.removed_placed.contains(&entity),
             Delivery::Script { last, close: false } => self.controller.queued(last),
-            Delivery::BotCreate { .. } => self.bots.get(&entity) == Some(&BotLifetime::Live),
-            Delivery::BotLink { body } => self.bots.get(&body) == Some(&BotLifetime::Live),
-            Delivery::BotDestroy => self.bots.get(&entity) == Some(&BotLifetime::Retiring),
+            Delivery::BotCreate => self.bots.contains(&entity),
             Delivery::Health { revision } => self.health_updates.get(&entity) == Some(&revision),
             Delivery::Tags { revision } => self.tag_updates.get(&entity) == Some(&revision),
             Delivery::Board { revision } => self.board.revision == revision,
@@ -3818,17 +3763,13 @@ impl WorldDelivery {
                             self.created.insert(record.update.entity);
                         }
                     }
-                    (true, Delivery::BotCreate { .. }) => {
+                    (true, Delivery::BotCreate) => {
                         self.created.insert(record.update.entity);
                         self.bot_views.create_arrived(record.update.entity);
-                    }
-                    (true, Delivery::BotDestroy) => {
-                        self.bots.remove(&record.update.entity);
                     }
                     (
                         true,
                         Delivery::Board { .. }
-                        | Delivery::BotLink { .. }
                         | Delivery::SpawnFlag { .. }
                         | Delivery::Filter { .. },
                     ) => {}
@@ -3936,8 +3877,7 @@ impl WorldDelivery {
             Delivery::Possession(_) => "possession",
             Delivery::DestroyBody(_) => "body destroy",
             Delivery::BodyScript { delta: false, .. } => "owner full frame",
-            Delivery::BotCreate { .. } => "bot create",
-            Delivery::BotDestroy => "bot destroy",
+            Delivery::BotCreate => "bot create",
             Delivery::Script { close: true, .. } => "controller frame (close)",
             Delivery::Script { .. } => "controller frame",
             Delivery::Mode { .. } => "mode frame",
@@ -3960,7 +3900,6 @@ impl WorldDelivery {
         let body = self.body.map(|body| body.id);
         let mut created = body.is_none_or(|id| self.created.contains(&id.entity));
         let mut bound = body == self.bound;
-        let mut destroyed = HashSet::new();
         let mut creating = HashSet::new();
         let holding = self.parts.holding(|first| self.delivery_current(first));
         let mut ready: Vec<_> = self
@@ -3974,21 +3913,8 @@ impl WorldDelivery {
                     return None;
                 }
                 match record.delivery {
-                    Delivery::BotDestroy => {
-                        destroyed.insert(record.update.entity);
-                    }
-                    Delivery::BotCreate { after: Some(old) }
-                        if self.bots.contains_key(&old) && !destroyed.contains(&old) =>
-                    {
-                        return None;
-                    }
-                    Delivery::BotCreate { .. } => {
+                    Delivery::BotCreate => {
                         creating.insert(record.update.entity);
-                    }
-                    Delivery::BotLink { body }
-                        if !self.created.contains(&body) && !creating.contains(&body) =>
-                    {
-                        return None;
                     }
                     Delivery::Health { .. } | Delivery::Tags { .. } | Delivery::Filter { .. }
                         if !self.identity_ready(record.update.entity) =>
@@ -4227,9 +4153,7 @@ impl WorldDelivery {
                 continue;
             };
             let entity = movements[index].entity;
-            if self.bots.get(&entity) == Some(&BotLifetime::Live)
-                && !self.bot_sights.contains_key(&entity)
-            {
+            if self.bots.contains(&entity) && !self.bot_sights.contains_key(&entity) {
                 tracing::debug!(
                     target: "lucy::join",
                     entity = format_args!("{entity:08X}"),
@@ -4381,12 +4305,7 @@ impl WorldDelivery {
         tick: u32,
     ) -> io::Result<()> {
         let records = scene.initial_world(viewer)?;
-        self.bots.extend(
-            scene
-                .bots()
-                .iter()
-                .map(|bot| (bot.entity, BotLifetime::Live)),
-        );
+        self.bots.extend(scene.bots().iter().map(|bot| bot.entity));
         // The bots' creates carry their target tags as they are now
         // ([`PreparedScene::initial_world`]).
         self.bot_tags.extend(scene.bots().iter().filter_map(|bot| {
@@ -4394,14 +4313,15 @@ impl WorldDelivery {
             Some((bot.entity, revision))
         }));
         for update in records {
-            if self.bots.contains_key(&update.entity) {
-                self.push(Record::new(update, Delivery::BotCreate { after: None }));
+            if self.bots.contains(&update.entity) {
+                self.push(Record::new(update, Delivery::BotCreate));
             } else {
                 self.push(Record::baseline(update));
             }
         }
         self.started = Some(tick);
         self.controller.reset_owner();
+        self.controller.watch_from(self.watched_from_ms());
         // The player's controller graph runs from the world's start: hero
         // select, the multikills.
         self.controller_script = scene
@@ -4525,7 +4445,12 @@ impl WorldDelivery {
         if !self.created.contains(&GAME_MODE_ENTITY) {
             return Ok(false);
         }
-        if let Some(chunk) = self.mode.queue(frame, tick).map_err(invalid)? {
+        let watched_from_ms = self.watched_from_ms();
+        if let Some(chunk) = self
+            .mode
+            .queue(frame, tick, watched_from_ms)
+            .map_err(invalid)?
+        {
             let last = chunk.last;
             self.push(Record::new(chunk.update, Delivery::Mode { last }));
             self.remove_stale();
@@ -5244,6 +5169,7 @@ impl WorldDelivery {
             mode_ready: self.mode_ready(),
             own_body: self.current_body(),
             created: Some(&self.created),
+            watched_from_ms: self.watched_from_ms(),
         }
     }
 
@@ -5507,7 +5433,7 @@ impl WorldDelivery {
                 let Some(vitals) = script.runtime.vitals_mut() else {
                     return 0.0;
                 };
-                let given = vitals.heal(amount);
+                let given = vitals.heal_pools(amount, hit.pools);
                 if given > 0.0 {
                     failure = script.runtime.health_changed().err();
                 }
@@ -5516,7 +5442,7 @@ impl WorldDelivery {
             None => self
                 .plain_vitals
                 .get_or_insert_with(|| hero_vitals(scene, current.hero))
-                .heal(amount),
+                .heal_pools(amount, hit.pools),
         };
         if given > 0.0 {
             self.body_health += 1;
@@ -7877,7 +7803,7 @@ impl WorldDelivery {
                 scene
                     .bots()
                     .iter()
-                    .filter(|bot| self.created.contains(&bot.entity) && bot.record_due(tick))
+                    .filter(|bot| self.created.contains(&bot.entity))
                     .map(|bot| EntityUpdate {
                         entity: bot.entity,
                         movement: Some(bot.movement(tick)),

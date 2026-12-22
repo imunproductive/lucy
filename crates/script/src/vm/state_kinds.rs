@@ -11,8 +11,15 @@
 //! 0x7FF78990D760) is a bit and the 8-bit pulse count: a count that moved on
 //! pulses the client as often (mod 256); a state read for the first time
 //! pulses once only with the bit set (or the node's m_C85E2CBA, node +0xF0),
-//! else it takes the count as seen. The original server's freshness policy is
-//! unverified.
+//! else it takes the count as seen; it compares no time. So the VM stamps
+//! each pulse with its time, and the frame writer sets the bit for a pulse
+//! the client a frame goes to hasn't had (`pulse_on_wire` in `snapshot.rs`),
+//! also one in an instance's first frame: the match end's card graphs
+//! (`027F`, `0281`, `0282`, `0283`, `0B46`, `17CA`, `17E2`, `17E4`, `184C`,
+//! `184D`, played on the mode entity by `180A` st16) begin their pulser from
+//! their start entry with m_C85E2CBA unset, and only that first pulse runs
+//! their client-only part (`027F`'s VICTORY/DEFEAT text: ModeGraphGaps.md
+//! "ResultText").
 
 use super::*;
 
@@ -586,17 +593,15 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
     }
 
     /// `ClientOnlyPulser.pulse` in `ow174/game/script/nodes.py`: one more
-    /// pulse (mod 256) at its begin and at every begin while active. A pulse
-    /// after the instance's first frame is fresh for its payload.
+    /// pulse (mod 256) at its begin and at every begin while active, stamped
+    /// with its time (module notes).
     pub(super) fn pulse(&mut self, key: StateKey) {
         let now = self.machine.now_ms;
-        let fresh =
-            now / FRAME_MS > self.machine.snapshot.instances[&key.instance].start_ms / FRAME_MS;
         let state = self.state_mut(key).expect("active pulser");
-        if let StateKind::Pulser { pulses, pulsed_ms } = state.kind {
+        if let StateKind::Pulser { pulses, .. } = state.kind {
             state.kind = StateKind::Pulser {
                 pulses: pulses.wrapping_add(1),
-                pulsed_ms: if fresh { Some(now) } else { pulsed_ms },
+                pulsed_ms: now,
             };
         }
     }

@@ -43,8 +43,8 @@
 //! stopped 0.05-0.45 m short of the 1.74 points. The far runners (hero 016E,
 //! body 14ED) use 1.74's values: 6 m/s, up at 66 m/s^2, down at 39 m/s^2;
 //! OW2 put ordinary Training Bots on these routes (4.5 m/s) and changed three
-//! routes. Bot n's entity is `0x80008800 + n`; its respawns take the next
-//! free ids up from there. The stand-in controller of the bot in slot n
+//! routes. Bot n's entity is `0x80008800 + n`; `0BA8` revives that same
+//! body and script at its saved spawn. The stand-in controller in slot n
 //! (`scene.rs` `bot_controller_create`) is `0x80008000 + n`, below them, so
 //! the two never meet. Both are in id class 0 (`0x8…`), which the client
 //! uses for entities the server creates (the map's placeables are
@@ -400,7 +400,6 @@ pub struct Bot {
     last_held: [i8; 2],
     input_tick: Option<u32>,
     last_tick: Option<u32>,
-    records_from: Option<u32>,
     /// Teleport generation survives returning from a mover to the patrol.
     discontinuity: u32,
     /// Its body's animation, when the data has a rig for it.
@@ -463,7 +462,6 @@ impl Bot {
             last_held: [0; 2],
             input_tick: None,
             last_tick: None,
-            records_from: None,
             discontinuity: 0,
             animation: None,
             flight: None,
@@ -1124,32 +1122,29 @@ impl Bot {
         self.stand();
     }
 
-    pub fn respawned(&self, entity: u32, records_from: u32) -> Self {
-        // A respawned bot runs a new script: its graph states start empty.
-        let mut fresh = Self::new(entity, Arc::clone(&self.spawn), self.base_mover);
-        fresh.collision = self.collision.as_ref().map(|collision| PatrolCollision {
-            body: collision
+    /// Native same-body revival: move the retained mover to the graph's
+    /// placement, clear native motion, and keep its identity and animation.
+    pub(crate) fn revive(&mut self, position: [f64; 3], yaw: f64, tick: u32) {
+        self.position = position;
+        self.yaw = s16(yaw);
+        self.dead = false;
+        self.flight = None;
+        self.keys = false;
+        self.held = [0; 2];
+        self.last_held = [0; 2];
+        self.input_tick = None;
+        self.goal = None;
+        self.search = None;
+        self.turning = 0.0;
+        self.start = position;
+        self.last_tick = Some(tick);
+        self.stand();
+        self.discontinuity = self.discontinuity.wrapping_add(1);
+        if let Some(collision) = &mut self.collision {
+            collision
                 .body
-                .fresh_at(standing_origin(fresh.position, collision.lift)),
-            lift: collision.lift,
-        });
-        fresh.navigation = self.navigation.clone();
-        fresh.records_from = Some(records_from);
-        fresh.animation = self.animation.as_ref().map(BotAnimation::fresh);
-        fresh
-    }
-
-    /// Whether the datagram of `tick` carries the bot's movement record:
-    /// every one, once a respawned bot's create had time to arrive
-    /// (`records_from`). Retail's Practice Range sent every bot's record in
-    /// every frame, idle or not (module notes). Python (bots.py
-    /// `record_due`) sent a resting bot's about once a second, so a bot
-    /// that respawned stayed unseen until its turn came (the client places
-    /// a mover only from its movement records), while the server already
-    /// let it be hit; and the client may leave a body whose newest record
-    /// is that old out of its own hit tests (assumption, see `scene.rs`).
-    pub fn record_due(&self, tick: u32) -> bool {
-        self.records_from.is_none_or(|from| tick >= from)
+                .teleport(standing_origin(position, collision.lift));
+        }
     }
 
     /// Its movement record for `tick`; while it flies, its mover's pose

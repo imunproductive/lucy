@@ -182,15 +182,10 @@ fn the_posed_shapes_follow_the_bob_over_time() {
     assert!(close(at(3.0), 1.05));
     // The bob loops every 4 s.
     assert!(close(at(6.0), 1.1));
-    let animation = BotAnimation::new(rig().for_body(BODY).unwrap(), Arc::from([]));
-    let mut later = animation.fresh();
+    let mut later = BotAnimation::new(rig().for_body(BODY).unwrap(), Arc::from([]));
     later.advance(1000, false, false, None);
     later.advance(1125, false, false, None);
     assert!(close(later.shapes()[0].a[1], 1.1));
-    // A respawn's clock starts over.
-    let mut fresh = later.fresh();
-    fresh.advance(2000, false, false, None);
-    assert!(close(fresh.shapes()[0].a[1], 1.0));
 }
 
 #[test]

@@ -1551,10 +1551,9 @@ pub trait World {
         false
     }
 
-    /// A graph revived a dead body (`STU_621AF478`: the mode body script
-    /// `0C8E` on the Workshop's Resurrect): the match brings it back where
-    /// it lies. False: this world revives none.
-    fn revive(&mut self, _site: Site, _body: u32) -> bool {
+    /// A graph revives a dead body (`STU_621AF478`), optionally placing it
+    /// at its authored position and heading. False: this world revives none.
+    fn revive(&mut self, _site: Site, _body: u32, _placement: RevivePlacement) -> bool {
         false
     }
 
@@ -1803,6 +1802,15 @@ pub struct BodyMove {
     pub facing: Option<[f64; 3]>,
 }
 
+/// The optional placement of a native revival (`STU_621AF478`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RevivePlacement {
+    /// `m_16432044`; absent: keep the body's position.
+    pub position: Option<[f64; 3]>,
+    /// `m_6447237A`, in degrees; absent: keep the body's heading.
+    pub heading: Option<f64>,
+}
+
 /// Who an environment kill of `body` credits ([`World::credit_environment`]):
 /// the entity `by` (none: nobody).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1970,10 +1978,10 @@ pub enum StateKind {
     /// the ticks (`Defer` in `ow174/game/script/nodes.py`).
     Defer,
     /// A client-only pulse counter (`ClientOnlyPulser`): pulses so far (mod
-    /// 256) and when the last one after the instance's first frame came.
+    /// 256) and when the last one came.
     Pulser {
         pulses: u8,
-        pulsed_ms: Option<u64>,
+        pulsed_ms: u64,
     },
     /// Blocks the entity's logical buttons with this id while active
     /// (`DisableLogicalButton`).
@@ -3315,6 +3323,14 @@ impl Component {
         self.machine.owner_dead
     }
 
+    /// Begin a native operation at this frame without running queued graph
+    /// events against the old body state. Events run after the native has
+    /// restored its inputs; an operation in the current frame keeps its clock.
+    pub(crate) fn set_native_frame(&mut self, frame: u32) {
+        self.machine.frame = self.machine.frame.max(frame);
+        self.machine.now_ms = self.machine.now_ms.max(frame_start(frame));
+    }
+
     /// A game message from another entity (`sender`; none: 0): every
     /// instance's entries for it queue at the current clock and run now
     /// (`send_message` in `ow174/game/script/runtime.py`, as
@@ -3447,6 +3463,20 @@ impl Component {
     /// does (`BotScript.die` clears `Component.held`).
     pub fn release_buttons(&mut self) {
         self.machine.held_buttons.clear();
+    }
+
+    /// Release a bot's AI buttons through their normal up edges, ending the
+    /// held weapon subgraphs without destroying the behavior instances.
+    pub(crate) fn release_ai_buttons(&mut self, world: &mut impl World) -> Result<(), InitFault> {
+        self.run(erase(world), |vm| {
+            while let Some(button) = vm.machine.held_buttons.pop() {
+                vm.post_edge(ButtonEdge {
+                    button,
+                    pressed: false,
+                })?;
+            }
+            vm.run()
+        })
     }
 
     /// Drop the shots not taken yet.

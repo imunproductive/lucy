@@ -64,8 +64,7 @@ pub struct ProjectedSnapshot {
 /// A projection and what it was made from
 /// ([`SnapshotEncoder::project_cached`]): the snapshot's revision and the
 /// clock readings it holds for, from the snapshot's clock then to the
-/// first time a pulse goes stale or a frame action runs out; and the same
-/// for each instance.
+/// first time a frame action runs out; and the same for each instance.
 #[derive(Debug)]
 pub struct ProjectionCache {
     revision: Revision,
@@ -253,6 +252,27 @@ impl ProjectedSnapshot {
         Some(&self.instances.get(&instance)?.states.get(&state)?.payload)
     }
 
+    /// A state's payload as a frame carries it to a client that has
+    /// `seen`: a pulser's fresh bit worked out ([`pulse_on_wire`]).
+    pub fn state_payload_on_wire(
+        &self,
+        instance: u16,
+        state: u16,
+        seen: Seen<'_>,
+    ) -> Option<StatePayload> {
+        let payload = self.state_payload(instance, state)?;
+        Some(pulse_on_wire(payload, seen, instance, state).into_owned())
+    }
+
+    /// The times (ms) of the running pulsers' last pulses.
+    pub fn pulse_times(&self) -> BTreeSet<u64> {
+        self.instances
+            .values()
+            .flat_map(|instance| instance.states.values())
+            .filter_map(|state| pulsed_ms(&state.payload))
+            .collect()
+    }
+
     /// A state of an instance in this frame (server.py `_flush_bot_frames`
     /// reads `snapshot.states[key]`).
     pub fn state(&self, instance: u16, state: u16) -> Option<&ProjectedState> {
@@ -303,9 +323,9 @@ impl ProjectedSnapshot {
     /// Gate a new kill feed pulse (`BodyStream.kill_feed_snapshot` in
     /// driver.py) of each instance whose graph has a kill feed pulser
     /// ([`Graph::kill_feed_pulser`]): until the world allows it the client
-    /// keeps what it has; once allowed the pulse goes out as a fresh first
-    /// one; and a pulse already sent keeps its wire value until it is
-    /// acknowledged.
+    /// keeps what it has; once allowed the pulse goes out, new to the
+    /// client however long it waited ([`pulse_on_wire`]); and a pulse
+    /// already sent keeps its value until it is acknowledged.
     pub fn gate_kill_feed(
         mut self,
         graphs: &GraphStore,
@@ -338,23 +358,8 @@ impl ProjectedSnapshot {
                 sent.filter(|sent| sent.active && count(Some(sent)) != acknowledged)
             {
                 Some(sent)
-            } else if let Some(pulses) =
-                current_count.filter(|pulses| Some(pulses) != acknowledged.as_ref())
-            {
-                if allowed {
-                    Some(ProjectedState {
-                        active: true,
-                        activation: current.map_or(0, |state| state.activation),
-                        payload: StatePayload::from([
-                            ("count".into(), pulses),
-                            ("fresh".into(), Value::Bool(true)),
-                        ]),
-                        volley: None,
-                        chase_steps: false,
-                    })
-                } else {
-                    before
-                }
+            } else if current_count.is_some() && current_count != acknowledged && !allowed {
+                before
             } else {
                 continue;
             };
@@ -1272,10 +1277,11 @@ impl<'a> SnapshotEncoder<'a> {
 
     /// `fresh_until_ms` comes down to the last clock reading (from
     /// `snapshot.now_ms` on) the projection holds for: the projection
-    /// reads the clock only for a pulse's freshness and a frame action's
-    /// lifetime, each of which runs out once. With `stamps`, an instance of
-    /// the kept projection that still holds is shared, not made again, and
-    /// each instance's stamp is recorded.
+    /// reads the clock only for the time since a search dropped a target
+    /// and a frame action's lifetime (a pulse keeps its time, which the
+    /// writer reads against what the client holds, [`pulse_on_wire`]).
+    /// With `stamps`, an instance of the kept projection that still holds
+    /// is shared, not made again, and each instance's stamp is recorded.
     fn project_with(
         &self,
         snapshot: &Snapshot,
@@ -1711,8 +1717,19 @@ impl<'a> SnapshotEncoder<'a> {
     }
 
     /// The owner's first tree and the observer's first frame share the H0
-    /// descriptor, variable, and remote slot writer.
+    /// descriptor, variable, and remote slot writer. Its pulses are old, as
+    /// a client that comes later gets it.
     pub fn full(&self, snapshot: &ProjectedSnapshot) -> Result<BitWriter, SnapshotError> {
+        self.full_from(snapshot, u64::MAX)
+    }
+
+    /// [`Self::full`] for a client in the match since `watched_from_ms`.
+    pub fn full_from(
+        &self,
+        snapshot: &ProjectedSnapshot,
+        watched_from_ms: u64,
+    ) -> Result<BitWriter, SnapshotError> {
+        let seen = Seen::Before(watched_from_ms);
         let mut instances = Vec::with_capacity(snapshot.instances.len());
         for (&id, instance) in &snapshot.instances {
             let graph = self.graph(id, instance.graph)?;
@@ -1726,7 +1743,7 @@ impl<'a> SnapshotEncoder<'a> {
                 }
             }
             if snapshot.view == View::Observer {
-                self.remote_states(id, graph, instance, &mut wire)?;
+                self.remote_states(id, graph, instance, &mut wire, seen)?;
             }
             instances.push(wire);
         }
@@ -1752,6 +1769,16 @@ impl<'a> SnapshotEncoder<'a> {
         snapshot: &ProjectedSnapshot,
         command_frame: u32,
         frame_ms: u32,
+    ) -> Result<BitWriter, SnapshotError> {
+        self.owner_full_seen(snapshot, command_frame, frame_ms, Seen::Before(u64::MAX))
+    }
+
+    fn owner_full_seen(
+        &self,
+        snapshot: &ProjectedSnapshot,
+        command_frame: u32,
+        frame_ms: u32,
+        seen: Seen<'_>,
     ) -> Result<BitWriter, SnapshotError> {
         if snapshot.view != View::Owner {
             return Err(SnapshotError::DifferentStream);
@@ -1843,7 +1870,7 @@ impl<'a> SnapshotEncoder<'a> {
                     }
                 };
                 let payload = codec
-                    .payload(&state.payload, mode)
+                    .payload(&pulse_on_wire(&state.payload, seen, id, raw), mode)
                     .map_err(|source| SnapshotError::Payload { site, source })?;
                 slots.insert(slot, payload);
             }
@@ -1862,6 +1889,7 @@ impl<'a> SnapshotEncoder<'a> {
     /// Bootstrap an owning host and retain precisely the state sent by the
     /// full reader. StEC states absent from this format must still enter in
     /// the next delta; they must not masquerade as an acknowledged state.
+    /// Which pulses are new follows the stream's `watched_from_ms`.
     pub fn queue_owner_full(
         &self,
         stream: &mut BodyStream<ProjectedSnapshot>,
@@ -1869,8 +1897,9 @@ impl<'a> SnapshotEncoder<'a> {
         command_frame: u32,
         frame_ms: u32,
     ) -> Result<ScriptChunk, SnapshotError> {
+        let seen = Seen::Before(stream.watched_from_ms());
         stream.full_owner(command_frame, |frame| {
-            let payload = self.owner_full(snapshot, frame, frame_ms)?;
+            let payload = self.owner_full_seen(snapshot, frame, frame_ms, seen)?;
             let mut baseline = snapshot.clone();
             for (&id, instance) in &snapshot.instances {
                 let graph = self.graph(id, instance.graph)?;
@@ -1901,12 +1930,14 @@ impl<'a> SnapshotEncoder<'a> {
 
     /// Prepare the baseline for this body's delivery stream. The body create
     /// acknowledgement still controls when the resulting chunk may be sent.
+    /// Which pulses are new follows the stream's `watched_from_ms`; the
+    /// chunk goes again as it is when it is lost, so its bits stay.
     pub fn queue_full(
         &self,
         stream: &mut BodyStream<ProjectedSnapshot>,
         snapshot: &ProjectedSnapshot,
     ) -> Result<ScriptChunk, SnapshotError> {
-        let payload = self.full(snapshot)?;
+        let payload = self.full_from(snapshot, stream.watched_from_ms())?;
         let mut baseline = snapshot.clone();
         if baseline.view == View::Owner {
             if !baseline.variables.variables.bindings.is_empty() {
@@ -2029,7 +2060,7 @@ impl<'a> SnapshotEncoder<'a> {
         delivered.action_serial = actions
             .last()
             .map_or(base.action_serial, |(_, action)| action.serial);
-        let frame = self.delta_frame(current, &delta, kind, frame_ms, &actions)?;
+        let frame = self.delta_frame(current, &delta, kind, frame_ms, &actions, base)?;
         if shared {
             snapshot.shared.insert(
                 self,
@@ -2371,6 +2402,7 @@ impl<'a> SnapshotEncoder<'a> {
         kind: DeltaKind,
         frame_ms: u32,
         actions: &[(u32, &ProjectedAction)],
+        base: &ProjectedSnapshot,
     ) -> Result<BitWriter, SnapshotError> {
         let (cmfd, correction, mode) = match kind {
             DeltaKind::Observer { .. } => (None, false, PayloadMode::Remote { full: false }),
@@ -2421,7 +2453,7 @@ impl<'a> SnapshotEncoder<'a> {
             };
             let graph = self.graph(id, current.graph)?;
             write_delta_variables(&mut body, id, graph, &instance.variables)?;
-            self.delta_states(&mut body, id, graph, &instance.states, mode)?;
+            self.delta_states(&mut body, id, graph, &instance.states, mode, base)?;
         }
         if let PayloadMode::Owner { frame_time, .. } = mode {
             let frame_time = u64::try_from(frame_time).map_err(|_| SnapshotError::FrameTime)?;
@@ -2561,6 +2593,7 @@ impl<'a> SnapshotEncoder<'a> {
         graph: &Graph,
         changed: &BTreeMap<u16, Option<Cow<'_, ProjectedState>>>,
         mode: PayloadMode,
+        base: &ProjectedSnapshot,
     ) -> Result<(), SnapshotError> {
         let owner = matches!(mode, PayloadMode::Owner { .. });
         let mut slots = BTreeMap::new();
@@ -2624,7 +2657,10 @@ impl<'a> SnapshotEncoder<'a> {
             out.bit(state.active);
             if state.active || codec.stec() {
                 let payload = codec
-                    .payload(&state.payload, mode)
+                    .payload(
+                        &pulse_on_wire(&state.payload, Seen::Base(base), site.instance, site.state),
+                        mode,
+                    )
                     .map_err(|source| SnapshotError::Payload { site, source })?;
                 out.append(&payload);
             }
@@ -2685,6 +2721,7 @@ impl<'a> SnapshotEncoder<'a> {
         graph: &Graph,
         instance: &ProjectedInstance,
         wire: &mut Instance,
+        seen: Seen<'_>,
     ) -> Result<(), SnapshotError> {
         for (slot, &position) in graph.remote_positions().iter().enumerate() {
             let node = graph
@@ -2718,7 +2755,10 @@ impl<'a> SnapshotEncoder<'a> {
             bits.bit(state.active);
             if state.active || codec.stec() {
                 let payload = codec
-                    .payload(&state.payload, PayloadMode::Remote { full: true })
+                    .payload(
+                        &pulse_on_wire(&state.payload, seen, id, raw),
+                        PayloadMode::Remote { full: true },
+                    )
                     .map_err(|source| SnapshotError::Payload { site, source })?;
                 bits.append(&payload);
             }
@@ -3005,9 +3045,62 @@ fn write_delta_variables(
     wire::bound_variable_entries(out, &extra, ValueEncoding::Compact, owner, bindings)
 }
 
-/// How long a pulse stays fresh for its first read
-/// (`ClientOnlyPulser.FRESH_MS` in `ow174/game/script/nodes.py`).
-const PULSE_FRESH_MS: u64 = 500;
+/// When a projected pulser last pulsed: the projection keeps it in the
+/// payload, and the writer turns it into the bit the client reads
+/// ([`pulse_on_wire`]).
+const PULSED_MS: &str = "pulsed_ms";
+
+/// What the client a frame goes to missed or had of an entity before it.
+#[derive(Clone, Copy, Debug)]
+pub enum Seen<'a> {
+    /// A delta: the projection it acknowledged.
+    Base(&'a ProjectedSnapshot),
+    /// A full frame: what happened before this time (ms) was before it
+    /// came to the match.
+    Before(u64),
+}
+
+/// When a payload's pulser last pulsed; none for another state's.
+fn pulsed_ms(payload: &StatePayload) -> Option<u64> {
+    match payload.get(PULSED_MS)? {
+        &Value::Integer(ms) => u64::try_from(ms).ok(),
+        _ => None,
+    }
+}
+
+/// A pulser's payload (state `raw` of `instance`) as it goes on the wire.
+/// The client reads the fresh bit only on the first read of a state object
+/// (`Read_STU_B9898052` `0x7FF78990D760`: with `+0x248` still -1 it fires
+/// the last pulse when the bit or the node's `m_C85E2CBA` is set, else
+/// takes the count as seen) and compares no time. So the bit says whether
+/// the pulse is new to that client: in a delta, the base doesn't have it
+/// (told by its time: a new instance under a reused id counts from 1
+/// again); in a full frame, it came while the client was in the match. So
+/// a player who is there gets an entity's pulse in its first script frame
+/// as new, however late the create or the frame reaches him, and a late
+/// joiner gets it as old; a later full frame keeps the state objects it
+/// lists (`0x7FF78991DF50`, `0x7FF78991BE30`), so a pulser read before
+/// ignores the bit. The match end's card graphs pulse in the frame that
+/// creates them (`027F` st9: VICTORY/DEFEAT). Other payloads go as they
+/// are.
+fn pulse_on_wire<'p>(
+    payload: &'p StatePayload,
+    seen: Seen<'_>,
+    instance: u16,
+    raw: u16,
+) -> Cow<'p, StatePayload> {
+    let Some(pulsed) = pulsed_ms(payload) else {
+        return Cow::Borrowed(payload);
+    };
+    let fresh = match seen {
+        Seen::Base(base) => base.state_payload(instance, raw).and_then(pulsed_ms) != Some(pulsed),
+        Seen::Before(watched_from_ms) => pulsed >= watched_from_ms,
+    };
+    let mut payload = payload.clone();
+    payload.remove(PULSED_MS);
+    payload.insert("fresh".into(), Value::Bool(fresh));
+    Cow::Owned(payload)
+}
 
 /// A release build leaves an active state out of frames when it can't
 /// write its payload ([`Unknowns::Tolerate`]): the client never runs it, or
@@ -3037,8 +3130,8 @@ fn log_left_out(class: &str, codec: Option<&Codec>, kind: StateKind) {
     eprintln!("statescript state {class} left out of frames: {reason}");
 }
 
-/// A pulse's freshness is the one value read from the clock: while it is
-/// fresh, `fresh_until_ms` comes down to its last fresh time.
+/// The time since a search dropped a target is the one value read from the
+/// clock: with one listed, `fresh_until_ms` comes down to now.
 fn state_payload(
     state: &State,
     codec: &Codec,
@@ -3180,17 +3273,13 @@ fn state_payload(
             | StateKind::Assist,
             Some("link"),
         ) => StatePayload::new(),
-        (StateKind::Pulser { pulses, pulsed_ms }, Some("pulser")) => {
-            let fresh =
-                pulsed_ms.is_some_and(|pulsed| now_ms.saturating_sub(pulsed) <= PULSE_FRESH_MS);
-            if let Some(pulsed) = pulsed_ms.filter(|_| fresh) {
-                *fresh_until_ms = (*fresh_until_ms).min(pulsed.saturating_add(PULSE_FRESH_MS));
-            }
-            StatePayload::from([
-                ("fresh".into(), Value::Bool(fresh)),
-                ("count".into(), Value::Integer(i64::from(pulses))),
-            ])
-        }
+        (StateKind::Pulser { pulses, pulsed_ms }, Some("pulser")) => StatePayload::from([
+            (
+                PULSED_MS.into(),
+                Value::Integer(i64::try_from(pulsed_ms).ok()?),
+            ),
+            ("count".into(), Value::Integer(i64::from(pulses))),
+        ]),
         (StateKind::BooleanSwitch(current), Some("switch")) => {
             StatePayload::from([("current".into(), Value::Bool(current))])
         }
