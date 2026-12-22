@@ -1,0 +1,57 @@
+{
+ "hero": "Reaper",
+ "graphs": [
+  "0019",
+  "0020",
+  "00F2",
+  "0044",
+  "0075"
+ ],
+ "abilities": [
+  {
+   "name": "Hellfire Shotguns",
+   "input": "wait 500ms; fire 1500ms",
+   "seconds": 3,
+   "bots": [
+    "Roadhog; 24,0.1,-3; team 2; slot 5"
+   ],
+   "actions": [
+    "Damage(Event Player, Null, 150);"
+   ],
+   "shots": [
+    1.2
+   ]
+  },
+  {
+   "name": "Wraith Form",
+   "input": "wait 300ms; ability1 100ms; walk 1s; wait 2500ms",
+   "seconds": 5,
+   "bots": [
+    "Soldier: 76; 22,0.1,2; team 2; slot 5; fire"
+   ],
+   "shots": [
+    1.2
+   ]
+  },
+  {
+   "name": "Shadow Step",
+   "input": "look 0 20; wait 300ms; ability2 100ms; wait 800ms; fire 100ms; wait 3s",
+   "seconds": 5.5,
+   "shots": [
+    1.0,
+    2.5
+   ]
+  },
+  {
+   "name": "Death Blossom",
+   "input": "wait 500ms; ultimate 100ms; wait 4s",
+   "seconds": 6,
+   "bots": [
+    "Roadhog; 24,0.1,-3; team 2; slot 5"
+   ],
+   "shots": [
+    1.8
+   ]
+  }
+ ]
+}

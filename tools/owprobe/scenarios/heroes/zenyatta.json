@@ -1,0 +1,73 @@
+{
+ "hero": "Zenyatta",
+ "graphs": [
+  "0164",
+  "0176",
+  "02F3",
+  "017B"
+ ],
+ "abilities": [
+  {
+   "name": "Orb of Destruction",
+   "input": "wait 500ms; fire 1s",
+   "seconds": 3,
+   "bots": [
+    "Roadhog; 24,0.1,1; team 2; slot 5"
+   ],
+   "shots": [
+    1.1
+   ]
+  },
+  {
+   "name": "Orb volley",
+   "input": "wait 300ms; fire2 2500ms; wait 1500ms",
+   "seconds": 5,
+   "bots": [
+    "Roadhog; 24,0.1,1; team 2; slot 5"
+   ],
+   "shots": [
+    2.5
+   ]
+  },
+  {
+   "name": "Orb of Discord",
+   "input": "wait 500ms; ability2 100ms; wait 1s; fire 500ms; wait 1s",
+   "seconds": 4,
+   "bots": [
+    "Roadhog; 24,0.1,1; team 2; slot 5"
+   ],
+   "shots": [
+    1.5
+   ]
+  },
+  {
+   "name": "Orb of Harmony",
+   "input": "wait 500ms; ability1 100ms; wait 3s",
+   "seconds": 5,
+   "bots": [
+    "Roadhog; 24,0.1,1; team 1; slot 1"
+   ],
+   "actions": [
+    "Damage(Players In Slot(1, Team 1), Null, 300);"
+   ],
+   "shots": [
+    1.8
+   ]
+  },
+  {
+   "name": "Transcendence",
+   "input": "wait 500ms; ultimate 100ms; wait 7s",
+   "seconds": 9,
+   "bots": [
+    "Roadhog; 24,0.1,-2; team 1; slot 1"
+   ],
+   "actions": [
+    "Damage(Players In Slot(1, Team 1), Null, 500);",
+    "Damage(Event Player, Null, 60);"
+   ],
+   "shots": [
+    2.0
+   ]
+  }
+ ]
+}
