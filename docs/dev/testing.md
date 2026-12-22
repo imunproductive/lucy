@@ -266,7 +266,7 @@ Which Workshop actions Lucy runs, for scenarios (checked 2026-12-12 in scenarios
 
 A dummy that holds Primary Fire deals a player's damage (no AI difficulty profile, behavior.md "Workshop dummy bots press and hold buttons"). Workshop Damage on a loop (`Damage(target, dummy, amount)`, graph `1483`, a ModifyHealth) still puts an exact amount on a target.
 
-Every owprobe and owdbg session also waits until none of the user's own games runs, and those games' launchers wait for Overwatch: two games at once once used up the PC's memory. Start the game only through these tools. `python tools/gpugame.py` says what a session waits for; the list of games and the shared lock are in [tools/gpugame.py](../../tools/gpugame.py).
+Every owprobe and owdbg session also waits until none of the user's own games runs and 10 GB of memory are free, and those games' launchers wait for Overwatch: running out of memory crashed every agent twice. Start the game only through these tools. `python tools/gpugame.py` says what a session waits for; the list of games and the shared lock are in [tools/gpugame.py](../../tools/gpugame.py).
 
 The owprobe tools' own tests: `python -m unittest discover -s tools/owprobe -t . -p "test_*.py"`.
 
