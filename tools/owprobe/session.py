@@ -19,7 +19,8 @@ from pathlib import Path
 
 from tools import paths
 from tools.owdbg import win32 as w
-from tools.owdbg.game import STATE_ITEMS, USER_STATE, _GameLock, capture, find_window, post_click, post_key
+from tools.owdbg.game import (STATE_ITEMS, USER_STATE, _GameLock, capture, error_box, find_window, post_click,
+                              post_key)
 
 from .client import Probe, ProbeError
 from .screenshot import screenshot
@@ -156,6 +157,14 @@ SCREEN_SHOWN = 1962
 # The player's entity variables after a pick: #2114e on once the pick is locked in, #940e the hero picked,
 # #13161e the hero he plays.
 PICKED, PICKED_HERO, CURRENT_HERO = 2114, 940, 13161
+
+
+def repair_marker(game):
+    """The client's CASCRepair.mrk in the install of `game` (`<install>/_retail_/Overwatch*.exe`), or None. The
+    client leaves it when it can't open its data files, and then refuses every launch with "Could not locate
+    resources (0xE00300F0)" (2026-12-22: a scan held the data files open without sharing them)."""
+    marker = Path(game).resolve().parents[1] / "data" / "casc" / "data" / "CASCRepair.mrk"
+    return marker if marker.exists() else None
 
 
 class Session:
@@ -313,6 +322,12 @@ class Session:
             raise RuntimeError(f"{self.lucy} is missing (set LUCY_BIN; owprobe.dll must be next to it)")
         if not (self.lucy.parent / "owprobe.dll").is_file():
             raise RuntimeError(f"owprobe.dll is not next to {self.lucy}: cargo build --release -p lucy-probe")
+        marker = repair_marker(self.game)
+        if marker:
+            raise RuntimeError(f"the client marked its data files for repair and won't start: {marker}. Check that no "
+                               "process holds the files beside it open and that they are unchanged, then move the "
+                               "marker out of the install and run again. If a data file is damaged, repair it: the "
+                               "marker is right")
         # A game the previous lock holder closed can take a while to exit, and lucy play refuses to start
         # beside it: wait for it (it is not this session's to kill).
         self._earlier = set(_pids_of(self.game.name))
@@ -339,8 +354,7 @@ class Session:
         # The server derives the game data first when the seed's cache is stale: wait for it.
         end = time.monotonic() + max(self.timeout, 900)
         while True:
-            if self.proc.poll() is not None:
-                raise RuntimeError(f"lucy play exited ({self.proc.returncode}); see {self.state / 'play.log'}")
+            self._check_running()
             try:
                 self.probe = Probe(self.port, timeout=10)
                 # Right at the start the client can stall for seconds (its protector): ask again.
@@ -359,6 +373,16 @@ class Session:
             self._watch = threading.Thread(target=self._watch_match, name="match watch", daemon=True)
             self._watch.start()
         self.wait_login()
+
+    def _check_running(self):
+        """RuntimeError when the game shows an error box (it waits there for a click) or lucy ended."""
+        for pid in ({self.pid} if self.pid else set(_pids_of(self.game.name)) - self._earlier):
+            box = error_box(pid)
+            if box:
+                marker = repair_marker(self.game)
+                raise RuntimeError(f"the game stopped with an error box: {box}" + (f"; it left {marker}" if marker else ""))
+        if self.proc.poll() is not None:
+            raise RuntimeError(f"lucy play exited ({self.proc.returncode}); see {self.state / 'play.log'}")
 
     def close(self):
         """Stop the game first (TerminateProcess, waiting until it is gone), then the server, then release the
@@ -465,8 +489,7 @@ class Session:
         relay = ""
         clicks, next_click = 0, 0.0
         while time.monotonic() < end:
-            if self.proc.poll() is not None:
-                raise RuntimeError(f"lucy play exited ({self.proc.returncode}); see {self.state / 'play.log'}")
+            self._check_running()
             relay += self.text("logs/relay.log")
             if "relay CONNECTED" in relay:
                 self.log(f"[owprobe] logged in (t={self.elapsed():.0f}s)")

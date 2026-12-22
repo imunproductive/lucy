@@ -1,0 +1,66 @@
+{
+ "hero": "Roadhog",
+ "graphs": [
+  "01C6",
+  "01C8",
+  "01EF",
+  "0240"
+ ],
+ "abilities": [
+  {
+   "name": "Scrap Gun primary",
+   "input": "wait 500ms; fire 1s",
+   "seconds": 3,
+   "bots": [
+    "Roadhog; 24,0.1,-3; team 2; slot 5"
+   ],
+   "shots": [
+    0.8
+   ]
+  },
+  {
+   "name": "Scrap Gun secondary",
+   "input": "wait 500ms; fire2 1s",
+   "seconds": 3,
+   "bots": [
+    "Roadhog; 24,0.1,2.5; team 2; slot 5"
+   ],
+   "shots": [
+    0.8
+   ]
+  },
+  {
+   "name": "Chain Hook",
+   "input": "wait 500ms; ability1 100ms; wait 2s",
+   "seconds": 4,
+   "bots": [
+    "Ana; 24,0.1,3; team 2; slot 5"
+   ],
+   "shots": [
+    1.2
+   ]
+  },
+  {
+   "name": "Take a Breather",
+   "input": "wait 500ms; ability2 100ms; wait 2s",
+   "seconds": 4,
+   "actions": [
+    "Damage(Event Player, Null, 400);"
+   ],
+   "shots": [
+    1.2
+   ]
+  },
+  {
+   "name": "Whole Hog",
+   "input": "wait 500ms; ultimate 100ms; wait 1s; fire 3s; wait 3s",
+   "seconds": 8,
+   "bots": [
+    "Roadhog; 24,0.1,-3; team 2; slot 5"
+   ],
+   "shots": [
+    2.0
+   ]
+  }
+ ]
+}
