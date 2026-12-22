@@ -245,9 +245,9 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
     // the grid and unscaled. Collision doors need their own mode's gate.
     let door = &data.placed_scripts(&map, &listed)[1];
     assert!(door.mode_door);
-    assert!(crate::scene::placeable_movement(door, false).is_none());
+    assert!(crate::scene::placeable_movement(door, None, false).is_none());
     assert_eq!(
-        crate::scene::placeable_movement(door, true)
+        crate::scene::placeable_movement(door, None, true)
             .unwrap()
             .position,
         [5.0, 0.0, 5.0]
@@ -712,7 +712,7 @@ fn collisionless_component_39_visuals_carry_their_create_place() {
         [-94.298_828_125, -2.361_328_125, 49.237_304_687_5],
         [-147.373_046_875, -4.996_093_75, 17.0],
     ]) {
-        let movement = crate::scene::placeable_movement(placed, false).unwrap();
+        let movement = crate::scene::placeable_movement(placed, None, false).unwrap();
         assert_eq!(movement.position, position);
         assert_eq!(movement.input_frame, Some(lucy_wire::entity::NO_INPUT));
         assert_eq!((movement.euler_pitch, movement.euler_roll), (0, 0));
@@ -817,11 +817,11 @@ fn only_collision_doors_need_the_selected_modes_placement() {
     let none = BTreeSet::new();
     let scripts = data.placed_scripts(&map, &none);
     assert!(scripts[0].mode_door);
-    assert!(crate::scene::placeable_movement(&scripts[0], false).is_none());
-    assert!(crate::scene::placeable_movement(&scripts[0], true).is_some());
+    assert!(crate::scene::placeable_movement(&scripts[0], None, false).is_none());
+    assert!(crate::scene::placeable_movement(&scripts[0], None, true).is_some());
     for script in &scripts[1..] {
         assert!(!script.mode_door);
-        assert!(crate::scene::placeable_movement(script, false).is_some());
+        assert!(crate::scene::placeable_movement(script, None, false).is_some());
     }
     let bodies = data.placeable_bodies(&map, &none);
     let door = bodies[0].door().unwrap();

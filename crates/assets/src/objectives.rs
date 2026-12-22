@@ -233,8 +233,10 @@ fn read_waypoint(placed: &Placed<'_>, flat: usize) -> Result<Option<Waypoint>> {
 }
 
 /// The track of a placeable the parametric movement moves (a payload, a
-/// lift): the waypoints of its instance data's list. None without one, or
-/// when its first waypoint isn't on the map (a menu map's payload).
+/// lift): the waypoints of its instance data's list. None without one, when
+/// its first waypoint isn't on the map (a menu map's payload), or when the
+/// list comes back to a waypoint: a track the server can't measure from its
+/// start to its end (`lucy_script::track`).
 pub(crate) fn placed_track(
     placed: &Placed<'_>,
     base: usize,
@@ -252,12 +254,31 @@ pub(crate) fn placed_track(
             waypoints.insert(placed.entity.uuid(), waypoint);
         }
     }
-    if !waypoints.contains_key(&destination) {
+    if !waypoints.contains_key(&destination) || loops(&waypoints, destination) {
+        if loops(&waypoints, destination) {
+            eprintln!(
+                "LOOP {:016X} waypoint {}",
+                placed.entity.definition, waypoints[&destination].placeable
+            );
+        }
         return Ok(None);
     }
     track(&waypoints, destination)
         .map(|points| Some(Json::Array(points)))
         .map_err(asset_error)
+}
+
+/// Whether the waypoints from `first` along the next links come back to one.
+fn loops(waypoints: &HashMap<[u8; 16], Waypoint>, first: [u8; 16]) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut at = first;
+    while let Some(waypoint) = waypoints.get(&at) {
+        if !seen.insert(at) {
+            return true;
+        }
+        at = waypoint.next;
+    }
+    false
 }
 
 fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -266,20 +287,14 @@ fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
 
 /// The track from its first waypoint along the next links: each waypoint
 /// with the curve to the next one (none on the last), checked to end there.
+/// It must end ([`loops`]).
 fn track(waypoints: &HashMap<[u8; 16], Waypoint>, first: [u8; 16]) -> Result<Vec<Json>, String> {
     let mut out = Vec::new();
-    let mut seen = BTreeSet::new();
     let mut at = first;
     loop {
         let waypoint = waypoints
             .get(&at)
             .ok_or_else(|| format!("waypoint {} is not on the map", hex(&at)))?;
-        if !seen.insert(at) {
-            return Err(format!(
-                "the track loops at waypoint {}",
-                waypoint.placeable
-            ));
-        }
         let mut entry = Map::new();
         entry.insert("placeable".into(), json!(waypoint.placeable));
         entry.insert("position".into(), json!(waypoint.position.map(short)));

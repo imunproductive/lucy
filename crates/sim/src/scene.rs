@@ -207,6 +207,7 @@ use lucy_content::{
 use lucy_core::bits::BitWriter;
 use lucy_script::{
     graph::GraphStore,
+    placed::PlacedEntity,
     target_tags::TargetTagLists,
     vitals::Vitals,
     vm::{BodyRole, body_category_bits},
@@ -697,12 +698,17 @@ pub fn placeable_components(placed: &PlacedScript) -> Vec<Component> {
     }
 }
 
-/// The movement state of a server placeable's create, at frame 0. Only a
+/// The movement state of a server placeable's create, at frame 0: where the
+/// placeable stands now, as its running script (`native`) has it. Only a
 /// selected mode's own graph enables collision-bearing `0D32` doors;
 /// other component-28 placeables keep their ordinary state placement.
-pub fn placeable_movement(placed: &PlacedScript, place_doors: bool) -> Option<Box<Movement>> {
+pub fn placeable_movement(
+    placed: &PlacedScript,
+    native: Option<&PlacedEntity>,
+    place_doors: bool,
+) -> Option<Box<Movement>> {
     let place = placed
-        .state_place
+        .state_now(native)
         .filter(|_| !placed.mode_door || place_doors)?;
     Some(Box::new(place.movement()))
 }

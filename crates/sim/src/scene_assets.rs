@@ -2066,6 +2066,7 @@ impl PreparedScene {
         }
         // After the placeables, the player and the mode, before the bots.
         let place_doors = self.mode_doors_placed.load(Ordering::Relaxed);
+        let world = self.placed_scripts.world();
         let at = self.map.placeables.len() + 2;
         updates.splice(
             at..at,
@@ -2074,7 +2075,11 @@ impl PreparedScene {
                 operation: Some(Operation::Placeable(
                     placed.placeable,
                     placeable_components(placed),
-                    placeable_movement(placed, place_doors),
+                    placeable_movement(
+                        placed,
+                        world.and_then(|world| world.entity(placed.entity())),
+                        place_doors,
+                    ),
                 )),
                 ..EntityUpdate::default()
             }),
