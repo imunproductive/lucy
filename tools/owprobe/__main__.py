@@ -299,7 +299,7 @@ def cmd_launch(args):
     from .session import Session
     with Session(lucy=args.lucy, game=args.game, port=args.port, enter_range=args.enter_range,
                  hero=args.hero, keep_state=args.keep_state, seed_state=args.seed_state,
-                 rust_log=args.rust_log) as s:
+                 rust_log=args.rust_log, menu_limit=None) as s:
         print(f"[owprobe] ready: PID {s.pid}, probe on 127.0.0.1:{s.port}; state {s.state}", flush=True)
         end = time.monotonic() + args.duration
         while time.monotonic() < end and s.proc.poll() is None:
