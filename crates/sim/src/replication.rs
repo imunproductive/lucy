@@ -2,7 +2,7 @@
 
 use std::{
     borrow::Borrow,
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     io,
     ops::Range,
     sync::Arc,
@@ -1051,9 +1051,7 @@ impl BodyScript {
             return Ok(Vec::new());
         }
         if let Some(modifiers) = self.runtime.movement_modifiers() {
-            mover.track_modifiers(command.frame, &modifiers.scalars);
-            mover.track_vectors(command.frame, &modifiers.vectors);
-            mover.track_view_limits(command.frame, modifiers.view_limits);
+            mover.track(command.frame, modifiers);
         } else if self.corrections.is_some() {
             return Err(invalid("body VM lost its movement projection"));
         }
@@ -4360,9 +4358,7 @@ impl WorldDelivery {
             script.stream.retire();
             if let Some(mover) = &mut self.mover {
                 let frame = mover.pose().frame.unwrap_or(script.frame);
-                mover.track_modifiers(frame, &BTreeMap::new());
-                mover.track_vectors(frame, &BTreeMap::new());
-                mover.track_view_limits(frame, None);
+                mover.track(frame, &MovementModifiers::default());
             }
             if let Some(projectiles) = &mut script.projectiles {
                 self.queue_projectiles(script.id, projectiles.retire())
@@ -5995,8 +5991,7 @@ impl WorldDelivery {
                     && let Some(mover) = self.mover.as_mut()
                     && let Some(modifiers) = script.runtime.movement_modifiers()
                 {
-                    mover.track_modifiers(script.frame, &modifiers.scalars);
-                    mover.track_vectors(script.frame, &modifiers.vectors);
+                    mover.track(script.frame, modifiers);
                 }
                 played
             }
@@ -7348,9 +7343,7 @@ impl WorldDelivery {
                     |input| repeated(input, frame),
                 );
                 if let Err(error) = script.advance(mover, held, step, rewind, dead) {
-                    mover.track_modifiers(frame, &BTreeMap::new());
-                    mover.track_vectors(frame, &BTreeMap::new());
-                    mover.track_view_limits(frame, None);
+                    mover.track(frame, &MovementModifiers::default());
                     pending.gap = ScriptGap::default();
                     failed = Some(error.to_string());
                     break;
@@ -7471,9 +7464,7 @@ impl WorldDelivery {
                     }
                 }
                 Err(error) => {
-                    mover.track_modifiers(command.frame, &BTreeMap::new());
-                    mover.track_vectors(command.frame, &BTreeMap::new());
-                    mover.track_view_limits(command.frame, None);
+                    mover.track(command.frame, &MovementModifiers::default());
                     failed = Some(error.to_string());
                 }
             }

@@ -2648,6 +2648,58 @@ fn charge_requests_owner_records_from_its_first_ability_frame_without_a_collisio
     }
 }
 
+/// Wrecking Ball's Roll `1203` takes a whole mover component
+/// (`STU_ED2B22BD`), not a speed scale, and gives the body's own back.
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog"]
+fn wrecking_balls_roll_selects_and_releases_its_authored_mover_profile() {
+    const BALL: u64 = 0x02e0_0000_0000_01ca;
+    let (mut runtime, spawn) = charge_body(BALL, None);
+    let mover = Mover::new(
+        MoverSettings::default(),
+        Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+        spawn.pose.position,
+        0,
+        0x18,
+    )
+    .unwrap();
+    // Shift (command bit 8) toggles Roll on its press.
+    let press = |runtime: &mut PlayerBodyRuntime, frames: std::ops::RangeInclusive<u32>| {
+        for offset in frames.clone() {
+            runtime
+                .advance(
+                    Command {
+                        frame: spawn.frame + offset,
+                        buttons: if offset == *frames.start() { 8 } else { 0 },
+                        ..Command::default()
+                    },
+                    &mover,
+                    BodyStep::Posed,
+                )
+                .unwrap();
+        }
+    };
+    run_frames(&mut runtime, spawn, 64);
+    assert!(runtime.movement_modifiers().unwrap().profiles.is_empty());
+    press(&mut runtime, 65..=160);
+    let profiles = &runtime.movement_modifiers().unwrap().profiles;
+    assert_eq!(profiles.len(), 1, "Roll must hold exactly one profile");
+    let settings = &profiles.values().next().unwrap().settings;
+    assert_eq!(settings.run_forward, 10.0);
+    assert_eq!(settings.run_backward, 10.0);
+    assert_eq!(settings.run_strafe, 10.0);
+    assert_eq!(settings.stand_radius, 0.5);
+    // 0x7FF789ACF400 raises the authored 2.0 to radius * 2.1 + pogo in
+    // float32.
+    assert_eq!(settings.stand_height, f64::from(0.5_f32 * 2.1_f32 + 1.0));
+    assert_eq!(settings.stand_pogo, 1.0);
+    assert_eq!(settings.accel_ground, 4.0);
+    assert_eq!(settings.accel_air, 2.0);
+    assert_eq!(settings.decel_air_base, 0.0);
+    press(&mut runtime, 161..=256);
+    assert!(runtime.movement_modifiers().unwrap().profiles.is_empty());
+}
+
 /// Storm Bow `00B9` st7 chases #677 toward 1 at 1.375/s; release captures
 /// it in #18954 before st4 fires at 25 + 85 * charge metres per second.
 #[test]

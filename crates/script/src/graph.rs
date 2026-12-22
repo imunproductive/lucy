@@ -16,6 +16,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, value::RawValue};
 
 use lucy_core::guid::parse_guid;
+use lucy_physics::mover::settings::MoverSettings;
 use lucy_wire::entity::WheelLoadout;
 
 use crate::{
@@ -62,6 +63,8 @@ pub struct Node {
     info: NodeInfo,
 }
 
+type MoverProfile = Result<Arc<MoverSettings>, String>;
+
 /// A node's flags and ids taken from its configuration once, when its
 /// graph loads.
 #[derive(Debug, Default)]
@@ -76,6 +79,7 @@ struct NodeInfo {
     codec: OnceLock<(u64, Option<usize>)>,
     /// Its configs compiled ([`Node::configs`]).
     configs: OnceLock<ConfigTable>,
+    profiles: OnceLock<Vec<Option<MoverProfile>>>,
 }
 
 impl NodeInfo {
@@ -91,11 +95,41 @@ impl NodeInfo {
                 .and_then(asset_guid),
             codec: OnceLock::new(),
             configs: OnceLock::new(),
+            profiles: OnceLock::new(),
         }
     }
 }
 
 impl Node {
+    /// Decode static inline profiles once, rather than copy/parse JSON on
+    /// each movement frame. Null profile elements have no native effect.
+    pub(crate) fn mover_profile(&self, slot: usize) -> Option<&MoverProfile> {
+        self.info
+            .profiles
+            .get_or_init(|| {
+                self.fields
+                    .get("m_BC5E91CF")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .map(|config| {
+                        if config.get("$").and_then(Value::as_str) != Some("STU_ED2B22BD") {
+                            return None;
+                        }
+                        config
+                            .get("m_9B7A63EA")
+                            .filter(|value| !value.is_null())
+                            .map(|value| {
+                                MoverSettings::from_component(value)
+                                    .map(Arc::new)
+                                    .map_err(|error| error.to_string())
+                            })
+                    })
+                    .collect()
+            })
+            .get(slot)
+            .and_then(Option::as_ref)
+    }
     pub fn is_networked(&self) -> bool {
         !self.client_only && !self.server_only
     }
@@ -471,6 +505,10 @@ pub struct Body {
     pub graphs: Vec<GraphBinding>,
     pub manager: Option<u32>,
     pub weapons: Vec<Option<u32>>,
+    /// A hero's body or one of his forms (D.Va's mech), as the asset
+    /// derivation infers it from the authored hero framework.
+    #[serde(default)]
+    pub hero_body: bool,
     /// The definition explicitly contains STUPetComponent (native72).
     #[serde(default)]
     pub pet: bool,
