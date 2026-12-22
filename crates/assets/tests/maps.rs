@@ -93,6 +93,11 @@ fn ai_spawners_matches_the_pack() {
 /// format, are projected out on both sides. The one mesh material
 /// override absent from the old extractor is asserted explicitly below;
 /// all geometric/header/placement comparisons remain exact.
+///
+/// Known difference since format 9: the props that break aren't in the
+/// cache (`game_map_breakables` has them). On the Range those are the 7 of
+/// definition 04D0, 2 of 0572 and 3 of 04AB, and their models 10C6, 1104
+/// and 1102, which nothing else on it has: 12 placements and 3 models fewer.
 #[test]
 #[ignore = "requires an Overwatch 1.74 install and a runtime pack (just test-assets <install> <pack>)"]
 fn collision_matches_the_pack() {
@@ -116,8 +121,12 @@ fn collision_matches_the_pack() {
     let derived = collision_legacy::Geometry::from(read_cache(output.bytes.as_slice()).unwrap());
     let mut oracle = collision_legacy::read(&std::fs::read(pack.join(&output.path)).unwrap());
     let mut header = derived.header.clone();
-    assert_eq!((header.models, oracle.header.models), (41, 33));
+    assert_eq!((header.models, oracle.header.models), (38, 33));
     header.models = oracle.header.models;
+    assert_eq!((header.placements, oracle.header.placements), (163, 175));
+    header.placements = oracle.header.placements;
+    let props = header.source.insert("props".into(), 175.into());
+    assert_eq!(props, Some(163.into()));
     assert_eq!(header, oracle.header);
     assert_eq!(derived.meshes, oracle.meshes);
     assert_eq!(derived.hulls, oracle.hulls);
@@ -140,7 +149,30 @@ fn collision_matches_the_pack() {
         assert_eq!(triangle.surface, 0);
         triangle.surface = 1;
     }
-    // The oracle's models are the derived ones without eight empty ones.
+    let breaks: Vec<_> = oracle
+        .models
+        .iter()
+        .map(|model| !derived.models.contains(model))
+        .collect();
+    let broken: Vec<_> = (0..breaks.len())
+        .filter(|&model| breaks[model])
+        .map(|model| {
+            let of = oracle.placements.iter().map(|placed| placed.model as usize);
+            of.filter(|&placed| placed == model).count()
+        })
+        .collect();
+    assert_eq!(broken, [7, 2, 3]);
+    oracle
+        .placements
+        .retain(|placement| !breaks[placement.model as usize]);
+    for placement in &mut oracle.placements {
+        let before = &breaks[..placement.model as usize];
+        placement.model -= before.iter().filter(|&&breaks| breaks).count() as u32;
+    }
+    let mut each = breaks.iter();
+    oracle.models.retain(|_| !each.next().unwrap());
+    // The rest of the oracle's models are the derived ones without eight
+    // empty ones.
     let mut number = Vec::new();
     let mut extra = 0;
     let mut next = 0;
