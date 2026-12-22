@@ -2855,6 +2855,58 @@ fn an_actors_first_frame_pulse_is_fresh_to_a_player_already_there() {
     }
 }
 
+/// A full frame keeps the instances and state objects the client has: its
+/// instance list (`0x7FF78991DF50`) makes an instance only for an id it
+/// doesn't know, and the state reader (`0x7FF78991BE30`) takes the state
+/// the instance has (`0x7FF78AAA3000`). So a second full frame, before or
+/// after the first is acknowledged, plays no pulse again though its bit is
+/// set again, and a pulse in between plays once.
+#[test]
+fn a_second_full_frame_plays_no_pulse_again() {
+    use crate::timeline::frame_start;
+
+    /// `Read_STU_B9898052` `0x7FF78990D760` and its update
+    /// `0x7FF78990D870`: the pulses a read plays; `None` is `+0x248` at -1.
+    fn read(seen: &mut Option<u8>, payload: &StatePayload) -> u8 {
+        let Value::Integer(count) = payload["count"] else {
+            panic!("a count")
+        };
+        let count = u8::try_from(count).unwrap();
+        let fresh = payload["fresh"] == Value::Bool(true);
+        let before = seen.unwrap_or(count.wrapping_sub(u8::from(fresh)));
+        *seen = Some(count);
+        count.wrapping_sub(before)
+    }
+
+    let graphs = kill_feed_graphs();
+    let codecs = CodecTable::client();
+    let encoder = SnapshotEncoder::new(&graphs, &codecs);
+    let mut component = kill_feed_component(&graphs, 100);
+    let mut pulse = |frame: u32| {
+        component.advance_frame(frame, &mut EmptyWorld).unwrap();
+        component
+            .queue_message(1, 0x0240_0000_0000_003e, Variables::new())
+            .unwrap();
+        component.run_now(&mut EmptyWorld).unwrap();
+        encoder
+            .project(component.snapshot().unwrap(), View::Observer)
+            .unwrap()
+    };
+    let (first, second) = (pulse(101), pulse(120));
+    // (the frame the client came in, what each of its full frames plays)
+    for (came, plays) in [(1, [1, 0, 1, 0]), (110, [0, 0, 1, 0])] {
+        let mut seen = None;
+        let played = [&first, &first, &second, &second].map(|shown| {
+            let full = Seen::Before(frame_start(came));
+            read(
+                &mut seen,
+                &shown.state_payload_on_wire(1, 108, full).unwrap(),
+            )
+        });
+        assert_eq!(played, plays, "came in frame {came}");
+    }
+}
+
 /// The client reads a pulser's fresh bit on the first read of its state
 /// object and compares no time. So a delta sets the bit for a pulse the
 /// client's acknowledged frame doesn't have, also when a new instance under
@@ -3397,7 +3449,7 @@ fn look_modifiers_keep_their_lifetime_and_empty_owner_and_remote_payloads() {
                 let graph = graphs.graph(42).unwrap();
                 let mut actual = BitWriter::new();
                 encoder
-                    .delta_states(&mut actual, 1, graph, &only_look, mode)
+                    .delta_states(&mut actual, 1, graph, &only_look, mode, before)
                     .unwrap();
                 let mut expected = BitWriter::new();
                 let width = if views[index] == View::Owner {

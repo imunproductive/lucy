@@ -3078,7 +3078,8 @@ fn pulsed_ms(payload: &StatePayload) -> Option<u64> {
 /// again); in a full frame, it came while the client was in the match. So
 /// a player who is there gets an entity's pulse in its first script frame
 /// as new, however late the create or the frame reaches him, and a late
-/// joiner gets it as old; in a later full frame a pulser read before
+/// joiner gets it as old; a later full frame keeps the state objects it
+/// lists (`0x7FF78991DF50`, `0x7FF78991BE30`), so a pulser read before
 /// ignores the bit. The match end's card graphs pulse in the frame that
 /// creates them (`027F` st9: VICTORY/DEFEAT). Other payloads go as they
 /// are.
