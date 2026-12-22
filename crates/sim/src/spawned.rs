@@ -283,11 +283,7 @@ impl SpawnedEntities {
                 component.receive_message(source.killer, contact, parameters, world)?;
                 return Ok(());
             }
-            for (id, value) in [
-                (253, world.vitals.total()),
-                (1732, world.vitals.total()),
-                (1737, world.vitals.maximum()),
-            ] {
+            for (id, value) in world.vitals.health_variables() {
                 component.set_entity_variable(id, lucy_script::wire::Value::Float(value), world)?;
             }
             component.set_entity_variable(

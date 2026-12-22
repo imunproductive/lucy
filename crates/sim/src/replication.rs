@@ -5508,7 +5508,7 @@ impl WorldDelivery {
                 let Some(vitals) = script.runtime.vitals_mut() else {
                     return 0.0;
                 };
-                let given = vitals.heal(amount);
+                let given = vitals.heal_pools(amount, hit.pools);
                 if given > 0.0 {
                     failure = script.runtime.health_changed().err();
                 }
@@ -5517,7 +5517,7 @@ impl WorldDelivery {
             None => self
                 .plain_vitals
                 .get_or_insert_with(|| hero_vitals(scene, current.hero))
-                .heal(amount),
+                .heal_pools(amount, hit.pools),
         };
         if given > 0.0 {
             self.body_health += 1;

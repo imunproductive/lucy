@@ -152,7 +152,10 @@ fn apply_actor_health(
                 source.killer,
             );
             if heal {
-                actor.world.vitals.heal(scaled.apply(amount));
+                actor
+                    .world
+                    .vitals
+                    .heal_pools(scaled.apply(amount), impact.pools);
             }
             (
                 invulnerable,
@@ -861,6 +864,7 @@ mod tests {
             loadout: None,
             tags: DamageTags::NONE,
             heal: 10.0,
+            pools: HealedPools::ALL,
         };
         let source = Death {
             time: 0.0,
@@ -1011,6 +1015,7 @@ mod tests {
                     loadout: None,
                     tags: DamageTags::NONE,
                     heal: amount,
+                    pools: HealedPools::ALL,
                 },
                 heal,
                 amount,
@@ -1079,6 +1084,7 @@ mod tests {
             loadout: None,
             tags: DamageTags::NONE,
             heal: 0.0,
+            pools: HealedPools::ALL,
         };
         let source = Death {
             time: 0.0,
