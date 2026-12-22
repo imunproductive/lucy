@@ -484,7 +484,7 @@ impl PlaceableRays {
     /// part's. None: a proxy without a model part (a team wall).
     pub(crate) fn shape_node(&self, shape: u32) -> Option<u32> {
         if shape & 0x8000_0000 != 0 {
-            return self.with_model_part(shape, |_, _, _, node, ..| node);
+            return self.with_model_part(shape, |_, _, _, node, _, _, _, _| node);
         }
         self.models
             .iter()

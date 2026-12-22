@@ -102,6 +102,7 @@ fn empty_extent_sampling_retains_native_clamped_range() {
 /// cancellation must still reveal the original base rather than bake.
 #[test]
 fn successful_probe_input_latches_before_scope_end_but_cancel_does_not() {
+    #[derive(Debug)]
     struct ClearMap;
     impl World for ClearMap {
         fn map_rays(&self) -> Option<&dyn MapRays> {
