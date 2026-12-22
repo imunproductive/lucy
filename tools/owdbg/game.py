@@ -405,6 +405,9 @@ class Session:
         return find_window(self.dbg.pid)
 
 
+WM_GETTEXT, SMTO_ABORTIFHUNG = 0x000D, 0x0002
+
+
 def find_window(pid):
     """Largest visible top-level window of pid, or None."""
     found = []
@@ -426,6 +429,38 @@ def window_title(hwnd):
     buf = ctypes.create_unicode_buffer(256)
     w.GetWindowTextW(hwnd, buf, 256)
     return buf.value
+
+
+def error_box(pid):
+    """The text of a message box (dialog class #32770) `pid` shows, or None: "Could not locate resources.
+    (0xE00300F0)" when the client can't open its data files."""
+    boxes, texts = [], []
+
+    def class_name(hwnd):
+        buf = ctypes.create_unicode_buffer(64)
+        w.GetClassNameW(hwnd, buf, 64)
+        return buf.value
+
+    def top(hwnd, _):
+        p = wt.DWORD()
+        w.GetWindowThreadProcessId(hwnd, ctypes.byref(p))
+        if p.value == pid and w.IsWindowVisible(hwnd) and class_name(hwnd) == "#32770":
+            boxes.append(hwnd)
+        return True
+
+    def child(hwnd, _):
+        if class_name(hwnd) == "Static":
+            buf, copied = ctypes.create_unicode_buffer(512), ctypes.c_size_t()
+            # Another process's control gives its text only to WM_GETTEXT.
+            w.SendMessageTimeoutW(hwnd, WM_GETTEXT, 512, buf, SMTO_ABORTIFHUNG, 1000, ctypes.byref(copied))
+            if buf.value:
+                texts.append(buf.value)
+        return True
+
+    w.EnumWindows(w.WNDENUMPROC(top), 0)
+    for box in boxes:
+        w.EnumChildWindows(box, w.WNDENUMPROC(child), 0)
+    return " ".join(texts) or "a message box without text" if boxes else None
 
 
 def capture(hwnd):

@@ -29,10 +29,17 @@
 //!   Mei `05FE` st13 and Ana `0B95` st0/st4 use finite durations with 0.
 //!   The health arithmetic is server-only; these meanings are inferred
 //!   from the authored graphs and the retail abilities (Healing.md).
-//! - Not read: `m_DD792FF0` (1, 2 or 3), the bools `m_79758CE9`,
-//!   `m_FF9E82FA`, `m_48BED081` (false in every use), `m_B12BFE8B` (quick
-//!   melee's TrackTargets output `#23530`), `m_724CBA57` (the owner where
-//!   set) and the other hashed fields of `m_modifyHealth`. Each use
+//! - `m_79758CE9`, `m_FF9E82FA`, `m_48BED081`: the pools a heal fills
+//!   ([`HealthChange::pools`]), health, armour and shields: an unset flag
+//!   leaves its pool out. All 166 uses author the three false but one, the
+//!   shield regeneration `0033` st2, which leaves the first two unset. It
+//!   must fill shields alone (`RulesNotes.md` 138), and nothing else but
+//!   its amount tells it from a heal that fills health first (`0C8E` node
+//!   30). Which flag is which pool is inferred from their order (health 0,
+//!   armour 1, shields 2; refs report `ShieldRegen.md`).
+//! - Not read: `m_DD792FF0` (1, 2 or 3), `m_B12BFE8B` (quick melee's
+//!   TrackTargets output `#23530`), `m_724CBA57` (the owner where set) and
+//!   the other hashed fields of `m_modifyHealth`. Each use
 //!   records an assumption. Read: `m_1376B4DF`, a push vector, where no
 //!   rings go with it, and the knockback rings with `m_C0139FA6`,
 //!   `m_E33EFEE1`, `m_10399AE7` and `m_583C208B` where no vector does
@@ -65,6 +72,7 @@
 //! state without effect, as before (recorded).
 
 use super::{targets::is_set, *};
+use crate::vitals::HealedPools;
 use crate::weapons::{DamageTags, Knockback};
 
 /// A health change for the match to apply ([`World::modify_health`]).
@@ -84,6 +92,8 @@ pub struct HealthChange {
     pub amount: f64,
     /// A heal, not damage (`m_93CDFD2F` 0).
     pub heal: bool,
+    /// The pools a heal fills.
+    pub pools: HealedPools,
     pub tags: DamageTags,
     pub loadout: Option<u64>,
     /// The aura it applies to the body it reaches (`m_277A4ECA`).
@@ -104,6 +114,9 @@ pub struct HealthChange {
     /// them with Kill (`refs/reports/BarrierHeroes.md` "ZaryaBarrier").
     pub kill: bool,
 }
+
+/// A heal's pool flags, by [`crate::vitals::PoolKind`].
+const POOL_FLAGS: [&str; 3] = ["m_79758CE9", "m_FF9E82FA", "m_48BED081"];
 
 /// The fields the server doesn't read; each set one is an assumption.
 const UNREAD: &[&str] = &["m_B12BFE8B"];
@@ -356,6 +369,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 .ok_or(EvalError::MalformedConfig("damage tag"))
         });
         let heal = field(change, "m_93CDFD2F").as_i64() == Some(0);
+        let pools = HealedPools(POOL_FLAGS.map(|name| !field(&node.fields, name).is_null()));
         let kill = self
             .evaluate_set(id, node, field(change, "m_F8EA2036"))
             .is_some_and(|value| expr::truthy(&value));
@@ -373,6 +387,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 target,
                 amount,
                 heal,
+                pools,
                 tags,
                 loadout,
                 aura,

@@ -236,7 +236,14 @@ impl Controller {
             Err(SnapshotError::ReboundInstance(_)) => {
                 // Sparse frames cannot change an existing instance's graph
                 // or ownership descriptor. Replace that layout in full.
+                // The pulses it acknowledged stay old.
+                let held = stream
+                    .base()
+                    .and_then(|(_, base)| base.pulse_times().pop_last());
                 stream.reset_owner();
+                if let Some(held) = held {
+                    stream.watch_from(stream.watched_from_ms().max(held + 1));
+                }
                 encoder
                     .queue_owner_full(stream, projected, newest, frame_ms)
                     .map(Some)
