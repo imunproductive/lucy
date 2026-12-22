@@ -3359,7 +3359,10 @@ fn mech_gaps(server: &Lockstep, mech: u32) -> BTreeSet<(u32, Option<u16>, String
 /// The gaps the D.Va tests pass over in her mech, whole: another one fails
 /// them. None decides who she controls, where she comes out or her health.
 const MECH_GAPS: [(u32, u16, &str); 3] = [
-    // The Unkillable floor's `m_source` and `m_69603948`.
+    // The Unkillable floor's `m_69603948` (true; `m_source` is unset here):
+    // unread, true too on the floors of the barriers and of Echo's copy.
+    // `a_wrecked_mech_puts_dva_out_with_her_own_health` holds the floor to
+    // what it must do.
     (0x0276, 22, "STU_61FE0F01"),
     // Server-only, on every deployable; no known effect.
     (0x0276, 44, "UnsupportedAction(\"STU_A90C5991\")"),
@@ -3514,8 +3517,10 @@ rule("Charge")
 }
 
 /// More damage than her mech holds wrecks it and puts D.Va out of it alive
-/// (`0276` st69's floor, `016C`'s eject): her own 150 health is whole, the
-/// rest of the damage doesn't follow her, and the wreck goes.
+/// (`0276` st13's floor, `016C`'s eject): her own 150 health is whole.
+/// Neither the rest of that damage follows her nor a second such hit in
+/// the same tick, which the mech takes too; the next hit after she is out
+/// is hers. The wreck goes.
 #[test]
 #[ignore = "requires an Overwatch 1.74 install"]
 fn a_wrecked_mech_puts_dva_out_with_her_own_health() {
@@ -3540,7 +3545,25 @@ rule("Wreck")
 	actions
 	{
 		Wait(4.000, Ignore Condition);
-		Damage(Event Player, Null, 1000);
+		Damage(Event Player, Null, 5000);
+		Damage(Event Player, Null, 5000);
+		Wait(1.500, Ignore Condition);
+		Damage(Event Player, Null, 50);
+	}
+}
+
+rule("Count the hits")
+{
+	event
+	{
+		Player Took Damage;
+		All;
+		All;
+	}
+
+	actions
+	{
+		Modify Player Variable(Event Player, B, Add, 1);
 	}
 }
 "#;
@@ -3564,6 +3587,9 @@ rule("Wreck")
         possessed_bodies(watchers[0]) == Some([pilot; 3])
     });
     assert_eq!(health(&server), Some([150.0, 150.0]));
+    let hits = |server: &Lockstep| server.bodies(MATCH).unwrap()[0].workshop[1].clone();
+    let count = lucy_script::wire::Value::Float;
+    assert_eq!(hits(&server), count(2.0), "the mech took both");
     assert_eq!(mech_gaps(&server, mech), known_mech_gaps());
     pump_until(&mut [&mut dva], &schemas, "the wreck's end", |watchers| {
         watchers[0]
@@ -3572,7 +3598,13 @@ rule("Wreck")
             })
             .is_some()
     });
-    assert_eq!(health(&server), Some([150.0, 150.0]));
+    let hurt = server.now() + Duration::from_secs(3);
+    while health(&server) == Some([150.0, 150.0]) {
+        assert!(server.now() < hurt, "the hit after the eject was lost");
+        dva.pump(&schemas);
+    }
+    assert_eq!(health(&server), Some([100.0, 150.0]));
+    assert_eq!(hits(&server), count(3.0));
     assert!(
         dva.find(0, |record| {
             record.entity == pilot && record.operation == Some(3)
