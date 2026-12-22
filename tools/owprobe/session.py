@@ -1,7 +1,8 @@
 """A game session for the probe: `lucy play --probe` on a temporary copy of the state folder (never the user's
 own), the decrypted debug build as the game, the login and, on request, the way into the Practice Range by
 clicks (owdbg's RangeEntry positions). One game at a time: it takes the agents' game lock (tools/gamelock.py)
-and owdbg's machine-wide byte lock, and at its end stops the game, then the server, and releases both.
+and owdbg's machine-wide byte lock, waits until none of the user's own games runs (tools/gpugame.py), and at
+its end stops the game, then the server, and releases the locks.
 
     with Session(enter_range=True, hero="Soldier") as s:
         p = s.probe                    # a connected tools.owprobe.Probe, frame sampler on
@@ -185,7 +186,7 @@ class Session:
                 if not held or held[0] != self.owner:
                     raise RuntimeError(f"team_lock=False but {self.owner} does not hold the game lock "
                                        f"(holder: {held and held[0]}); take it with tools/gamelock.py acquire")
-            self._lock.acquire()
+            self._lock.acquire(waiting=self._keep_team_lock)
             self.start()
             # Local-player discovery uses the input hook even without frame recording. Hero-screen
             # observers must work before a caller explicitly enables the recording sampler.
@@ -208,6 +209,13 @@ class Session:
         self.log(f"[owprobe] queueing for the game lock as {self.owner} (tools/gamelock.py)")
         gamelock.acquire(argparse.Namespace(name=self.owner, stale=25))
         self._team_locked = True
+
+    def _keep_team_lock(self):
+        """Keep the team lock fresh while waiting for another project's game: no Overwatch runs meanwhile, so
+        the next agent in the queue would take it over as stale."""
+        if self._team_locked:
+            from tools import gamelock
+            os.utime(gamelock.OWNER)
 
     def _release_team_lock(self):
         if not self._team_locked:
