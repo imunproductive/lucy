@@ -3477,6 +3477,74 @@ rule("Charge")
     server.stop().unwrap();
 }
 
+/// More damage than her mech holds wrecks it and puts D.Va out of it alive
+/// (`0276` st69's floor, `016C`'s eject): her own 150 health is whole, the
+/// rest of the damage doesn't follow her, and the wreck goes.
+#[test]
+#[ignore = "requires an Overwatch 1.74 install"]
+fn a_wrecked_mech_puts_dva_out_with_her_own_health() {
+    use lucy_script::vm::Unknowns;
+    use lucy_sim::scene_assets::SceneAssets;
+
+    const WRECK: &str = r#"
+rule("Wreck")
+{
+	event
+	{
+		Ongoing - Each Player;
+		All;
+		All;
+	}
+
+	conditions
+	{
+		Has Spawned(Event Player) == True;
+	}
+
+	actions
+	{
+		Wait(4.000, Ignore Condition);
+		Damage(Event Player, Null, 1000);
+	}
+}
+"#;
+    let runtime = lucy_testkit::runtime_dir();
+    let catalog = Arc::new(lucy_workshop::Catalog::load(&runtime.join("data")).unwrap());
+    let logic = Arc::new(lucy_workshop::parse(WRECK, &catalog).unwrap().logic);
+    let mut assets = SceneAssets::load(runtime).unwrap();
+    assets.set_player_unknowns(Unknowns::Tolerate);
+    assets.set_bot_unknowns(Unknowns::Tolerate);
+    let (mut server, schemas, [mut dva], _) =
+        practice_world([("Dva#1111", 0, "D.Va")], &assets, |_| {});
+    assert!(server.attach_workshop(MATCH, logic, catalog).unwrap());
+    let pilot = dva.owner | 1;
+    pump_until(&mut [&mut dva], &schemas, "her mech", |watchers| {
+        possessed_bodies(watchers[0]).is_some_and(|[body, ..]| body != pilot)
+    });
+    let mech = possessed_bodies(&dva).unwrap()[0];
+    assert_eq!(server.bodies(MATCH).unwrap()[0].health, Some(600.0));
+    pump_until(&mut [&mut dva], &schemas, "the eject", |watchers| {
+        possessed_bodies(watchers[0]) == Some([pilot; 3])
+    });
+    assert_eq!(server.bodies(MATCH).unwrap()[0].health, Some(150.0));
+    pump_until(&mut [&mut dva], &schemas, "the wreck's end", |watchers| {
+        watchers[0]
+            .find(0, |record| {
+                record.entity == mech && record.operation == Some(3)
+            })
+            .is_some()
+    });
+    assert_eq!(server.bodies(MATCH).unwrap()[0].health, Some(150.0));
+    assert!(
+        dva.find(0, |record| {
+            record.entity == pilot && record.operation == Some(3)
+        })
+        .is_none(),
+        "her own body lives on"
+    );
+    server.stop().unwrap();
+}
+
 /// A hero change in the Practice Range and back (the user's report of
 /// 2026-11-19, release 385edf5): Soldier: 76 (the first pick), reopen,
 /// Tracer, reopen, Soldier: 76. Each pick replaces the body (the old one
