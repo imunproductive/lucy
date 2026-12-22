@@ -171,11 +171,7 @@ impl Actor {
         .and_then(|mut component| {
             component.advance_frame(tick, &mut world)?;
             if world.vitals.maximum() > 0.0 {
-                for (id, value) in [
-                    (253, world.vitals.total()),
-                    (1732, world.vitals.total()),
-                    (1737, world.vitals.maximum()),
-                ] {
+                for (id, value) in world.vitals.health_variables() {
                     component.set_entity_variable(id, Value::Float(value), &mut world)?;
                 }
             }
@@ -432,11 +428,7 @@ impl Actor {
             return Ok(None);
         }
         self.run(candidates, |component, world| {
-            for (id, value) in [
-                (253, world.vitals.total()),
-                (1732, world.vitals.total()),
-                (1737, world.vitals.maximum()),
-            ] {
+            for (id, value) in world.vitals.health_variables() {
                 component.set_entity_variable(id, Value::Float(value), world)?;
             }
             component.set_entity_variable(
