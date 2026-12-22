@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -112,6 +113,29 @@ def _terminate(pids, wait):
     return left
 
 
+class MatchWatch:
+    """Reads the server's log for the player's leaving the match. After a leave without a new match for `limit`
+    seconds the session is idle in the menu: its script would wait there for nothing and keep the game lock
+    (2026-12-22: four survey runs, one for 7 minutes)."""
+    EVENT = re.compile(rb"\[MM\] Match found|\[game\] match [0-9A-F]+: (.+?) (left\b.*|is sent home\b.*)")
+
+    def __init__(self, account, limit):
+        self.account, self.limit = account.encode(), limit
+        self.tail, self.left = b"", None
+
+    def feed(self, data, now):
+        """New log bytes at `now` (seconds); returns why the player left once he has been out for `limit`."""
+        lines = (self.tail + data).split(b"\n")
+        self.tail = lines.pop()
+        for line in lines:
+            event = self.EVENT.search(line)
+            if event and event[1] is None:
+                self.left = None
+            elif event and event[1] == self.account and self.left is None:
+                self.left = now, event[2].decode("utf-8", "replace").strip()
+        return self.left[1] if self.left and now - self.left[0] >= self.limit else None
+
+
 LUCY_EXE = Path(os.environ.get("LUCY_BIN", paths.LUCY_EXE))
 GAME_EXE = paths.GAME_EXE  # the decrypted debug build: code hooks need a writable image
 LOBBY_PORT = 3724
@@ -137,7 +161,7 @@ PICKED, PICKED_HERO, CURRENT_HERO = 2114, 940, 13161
 class Session:
     def __init__(self, lucy=None, game=None, port=None, enter_range=False, hero=None, account="Researcher",
                  keep_state=False, log=None, game_args=(), timeout=300.0, seed_state=None, rust_log=None,
-                 team_lock=True, owner=None, play_args=()):
+                 team_lock=True, owner=None, play_args=(), menu_limit=30.0):
         """seed_state: the state folder whose cache (derived game data) and profiles the temp state copies
         (default the user's %APPDATA%/lucy, read only); a cache from another code version is derived again
         on the first start (minutes, before the game starts). rust_log: the server's RUST_LOG, e.g.
@@ -145,7 +169,9 @@ class Session:
         the agents' game lock (`tools/gamelock.py`, in turn, as `owner`) for the session and release it
         at its end; False when the caller holds it already (as `owner`, else the session refuses). play_args: more
         `lucy play` options, e.g.
-        ("--workshop", FILE)."""
+        ("--workshop", FILE). menu_limit: seconds in the menu after leaving a match (dropped by the server, or the
+        client left) before the session ends its game, so the script's next probe call fails and the locks are
+        freed; None for a session that a person plays or that works in the menus."""
         self.seed_state = Path(seed_state) if seed_state else USER_STATE
         self.rust_log = rust_log
         self.team_lock = team_lock
@@ -163,6 +189,10 @@ class Session:
         self.play_args = list(play_args)
         self._hero_select = None
         self.timeout = timeout
+        self.menu_limit = menu_limit
+        self.match_lost = None
+        self._watch = None
+        self._closing = threading.Event()
         self.proc = None
         self.job = None
         self.state = None
@@ -200,7 +230,22 @@ class Session:
 
     def __exit__(self, *exc):
         self.close()
+        if self.match_lost:
+            raise RuntimeError(f"the client was out of the match: {self.match_lost}") from exc[1]
         return False
+
+    def _watch_match(self):
+        """Ends the game once the player has been out of the match for `menu_limit` (a thread)."""
+        watch = MatchWatch(self.account, self.menu_limit)
+        with open(self.state / "play.log", "rb") as log:
+            while not self._closing.wait(2.0):
+                why = watch.feed(log.read(), time.monotonic())
+                if why:
+                    self.match_lost = why
+                    self.log(f"[owprobe] the player {why}; no new match for {self.menu_limit:.0f} s: "
+                             "ending the game")
+                    _terminate([self.pid], wait=30.0)
+                    return
 
     def _take_team_lock(self):
         """The agents' game lock, taken in turn (`tools/gamelock.py acquire`: a queue, stale-lock takeover)."""
@@ -310,12 +355,19 @@ class Session:
                     raise
                 time.sleep(1)
         self.log(f"[owprobe] probe up in PID {self.pid} at t={self.elapsed():.0f}s; state {self.state}")
+        if self.menu_limit is not None:
+            self._watch = threading.Thread(target=self._watch_match, name="match watch", daemon=True)
+            self._watch.start()
         self.wait_login()
 
     def close(self):
         """Stop the game first (TerminateProcess, waiting until it is gone), then the server, then release the
         locks. The game is this session's PID and any other process of the game's image (the session holds the
         game lock, so they are its own: the client can restart itself outside lucy's process tree)."""
+        self._closing.set()
+        if self._watch is not None:
+            self._watch.join()
+            self._watch = None
         if self.probe is not None:
             try:
                 self.probe.close()
