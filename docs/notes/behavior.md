@@ -708,28 +708,5 @@ Those bounded residuals and the failed Workshop staging are in loose ends.
 - **2026-11-29, normal Hack and EMP both reach the real enemy body** (StatusEffects). Release build `d07c955d` (includes `day/targeteye` `f2e8e36c59`), verified Sombra `012E`, client1.74.0.0.104319 enUS, approved Workshop Chamber setup with an enemy Ana; shared session tools loaded from main. State `D:/Temp/owprobe-lucy-_tx7b4n1`; records `D:/Temp/statuses-games/Sombra-eye.json`, screenshots `Sombra-eye-hack.png`, `Sombra-eye-before-emp.png`, `Sombra-eye-emp.png`. Owner `A0000101`, victim `A0000201`. Native target search `0B1B` pos52 takes the victim at server frame2770. After normal Hack, the victim has `0B1F` instance29, entity and instance `#8912=true`, `#10409=false`, `#41=A0000101`; its entity-marker Stack state61 is active in252 sampled frames, frame bounds2826–3123. Before EMP, entity8912 has cleared to null and the HUD shows a full ready ultimate. EMP consumes it to0%; server `0B31` pos40 finds the victim at frame3404, and a fresh victim `0B1F` instance31 has entity/instance8912 true and10409 true. This proves separate normal-Hack and EMP status delivery, not suppression of an attempted enemy ability or parity of every hackable object. The artifact's `target_eye` is the fixture's aim vector computed from component4 translation, **not** a native eye-point oracle: the server's victim feet are `(0,0,4)`, while that probe translation is `(0,1.0000305,4)`.
 
 - **2026-12-05, Ana Sleep Dart on the landed statuses branch** (StatusesMerge; refs `StatusEffects.md` "StatusesMerge"). Release builds of `day/statusesmerge` (statuses cherry-picked onto main without SameBody's retained bot revival), `Overwatch.debug.exe` + owprobe, client 1.74.0.0.104319 enUS, Practice Range, verified Ana `013B`, the same native AI-cell route as the 2026-11-29 check (`D:/Temp/statusesmerge/ana_sleep.py`). Accepted run on `da977735` (main `2423572c` merged): state `D:/Temp/owprobe-lucy-9wdo8_48` (`play.log` kept); records and screenshot `D:/Temp/statusesmerge/ana-sleep-da977735.json` / `.png`. Server tick 9489: the dart strikes the patrolling Training Bot `80008803` for 5 at its endpoint. The client then has `224E` st11 (kind `676B`, #215 = 5, attacker #41 `A0000101`) from frame 9492 to 9802 (t 135.319–140.287 s, 299 samples); across them the bot's position is exactly `[93.650390625,-2.999969482421875,43.798828125]` with zero span, and it walks its patrol again from frame 9807. The screenshot shows it lying asleep with Zs. The client's movement correction gate took **0** of 710 server records from the patrol watch to 5 s after the sleep (25 rollbacks); the route walk before it had 1 accepted of 623. An earlier run on `732a34bd` (before that main merge, state `D:/Temp/owprobe-lucy-qjdd8khe`) gave the same result: hit at tick 9869, st11 frames 9872–10183 with zero span, resume at 10187, 0 of 1,723 accepted in the status window (3 of 1,225 on the walk).
-## Shared native flight (2026-11-28, FlightMotion)
-
-`STU_C1BA7545` now submits native kind16, used by Echo `1BB6` rid29/st15,
-Mercy Valkyrie `10DA` rid51/st33 and Guardian Angel's Valkyrie-only
-`006E` rid91/st49. Its block bakes `m_2166C07A` once (absent/failed1,
-successful null0), starts on the next command frame and disappears when
-the authored state ends. There is no flight-specific prediction payload.
-Ordered rows remain installed together: flight's posture hook ignores an
-earlier handled bit, whereas its velocity hook honors it. Its pitched
-control frame, jump/crouch bias, air friction/drag and full-3D ground-rate
-acceleration replace ordinary gravity; scalar/vector modifiers still use
-the common ordered mover stages. Its false spring hook leaves the default
-spring active unless MoveTo or Rise separately claims that hook.
-
-Guardian Angel's actual `006E` rid1/st0 uses a fixed point from authored
-`#431`, with null entity/bone/refresh fields. Its rid2–4 point construction
-and rid14/st5 ally search are unchanged. The extra flight row is selected
-only under `#842e`, which Valkyrie's rid1/st0 Stack owns, after the authored
-jump-cancel/slingshot branch; it lasts with the half-second wait. Generic entity-target MoveTo was explicitly
-removed from this task after that asset evidence; its existing limitation
-is not represented as a Guardian Angel blocker. Profile overrides belong
-to HeroForms. Research: `D:/Work/Coding/refs/reports/FlightMovement.md`.
-Added exact lower-level and authored-graph regressions; no checks or game
-acceptance were run by this worker, and no corrected-hero policy changed.
-
+- **Flight: Echo, Mercy** (2026-12-22, PharahEmote; ported from the client, `D:/Work/Coding/refs/reports/FlightMovement.md`; unit and game-install tests). `STU_C1BA7545` is the mover's behaviour kind 16 (`mover/flight.rs`): Echo's Flight (`1BB6` rid29), Mercy's Valkyrie (`10DA` rid51) and, under Valkyrie, half a second after she jumps out of Guardian Angel (`006E` rid91). While it runs she steers in three dimensions along her aim, up with jump and down with crouch, at the ground's acceleration with the air's friction and drag, and gravity stops. Its control value `m_2166C07A` is read once, when the state begins (1 when unset). Several flight states can run at once; the first in priority order moves her. Her speeds come from the mover profile the same graphs select ("Graph-authored mover profiles"). Guardian Angel itself is an ordinary `MoveTo` to the point `#431`.
+- **The posture spring settles once a frame** (2026-12-22, PharahEmote; `FlightMovement.md` §7). The client settles it after every behaviour's posture step (slot 10), unless a driving `MoveTo` or Meteor Strike's flight suppresses it; the server settled it inside the posture step, so a wall climb before a flight settled it twice.
