@@ -13,6 +13,7 @@ use lucy_content::{
 use lucy_script::{
     expr::to_float,
     mode::ModePlayer,
+    vitals::{PoolKind, Vitals},
     vm::{BodyRole, GameMessage, HealthChange, TargetCandidate},
     wire::{Value as ScriptValue, Variables},
 };
@@ -45,6 +46,8 @@ const BEST: u32 = 7926;
 struct Actor {
     team: u8,
     feet: [f64; 3],
+    /// His health of 200.
+    health: f64,
 }
 
 /// A match without a room.
@@ -94,6 +97,7 @@ impl Bench {
             .map(|&team| Actor {
                 team,
                 feet: [0.0, 1000.0, 0.0],
+                health: 200.0,
             })
             .collect();
         let mode = ModeRunner::start(&scene, 1, players(&actors));
@@ -267,6 +271,8 @@ fn players(actors: &[Actor]) -> Vec<ModePlayer> {
 }
 
 fn candidate(slot: usize, actor: &Actor) -> TargetCandidate {
+    let mut vitals = Vitals::empty();
+    vitals.add_pool(PoolKind::Health, 200.0, actor.health);
     TargetCandidate {
         published_hero: None,
         entity: controller(slot) + 1,
@@ -284,7 +290,7 @@ fn candidate(slot: usize, actor: &Actor) -> TargetCandidate {
         radius: 0.4,
         yaw: 0.0,
         tags: Some(Arc::default()),
-        health: None,
+        health: Some(vitals.health_snapshot()),
         hardpoints: None,
         transform: None,
         model_frames: None,
@@ -300,26 +306,11 @@ fn candidate(slot: usize, actor: &Actor) -> TargetCandidate {
 fn slow_an_escort_match_runs_to_the_delivery_on_its_graphs() {
     let mut bench = Bench::start(GIBRALTAR, ESCORT, &[ATTACKERS, DEFENDERS]);
     bench.into_round();
-    let start = bench.tick;
-    let mut last = (bench.state().objective, bench.state().phase);
-    let mut before = 0.0;
-    let mut speed = 0.0;
+    let mut log = Log::new(&bench);
     bench.until("the end", 900.0, |bench| {
         bench.beside_payload(0);
-        let state = bench.state();
-        let at = bench.distance();
-        let now = (at - before) / TICK;
-        if (now - speed).abs() > 1e-6 || (state.objective, state.phase) != last {
-            println!(
-                "{:.3} s: {at:.3} m, {now:.4} m/s, best {:.4}, {state:?}",
-                f64::from(bench.tick - start) * TICK,
-                bench.payload_value(BEST)
-            );
-        }
-        speed = now;
-        before = at;
-        last = (state.objective, state.phase);
-        state.over
+        log.note(bench);
+        bench.state().over
     });
     println!("{:?}", bench.trace());
     println!("health changes: {}", bench.health.len());
@@ -339,30 +330,103 @@ fn slow_a_hybrid_match_runs_to_the_delivery_on_its_graphs() {
         .next()
         .unwrap()
         .position;
-    let start = bench.tick;
-    let mut last = (bench.state().objective, bench.state().phase);
-    let mut before = 0.0;
-    let mut speed = 0.0;
+    let mut log = Log::new(&bench);
     bench.until("the end", 900.0, |bench| {
         if bench.state().objective == 0 {
             bench.actors[0].feet = point;
         } else {
             bench.beside_payload(0);
         }
+        log.note(bench);
+        bench.state().over
+    });
+    println!("{:?}", bench.trace());
+}
+
+/// Watchpoint: Gibraltar's payload without its attacker, with a defender,
+/// with a hurt attacker, and out of time.
+#[test]
+#[ignore = "slow: two minutes of an Escort round on the virtual clock; requires the derived 104319 data and the install"]
+fn slow_a_payload_waits_rolls_back_heals_and_is_contested() {
+    let mut bench = Bench::start(GIBRALTAR, ESCORT, &[ATTACKERS, DEFENDERS]);
+    bench.into_round();
+    let mut log = Log::new(&bench);
+    let mut run = |bench: &mut Bench, what: &str, seconds: f64, attacker: bool, defender: bool| {
+        println!("-- {what}, tick {}", bench.tick);
+        let ticks = (seconds / TICK).round() as u32;
+        for _ in 0..ticks {
+            for (slot, on) in [(0, attacker), (1, defender)] {
+                if on {
+                    bench.beside_payload(slot);
+                } else {
+                    bench.away(slot);
+                }
+            }
+            bench.step();
+            log.note(bench);
+        }
+    };
+    run(&mut bench, "pushed", 20.0, true, false);
+    run(&mut bench, "left", 20.0, false, false);
+    run(&mut bench, "pushed again", 5.0, true, false);
+    run(&mut bench, "contested", 5.0, true, true);
+    bench.actors[0].health = 100.0;
+    bench.health.clear();
+    run(
+        &mut bench,
+        "the defender left; the attacker is hurt",
+        5.0,
+        true,
+        false,
+    );
+    for (tick, change) in &bench.health {
+        println!(
+            "{tick}: heal {} of {} to {:X}",
+            change.heal, change.amount, change.target
+        );
+    }
+    bench.set_match_time(2.0);
+    run(&mut bench, "out of time, pushed", 10.0, true, false);
+    run(&mut bench, "out of time, left", 10.0, false, false);
+}
+
+/// Prints the payload's speed changes and the match's.
+struct Log {
+    start: u32,
+    distance: f64,
+    speed: f64,
+    last: MatchState,
+}
+
+impl Log {
+    fn new(bench: &Bench) -> Self {
+        Self {
+            start: bench.tick,
+            distance: bench.distance(),
+            speed: 0.0,
+            last: bench.state(),
+        }
+    }
+
+    fn note(&mut self, bench: &Bench) {
         let state = bench.state();
         let at = bench.distance();
-        let now = (at - before) / TICK;
-        if (now - speed).abs() > 1e-6 || (state.objective, state.phase) != last {
+        let speed = (at - self.distance) / TICK;
+        let changed = MatchState {
+            clock: self.last.clock,
+            ..state
+        } != self.last
+            || (state.clock - self.last.clock).abs() > 0.5;
+        if (speed - self.speed).abs() > 1e-6 || changed {
             println!(
-                "{:.3} s: {at:.3} m, {now:.4} m/s, best {:.4}, {state:?}",
-                f64::from(bench.tick - start) * TICK,
+                "tick {} ({:.3} s): {at:.6} m, {speed:.6} m/s, best {:.4}, {state:?}",
+                bench.tick,
+                f64::from(bench.tick - self.start) * TICK,
                 bench.payload_value(BEST)
             );
         }
-        speed = now;
-        before = at;
-        last = (state.objective, state.phase);
-        state.over
-    });
-    println!("{:?}", bench.trace());
+        self.speed = speed;
+        self.distance = at;
+        self.last = state;
+    }
 }
