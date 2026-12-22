@@ -278,6 +278,9 @@ pub enum FellOut {
 }
 
 pub struct PreparedScene {
+    /// How the players' scripts and the entities they create treat unknown
+    /// statescript content ([`SceneAssets::set_player_unknowns`]).
+    player_unknowns: Unknowns,
     map: GameMap,
     ground: CollisionScene,
     /// The map's collision as the shots and projectiles meet it: every
@@ -765,6 +768,7 @@ impl SceneAssets {
             Arc::clone(&volumes),
         );
         let mut scene = PreparedScene {
+            player_unknowns: self.player_unknowns,
             respawn: self.respawns.for_mode(map.mode_guid),
             map,
             ground,
@@ -1208,6 +1212,10 @@ impl PreparedScene {
     /// The mode's respawn time for heroes (combat.py `respawn_seconds`).
     pub fn respawn_time(&self) -> Duration {
         self.respawn
+    }
+
+    pub(crate) fn player_unknowns(&self) -> Unknowns {
+        self.player_unknowns
     }
 
     /// The match's value of the mode entity's component 114 field 9, which

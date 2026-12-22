@@ -65,6 +65,8 @@ pub struct SpawnedEntities {
     mode: u64,
     ruleset: u64,
     mode_random: f32,
+    /// How the actors' scripts treat unknown content, as their creators'.
+    unknowns: Unknowns,
     /// The room frame of the last advance or start: message handlers
     /// settle their outputs at it.
     frame: u32,
@@ -101,6 +103,7 @@ impl SpawnedEntities {
             mode,
             ruleset,
             mode_random,
+            unknowns: Unknowns::for_build(),
             frame: 0,
             map_rays,
             candidates: Vec::new(),
@@ -118,6 +121,18 @@ impl SpawnedEntities {
             foreign_variables: Arc::from([]),
             health_updates: Vec::new(),
         }
+    }
+
+    pub fn with_unknowns(mut self, unknowns: Unknowns) -> Self {
+        self.unknowns = unknowns;
+        self
+    }
+
+    /// The bodies the match has now, for the actors made before the next
+    /// [`Self::advance`]: an actor's graphs read their creator's body and
+    /// controller in its birth frame.
+    pub(crate) fn set_candidates(&mut self, candidates: Vec<TargetCandidate>) {
+        self.candidates = candidates;
     }
 
     pub fn owned_by(&self, body: u32) -> Vec<OwnedEntity> {
@@ -415,6 +430,7 @@ impl SpawnedEntities {
             self.ruleset,
             tick,
             self.mode_random,
+            self.unknowns,
             self.map_rays.clone(),
             &self.foreign_variables,
             filter_bits,
@@ -520,8 +536,7 @@ impl SpawnedEntities {
             }
         }
         self.settle(tick);
-        let encoder =
-            SnapshotEncoder::new(&self.graphs, &self.codecs).with_unknowns(Unknowns::for_build());
+        let encoder = SnapshotEncoder::new(&self.graphs, &self.codecs).with_unknowns(self.unknowns);
         for item in &mut self.spawned {
             if let Err(error) = item.actor.project(&encoder) {
                 eprintln!(
@@ -777,8 +792,7 @@ impl SpawnedEntities {
             }
         }
         self.settle(tick);
-        let encoder =
-            SnapshotEncoder::new(&self.graphs, &self.codecs).with_unknowns(Unknowns::for_build());
+        let encoder = SnapshotEncoder::new(&self.graphs, &self.codecs).with_unknowns(self.unknowns);
         for item in &mut self.spawned {
             if std::mem::take(&mut item.contact_dirty)
                 && let Err(error) = item.actor.project(&encoder)

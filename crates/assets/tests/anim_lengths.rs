@@ -32,9 +32,12 @@ fn derived() -> Value {
 fn the_bodies_aliases_have_their_lengths() {
     let file = derived();
     let bodies = file["bodies"].as_object().unwrap();
-    assert_eq!(bodies.len(), 38);
+    // The 38 hero and bot bodies and the 51 created definitions with a set:
+    // the 50 `game_model_pose_174.json` lists with the same one, and `2903`
+    // (Torbjörn's Molten Core on the ground), which it doesn't list.
+    assert_eq!(bodies.len(), 38 + 51);
     let sets = file["sets"].as_object().unwrap();
-    assert_eq!(sets.len(), 33 + 292);
+    assert_eq!(sets.len(), 77 + 292);
     let set = |body: &str| &sets[bodies[body].as_str().unwrap()];
     assert_eq!(bodies["0x04000000000003CF"], json!("0x004000000000011C"));
     let soldier = set("0x04000000000003CF").as_object().unwrap();
@@ -86,7 +89,9 @@ fn the_bodies_aliases_have_their_lengths() {
         .filter_map(|alias| alias.get("samples"))
         .flat_map(|samples| samples.as_object().unwrap().values())
         .collect();
-    assert_eq!(samples.len(), 21_776);
+    // 6 of them through a selector's pass-through node: Ball's `05A5` for
+    // category 006E, and body `2593`'s `0700` for four and any.
+    assert_eq!(samples.len(), 21_776 + 6);
     let zero_scalar = json!({"times": [0.0], "values": [0.0]});
     let mut scalar_tracks = 0;
     for sample in samples {

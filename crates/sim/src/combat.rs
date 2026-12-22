@@ -886,7 +886,8 @@ impl Combat {
                 scene.map().ruleset,
                 scene.mode_random(),
                 Some(scene.map_rays()),
-            ),
+            )
+            .with_unknowns(scene.player_unknowns()),
             next_rocket: 0,
             landed: Vec::new(),
             projectile_contacts: Vec::new(),
@@ -3236,6 +3237,10 @@ pub fn deliver_projectiles(
         .flatten()
         .flat_map(|world| world.take_entity_changes())
         .collect();
+    if !changes.is_empty() {
+        let candidates = combat.target_candidates(scene);
+        combat.spawned.set_candidates(candidates);
+    }
     combat.spawned.change_entities(tick, changes);
     for world in worlds.iter_mut().flatten() {
         let (owner, caster) = (world.owner(), (world.skin(), world.team_bit()));

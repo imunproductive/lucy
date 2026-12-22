@@ -11,7 +11,7 @@ use lucy_script::{
     snapshot::{ProjectedSnapshot, SnapshotEncoder, View},
     vm::{
         BodyRole, Component, DOWNED, EntityCreation, GameMessage, InitFault, MAX_INIT_WORK,
-        MapRays, Site, TargetCandidate, World, player_entity_variables, player_roots,
+        MapRays, Site, TargetCandidate, Unknowns, World, player_entity_variables, player_roots,
     },
     wire::Value,
 };
@@ -99,6 +99,7 @@ impl Actor {
         ruleset: u64,
         tick: u32,
         mode_random: f32,
+        unknowns: Unknowns,
         map_rays: Option<Arc<dyn MapRays>>,
         foreign_variables: &Arc<[(u32, lucy_script::wire::Variables)]>,
         filter_bits: u64,
@@ -148,6 +149,7 @@ impl Actor {
         world.map_rays = map_rays;
         world.map_variables = Some(Arc::clone(foreign_variables));
         world.mode_random = Some(mode_random);
+        world.unknowns = unknowns;
         world.position = creation.position.unwrap_or_default();
         let forward = creation
             .forward
@@ -584,6 +586,7 @@ mod tests {
             0,
             frame,
             0.0,
+            Unknowns::Refuse,
             None,
             &Arc::from([]),
             0,
