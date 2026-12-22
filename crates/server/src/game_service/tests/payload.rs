@@ -30,6 +30,8 @@ const PUSH_RANGE: f64 = 7.0;
 
 /// The clock parameter of Set Match Time (`017E`).
 const SECONDS: u32 = 0x017e;
+/// The payload's distance along its track (`01DF`).
+const DISTANCE: u32 = 479;
 /// An objective's order (`2934`), as its `0F4C` keeps it.
 const OBJECTIVE_ORDER: u32 = 10548;
 
@@ -56,8 +58,9 @@ fn slow_escort_and_hybrid_run_on_their_mode_graph_with_every_ruleset_a_queue_off
 /// into its round, Set Match Time (`08D8`, the Workshop's, which `0F4A`
 /// rid187 takes) cutting assembly and setup to a second each, and the
 /// payload still runs whole there: the mode graph's `0919` starts it on
-/// its track, and with no attacker near it holds (`lucy_script`
-/// `vm/track.rs`).
+/// its track, and an attacker beside it pushes it more than half a metre in the
+/// round's first second in Escort, and not at all in Hybrid, whose point
+/// still stands.
 #[test]
 #[ignore = "slow: about a second of each map's round with its placeables, minutes unoptimised; requires the derived 104319 data"]
 fn slow_escort_and_hybrid_reach_their_round_on_their_mode_graph_on_every_map() {
@@ -141,6 +144,20 @@ fn run_payload_maps(survey: Survey) {
                     }
                     mode.set_map_variables(&scene.placed_scripts().entity_variables().into());
                     let mut messages = mode.advance(tick, &Variables::new(), Vec::new());
+                    let position = scene
+                        .placed_scripts()
+                        .world()
+                        .and_then(|world| world.entity(payload))
+                        .map(|payload| payload.position)
+                        .expect("the payload");
+                    let pusher = super::payload_match::Actor {
+                        team: 1,
+                        feet: [position[0] + 2.0, position[1] + 0.5, position[2]],
+                        health: 200.0,
+                    };
+                    scene.set_placed_target_candidates(&[super::payload_match::candidate(
+                        0, &pusher,
+                    )]);
                     scene.advance_placed(tick, &[]);
                     let (placed, mut ends) = scene.take_placed_messages();
                     messages.extend(placed);
@@ -160,6 +177,17 @@ fn run_payload_maps(survey: Survey) {
             let running = world
                 .entity(payload)
                 .is_some_and(|payload| payload.complete());
+            // An attacker beside it pushes an Escort's payload from the
+            // round's start; a Hybrid's waits until its point falls.
+            let distance = world
+                .entity(payload)
+                .and_then(|payload| payload.entity_variables().get(&DISTANCE).cloned())
+                .map_or(0.0, |distance| lucy_script::expr::to_float(&distance));
+            if rounds {
+                let pushed = map.mode_guid == ESCORT;
+                assert_eq!(distance > 0.5, pushed, "{}: {distance} m", map.name);
+                assert!(pushed || distance == 0.0, "{}: {distance} m", map.name);
+            }
             // Each checkpoint knows its objective order (#10548e, which its
             // `0F4C` takes from its binding, or the schema's 0 on a first
             // checkpoint bound with none), which its `121E` reports (`007C`)
@@ -345,6 +373,14 @@ fn slow_a_practice_vs_ai_escort_match_pushes_the_payload_to_the_end() {
             .datagrams
             .last()
             .is_some_and(|(messages, _)| messages.iter().any(|message| message.id == 20304));
+        // A script with a gap sends no more frames: checked every tick.
+        if let Some(payload) = server.payload(MATCH).unwrap() {
+            assert!(
+                payload.complete,
+                "at {} m, {:?}: {:?}",
+                payload.distance, payload.state, payload.gaps
+            );
+        }
         if server.now() >= next_sample {
             if let Some(payload) = server.payload(MATCH).unwrap() {
                 samples.push((payload, server.bodies(MATCH).unwrap()));
@@ -367,10 +403,6 @@ fn slow_a_practice_vs_ai_escort_match_pushes_the_payload_to_the_end() {
     }
     assert!(!samples.is_empty());
 
-    // The payload's script ran whole all match.
-    for (payload, _) in &samples {
-        assert!(payload.complete, "{:?}", payload.gaps);
-    }
     let states: Vec<_> = samples
         .iter()
         .filter_map(|(payload, _)| payload.state)

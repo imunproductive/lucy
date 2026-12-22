@@ -2256,6 +2256,36 @@ mod tests {
         let slope = climb(steepest);
         assert!(slope > 0.05, "the track climbs: {slope}");
         let body = scene.heroes().get(SOLDIER).unwrap().body;
+        for z in -8..=8 {
+            for x in -2..=2 {
+                let place = place(75.0);
+                scene.moving_bodies.record_place(payload, 1.0, place);
+                let at = place.frame().place([x as f32, 6.0, z as f32 * 0.5]);
+                scene.pose_moving_at(2.0, 2.0);
+                let mut mover = scene
+                    .player_mover_at(body, 1, at.map(f64::from), 0)
+                    .unwrap();
+                for frame in 100..300 {
+                    mover
+                        .step(
+                            scene.ground.triangles(),
+                            Command {
+                                frame,
+                                ..Command::default()
+                            },
+                            STEP,
+                            |_, _| {},
+                        )
+                        .unwrap();
+                }
+                println!(
+                    "deck {x} {}: {:?} parent {:?}",
+                    f64::from(z) * 0.5,
+                    mover.record().position,
+                    mover.record().parent.map(|parent| parent.node)
+                );
+            }
+        }
         // Two bodies on the deck, 1.5 m before and behind its middle, set
         // down 1 m above it while it stands.
         let start = place(steepest);
