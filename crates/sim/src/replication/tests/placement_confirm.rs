@@ -560,18 +560,23 @@ fn mei_ice_wall_creates_five_pillars_at_the_captured_casts() {
     ] {
         let mut player = PlacementPlayer::spawn_at(MEI, Some((feet, (-32768, 3277))));
         player.confirm_actors(0x0622, 0, ABILITY_2, &[(0x0400_0000_0000_0932, 0x0636, 5)]);
-        let nearest = player
+        // The pillars stand at #2478 + k * #6503 * #6274, k from -2 to 2
+        // (pos133/136/139/142/145): 1.55 m apart (#6274 = 1.55 times the
+        // body's scale of 1), across Mei's view along -z.
+        let mut pillars: Vec<_> = player
             .combat
             .spawned_mut()
             .actors()
             .filter(|actor| actor.creation.definition == 0x0400_0000_0000_0932)
-            .filter_map(|actor| actor.creation.position)
-            .map(|at| (at[0] - point[0]).hypot(at[2] - point[1]))
-            .fold(f64::INFINITY, f64::min);
-        assert!(
-            nearest < 0.01,
-            "a pillar {nearest} m from the client's point"
-        );
+            .map(|actor| actor.creation.position.unwrap())
+            .collect();
+        pillars.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        for (k, pillar) in [-2.0, -1.0, 0.0, 1.0, 2.0].into_iter().zip(&pillars) {
+            assert!(
+                (pillar[0] - (point[0] + k * 1.55)).hypot(pillar[2] - point[1]) < 0.01,
+                "{pillars:?} around {point:?}"
+            );
+        }
     }
 }
 
