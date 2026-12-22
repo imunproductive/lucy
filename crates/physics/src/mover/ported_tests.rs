@@ -1764,10 +1764,10 @@ fn flight_rows_preserve_hook_propagation_and_settle_the_default_spring() {
             requests.into_iter(),
         )
         .unwrap();
-    // B52B70 uses ground acceleration: 35 * 5.5 * .016 = 3.08,
+    // B52B70 uses air acceleration: 3.5 * 5.5 * .016 = .308,
     // rounded once to the native 1/1024 grid. Two active Flight rows
     // must not accelerate twice, nor fall back to ordinary gravity.
-    assert_eq!(body.velocity(), [0.0, 3.080_078_125, 0.0]);
+    assert_eq!(body.velocity(), [0.0, 0.307_617_187_5, 0.0]);
     assert_eq!(body.mover.pose().air_ticks, 0);
     assert_eq!(body.flags() & (FELL | JUMPED), FELL);
     // B4B1D0 slot10, including its 1/32768 range encoding: pin(.5)
@@ -1790,8 +1790,8 @@ fn flight_rows_preserve_hook_propagation_and_settle_the_default_spring() {
             std::iter::empty::<BehaviourRequest<'_>>(),
         )
         .unwrap();
-    // Ending the row restores ordinary gravity on the very next pose.
-    assert_eq!(body.velocity()[1], 2.799_804_687_5);
+    // Ending the row restores ordinary gravity (.28) on the very next pose.
+    assert_eq!(body.velocity()[1], 0.027_343_75);
 
     // An earlier kind3 must really acquire and claim slot8 before kind16.
     // Both leave slot10 unhandled: B4B1D0 settles once, not once inside
