@@ -20,9 +20,9 @@ use crate::{
     vitals::{HealthScope, PoolKind, SharedVitals},
     vm::{
         AiMoveRequest, AuraChange, BodyEffects, BodyMove, CombatMod, Component, HealthChange,
-        InitFault, Knockback, MAX_INIT_WORK, MapRays, Motion, PlayRequest, RaisedCriteria, Scaled,
-        SeenBodies, ShotEvent, Site, Snapshot, TargetCandidate, TargetTagEffect, UnkillableFloor,
-        Unknowns, World, body_roots,
+        InitFault, Knockback, MAX_INIT_WORK, MapRays, Motion, PlayRequest, RaisedCriteria,
+        RevivePlacement, Scaled, SeenBodies, ShotEvent, Site, Snapshot, TargetCandidate,
+        TargetTagEffect, UnkillableFloor, Unknowns, World, body_roots,
     },
     weapons::DamageTags,
     wire::{Value, Variables},
@@ -67,7 +67,7 @@ pub const DAMAGE_AMOUNT: u32 = 0x0013;
 /// body's facing, `2C5` / `1688` the same way). Assumption: the direction
 /// the damage travels, from the attacker to the body.
 pub const DAMAGE_DIRECTION: u32 = 0x0065;
-/// `0013.025`: the placement's eligibility reset.
+/// `0013.025`: the native revival message (also resets a firing placement).
 pub const RESET: u64 = 0x0240_0000_0000_0013;
 /// The Training Bot's body graph that puts a respawned bot together: its
 /// entry for [`RESET`] plays Anim state 0 or 1 (alias `0451.0C8`, 2.5 s;
@@ -208,6 +208,8 @@ pub struct BotWorld {
     pub target_tags: TargetTags,
     /// The map's collision the body's ray casts meet; none: no map.
     pub map_rays: Option<Arc<dyn MapRays>>,
+    /// A native self-revival waiting for the match to restore the body.
+    revive: Option<RevivePlacement>,
 }
 
 impl World for BotWorld {
@@ -242,6 +244,14 @@ impl World for BotWorld {
 
     fn entity_facing(&self, _site: Site, entity: u32) -> Option<[i32; 2]> {
         (entity == self.entity).then_some([self.yaw, 0])
+    }
+
+    fn revive(&mut self, _site: Site, body: u32, placement: RevivePlacement) -> bool {
+        if body != self.entity {
+            return false;
+        }
+        self.revive.get_or_insert(placement);
+        true
     }
 
     /// As a player's body ([`crate::player::PlayerWorld`]).
@@ -776,13 +786,6 @@ pub struct BotSpawn<'a> {
     /// behavior starts with the body and asks the server's walker for each
     /// walk ([`BotBody::move_goal`]).
     pub patrol: Option<Patrol<'a>>,
-    /// A bot made again at its spawner after a death: [`RESET`] goes to its
-    /// [`REBUILD_GRAPH`] instances before its first frame, so it is seen
-    /// putting itself together (upstream kjs `a667ef27`; seen there in the
-    /// original client: the parts gather over about 0.9 s). Retail's sender
-    /// of the message is not known: a reconstruction. A first spawn plays
-    /// no rebuild.
-    pub respawned: bool,
     /// The map's collision, for the body's ray casts; none: no map.
     pub map_rays: Option<&'a Arc<dyn MapRays>>,
 }
@@ -869,6 +872,7 @@ impl BotBody {
             effects: BodyEffects::default(),
             target_tags: TargetTags::default(),
             map_rays: spawn.map_rays.cloned(),
+            revive: None,
         };
         // Pool registration commits only after every startup operation succeeds.
         let initialize = || -> Result<Self, BotError> {
@@ -903,19 +907,6 @@ impl BotBody {
                     behaviors.push(id);
                     component.run_now(&mut world)?;
                 }
-            }
-            if spawn.respawned {
-                let rebuilds: Vec<u16> = component
-                    .snapshot()
-                    .into_iter()
-                    .flat_map(|snapshot| &snapshot.instances)
-                    .filter(|(_, instance)| instance.graph == REBUILD_GRAPH)
-                    .map(|(&id, _)| id)
-                    .collect();
-                for id in rebuilds {
-                    component.queue_message(id, RESET, Variables::new())?;
-                }
-                component.run_now(&mut world)?;
             }
             if !spawn.name.is_empty() {
                 for id in nameplates(&component) {
@@ -1082,6 +1073,57 @@ impl BotBody {
 
     pub fn death_frame(&self) -> Option<u32> {
         self.death_frame
+    }
+
+    /// Update the native pose without changing the graph's saved spawn.
+    pub fn positioned(&mut self, position: [f64; 3], yaw: i32) {
+        self.world.position = position;
+        self.world.yaw = yaw;
+        if self.world.owner_position.is_some() {
+            self.world.owner_position = Some(position);
+        }
+    }
+
+    /// Whether the body's own graph revives it after a death
+    /// ([`REBUILD_GRAPH`]; the tutorial's bots list none).
+    pub fn revives_itself(&self) -> bool {
+        self.component.snapshot().is_some_and(|snapshot| {
+            snapshot
+                .instances
+                .values()
+                .any(|instance| instance.graph == REBUILD_GRAPH)
+        })
+    }
+
+    /// The authored native revival waiting for the match, once.
+    pub fn take_revive(&mut self) -> Option<RevivePlacement> {
+        self.world.revive.take()
+    }
+
+    /// Restore the shared native pools and this retained runtime at the
+    /// revived pose. Every recipient sees 0013, including the firing
+    /// placement and 0BA8's rebuild; pool ids, variables and instances stay.
+    pub fn revive(&mut self, frame: u32, position: [f64; 3], yaw: i32) -> Result<bool, BotError> {
+        if !self.component.owner_dead() {
+            return Ok(false);
+        }
+        self.positioned(position, yaw);
+        self.frame = self.frame.max(frame);
+        self.component.set_native_frame(self.frame);
+        self.world
+            .vitals
+            .lock()
+            .expect("bot vitals poisoned")
+            .revive();
+        self.health_changed()?;
+        self.component.set_owner_dead(false);
+        self.component
+            .set_entity_variable(DEAD_FLAG, Value::Bool(false), &mut self.world)?;
+        self.death_frame = None;
+        self.world.revive = None;
+        self.component
+            .receive_message(0, RESET, Variables::new(), &mut self.world)?;
+        Ok(true)
     }
 
     pub fn take_shots(&mut self) -> Vec<ShotEvent> {
@@ -1298,18 +1340,15 @@ impl BotBody {
         }
         self.frame = frame;
         if let Some(position) = position {
-            self.world.position = position;
-            if self.world.owner_position.is_some() {
-                self.world.owner_position = Some(position);
-            }
+            self.positioned(position, self.world.yaw);
         }
         self.component.advance_frame(frame, &mut self.world)?;
         Ok(true)
     }
 
-    /// Deliver the death message (`BotScript.die`): the behaviors go, the
-    /// shots and held buttons are dropped, the frame runs, the dead flag
-    /// ([`DEAD_FLAG`]) goes true, health is 0, and `003E.025` runs now. A
+    /// Deliver the death message (`BotScript.die`): retain the behaviors,
+    /// release shots and held buttons, run the frame, set the dead flag
+    /// ([`DEAD_FLAG`]) and health 0, then run `003E.025` now. A
     /// bot that dies in its spawn frame runs the death in the next frame,
     /// after its initial frame. False: it was already dead or no entry took
     /// the message. The caller freezes the last live observer baseline
@@ -1331,10 +1370,8 @@ impl BotBody {
         }
         self.frame = frame.max(self.frame.saturating_add(1));
         self.component.set_owner_dead(true);
-        for behavior in std::mem::take(&mut self.behaviors) {
-            self.component.destroy_instance(behavior, &mut self.world)?;
-        }
         self.component.discard_shots();
+        self.component.release_ai_buttons(&mut self.world)?;
         self.component.advance_frame(self.frame, &mut self.world)?;
         self.component.release_buttons();
         self.component
@@ -1342,39 +1379,40 @@ impl BotBody {
         // Native combat already owns the death and has emptied these pools.
         self.component
             .set_entity_variable(OWNER_HEALTH, Value::Float(0.0), &mut self.world)?;
-        if self
+        self.death_frame = Some(frame);
+        let received = self
             .component
             .receive_message(0, DIED, parameters, &mut self.world)?
-            == 0
-        {
-            return Ok(false);
-        }
-        self.death_frame = Some(frame);
-        Ok(true)
+            != 0;
+        self.component.discard_shots();
+        self.component.release_buttons();
+        Ok(received)
     }
 
-    /// Run the graph events due within the death's lifetime, frame by frame
-    /// up to `frame` (`BotScript.advance_death`); `each` sees the body after
-    /// every frame that ran.
+    /// Run due death events up to the current frame, stopping as soon as a
+    /// native revival awaits the match. `each` sees every frame that ran.
     pub fn advance_death(
         &mut self,
         frame: u32,
-        lifetime_frames: u32,
         mut each: impl FnMut(u32, &Snapshot),
     ) -> Result<(), BotError> {
-        let Some(death) = self.death_frame else {
+        if self.death_frame.is_none() {
             return Ok(());
-        };
-        let limit = frame.min(death.saturating_add(lifetime_frames));
-        while let Some(due) = self.component.next_due_ms() {
+        }
+        while self.world.revive.is_none() {
+            let Some(due) = self.component.next_due_ms() else {
+                break;
+            };
             let Ok(due) = u32::try_from(due / crate::timeline::FRAME_MS) else {
                 break;
             };
-            if due > limit {
+            if due > frame {
                 break;
             }
             self.frame = due;
             self.component.advance_frame(due, &mut self.world)?;
+            self.component.discard_shots();
+            self.component.release_buttons();
             if let Some(snapshot) = self.component.snapshot() {
                 each(due, snapshot);
             }
@@ -1579,9 +1617,28 @@ mod tests {
             ))),
             firing_position,
             patrol: None,
-            respawned: false,
             map_rays: None,
         }
+    }
+
+    /// Match native combat empties the shared pools before notifying scripts.
+    fn kill_pools(bot: &mut BotBody, frame: u32) {
+        assert!(
+            bot.world
+                .vitals
+                .lock()
+                .unwrap()
+                .damage(
+                    200.0,
+                    crate::vitals::Death {
+                        time: f64::from(frame) * FRAME_MS as f64 / 1000.0,
+                        frame,
+                        killer: 0,
+                    },
+                )
+                .killed
+        );
+        bot.health_changed().unwrap();
     }
 
     #[test]
@@ -1842,11 +1899,14 @@ mod tests {
         );
         assert!(bot.die(101, Variables::new()).unwrap());
         assert!(bot.component().owner_dead());
-        assert!(bot.behaviors().is_empty());
+        assert_eq!(bot.behaviors(), [2]);
         assert_eq!(bot.frame(), 102);
         assert_eq!(bot.death_frame(), Some(101));
         let snapshot = bot.snapshot().unwrap();
-        assert_eq!(snapshot.instances.keys().copied().collect::<Vec<_>>(), [1]);
+        assert_eq!(
+            snapshot.instances.keys().copied().collect::<Vec<_>>(),
+            [1, 2]
+        );
         assert_eq!(snapshot.instances[&1].variables[&LIVE], Value::Bool(true));
         assert_eq!(snapshot.variables[&OWNER_HEALTH], Value::Float(0.0));
         assert_eq!(
@@ -1858,7 +1918,7 @@ mod tests {
         assert!(!bot.die(103, Variables::new()).unwrap());
         assert!(!bot.advance_live(103, None).unwrap());
         let mut frames = Vec::new();
-        bot.advance_death(200, 60, |frame, _| frames.push(frame))
+        bot.advance_death(200, |frame, _| frames.push(frame))
             .unwrap();
         assert!(frames.is_empty());
     }
@@ -2067,6 +2127,14 @@ mod tests {
             world.related_entity(site(PATROL_GRAPH), EntityRelation::PossessedBody, ENTITY),
             Some(ENTITY)
         );
+        let placement = RevivePlacement {
+            position: Some([4.0, 5.0, 6.0]),
+            heading: Some(90.0),
+        };
+        assert!(!world.revive(site(REBUILD_GRAPH), ENTITY + 1, placement));
+        assert_eq!(world.revive, None);
+        assert!(world.revive(site(REBUILD_GRAPH), ENTITY, placement));
+        assert_eq!(world.revive.take(), Some(placement));
         assert_eq!(
             world.native(site(PRACTICE_NAMEPLATE_PARENT), &gate),
             Some(Value::Bool(true))
@@ -2315,7 +2383,11 @@ mod tests {
         )
         .unwrap();
         let snapshot = bot.snapshot().unwrap();
-        assert!(snapshot.initialization_complete());
+        assert!(
+            snapshot.initialization_complete(),
+            "{:?}",
+            snapshot.diagnostics
+        );
         let [behavior] = *bot.behaviors() else {
             panic!("one behavior: {:?}", bot.behaviors());
         };
@@ -2354,8 +2426,9 @@ mod tests {
         for frame in 101..=160 {
             assert!(bot.advance_live(frame, Some([0.0, 0.0, 3.0])).unwrap());
         }
+        kill_pools(&mut bot, 161);
         assert!(bot.die(161, Variables::new()).unwrap());
-        assert!(bot.behaviors().is_empty());
+        assert_eq!(bot.behaviors(), [behavior]);
         // The death raises the dead flag the health bar reads (0D24 st38),
         // and the observers' frame carries it.
         let dead = bot
@@ -2368,7 +2441,7 @@ mod tests {
             Some(&Value::Bool(true))
         );
         let mut frames = Vec::new();
-        bot.advance_death(400, 120, |frame, _| frames.push(frame))
+        bot.advance_death(161 + 120, |frame, _| frames.push(frame))
             .unwrap();
         assert!(!frames.is_empty());
         assert!(frames.iter().all(|&frame| frame <= 161 + 120));
@@ -2377,45 +2450,170 @@ mod tests {
         encoder_full(&graphs, &codecs, &bot);
     }
 
-    /// A Training Bot made again after a death gets `0013.025` on its
-    /// `0BA8`, which starts the rebuild Anim (state 1 with #7143 unset); a
-    /// first spawn plays none. Either way `0BA8`'s Entry sets #7082, the
-    /// kill feed gate of bot-on-bot kills.
+    /// Every Training Bot of the Range lists `0BA8`; the tutorial's don't,
+    /// and nothing else in their script asks for a revival: a killed one
+    /// waits for the match ([`BotBody::revives_itself`]).
+    #[test]
+    #[ignore = "requires the derived game data's bot graph bundle"]
+    fn only_the_tutorials_training_bots_do_not_revive_themselves() {
+        let data = lucy_testkit::runtime_dir().join("data");
+        let graphs =
+            Arc::new(GraphStore::load_runtime(&data, "game_graphs_bots_174.json.gz").unwrap());
+        let start = |body| {
+            let spawn = BotSpawn {
+                body,
+                ..spawn(None)
+            };
+            BotBody::start(Arc::clone(&graphs), spawn, Unknowns::Tolerate).unwrap()
+        };
+        for body in [0x1403, 0x143E, 0x146E, 0x14ED] {
+            assert!(
+                start(0x0400_0000_0000_0000 | body).revives_itself(),
+                "{body:04X}"
+            );
+        }
+        for body in [0x14A9, 0x14D2] {
+            let mut bot = start(0x0400_0000_0000_0000 | body);
+            assert!(!bot.revives_itself(), "{body:04X}");
+            kill_pools(&mut bot, 200);
+            assert!(bot.die(200, Variables::new()).unwrap());
+            // Twice `0BA8`'s 188 ticks.
+            bot.advance_death(200 + 2 * 188, |_, _| {}).unwrap();
+            assert_eq!(bot.take_revive(), None, "{body:04X}");
+        }
+    }
+
+    /// 0BA8 saves the actual spawn pose before target candidates exist,
+    /// counts down its three seconds while dead and revives the same body.
+    /// Its native 0013 rebuild and the firing placement run on retained
+    /// instances over two complete lives, with no Rust variable resets.
     #[test]
     #[ignore = "requires the derived game data's bot graph bundle"]
     fn a_respawned_training_bot_rebuilds_itself() {
         let data = lucy_testkit::runtime_dir().join("data");
         let graphs =
             Arc::new(GraphStore::load_runtime(&data, "game_graphs_bots_174.json.gz").unwrap());
-        let rebuild = |respawned| {
-            let bot = BotBody::start(
-                Arc::clone(&graphs),
-                BotSpawn {
-                    respawned,
-                    ..spawn(None)
-                },
-                Unknowns::Tolerate,
-            )
-            .unwrap();
-            let snapshot = bot.snapshot().unwrap();
-            assert_eq!(
-                snapshot.variables.get(&RANGE_BOT).map(crate::expr::truthy),
-                Some(true)
-            );
-            let (_, instance) = snapshot
-                .instances
-                .iter()
-                .find(|(_, instance)| instance.graph == REBUILD_GRAPH)
-                .expect("the bot body lists 0BA8");
-            [0, 1].map(|state| {
-                instance
+        let spawn_position = [12.0, 3.0, -7.0];
+        let spawn = BotSpawn {
+            position: spawn_position,
+            yaw: 16384,
+            ..spawn(Some(spawn_position))
+        };
+        let vitals = Arc::clone(&spawn.vitals);
+        let mut bot = BotBody::start(Arc::clone(&graphs), spawn, Unknowns::Tolerate).unwrap();
+        assert!(Arc::ptr_eq(&bot.world().vitals, &vitals));
+        let initial_pools = vitals.lock().unwrap().component();
+        let snapshot = bot.snapshot().unwrap();
+        assert!(
+            snapshot.initialization_complete(),
+            "{:?}",
+            snapshot.diagnostics
+        );
+        assert_eq!(snapshot.entity, ENTITY);
+        assert_eq!(
+            snapshot.variables.get(&RANGE_BOT).map(crate::expr::truthy),
+            Some(true)
+        );
+        let rebuild = snapshot
+            .instances
+            .iter()
+            .find_map(|(&id, instance)| (instance.graph == REBUILD_GRAPH).then_some(id))
+            .expect("the bot body lists 0BA8");
+        let permanent: Vec<_> = snapshot
+            .instances
+            .iter()
+            .map(|(&id, instance)| (id, instance.graph))
+            .collect();
+        let behaviors = bot.behaviors().to_vec();
+        assert!(bot.revives_itself());
+        let rebuilding = |bot: &BotBody| {
+            [0, 1].map(|raw| {
+                bot.snapshot().unwrap().instances[&rebuild]
                     .states
-                    .get(&state)
+                    .get(&raw)
                     .is_some_and(|state| state.active)
             })
         };
-        assert_eq!(rebuild(false), [false, false]);
-        assert_eq!(rebuild(true), [false, true]);
+        assert_eq!(rebuilding(&bot), [false, false]);
+        assert_eq!(
+            snapshot.instances[&rebuild].variables.get(&9465),
+            Some(&Value::Vector(spawn_position))
+        );
+        assert_eq!(
+            snapshot.instances[&rebuild].variables.get(&13403),
+            Some(&Value::Float(90.0))
+        );
+        bot.set_entity_variable(60000, Value::Integer(123)).unwrap();
+        for death in [200, 1000] {
+            for frame in bot.frame() + 1..death {
+                bot.advance_live(frame, None).unwrap();
+            }
+            let _ = bot.take_shots();
+            bot.positioned([100.0, 4.0, 50.0], -8192);
+            kill_pools(&mut bot, death);
+            assert!(bot.die(death, Variables::new()).unwrap());
+            assert_eq!(bot.behaviors(), behaviors);
+            let mut advanced = Vec::new();
+            // 3 s starts at the end of the death frame: (death * 16 + 15
+            // + 3000) / 16 floors to death + 188, not the old 187 limit.
+            let revival = death + 188;
+            bot.advance_death(revival - 1, |frame, _| advanced.push(frame))
+                .unwrap();
+            assert_eq!(bot.take_revive(), None);
+            assert!(bot.take_shots().is_empty());
+            bot.advance_death(revival + 100, |frame, _| advanced.push(frame))
+                .unwrap();
+            assert_eq!(bot.frame(), revival);
+            assert_eq!(advanced.last(), Some(&revival));
+            let paused = bot.component().now_ms();
+            bot.advance_death(revival + 200, |_, _| panic!("pending native must pause"))
+                .unwrap();
+            assert_eq!(bot.component().now_ms(), paused);
+            assert_eq!(
+                bot.take_revive(),
+                Some(RevivePlacement {
+                    position: Some(spawn_position),
+                    heading: Some(90.0),
+                })
+            );
+            assert_eq!(bot.take_revive(), None);
+            assert!(bot.revive(revival, spawn_position, 16384).unwrap());
+            assert!(!bot.revive(revival, spawn_position, 16384).unwrap());
+            assert_eq!(bot.death_frame(), None);
+            assert!(!bot.component().owner_dead());
+            assert_eq!(bot.world().position, spawn_position);
+            assert_eq!(bot.world().yaw, 16384);
+            assert!(Arc::ptr_eq(&bot.world().vitals, &vitals));
+            assert_eq!(vitals.lock().unwrap().total(), 200.0);
+            assert_eq!(vitals.lock().unwrap().death(), None);
+            assert_eq!(vitals.lock().unwrap().component(), initial_pools);
+            assert_eq!(bot.entity_variable(DEAD_FLAG), Some(&Value::Bool(false)));
+            assert_eq!(
+                bot.entity_variable(OWNER_HEALTH),
+                Some(&Value::Float(200.0))
+            );
+            assert_eq!(bot.entity_variable(60000), Some(&Value::Integer(123)));
+            assert_eq!(bot.behaviors(), behaviors);
+            for &(id, graph) in &permanent {
+                assert_eq!(bot.snapshot().unwrap().instances[&id].graph, graph);
+            }
+            assert_eq!(rebuilding(&bot), [false, true]);
+            let mut shots = Vec::new();
+            let mut rebuilt = None;
+            for frame in revival + 1..=revival + 500 {
+                bot.advance_live(frame, None).unwrap();
+                if rebuilding(&bot) == [false, false] && rebuilt.is_none() {
+                    rebuilt = Some(frame);
+                }
+                shots.extend(bot.take_shots().into_iter().map(|shot| (frame, shot)));
+            }
+            // 0BA8's 2.5 s anim starts at the end of revival's frame.
+            assert_eq!(rebuilt, Some(revival + 157));
+            assert!(!shots.is_empty(), "retained firing behavior must resume");
+            // 0013 disables firing for the authored 0B92 2.75 s wait.
+            assert!(shots.iter().all(|(frame, _)| *frame >= revival + 172));
+        }
+        encoder_full(&graphs, &CodecTable::client(), &bot);
     }
 
     #[test]
@@ -2698,13 +2896,18 @@ mod tests {
                     route: &route,
                     index: 2,
                 }),
+                yaw: 16384,
                 ..spawn(None)
             },
             Unknowns::Tolerate,
         )
         .unwrap();
         let snapshot = bot.snapshot().unwrap();
-        assert!(snapshot.initialization_complete());
+        assert!(
+            snapshot.initialization_complete(),
+            "{:?}",
+            snapshot.diagnostics
+        );
         let [patrol] = *bot.behaviors() else {
             panic!("one behavior: {:?}", bot.behaviors());
         };
@@ -2753,9 +2956,74 @@ mod tests {
             walks.push((asked, goal.target));
         }
         assert_eq!(walks, [(363, route[1]), (463, route[2]), (563, route[0])]);
+        kill_pools(&mut bot, 563);
         assert!(bot.die(563, Variables::new()).unwrap());
-        assert!(bot.behaviors().is_empty());
+        assert_eq!(bot.behaviors(), [patrol]);
         assert_eq!(bot.move_goal(), None);
+        // Native combat's health_changed signal ends the retained candidate.
+        let revival = bot.frame() + 188;
+        bot.advance_death(revival, |_, _| {}).unwrap();
+        assert!(!bot.snapshot().unwrap().instances[&patrol].states[&0].active);
+        assert_eq!(
+            bot.take_revive(),
+            Some(RevivePlacement {
+                position: Some(spawn(None).position),
+                heading: Some(90.0),
+            })
+        );
+        assert!(bot.revive(revival, spawn(None).position, 16384).unwrap());
+        assert_eq!(bot.behaviors(), [patrol]);
+        // The true branch (pos7 -> pos0) starts pos2's 2 s wait AND
+        // pos11's movement state in parallel. Unlike its first entry, this
+        // retained instance already has #6948: pos3 reads the last route
+        // point immediately. No graph clears that point on death.
+        let resumed = bot.move_goal().expect("the retained route resumes now");
+        assert_eq!((resumed.target, resumed.instance), (route[0], patrol));
+        let restarted = (u64::from(revival) + 1) * FRAME_MS - 1;
+        let instance = &bot.snapshot().unwrap().instances[&patrol];
+        assert_eq!(instance.states[&1].start_ms, restarted);
+        assert_eq!(instance.variables[&PATROL_INDEX], Value::Integer(2));
+        assert_eq!(instance.variables[&6948], Value::Vector(route[0]));
+
+        // Death 563 runs through frame564. 0BA8 requests revival at
+        // 564*16+15+3000 = 12039 ms, frame752, whose end is 12047 ms.
+        // The parallel pos2 wait then finishes at 14047 ms (frame877);
+        // its finished plug begins pos10's 1 s wait, ending at 15047 ms
+        // (frame940). Only then pos6 increments #39 and pos5 writes #6948.
+        let wait_finished = u32::try_from((restarted + 2000) / FRAME_MS).unwrap();
+        let advanced = u32::try_from((restarted + 3000) / FRAME_MS).unwrap();
+        assert_eq!((revival, wait_finished, advanced), (752, 877, 940));
+        for frame in revival + 1..=advanced {
+            if bot.due_by(frame) {
+                assert!(bot.advance_live(frame, None).unwrap());
+            }
+            let instance = &bot.snapshot().unwrap().instances[&patrol];
+            assert_eq!(
+                instance.variables[&PATROL_INDEX],
+                if frame < advanced {
+                    Value::Integer(2)
+                } else {
+                    Value::Float(0.0)
+                }
+            );
+            if frame == wait_finished {
+                assert!(!instance.states[&1].active);
+                assert!(instance.states[&5].active);
+                assert_eq!(instance.states[&5].start_ms, restarted + 2000);
+            }
+        }
+        assert_eq!(bot.move_goal(), Some(resumed));
+        assert!(!bot.snapshot().unwrap().instances[&patrol].states[&5].active);
+        bot.move_arrived(resumed, 950).unwrap();
+        assert!(bot.advance_live(950, None).unwrap());
+        assert_eq!(bot.move_goal(), None);
+        let (asked, goal) = next_goal(&mut bot, 951..=1050).unwrap();
+        // pos11's arrival plug starts pos10 at frame950's end, 15215 ms;
+        // its 1000 ms timeout reaches pos6/pos5 at frame1013.
+        assert_eq!(
+            (asked, goal.target, goal.instance),
+            (1013, route[1], patrol)
+        );
     }
 
     /// `0C17`'s death branch (rid8, server-only) takes `003E`'s tags
@@ -2808,7 +3076,7 @@ mod tests {
             assert!(bot.die(200, parameters).unwrap());
             let mut criteria: Vec<_> = Vec::new();
             for frame in 200..=260 {
-                bot.advance_death(frame, 187, |_, _| {}).unwrap();
+                bot.advance_death(frame, |_, _| {}).unwrap();
                 criteria.extend(
                     bot.take_criteria()
                         .into_iter()

@@ -23,9 +23,9 @@
 //! crit 0095, loadout 03E6, assists 03E7), pulses its ClientOnlyPulser st108,
 //! and every client's 01CF sends 0765.025 to the mode entity's 0DEA. Targets
 //! are rewound to the command's view time (0x7FF7894BEE40 / 0x7FF7894BEEC0).
-//! The client ignores a destroyed entity id for 30 s, so a respawned bot gets
-//! a new id. Unverified (OW1 rule; the client has no damage code): armour
-//! stops 5 per hit, at most half.
+//! A Training Bot retains its entity and pools across the revive requested
+//! by its `0BA8` graph. Unverified (OW1 rule; the client has no damage code):
+//! armour stops 5 per hit, at most half.
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -37,7 +37,7 @@ use std::{
 
 use crate::{
     bot_script::SeenRocket,
-    bots::{BOT_ENTITY, BOT_RECORD_DELAY, Bot},
+    bots::Bot,
     hitscan::{
         ActorTarget, HitscanShot, Impact, TargetHistory, TargetPose, TargetRelation, ViewFrame,
     },
@@ -47,7 +47,7 @@ use crate::{
         ShotKey,
     },
     replication::WorldDelivery,
-    scene::{bot_controller_entity, bot_controller_link, bot_create, bot_filter},
+    scene::{bot_controller_entity, bot_filter},
     scene_assets::PreparedScene,
     spawned::{ProjectileActorFlight, SpawnedEntities},
 };
@@ -59,7 +59,7 @@ use lucy_script::{
     bot::{CONTACT, DAMAGE_AMOUNT, DAMAGE_DIRECTION, DAMAGE_SOURCE, DAMAGE_TAGS, DAMAGED, DIED},
     expr::BodyPossession,
     ultimate::Dealt,
-    vitals::{Death, HealthScope, HealthSnapshot, Vitals},
+    vitals::{Death, HealedPools, HealthScope, HealthSnapshot, Vitals},
     vm::{
         ASSIST_DEFENSIVE, ASSIST_OFFENSIVE, AssistLink, AuraChange, BodyEffects, CombatMod,
         DAMAGE_DEALT, DAMAGE_TAKEN, GameMessage, HEALING_DEALT, HEALING_TAKEN, HEALTH_PACK,
@@ -595,6 +595,8 @@ pub struct PlayerHit {
     pub world_tick: Option<u32>,
     /// An ally's heal of `amount` (combat.py `_heal`), not damage.
     pub heal: bool,
+    /// The pools a heal fills.
+    pub pools: HealedPools,
     /// The health change's damage tags, for the body's damage message
     /// ([`damage_message`]).
     pub tags: DamageTags,
@@ -693,15 +695,6 @@ pub enum PlayerEvent {
     },
 }
 
-#[derive(Clone)]
-pub struct BotReplacement {
-    pub retired: u32,
-    pub created: EntityUpdate,
-    /// The bot's stand-in controller's link to the new body (`scene.rs`
-    /// `bot_controller_link`); `None` sends none.
-    pub link: Option<EntityUpdate>,
-}
-
 /// A player's body as a target this tick.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlayerTarget {
@@ -754,15 +747,13 @@ impl PlayerTarget {
 struct Target {
     vitals: lucy_script::vitals::SharedVitals,
     history: TargetHistory,
-    respawn_at: Option<Duration>,
 }
 
 impl Target {
-    fn new(vitals: lucy_script::vitals::SharedVitals, replacement: Option<u32>) -> Self {
+    fn new(vitals: lucy_script::vitals::SharedVitals) -> Self {
         Self {
             vitals,
-            history: TargetHistory::new(replacement),
-            respawn_at: None,
+            history: TargetHistory::new(None),
         }
     }
 }
@@ -826,7 +817,6 @@ pub struct Combat {
     rockets: Vec<BotRocket>,
     player_hits: Vec<PlayerHit>,
     player_pushes: Vec<PlayerPush>,
-    next_bot: u32,
     /// The ids of the projectiles the other clients see and of the Biotic
     /// Fields (projectiles.py `Projectiles.next_seen`, `next_field`).
     seen_ids: SeenIds,
@@ -870,13 +860,12 @@ impl Combat {
             targets: scene
                 .bots()
                 .iter()
-                .map(|bot| Target::new(Arc::clone(&bot.vitals), None))
+                .map(|bot| Target::new(Arc::clone(&bot.vitals)))
                 .collect(),
             players: Vec::new(),
             rockets: Vec::new(),
             player_hits: Vec::new(),
             player_pushes: Vec::new(),
-            next_bot: BOT_ENTITY + scene.bots().len() as u32,
             seen_ids: SeenIds::new(),
             field_ids: FieldIds::default(),
             spawned: SpawnedEntities::new(
@@ -1145,6 +1134,7 @@ impl Combat {
             frame: tick,
             world_tick: Some(tick),
             heal: false,
+            pools: HealedPools::ALL,
             tags: DamageTags::NONE,
             direction: None,
             environment: true,
@@ -1490,6 +1480,7 @@ impl Combat {
                 frame: change.frame,
                 world_tick: None,
                 heal: change.heal,
+                pools: change.pools,
                 tags,
                 direction,
                 environment: false,
@@ -1521,6 +1512,7 @@ impl Combat {
             loadout: change.loadout,
             tags: change.tags,
             heal: if change.heal { change.amount } else { 0.0 },
+            pools: change.pools,
             knockback: None,
         };
         if self.apply_actor_impact(
@@ -2110,6 +2102,7 @@ impl Combat {
                 frame: context.tick,
                 world_tick: Some(context.tick),
                 heal: false,
+                pools: HealedPools::ALL,
                 tags,
                 direction: Some(own.direction),
                 environment: false,
@@ -2242,6 +2235,7 @@ impl Combat {
                     frame: shot_frame,
                     world_tick,
                     heal,
+                    pools: impact.pools,
                     tags,
                     direction,
                     environment: false,
@@ -2363,9 +2357,6 @@ impl Combat {
         impact: &Impact,
         launched: Option<&[CombatMod]>,
     ) -> Option<BotHit> {
-        // A Training Bot is back after the mode's respawn time, as a hero
-        // (`game_respawns`: 3 s in the practice modes).
-        let respawn = scene.respawn_time();
         let board = *scene.board_stats();
         let free_for_all = scene.map().free_for_all;
         let heal = !free_for_all
@@ -2437,7 +2428,7 @@ impl Combat {
                 .vitals
                 .lock()
                 .expect("bot vitals poisoned")
-                .heal(amount);
+                .heal_pools(amount, impact.pools);
             let hit = (given > 0.0).then(|| healed_bot(bot, target, given, tags, shooter.source));
             // A player healer's Healing Done counts what the pools took.
             if let Some(owner) = shooter.owner.filter(|_| !shooter.bot && hit.is_some()) {
@@ -2470,7 +2461,6 @@ impl Combat {
         drop(vitals);
         if result.killed {
             bot.died();
-            target.respawn_at = Some(context.now.saturating_add(respawn));
             // Its filter bits say it is dead (`scene` module notes); its
             // team was checked at its create.
             components.extend(bot_filter(bot).ok());
@@ -2534,43 +2524,65 @@ impl Combat {
         Some(hit)
     }
 
-    pub fn respawn_due(
+    /// Apply the native revives requested by the bots' retained graphs.
+    /// `0BA8`, not a Rust deadline, chooses when and where each body returns.
+    /// A dead bot without a running `0BA8` returns to its spawner the mode's
+    /// respawn time after its death: the tutorial's bodies list none (how
+    /// retail brings them back is not known), and a bot whose script stopped
+    /// has lost it (a stand-in for our gap; the server prints it).
+    pub fn revive_bots(
         &mut self,
         scene: &mut PreparedScene,
         tick: u32,
         now: Duration,
-    ) -> io::Result<Vec<BotReplacement>> {
-        let mut prepared = Vec::new();
-        let mut next_bot = self.next_bot;
-        for (slot, (bot, target)) in scene.bots().iter().zip(&self.targets).enumerate() {
-            if !target.respawn_at.is_some_and(|deadline| deadline <= now) {
+    ) -> io::Result<Vec<EntityUpdate>> {
+        let mut requests = scene.take_bot_revives();
+        for (slot, bot) in scene.bots().iter().enumerate() {
+            if !bot.dead || scene.bot_scripts().revives_itself(slot) {
                 continue;
             }
-            let fresh = bot.respawned(next_bot, tick.saturating_add(BOT_RECORD_DELAY));
-            next_bot = next_bot
-                .checked_add(1)
-                .ok_or_else(|| io::Error::other("bot entity IDs exhausted"))?;
-            let created = bot_create(&fresh)?;
-            let link = Some(bot_controller_link(&fresh, slot)?);
-            prepared.push((
-                slot,
-                fresh,
-                BotReplacement {
-                    retired: bot.entity,
-                    created,
-                    link,
-                },
-            ));
+            let death = bot.vitals.lock().expect("bot vitals poisoned").death();
+            let back = |time| Duration::from_secs_f64(time) + scene.respawn_time();
+            if death.is_some_and(|death| back(death.time) <= now) {
+                requests.push((
+                    slot,
+                    lucy_script::vm::RevivePlacement {
+                        position: Some(bot.spawn.position),
+                        heading: Some(f64::from(bot.spawn.yaw) * 360.0 / 65536.0),
+                    },
+                ));
+            }
         }
-        self.next_bot = next_bot;
-        Ok(prepared
-            .into_iter()
-            .map(|(slot, fresh, replacement)| {
-                self.targets[slot] = Target::new(Arc::clone(&fresh.vitals), Some(tick));
-                scene.bots_mut()[slot] = fresh;
-                replacement
-            })
-            .collect())
+        let mut updates = Vec::with_capacity(requests.len());
+        for (slot, placement) in requests {
+            let target = &mut self.targets[slot];
+            let bot = &mut scene.bots_mut()[slot];
+            if !bot.dead {
+                continue;
+            }
+            let position = placement.position.unwrap_or(bot.position);
+            let yaw = placement
+                .heading
+                .map_or(bot.yaw, |degrees| degrees * 65536.0 / 360.0);
+            bot.revive(position, yaw, tick);
+            let entity = bot.entity;
+            let filter = bot_filter(bot)?;
+            scene.revive_bot_script(slot, tick);
+            let mut vitals = target.vitals.lock().expect("bot vitals poisoned");
+            let component = vitals.component();
+            vitals.clear_changed();
+            drop(vitals);
+            target.history.discontinue(tick);
+            target
+                .history
+                .record(tick, scene.bot_target(&scene.bots()[slot]));
+            updates.push(EntityUpdate {
+                entity,
+                operation: Some(Operation::Update(vec![component, filter])),
+                ..EntityUpdate::default()
+            });
+        }
+        Ok(updates)
     }
 }
 

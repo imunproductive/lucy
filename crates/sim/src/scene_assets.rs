@@ -2081,9 +2081,20 @@ impl PreparedScene {
         self.bot_scripts.take_voices()
     }
 
-    /// The respawned bots' new scripts (combat.py `_respawn_bot`).
-    pub fn prepare_respawned_bots(&mut self, tick: u32) {
-        self.bot_scripts.prepare_respawned(&self.bots, tick);
+    pub(crate) fn take_bot_revives(&mut self) -> Vec<(usize, lucy_script::vm::RevivePlacement)> {
+        self.bot_scripts.take_revives()
+    }
+
+    pub(crate) fn revive_bot_script(&mut self, slot: usize, tick: u32) {
+        let bot = &mut self.bots[slot];
+        self.bot_scripts.revived(slot, bot, tick);
+        let (arms_forward, anim) = self
+            .bot_scripts
+            .snapshot(slot, bot.entity)
+            .map_or((false, None), |snapshot| {
+                self.script_anims.requests(snapshot)
+            });
+        bot.animate(tick, arms_forward, anim);
     }
 
     /// What the bot scripts produced for the clients since the last call.

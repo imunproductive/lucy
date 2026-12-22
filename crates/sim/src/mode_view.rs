@@ -83,11 +83,13 @@ impl ModeView {
         self.arrived
     }
 
-    /// The chunk that brings the client `frame` at `tick`, if one is due.
+    /// The chunk that brings the client, in the match since
+    /// `watched_from_ms`, `frame` at `tick`, if one is due.
     pub(crate) fn queue(
         &mut self,
         frame: ModeFrame<'_>,
         tick: u32,
+        watched_from_ms: u64,
     ) -> Result<Option<ScriptChunk>, SnapshotError> {
         let chunk = match frame {
             ModeFrame::Full(payload) => {
@@ -104,6 +106,7 @@ impl ModeView {
             ModeFrame::Graph { encoder, projected } => {
                 if let Chunks::Full(stream) = &self.chunks {
                     let mut graph = BodyStream::after(GAME_MODE_ENTITY, stream.latest_data());
+                    graph.watch_from(watched_from_ms);
                     // The mode entity's create arrived before any frame.
                     graph.create_arrived();
                     self.chunks = Chunks::Graph(Box::new(graph));
@@ -210,7 +213,10 @@ mod tests {
                 encoder: mode.encoder().unwrap(),
                 projected: &projected,
             };
-            let chunk = view.queue(frame, tick).unwrap().expect("a frame each tick");
+            let chunk = view
+                .queue(frame, tick, 0)
+                .unwrap()
+                .expect("a frame each tick");
             if tick == 101 {
                 assert!(
                     bytes(&chunk) > 900,
@@ -235,18 +241,21 @@ mod tests {
         );
         // The same frame, acknowledged: nothing more.
         let projected = last.unwrap();
-        assert_eq!(view.queue(graph(&mode, &projected), 161).unwrap(), None);
+        assert_eq!(view.queue(graph(&mode, &projected), 161, 0).unwrap(), None);
         let later = 161 + RESEND_TICKS;
-        assert_eq!(view.queue(graph(&mode, &projected), later).unwrap(), None);
+        assert_eq!(
+            view.queue(graph(&mode, &projected), later, 0).unwrap(),
+            None
+        );
         // A change whose delta isn't acknowledged goes again after
         // `RESEND_TICKS`, unchanged.
         mode.advance(161, &Variables::new(), Vec::new());
         let changed = Arc::new(mode.project(Some(&projected)).unwrap());
-        let delta = view.queue(graph(&mode, &changed), 162).unwrap().unwrap();
+        let delta = view.queue(graph(&mode, &changed), 162, 0).unwrap().unwrap();
         view.sent(delta.last);
-        assert_eq!(view.queue(graph(&mode, &changed), 163).unwrap(), None);
+        assert_eq!(view.queue(graph(&mode, &changed), 163, 0).unwrap(), None);
         let again = view
-            .queue(graph(&mode, &changed), 162 + RESEND_TICKS)
+            .queue(graph(&mode, &changed), 162 + RESEND_TICKS, 0)
             .unwrap()
             .unwrap();
         assert_eq!(bytes(&again), bytes(&delta));

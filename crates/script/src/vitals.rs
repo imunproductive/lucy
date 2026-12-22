@@ -31,6 +31,31 @@ pub enum PoolKind {
     Shields = SHIELDS_POOL,
 }
 
+/// The pools a heal may fill, by [`PoolKind`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HealedPools(pub [bool; 3]);
+
+impl HealedPools {
+    pub const ALL: Self = Self([true; 3]);
+}
+
+/// The entity variables that hold an entity's pools: which pools (none:
+/// all) and whether their maximum. The retail server writes them natively:
+/// graphs read them and none writes one (a 104319 survey, refs report
+/// `ShieldRegen.md`). #253 is the health the graphs read, #1732 and #1737
+/// the HUD's current and maximum health.
+///
+/// #1764 is read once, by `0033` rid6 (`#1764e > 0`), which lets damage
+/// (`0011.025`) restart the wait before shields regenerate. [INFERENCE] It
+/// is the shields' maximum: damage restarts the wait of a body with shields
+/// even while they are empty, so it isn't their current amount.
+pub const HEALTH_VARIABLES: [(u32, Option<PoolKind>, bool); 4] = [
+    (253, None, false),
+    (1732, None, false),
+    (1737, None, true),
+    (1764, Some(PoolKind::Shields), true),
+];
+
 /// Which component51 records a native getter includes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HealthScope {
@@ -302,6 +327,11 @@ impl Vitals {
         self.amount(None, false)
     }
 
+    /// The [`HEALTH_VARIABLES`] with these pools' amounts.
+    pub fn health_variables(&self) -> [(u32, f64); HEALTH_VARIABLES.len()] {
+        HEALTH_VARIABLES.map(|(id, kind, maximum)| (id, self.amount(kind, maximum)))
+    }
+
     pub fn maximum(&self) -> f64 {
         self.amount(None, true)
     }
@@ -453,11 +483,22 @@ impl Vitals {
     }
 
     pub fn heal(&mut self, amount: f64) -> f64 {
+        self.heal_pools(amount, HealedPools::ALL)
+    }
+
+    /// Heals the kinds of pool `pools` names: health, then armour, then
+    /// shields (`RulesNotes.md` 137), never a temporary one. Returns what
+    /// they took.
+    pub fn heal_pools(&mut self, amount: f64, pools: HealedPools) -> f64 {
         if self.death.is_some() || !amount.is_finite() || amount <= 0.0 {
             return 0.0;
         }
         let mut left = amount;
-        for pool in self.pools.iter_mut().filter(|pool| !pool.flags.temporary) {
+        for pool in self
+            .pools
+            .iter_mut()
+            .filter(|pool| !pool.flags.temporary && pools.0[pool.kind()])
+        {
             if left <= 0.0 {
                 break;
             }
@@ -687,7 +728,14 @@ mod tests {
         assert_eq!(currents(&vitals), [152.5, 0.0, 0.0]);
         assert_eq!(vitals.heal(49.0), 49.0);
         assert_eq!(currents(&vitals), [200.0, 1.5, 0.0]);
-        assert_eq!(vitals.heal(1000.0), 73.5);
+        // A heal of the shields alone (`0033`'s regeneration) passes the
+        // injured armour, and takes no more than they lack.
+        let shields = HealedPools([false, false, true]);
+        assert_eq!(vitals.heal_pools(5.0, shields), 5.0);
+        assert_eq!(currents(&vitals), [200.0, 1.5, 5.0]);
+        assert_eq!(vitals.heal_pools(1000.0, shields), 20.0);
+        assert_eq!(currents(&vitals), [200.0, 1.5, 25.0]);
+        assert_eq!(vitals.heal(1000.0), 48.5);
         assert_eq!(vitals.total(), vitals.maximum());
     }
 

@@ -93,14 +93,10 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
     }
 
     pub(super) fn publish_health_totals(&mut self, site: Site) -> Result<(), InitFault> {
-        for (variable, maximum) in [
-            (OWNER_HEALTH, false),
-            (HUD_HEALTH, false),
-            (HUD_MAX_HEALTH, true),
-        ] {
+        for (variable, kind, maximum) in crate::vitals::HEALTH_VARIABLES {
             if let Some(amount) = self
                 .world
-                .body_health(site, HealthScope::All, None, maximum)
+                .body_health(site, HealthScope::All, kind, maximum)
             {
                 let key = VarKey::Entity(variable);
                 let value = Value::Float(amount);

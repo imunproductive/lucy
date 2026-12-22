@@ -121,18 +121,14 @@ fn keeps_the_pack(path: &str, equal: &[&str]) -> std::collections::BTreeMap<u64,
             entity.as_object_mut().unwrap().remove("target_tags");
         }
     }
-    // The legacy oracle predates these two markers. Keep every historical
+    // The legacy oracle predates these markers. Keep every historical
     // field exact; the derivation's own tests check the markers' values.
     for table in ["bodies", "entities"] {
         for definition in derived[table].as_object_mut().unwrap().values_mut() {
-            let pet = definition.as_object_mut().unwrap().remove("pet").unwrap();
-            assert!(pet.is_boolean());
-            let hero = definition
-                .as_object_mut()
-                .unwrap()
-                .remove("hero_body")
-                .unwrap();
-            assert!(hero.is_boolean());
+            for marker in ["pet", "movement", "hero_body"] {
+                let value = definition.as_object_mut().unwrap().remove(marker);
+                assert!(value.unwrap().is_boolean());
+            }
         }
     }
     let pack = json(&std::fs::read(lucy_testkit::oracle_pack().join(path)).unwrap());

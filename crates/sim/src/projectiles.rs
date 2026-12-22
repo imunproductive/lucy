@@ -1012,7 +1012,7 @@ fn confirm(
                         .frame
                         .as_ref()
                         .map(|frame| CopyScript {
-                            stream: Stream::new(entity),
+                            stream: watched_stream(entity),
                             frame: frame.clone(),
                             sent: None,
                         }),
@@ -1190,8 +1190,8 @@ impl FieldCopy {
     /// `FieldArrived.send`: the field's full frame as it is now.
     fn frame(&mut self) -> io::Result<(EntityUpdate, FieldDelivery)> {
         let chunk = self
-            .stream
-            .full(&self.frame.bits)
+            .frame
+            .queue(&mut self.stream)
             .map_err(io::Error::other)?;
         Ok((chunk.update, FieldDelivery::Frame { last: chunk.last }))
     }
@@ -1235,7 +1235,7 @@ impl FieldCopies {
                 shot: field.shot,
                 parent,
                 entity,
-                stream: Stream::new(entity),
+                stream: watched_stream(entity),
                 frame: field.frame.clone(),
                 arrived: false,
             });
@@ -1790,13 +1790,21 @@ impl ObservedProjectile {
     }
 }
 
+/// A copy's statescript stream: only a client that is there when the shot
+/// is fired or its field starts gets a copy, so all its pulses are new.
+fn watched_stream(entity: u32) -> Stream {
+    let mut stream = Stream::new(entity);
+    stream.watch_from(0);
+    stream
+}
+
 fn set_copy_frame(script: &mut Option<CopyScript>, entity: u32, frame: &PlacedFrame) {
     match script {
         Some(script) if script.frame.serial != frame.serial => script.frame = frame.clone(),
         Some(_) => {}
         None => {
             *script = Some(CopyScript {
-                stream: Stream::new(entity),
+                stream: watched_stream(entity),
                 frame: frame.clone(),
                 sent: None,
             })
@@ -1814,8 +1822,8 @@ fn take_copy_frame(
         return Ok(None);
     };
     let chunk = script
-        .stream
-        .full(&script.frame.bits)
+        .frame
+        .queue(&mut script.stream)
         .map_err(io::Error::other)?;
     script.sent = Some(script.frame.serial);
     Ok(Some((chunk.update, chunk.last, script.frame.serial)))
@@ -3047,6 +3055,7 @@ mod tests {
             PlacedFrame {
                 serial,
                 bits: Arc::new(writer),
+                pulses: Vec::new(),
             }
         };
         let (plain, faded) = (frame(1, 0b101), frame(2, 0b001));
@@ -3129,6 +3138,7 @@ mod tests {
             PlacedFrame {
                 serial,
                 bits: Arc::new(writer),
+                pulses: Vec::new(),
             }
         };
         let body = BodyId {
@@ -3271,6 +3281,7 @@ mod tests {
         PlacedFrame {
             serial,
             bits: Arc::new(bits),
+            pulses: Vec::new(),
         }
     }
 

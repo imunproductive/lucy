@@ -135,6 +135,7 @@ fn a_second_kill_within_two_seconds_pulses_the_announcers_double_kill() {
             frame: tick,
             world_tick: Some(tick),
             heal: false,
+            pools: lucy_script::vitals::HealedPools::ALL,
             tags: lucy_script::weapons::DamageTags::NONE,
             direction: None,
             environment: false,
