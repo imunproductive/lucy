@@ -598,6 +598,10 @@ impl BotScripts {
     /// the same body.
     pub(crate) fn revived(&mut self, slot: usize, bot: &Bot, tick: u32) {
         let Some(script) = self.slots[slot].as_mut() else {
+            eprintln!(
+                "{} ({:08X})'s body script had stopped: a timer revived it, and it starts a new one",
+                bot.spawn.name, bot.entity
+            );
             bot.vitals.lock().expect("bot vitals poisoned").revive();
             self.prepare(slot, bot, tick);
             if let Some(script) = &self.slots[slot] {

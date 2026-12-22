@@ -2448,6 +2448,39 @@ mod tests {
         encoder_full(&graphs, &codecs, &bot);
     }
 
+    /// Every Training Bot of the Range lists `0BA8`; the tutorial's don't,
+    /// and nothing else in their script asks for a revival: a killed one
+    /// waits for the match ([`BotBody::revives_itself`]).
+    #[test]
+    #[ignore = "requires the derived game data's bot graph bundle"]
+    fn only_the_tutorials_training_bots_do_not_revive_themselves() {
+        let data = lucy_testkit::runtime_dir().join("data");
+        let graphs =
+            Arc::new(GraphStore::load_runtime(&data, "game_graphs_bots_174.json.gz").unwrap());
+        let start = |body| {
+            let spawn = BotSpawn {
+                body,
+                ..spawn(None)
+            };
+            BotBody::start(Arc::clone(&graphs), spawn, Unknowns::Tolerate).unwrap()
+        };
+        for body in [0x1403, 0x143E, 0x146E, 0x14ED] {
+            assert!(
+                start(0x0400_0000_0000_0000 | body).revives_itself(),
+                "{body:04X}"
+            );
+        }
+        for body in [0x14A9, 0x14D2] {
+            let mut bot = start(0x0400_0000_0000_0000 | body);
+            assert!(!bot.revives_itself(), "{body:04X}");
+            kill_pools(&mut bot, 200);
+            assert!(bot.die(200, Variables::new()).unwrap());
+            // Twice `0BA8`'s 188 ticks.
+            bot.advance_death(200 + 2 * 188, |_, _| {}).unwrap();
+            assert_eq!(bot.take_revive(), None, "{body:04X}");
+        }
+    }
+
     /// 0BA8 saves the actual spawn pose before target candidates exist,
     /// counts down its three seconds while dead and revives the same body.
     /// Its native 0013 rebuild and the firing placement run on retained
@@ -2490,6 +2523,7 @@ mod tests {
             .map(|(&id, instance)| (id, instance.graph))
             .collect();
         let behaviors = bot.behaviors().to_vec();
+        assert!(bot.revives_itself());
         let rebuilding = |bot: &BotBody| {
             [0, 1].map(|raw| {
                 bot.snapshot().unwrap().instances[&rebuild]

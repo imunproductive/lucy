@@ -2474,9 +2474,10 @@ impl Combat {
 
     /// Apply the native revives requested by the bots' retained graphs.
     /// `0BA8`, not a Rust deadline, chooses when and where each body returns.
-    /// Stand-in, as for a player's body without `0C8E`: a bot whose script
-    /// stopped or lists no `0BA8` (the tutorial's) returns to its spawner
-    /// the mode's respawn time after its death.
+    /// A dead bot without a running `0BA8` returns to its spawner the mode's
+    /// respawn time after its death: the tutorial's bodies list none (how
+    /// retail brings them back is not known), and a bot whose script stopped
+    /// has lost it (a stand-in for our gap; the server prints it).
     pub fn revive_bots(
         &mut self,
         scene: &mut PreparedScene,

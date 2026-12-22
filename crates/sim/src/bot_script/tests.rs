@@ -748,10 +748,6 @@ fn a_client_gets_the_bots_frames_nameplates_death_and_respawn() {
     assert_eq!(dead(&world), Some(Value::Bool(false)));
     assert!(nameplate(&scene, &world, victim).is_some());
 
-    // The dead shooter's script stops. No `0BA8` counts for it any more, so
-    // the Range's 3 s from its death bring the same body back, with a new
-    // script that goes on in the client's stream.
-    scene.bot_scripts_mut().slots[shooter] = None;
     let killed = scene.bots()[shooter].vitals.lock().unwrap().damage(
         200.0,
         lucy_script::vitals::Death {
@@ -761,6 +757,17 @@ fn a_client_gets_the_bots_frames_nameplates_death_and_respawn() {
         },
     );
     assert!(killed.killed);
+    // While its script runs, only `0BA8` may bring the dead shooter back.
+    assert!(
+        combat
+            .revive_bots(&mut scene, tick, Duration::from_secs(1000))
+            .unwrap()
+            .is_empty()
+    );
+    // Its script stops while it is dead. No `0BA8` counts any more, so the
+    // Range's 3 s from its death at 5 s bring the same body back, with a new
+    // script that goes on in the client's stream.
+    scene.bot_scripts_mut().slots[shooter] = None;
     let due = Duration::from_secs(8);
     let early = due - Duration::from_millis(1);
     assert!(
@@ -785,6 +792,18 @@ fn a_client_gets_the_bots_frames_nameplates_death_and_respawn() {
     assert_eq!(script_chunks(&back), [source]);
     // The new script never set the flag; its delta unsets the client's.
     assert_eq!(dead_flag(&world), None);
+    // The timer revived it once.
+    for _ in 0..2 * 188 {
+        tick += 1;
+        scene.step_bots(tick, &[]);
+        scene.advance_bot_deaths(tick);
+        assert!(
+            combat
+                .revive_bots(&mut scene, tick, Duration::from_secs(1000))
+                .unwrap()
+                .is_empty()
+        );
+    }
 }
 
 /// A bot's killing hit reaches its script as a player's does

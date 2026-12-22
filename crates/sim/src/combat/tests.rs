@@ -250,20 +250,21 @@ fn repeated_rifle_hits_kill_and_revive_only_the_hit_bot() {
     assert_eq!(value(0x0860_0000_0000_03e2), 1.0);
     assert!(combat.take_tracked_stats().is_empty());
     // `0BA8`'s authored wait is 3 s: ceil(3 / 0.016) = 188
-    // ticks after this death. The graph alone asks for it: no time passes
-    // for the match here.
+    // ticks after this death. The graph alone asks for it: the match's
+    // clock is far past the timer for bots without `0BA8` all along.
+    let late = context.now + scene.respawn_time() * 100;
     for tick in context.tick + 1..1288 {
         scene.advance_bot_deaths(tick);
         assert!(
             combat
-                .revive_bots(&mut scene, tick, Duration::ZERO)
+                .revive_bots(&mut scene, tick, late)
                 .unwrap()
                 .is_empty()
         );
     }
     scene.advance_bot_deaths(1288);
     let [revived] = combat
-        .revive_bots(&mut scene, 1288, Duration::ZERO)
+        .revive_bots(&mut scene, 1288, late)
         .unwrap()
         .try_into()
         .ok()
@@ -317,6 +318,17 @@ fn repeated_rifle_hits_kill_and_revive_only_the_hit_bot() {
             .is_some()
     );
     assert_eq!(combat.targets[slot].vitals.lock().unwrap().total(), 160.0);
+    // One death, one revival: nothing brings the living bot back again.
+    for tick in 1289..=1288 + 2 * 188 {
+        scene.step_bots(tick, &[]);
+        scene.advance_bot_deaths(tick);
+        assert!(
+            combat
+                .revive_bots(&mut scene, tick, late)
+                .unwrap()
+                .is_empty()
+        );
+    }
 }
 
 #[test]
