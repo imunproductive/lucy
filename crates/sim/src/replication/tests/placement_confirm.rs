@@ -18,6 +18,7 @@ use std::collections::BTreeSet;
 const REAPER: u64 = 0x02e0_0000_0000_0002;
 const SYMMETRA: u64 = 0x02e0_0000_0000_0016;
 const MEI: u64 = 0x02e0_0000_0000_00dd;
+const SIGMA: u64 = 0x02e0_0000_0000_023b;
 const BAPTISTE: u64 = 0x02e0_0000_0000_0221;
 const ABILITY_2: u32 = 0x10;
 const ULTIMATE: u32 = 0x20;
@@ -572,4 +573,39 @@ fn mei_ice_wall_creates_five_pillars_at_the_captured_casts() {
             "a pillar {nearest} m from the client's point"
         );
     }
+}
+
+/// Gravitic Flux's placement only: `1E41` pos23 confirms, and its success
+/// plug turns the point into the world's (pos77, #2478) and starts the next
+/// phase (pos30, #59 = 2). What lifts Sigma and his targets is another node.
+#[test]
+#[ignore = "requires the derived 104319 data and the Practice Range collision"]
+fn sigma_gravitic_flux_confirmation_places_its_point() {
+    let mut player = PlacementPlayer::spawn_at(SIGMA, None);
+    player.open(0x1e41, 7, ULTIMATE);
+    let feet = player.position();
+    let shots = player.shots;
+    player.press(FIRE);
+    assert!(!player.selecting(0x1e41, 7));
+    let instance = player
+        .snapshot()
+        .instances
+        .values()
+        .find(|instance| instance.graph == 0x1e41)
+        .unwrap();
+    assert_eq!(
+        instance.variables.get(&59),
+        Some(&ScriptValue::Integer(2)),
+        "the success plug ran"
+    );
+    let Some(&ScriptValue::Vector(point)) = instance.variables.get(&2478) else {
+        panic!("no confirmed point: {:?}", instance.variables.get(&2478));
+    };
+    // He looks down along +z over a flat floor.
+    assert!((point[0] - feet[0]).abs() < 0.01, "{point:?} from {feet:?}");
+    assert!(
+        (1.0..35.0).contains(&(point[2] - feet[2])),
+        "{point:?} from {feet:?}"
+    );
+    assert_eq!(player.shots, shots);
 }
