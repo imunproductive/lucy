@@ -66,18 +66,17 @@
   },
   {
    "name": "Resurrect",
-   "input": "wait 500ms; ability2 2500ms; wait 2s",
-   "seconds": 6,
+   "input": "wait 1500ms; ability2 2500ms; wait 2s",
+   "seconds": 7,
    "bots": [
     "Roadhog; 24,0.1,-4; team 1; slot 1"
    ],
-   "actions": [
-    "Kill(Players In Slot(1, Team 1), Null);",
-    "Wait(1, Ignore Condition);"
-   ],
    "shots": [
-    1.5,
-    4.0
+    2.5,
+    5.0
+   ],
+   "cue": [
+    "Kill(Players In Slot(1, Team 1), Null);"
    ]
   },
   {

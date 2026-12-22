@@ -6,7 +6,7 @@ say happened.
 
 The scenarios are `tools/owprobe/scenarios/heroes/<hero>.json`: the hero's `graphs` and a list of `abilities`, each
 with its `input` (tools/owprobe/script.py), `seconds`, `bots` (as `--bot` of tools.owprobe.scenario), further
-Workshop `actions`, and `shots` (seconds into the recording at which to take a screenshot). The Workshop file
+Workshop `actions`, `cue` actions that run as the input starts, and `shots` (seconds into the recording at which to take a screenshot). The Workshop file
 holds one rule per ability. The runner presses Interact to run the next one: it destroys the dummies of the last
 scenario, puts the player back at `at` with full health, no cooldowns and full ultimate charge, and makes this
 scenario's dummies. The recording starts once they stand there.
@@ -40,7 +40,7 @@ from .screenshot import screenshot
 HEROES = Path(__file__).parent / "scenarios" / "heroes"
 AT = (24.0, 0.0, -7.0)  # Hanamura: flat and open at y 0.0 from here to z 8, x 22 to 26 (ground.py)
 FACING = (0.0, 0.0, 1.0)
-START = "interact 100ms; "  # the dummies' cue to fire (`survey_script`)
+START = "interact 250ms; "  # the dummies' cue to fire (`survey_script`)
 PLACE_GAP = 0.1  # how far a dummy may stand from its point (m)
 # What a scenario may leave on the player (the dummies are new in each).
 STATUSES = ("Hacked", "Burning", "Knocked Down", "Asleep", "Frozen", "Stunned")
@@ -68,6 +68,11 @@ def slug(text):
     return re.sub(r"[^a-z0-9]+", "-", plain(text).lower()).strip("-")
 
 
+def cued(ability):
+    """Whether something happens at the input's start (`START`): a dummy that fires, or the `cue` actions."""
+    return bool(ability.get("cue")) or any(parse_bot(b).fire for b in ability.get("bots", ()))
+
+
 def survey_script(abilities, at=AT, facing=FACING, map="Hanamura", mode="Assault"):
     """The Workshop file: the scenario module's start rule (the player at `at`), then one rule per ability that
     runs once when the player presses Interact after the one before it."""
@@ -93,8 +98,10 @@ def survey_script(abilities, at=AT, facing=FACING, map="Hanamura", mode="Assault
         lines.append("Wait(0.5, Ignore Condition);")
         before = bots
         lines += ability.get("actions", ())
-        lines += ["Wait(0.5, Ignore Condition);", f"Set Global Variable(B, {index + 0.5});"]
+        lines += ["Wait(0.5, Ignore Condition);", f"Set Global Variable(B, {index + (0.5 if cued(ability) else 1)});"]
         text += _rule(f"{index} {ability['name']}", index, lines)
+        if not cued(ability):
+            continue
         # The dummies fire from the start of the recording, not while the runner waits for everyone to stand: a
         # second press of Interact opens the input. It must be over before the next scenario's rule can run.
         lines = ["Set Global Variable(B, 0);"]
@@ -104,8 +111,9 @@ def survey_script(abilities, at=AT, facing=FACING, map="Hanamura", mode="Assault
                 lines.append(f"Start Facing({who}, Direction Towards(Eye Position({who}), Eye Position(Event Player)), "
                              "360, To World, Direction And Turn Rate);")
                 lines.append(f"Start Holding Button({who}, Button(Primary Fire));")
+        lines += ability.get("cue", ())
         lines += ["Wait(0.5, Ignore Condition);", f"Set Global Variable(B, {index + 1});"]
-        text += _rule(f"{index} fire", index + 0.5, lines)
+        text += _rule(f"{index} cue", index + 0.5, lines)
     return text
 
 
@@ -428,14 +436,21 @@ def _one(s, ability, graphs, folder, at, log):
     """Set one scenario up (press Interact), wait until everyone stands there, record it."""
     from . import script
     p, log_file = s.probe, s.state / "play.log"
-    p.input(script.parse("free; wait 200ms; interact 300ms; wait 100ms"), clear=True)
-    p.wait_input()
-    # The rule destroys the last scenario's dummies first: only poses from here on are this one's.
-    time.sleep(1.0)
-    since = log_file.stat().st_size
-    time.sleep(0.6)
     bots = [parse_bot(b) for b in ability.get("bots", ())]
-    settle(s, tuple(ability.get("at", at)), bots, folder, since=since)
+    for attempt in range(3):
+        p.input(script.parse("free; wait 300ms; interact 300ms; wait 100ms"), clear=True)
+        p.wait_input()
+        # The rule destroys the last scenario's dummies first: only poses from here on are this one's.
+        time.sleep(1.0)
+        since = log_file.stat().st_size
+        time.sleep(0.6)
+        try:
+            settle(s, tuple(ability.get("at", at)), bots, folder, timeout=12.0, since=since)
+            break
+        except RuntimeError:
+            # A press that the last scenario's cue rule took instead (its own came while the client stalled).
+            if attempt == 2:
+                raise
     body = f"{p.info()['body']:08X}"
     wrong = misplaced(bots, server_bodies(_tail(log_file, since)), body)
     if wrong:
@@ -453,7 +468,7 @@ def _one(s, ability, graphs, folder, at, log):
         for timer in shots:
             timer.start()
     try:
-        trace(p, seconds, folder / "events.jsonl", input_text=START + ability["input"], corrections=True, names=False,
+        trace(p, seconds, folder / "events.jsonl", input_text=(START if cued(ability) else "") + ability["input"], corrections=True, names=False,
               scripts=[*ability.get("scripts", ()),
                        *(f"{g}:0" for g in graphs if not any(x.startswith(g) for x in ability.get("scripts", ())))], log=lambda message: None,
               started=started)
