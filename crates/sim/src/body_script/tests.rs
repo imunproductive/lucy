@@ -1583,13 +1583,17 @@ fn a_body_that_dies_raises_its_dead_flag() {
 /// sender in #40 (the body's own here; the match gives it to every other
 /// body): the sender is its own ally (rid16 `STU_AC829876`), so it raises
 /// `0724` on itself for itself to hear (rid48/rid56, BotVoice.md). Nothing
-/// in the path is unsupported.
+/// in the path is unsupported. The Voice Line's pulse comes in the frame
+/// `05AD` plays `0686`, so it is that state's first read on every client:
+/// the frame after the one a client acknowledged carries it fresh (the
+/// line plays), and once the client holds it, it is old (it doesn't play
+/// again): one pulse, one line.
 #[test]
 #[ignore = "requires the derived 104319 statescript catalog"]
 fn wheel_choices_run_the_callout_graph() {
     use lucy_content::maps::GameMap;
     use lucy_core::tick::FIRST_TICK;
-    use lucy_script::vm::StateKind;
+    use lucy_script::{snapshot::Seen, vm::StateKind};
     use lucy_wire::{
         jam::codec::{Fields, Value as Field},
         messages::Message,
@@ -1640,6 +1644,18 @@ fn wheel_choices_run_the_callout_graph() {
         )
         .unwrap();
         component.advance_frame(FIRST_TICK, &mut world).unwrap();
+        let codecs = lucy_script::codecs::CodecTable::client();
+        let encoder = lucy_script::snapshot::SnapshotEncoder::new(&graphs, &codecs)
+            .with_unknowns(lucy_script::vm::Unknowns::Tolerate);
+        let observer = |component: &Component| {
+            encoder
+                .project(
+                    component.snapshot().unwrap(),
+                    lucy_script::snapshot::View::Observer,
+                )
+                .unwrap()
+        };
+        let acknowledged = observer(&component);
         let mut choice = Fields::new();
         choice.insert(0x78, Field::Unsigned(0x0a90_0000_0000_0000 | action));
         choice.insert(0x80, Field::Bool(false));
@@ -1713,10 +1729,30 @@ fn wheel_choices_run_the_callout_graph() {
             Some(node) => assert_eq!(ran, [node], "{action:X}"),
             None => {
                 assert!(ran.is_empty());
-                assert!(matches!(
-                    instance.states[&13].kind,
-                    StateKind::Pulser { pulses: 1, .. }
-                ));
+                let StateKind::Pulser { pulses, pulsed_ms } = instance.states[&13].kind else {
+                    panic!("0686 st13 is no pulser");
+                };
+                assert_eq!(pulses, 1);
+                assert_eq!(
+                    pulsed_ms / lucy_script::timeline::FRAME_MS,
+                    instance.start_ms / lucy_script::timeline::FRAME_MS,
+                    "the pulse comes in 0686's first frame"
+                );
+                let later = observer(&component);
+                let on_wire = |fresh| {
+                    Some(lucy_script::codecs::StatePayload::from([
+                        ("count".into(), Value::Integer(1)),
+                        ("fresh".into(), Value::Bool(fresh)),
+                    ]))
+                };
+                assert_eq!(
+                    later.state_payload_on_wire(callouts, 13, Seen::Base(&acknowledged)),
+                    on_wire(true)
+                );
+                assert_eq!(
+                    later.state_payload_on_wire(callouts, 13, Seen::Base(&later)),
+                    on_wire(false)
+                );
             }
         }
     }

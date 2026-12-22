@@ -357,7 +357,14 @@ fn a_plain_state_whose_payload_is_a_link_goes_out_with_no_link() {
             .unwrap();
         assert!(delta.instances[&1].states.contains_key(&2));
         encoder
-            .delta_frame(&owner, &delta, DeltaKind::InitialOwner(1001), 16, &[])
+            .delta_frame(
+                &owner,
+                &delta,
+                DeltaKind::InitialOwner(1001),
+                16,
+                &[],
+                baseline,
+            )
             .unwrap();
     }
     let link = codecs
@@ -635,7 +642,9 @@ fn initial_owner_delta_matches_python_stack_bindings_and_payloads() {
         Value::Integer(17)
     );
     check(
-        &encoder.delta_frame(&python, &delta, kind, 16, &[]).unwrap(),
+        &encoder
+            .delta_frame(&python, &delta, kind, 16, &[], baseline)
+            .unwrap(),
         222,
         "2a7d40af40003a908f89004e0189008012116000f0db11009b981800",
     );
@@ -2662,7 +2671,7 @@ fn actual_shared_ui_graph_baselines_match_python() {
             .differences(base, &owner, &BTreeSet::new(), &BTreeSet::new())
             .unwrap();
         let frame = encoder
-            .delta_frame(&owner, &delta, DeltaKind::InitialOwner(1000), 16, &[])
+            .delta_frame(&owner, &delta, DeltaKind::InitialOwner(1000), 16, &[], base)
             .unwrap();
         assert_eq!(frame.bit_len(), delta_bits);
         assert_eq!(
@@ -2672,11 +2681,9 @@ fn actual_shared_ui_graph_baselines_match_python() {
     }
 }
 
-#[test]
-fn kill_feed_pulse_waits_for_the_world_then_stays_fresh_until_acknowledged() {
-    use crate::vm::Component;
-    use std::sync::Arc;
-
+/// `01CF`'s kill feed part: message 003E begins the pulser st108, whose
+/// client-only plug posts the line.
+fn kill_feed_graphs() -> std::sync::Arc<GraphStore> {
     let mut states = vec![Json::Null; 108];
     states.push(json!(1));
     let mut feed = graph(
@@ -2715,7 +2722,7 @@ fn kill_feed_pulse_waits_for_the_world_then_stays_fresh_until_acknowledged() {
         json!([]),
     );
     feed["header"]["m_statesBitCount"] = json!(8);
-    let graphs = Arc::new(
+    std::sync::Arc::new(
         GraphStore::from_json(
             &serde_json::to_vec(&json!({
                 "version":1, "graphs":[feed], "bodies":{}, "missing":[]
@@ -2723,18 +2730,184 @@ fn kill_feed_pulse_waits_for_the_world_then_stays_fresh_until_acknowledged() {
             .unwrap(),
         )
         .unwrap(),
-    );
-    let codecs = CodecTable::client();
-    let mut component = Component::start(
-        Arc::clone(&graphs),
+    )
+}
+
+fn kill_feed_component(
+    graphs: &std::sync::Arc<GraphStore>,
+    first_frame: u32,
+) -> crate::vm::Component {
+    crate::vm::Component::start(
+        std::sync::Arc::clone(graphs),
         ENTITY,
         Variables::new(),
         vec![Root::new(1, 0x01cf)],
+        first_frame,
+        &mut EmptyWorld,
+        MAX_INIT_WORK,
+    )
+    .unwrap()
+}
+
+/// An actor whose start entry begins a pulser, as a match end card graph or
+/// a spawned entity's effect: the pulse comes in its first script frame
+/// (100). A player already in the match gets it as new, a late joiner as
+/// old, whichever frame their full frame is made from; a full frame that
+/// was lost goes again unchanged; and once acknowledged the pulse is old.
+#[test]
+fn an_actors_first_frame_pulse_is_fresh_to_a_player_already_there() {
+    use crate::{timeline::frame_start, vm::Component};
+
+    let mut raw = graph(
+        42,
+        vec![
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({"m_outPlug":{"$":"Plug","links":[[1,"m_beginPlug"]],"m_FF3DAF1E":[]}}),
+            ),
+            node(1, "STU_B9898052", Some(0), json!({})),
+        ],
+        json!([1]),
+        json!([0]),
+        json!([]),
+        json!([]),
+    );
+    raw["header"]["m_statesBitCount"] = json!(8);
+    let graphs = std::sync::Arc::new(
+        GraphStore::from_json(
+            &serde_json::to_vec(&json!({
+                "version":1, "graphs":[raw], "bodies":{}, "missing":[]
+            }))
+            .unwrap(),
+        )
+        .unwrap(),
+    );
+    let codecs = CodecTable::client();
+    let encoder = SnapshotEncoder::new(&graphs, &codecs);
+    let mut component = Component::start(
+        std::sync::Arc::clone(&graphs),
+        ENTITY,
+        Variables::new(),
+        vec![Root::new(1, 42)],
         100,
         &mut EmptyWorld,
         MAX_INIT_WORK,
     )
     .unwrap();
+    let project = |component: &Component| {
+        encoder
+            .project(component.snapshot().unwrap(), View::Observer)
+            .unwrap()
+    };
+    let first = project(&component);
+    for frame in 101..=140 {
+        component.advance_frame(frame, &mut EmptyWorld).unwrap();
+    }
+    let kept = project(&component);
+    let payload = |fresh| {
+        Some(StatePayload::from([
+            ("count".into(), Value::Integer(1)),
+            ("fresh".into(), Value::Bool(fresh)),
+        ]))
+    };
+    assert_eq!(first.pulse_times(), BTreeSet::from([frame_start(100)]));
+    let (new, old) = (
+        encoder.full_from(&first, frame_start(100)).unwrap(),
+        encoder.full(&first).unwrap(),
+    );
+    assert_eq!(new.bit_len(), old.bit_len());
+    let apart: u32 = new
+        .as_bytes()
+        .iter()
+        .zip(old.as_bytes())
+        .map(|(a, b)| (a ^ b).count_ones())
+        .sum();
+    assert_eq!(apart, 1, "only the fresh bit");
+    // (the frame the client came in, whether the pulse is new to it)
+    for (came, fresh) in [(1, true), (100, true), (101, false), (140, false)] {
+        for shown in [&first, &kept] {
+            let watched = frame_start(came);
+            assert_eq!(
+                shown.state_payload_on_wire(1, 0, Seen::Before(watched)),
+                payload(fresh),
+                "came in frame {came}"
+            );
+            let mut stream = BodyStream::new(ENTITY);
+            stream.watch_from(watched);
+            let chunk = encoder.queue_full(&mut stream, shown).unwrap();
+            let expected = if fresh { &new } else { &old };
+            assert_eq!(
+                chunk.update.chunk,
+                Some(crate::wire::chunk(expected, 0, chunk.last).unwrap())
+            );
+            stream.create_arrived();
+            stream.sent(chunk.last);
+            assert!(stream.lost(chunk.last).retry, "the same chunk goes again");
+            assert!(stream.arrived(chunk.last).advanced);
+            let (_, base) = stream.base().unwrap();
+            assert_eq!(
+                kept.state_payload_on_wire(1, 0, Seen::Base(base)),
+                payload(false)
+            );
+        }
+    }
+}
+
+/// The client reads a pulser's fresh bit on the first read of its state
+/// object and compares no time. So a delta sets the bit for a pulse the
+/// client's acknowledged frame doesn't have, also when a new instance under
+/// the same id is at the same count.
+#[test]
+fn a_pulse_is_fresh_to_a_client_that_does_not_hold_it() {
+    let graphs = kill_feed_graphs();
+    let codecs = CodecTable::client();
+    let encoder = SnapshotEncoder::new(&graphs, &codecs);
+    let project = |component: &crate::vm::Component| {
+        encoder
+            .project(component.snapshot().unwrap(), View::Observer)
+            .unwrap()
+    };
+    let pulsed = |first_frame| {
+        let mut component = kill_feed_component(&graphs, first_frame);
+        let before = project(&component);
+        component
+            .advance_frame(first_frame + 1, &mut EmptyWorld)
+            .unwrap();
+        component
+            .queue_message(1, 0x0240_0000_0000_003e, Variables::new())
+            .unwrap();
+        component.run_now(&mut EmptyWorld).unwrap();
+        (before, project(&component))
+    };
+    let (before, first) = pulsed(100);
+    let (_, again) = pulsed(200);
+    let wire = |snapshot: &ProjectedSnapshot, base: &ProjectedSnapshot| {
+        snapshot
+            .state_payload_on_wire(1, 108, Seen::Base(base))
+            .unwrap()
+    };
+    let payload = |fresh| {
+        StatePayload::from([
+            ("count".into(), Value::Integer(1)),
+            ("fresh".into(), Value::Bool(fresh)),
+        ])
+    };
+    assert_eq!(wire(&first, &before), payload(true));
+    assert_eq!(wire(&first, &first), payload(false));
+    assert_eq!(wire(&again, &first), payload(true));
+    let changes = encoder
+        .differences(&first, &again, &BTreeSet::new(), &BTreeSet::new())
+        .unwrap();
+    assert!(changes.instances[&1].states.contains_key(&108));
+}
+
+#[test]
+fn kill_feed_pulse_waits_for_the_world_then_stays_fresh_until_acknowledged() {
+    let graphs = kill_feed_graphs();
+    let codecs = CodecTable::client();
+    let mut component = kill_feed_component(&graphs, 100);
     let encoder = SnapshotEncoder::new(&graphs, &codecs);
     let mut stream = BodyStream::new(ENTITY);
     let full = encoder
@@ -2753,11 +2926,16 @@ fn kill_feed_pulse_waits_for_the_world_then_stays_fresh_until_acknowledged() {
         .queue_message(1, 0x0240_0000_0000_003e, Variables::new())
         .unwrap();
     component.run_now(&mut EmptyWorld).unwrap();
-    let pulse = |snapshot: &ProjectedSnapshot| {
-        snapshot.instances[&1]
-            .states
-            .get(&108)
-            .map(|state| (state.active, state.payload.clone()))
+    // What a delta on the acknowledged base carries.
+    let pulse = |snapshot: &ProjectedSnapshot, stream: &BodyStream<ProjectedSnapshot>| {
+        let state = snapshot.instances[&1].states.get(&108)?;
+        let (_, base) = stream.base().unwrap();
+        Some((
+            state.active,
+            snapshot
+                .state_payload_on_wire(1, 108, Seen::Base(base))
+                .unwrap(),
+        ))
     };
     let payload = |fresh| {
         StatePayload::from([
@@ -2768,11 +2946,11 @@ fn kill_feed_pulse_waits_for_the_world_then_stays_fresh_until_acknowledged() {
     let live = encoder
         .project(component.snapshot().unwrap(), View::Owner)
         .unwrap();
-    assert_eq!(pulse(&live), Some((true, payload(true))));
+    assert_eq!(pulse(&live, &stream), Some((true, payload(true))));
     // A kept projection is the projection again while the script stays
-    // the same, and is made again once the pulse goes stale.
+    // the same: the pulse keeps its time, and no clock runs out.
     let mut kept = None;
-    let cached = |kept: &mut Option<ProjectionCache>, component: &Component| {
+    let cached = |kept: &mut Option<ProjectionCache>, component: &crate::vm::Component| {
         encoder
             .project_cached(component.snapshot().unwrap(), View::Owner, None, kept)
             .unwrap()
@@ -2782,38 +2960,43 @@ fn kill_feed_pulse_waits_for_the_world_then_stays_fresh_until_acknowledged() {
     assert_eq!(graphs.graph(0x01cf).unwrap().kill_feed_pulser(), Some(108));
     // Not allowed yet: the client keeps what it acknowledged.
     assert_eq!(
-        pulse(&live.clone().gate_kill_feed(&graphs, &stream, false)),
+        pulse(
+            &live.clone().gate_kill_feed(&graphs, &stream, false),
+            &stream
+        ),
         None
     );
     let allowed = live.gate_kill_feed(&graphs, &stream, true);
-    assert_eq!(pulse(&allowed), Some((true, payload(true))));
+    assert_eq!(pulse(&allowed, &stream), Some((true, payload(true))));
     let sent = encoder
         .queue_delta(&mut stream, &allowed, DeltaKind::InitialOwner(101), 16)
         .unwrap()
         .unwrap();
 
-    // Later the pulse is stale, but the unacknowledged one keeps its value.
+    // However old it gets, the pulse is new to the client until it
+    // acknowledges the frame that carried it.
     for frame in 102..=140 {
         component.advance_frame(frame, &mut EmptyWorld).unwrap();
-        let fresh = encoder
+        let later = encoder
             .project(component.snapshot().unwrap(), View::Owner)
             .unwrap();
-        assert_eq!(cached(&mut kept, &component), fresh, "frame {frame}");
+        assert_eq!(cached(&mut kept, &component), later, "frame {frame}");
     }
-    let stale = encoder
+    let later = encoder
         .project(component.snapshot().unwrap(), View::Owner)
         .unwrap();
-    assert_eq!(pulse(&stale), Some((true, payload(false))));
+    assert_eq!(pulse(&later, &stream), Some((true, payload(true))));
     assert_eq!(
-        pulse(&stale.clone().gate_kill_feed(&graphs, &stream, false)),
+        pulse(
+            &later.clone().gate_kill_feed(&graphs, &stream, false),
+            &stream
+        ),
         Some((true, payload(true)))
     );
     stream.sent(sent.last);
     stream.arrived(sent.last);
-    assert_eq!(
-        pulse(&stale.gate_kill_feed(&graphs, &stream, false)),
-        Some((true, payload(false)))
-    );
+    let acknowledged = later.gate_kill_feed(&graphs, &stream, false);
+    assert_eq!(pulse(&acknowledged, &stream), Some((true, payload(false))));
 }
 
 /// driver.py `KILL_FEED_PULSERS`: `{0x01CF: 108, 0x0C18: 8}`, found in the
@@ -3201,7 +3384,7 @@ fn look_modifiers_keep_their_lifetime_and_empty_owner_and_remote_payloads() {
                     .unwrap();
                 assert!(
                     encoder
-                        .delta_frame(after, &delta, kind, 16, &[])
+                        .delta_frame(after, &delta, kind, 16, &[], before)
                         .unwrap()
                         .bit_len()
                         > 0

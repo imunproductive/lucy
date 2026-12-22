@@ -1337,6 +1337,8 @@ pub(crate) struct BotViewContext<'a> {
     pub identity: &'a dyn Fn(u32) -> bool,
     /// The bots whose create this client holds, current lifetimes only.
     pub live: &'a [u32],
+    /// The client is in the match since then (`WorldDelivery`).
+    pub watched_from_ms: u64,
 }
 
 /// Every bot's statescript on one client.
@@ -1557,6 +1559,7 @@ impl Flush<'_, '_> {
         let latest = self.scripts.latest(entity)?;
         let chosen = Chosen::new(Arc::clone(latest), self.context.mode_ready, None);
         let mut stream = BodyStream::new(entity);
+        stream.watch_from(self.context.watched_from_ms);
         let chunk = self
             .encoder
             .queue_full(&mut stream, chosen.projected())

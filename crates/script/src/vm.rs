@@ -1936,10 +1936,10 @@ pub enum StateKind {
     /// the ticks (`Defer` in `ow174/game/script/nodes.py`).
     Defer,
     /// A client-only pulse counter (`ClientOnlyPulser`): pulses so far (mod
-    /// 256) and when the last one after the instance's first frame came.
+    /// 256) and when the last one came.
     Pulser {
         pulses: u8,
-        pulsed_ms: Option<u64>,
+        pulsed_ms: u64,
     },
     /// Blocks the entity's logical buttons with this id while active
     /// (`DisableLogicalButton`).
