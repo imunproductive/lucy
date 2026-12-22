@@ -1247,8 +1247,11 @@ mod tests {
 
     /// Hanzo's Dragonstrike arrow `034F` ends 10 m out in the open air: only
     /// its graph `0BA6` makes the dragon, `059D` rid5 → 0.1 s (st0) → rid1,
-    /// which creates `02BA` at the end point. Sigma's Hypersphere `18B7`
-    /// (`1EB9` rid0) pulls, hurts and removes itself 3 s after its end.
+    /// which creates `02BA` and plays `0132` on it (rid0) with the end point
+    /// (`0078`), where its flight, searches and damage start. The entity
+    /// itself is made at the graph's own place, zero. Sigma's Hypersphere
+    /// `18B7` (`1EB9` rid0) pulls, hurts and removes itself 3 s after its
+    /// end.
     #[test]
     #[ignore = "requires the derived 104319 data"]
     fn an_end_without_a_contact_starts_the_dragon_and_the_hypersphere() {
@@ -1265,13 +1268,20 @@ mod tests {
             spawned
                 .actors()
                 .find(|actor| actor.creation.definition == DRAGON)
-                .map(|actor| actor.model_frame().translation)
+                .map(|actor| {
+                    let snapshot = actor.component.snapshot().unwrap();
+                    snapshot
+                        .instances
+                        .values()
+                        .find(|instance| instance.graph == 0x0132)
+                        .and_then(|flight| flight.variables.get(&1175).cloned())
+                })
         };
         // The message came at 15 ms: 100 ms later is 115 ms, in frame 7.
         run(&mut spawned, 1..=6);
         assert_eq!(dragon(&spawned), None);
         run(&mut spawned, 7..=7);
-        assert_eq!(dragon(&spawned), Some(end));
+        assert_eq!(dragon(&spawned), Some(Some(Value::Vector(end))));
 
         let (mut spawned, sphere) = contact_actor(0x0400_0000_0000_18b7);
         spawned.receive_projectile_events(0, [flight_end(sphere, end)]);
