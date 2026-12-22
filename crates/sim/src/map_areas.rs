@@ -1045,13 +1045,7 @@ impl PlaceableBody {
                     ShapePlace::Moving(_) | ShapePlace::Door(_) => (self.frame, self.scale),
                 };
                 let (geometry, part) = native(shape, scale, index as u32)?;
-                let ground = probe_triangles(&shape.cache_shape(), scale)
-                    .map_err(|_| ContactWorldError::InvalidGeometry)?;
-                let placed = StaticShape::new(geometry, Some(frame), 0)?
-                    .with_properties(shape.properties().unwrap_or(0))
-                    .with_body_category(shape.category)
-                    .with_scene_order(part)
-                    .with_ground(ground)?;
+                let placed = shape.placed(geometry, frame, scale, part)?;
                 let placed = match self.platform {
                     Some(factor) => placed.on_platform(Platform {
                         entity: self.entity(),
@@ -1218,29 +1212,7 @@ impl PlaceableBody {
             .iter()
             .enumerate()
             .map(|(index, shape)| {
-                let native = Arc::new(shape.native(self.scale).map_err(invalid)?);
-                let scene = CollisionScene::placed_model(
-                    &[shape.cache_shape()],
-                    CachePlacement {
-                        model: 0,
-                        group: 0,
-                        translation: [0.0; 3],
-                        scale: self.scale,
-                        rotation: ContactFrame::IDENTITY.rotation,
-                    },
-                )
-                .map_err(invalid)?;
-                Ok(crate::hitscan::ModelQueryPart {
-                    group,
-                    entity: self.entity(),
-                    part: index as u32,
-                    node: shape.node,
-                    category: shape.category,
-                    frame: self.frame,
-                    scene,
-                    native,
-                    properties: shape.properties(),
-                })
+                shape.query_part(group, self.entity(), index as u32, self.frame, self.scale)
             })
             .collect()
     }
@@ -1262,6 +1234,25 @@ impl PlaceableBody {
 }
 
 impl ModelShape {
+    /// The shape, `geometry` as it stands at `frame` times `scale`, for the
+    /// movers' world: part `part` of its model, with its triangles for the
+    /// mover's ground rays.
+    pub(crate) fn placed(
+        &self,
+        geometry: StaticGeometry,
+        frame: ContactFrame,
+        scale: [f32; 3],
+        part: u32,
+    ) -> Result<StaticShape, ContactWorldError> {
+        let ground = probe_triangles(&self.cache_shape(), scale)
+            .map_err(|_| ContactWorldError::InvalidGeometry)?;
+        StaticShape::new(geometry, Some(frame), 0)?
+            .with_properties(self.properties().unwrap_or(0))
+            .with_body_category(self.category)
+            .with_scene_order(part)
+            .with_ground(ground)
+    }
+
     fn same_mover_source(&self, other: &Self) -> bool {
         if self.category != other.category
             || self.bone != other.bone
@@ -1316,6 +1307,41 @@ impl ModelShape {
             node,
             node_place,
             geometry: shape.read()?,
+        })
+    }
+
+    /// The shape as part `part` of the model of `entity`, which stands at
+    /// `frame`, for the scene's queries.
+    pub(crate) fn query_part(
+        &self,
+        group: usize,
+        entity: u32,
+        part: u32,
+        frame: ContactFrame,
+        scale: [f32; 3],
+    ) -> io::Result<crate::hitscan::ModelQueryPart> {
+        let native = Arc::new(self.native(scale).map_err(invalid)?);
+        let scene = CollisionScene::placed_model(
+            &[self.cache_shape()],
+            CachePlacement {
+                model: 0,
+                group: 0,
+                translation: [0.0; 3],
+                scale,
+                rotation: ContactFrame::IDENTITY.rotation,
+            },
+        )
+        .map_err(invalid)?;
+        Ok(crate::hitscan::ModelQueryPart {
+            group,
+            entity,
+            part,
+            node: self.node,
+            category: self.category,
+            frame,
+            scene,
+            native,
+            properties: self.properties(),
         })
     }
 
@@ -1562,7 +1588,7 @@ struct RawIdleStart {
 /// A model's physics shape with the category the client files it under and,
 /// for an animated part of an idle-animated model, its bone in the rig.
 #[derive(Deserialize)]
-struct RawModelShape {
+pub(crate) struct RawModelShape {
     category: u16,
     #[serde(default)]
     bone: Option<usize>,
@@ -1573,6 +1599,21 @@ struct RawModelShape {
     node_place: Option<RawNodePlace>,
     #[serde(flatten)]
     shape: RawShape,
+}
+
+impl RawModelShape {
+    pub(crate) fn read(self) -> Result<ModelShape, &'static str> {
+        let place = self
+            .node_place
+            .map_or(ContactFrame::IDENTITY, |place| ContactFrame {
+                translation: place.translation,
+                rotation: place.rotation,
+            });
+        Ok(ModelShape {
+            bone: self.bone,
+            ..ModelShape::from_native(self.category, self.node.unwrap_or(0), place, self.shape)?
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -1864,18 +1905,7 @@ impl MapAreaData {
                         if raw.bone.is_some_and(|bone| bone >= bones) {
                             return Err("a shape on a bone its rig hasn't");
                         }
-                        let mut shape = ModelShape::from_native(
-                            raw.category,
-                            raw.node.unwrap_or(0),
-                            raw.node_place
-                                .map_or(ContactFrame::IDENTITY, |place| ContactFrame {
-                                    translation: place.translation,
-                                    rotation: place.rotation,
-                                }),
-                            raw.shape,
-                        )?;
-                        shape.bone = raw.bone;
-                        Ok(shape)
+                        raw.read()
                     })
                     .collect::<Result<Arc<[ModelShape]>, &str>>()
                     .map_err(|error| invalid(format!("{FILE}: model {key}: {error}")))?;

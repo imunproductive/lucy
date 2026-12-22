@@ -11,9 +11,27 @@ use crate::{
     wire::Value,
 };
 
+/// What a direct hit does to a breakable map prop, apart from the health it
+/// takes: its volley's `STU_00D9C7E1` `m_1DB42474` and `m_66D29548`, which
+/// the client compiles beside the health change (`0x7FF789C97AF0`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PhysicalImpact {
+    pub magnitude: f32,
+    pub severity: i32,
+}
+
+impl PhysicalImpact {
+    /// A hit that authors neither field.
+    pub const NONE: Self = Self {
+        magnitude: 0.0,
+        severity: 3,
+    };
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct HitDefinition {
     pub amount: f64,
+    pub physical: PhysicalImpact,
     pub loadout: Option<u64>,
     pub critical: f64,
     pub falloff: Option<DamageFalloff>,
@@ -207,8 +225,15 @@ impl HitDefinition {
             Some(Value::Asset(aura)) if aura != 0 => Some(aura),
             _ => None,
         };
+        let physical = PhysicalImpact {
+            magnitude: number(field(config, "m_1DB42474")?)
+                .map_or(PhysicalImpact::NONE.magnitude, |value| value as f32),
+            severity: number(field(config, "m_66D29548")?)
+                .map_or(PhysicalImpact::NONE.severity, |value| value as i32),
+        };
         Ok(Some(Self {
             amount,
+            physical,
             loadout,
             critical,
             falloff,
@@ -1905,6 +1930,9 @@ mod tests {
                         {"$": "STUConfigVarIdentifier", "m_identifier": "0x0D800000000009A2"}}
                 ]
             },
+            // Soldier: 76's rifle (`0254` st10) authors these two.
+            "m_1DB42474": {"$": "STUConfigVarFloat", "m_value": 10.0},
+            "m_66D29548": int(2),
             "m_EAD7F104": int(30),
             "m_157E5BC5": int(50),
             "m_72A81154": {"$": "STUConfigVarFloat", "m_value": 0.3},
@@ -1914,6 +1942,11 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(hit.amount, 20.0);
+        let physical = PhysicalImpact {
+            magnitude: 10.0,
+            severity: 2,
+        };
+        assert_eq!(hit.physical, physical);
         assert_eq!(hit.loadout, Some(0x0b90_0000_0000_008d));
         assert_eq!(hit.critical, 2.0);
         assert_eq!(hit.damage_at(10.0, false), 20.0);
@@ -1927,6 +1960,7 @@ mod tests {
         let defaults = HitDefinition::from_authored(&json!({}), |_| panic!("no fields"))
             .unwrap()
             .unwrap();
+        assert_eq!(defaults.physical, PhysicalImpact::NONE);
         assert_eq!(
             (
                 defaults.amount,

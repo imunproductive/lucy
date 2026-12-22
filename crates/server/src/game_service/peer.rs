@@ -13,7 +13,7 @@ use lucy_sim::{
 };
 use lucy_wire::{
     combat_messages::CombatNotice,
-    entity::EntityUpdate,
+    entity::{EntityUpdate, MapBits},
     jam::codec::Schemas,
     link::{ACK, KIND_FRAME, Packet},
     messages::{Message, encode},
@@ -60,6 +60,7 @@ impl Peer {
 
     pub(super) fn clear_world(&mut self) {
         self.world.clear();
+        self.egress.reset_map_delivery();
         self.combat_ui = CombatUi::default();
         self.presented = false;
     }
@@ -179,6 +180,7 @@ impl Peer {
         tick: u32,
         movements: Vec<EntityUpdate>,
         reliable_only: bool,
+        map_bits: Option<MapBits<'_>>,
         sent: Duration,
     ) {
         for pong in self.pongs.drain(..) {
@@ -191,6 +193,7 @@ impl Peer {
             tick,
             movements,
             reliable_only,
+            map_bits,
             &mut self.egress,
             |payload| {
                 let packet = Packet {

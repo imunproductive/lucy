@@ -952,6 +952,16 @@ impl ContactWorld {
             else {
                 continue;
             };
+            // Hundreds of map props are here: most stand elsewhere.
+            let away = |bounds: ContactBounds| {
+                x < f64::from(bounds.low[0])
+                    || x > f64::from(bounds.high[0])
+                    || z < f64::from(bounds.low[2])
+                    || z > f64::from(bounds.high[2])
+            };
+            if !shape.is_moving() && shape.placed.fat.is_some_and(away) {
+                continue;
+            }
             let index = Arc::clone(&ground.placed.read().unwrap_or_else(PoisonError::into_inner));
             let Some(hit) = index.ground(x, z, top, bottom, category) else {
                 continue;

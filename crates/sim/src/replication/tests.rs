@@ -258,6 +258,7 @@ fn a_bot_is_struck_only_by_commands_made_after_its_first_movement_arrived() {
                 100 + sequence,
                 vec![moving(bot), moving(other)],
                 false,
+                None,
                 &mut egress,
                 |_| Ok::<_, ()>(sequence),
             )
@@ -322,6 +323,7 @@ fn a_bot_is_struck_only_by_commands_made_after_its_first_movement_arrived() {
                 100 + sequence,
                 vec![moving(new)],
                 false,
+                None,
                 &mut egress,
                 |_| Ok::<_, ()>(sequence),
             )
@@ -331,7 +333,7 @@ fn a_bot_is_struck_only_by_commands_made_after_its_first_movement_arrived() {
     world.queue_commands(108, &frames(108..=109));
     assert!(!world.bot_shown(new, 110));
     world
-        .send_frame(110, vec![moving(new)], false, &mut egress, |_| {
+        .send_frame(110, vec![moving(new)], false, None, &mut egress, |_| {
             Ok::<_, ()>(9)
         })
         .unwrap();
@@ -1333,7 +1335,7 @@ fn transmit(
 ) -> (Vec<u8>, SentFrame) {
     let mut bytes = Vec::new();
     let sent = world
-        .send_frame(tick, Vec::new(), false, egress, |payload| {
+        .send_frame(tick, Vec::new(), false, None, egress, |payload| {
             bytes = payload;
             Ok::<_, ()>(sequence)
         })
@@ -1582,6 +1584,7 @@ fn tracked_pellets_each_keep_their_explosion_without_duplicating_damage_or_auras
     activate_script(&mut world, id, SOLDIER, Arc::default());
     let script = world.body_script.as_mut().unwrap();
     let hit = |amount| HitDefinition {
+        physical: PhysicalImpact::NONE,
         amount,
         loadout: None,
         critical: 1.0,
@@ -1869,7 +1872,9 @@ fn owner_health_waits_for_creation_and_discards_superseded_lifetimes() {
     let first = health(160.0, 200.0, 50.0, 0.0);
     *pending.lock().unwrap() = Some(first.clone());
     let sent = world
-        .send_frame(100, Vec::new(), false, &mut egress, |_| Ok::<_, ()>(0))
+        .send_frame(100, Vec::new(), false, None, &mut egress, |_| {
+            Ok::<_, ()>(0)
+        })
         .unwrap();
     assert_eq!(sent.records, [RecordSource::Queued(0)]);
     assert!(world.health_pending(id.entity));
@@ -1887,7 +1892,9 @@ fn owner_health_waits_for_creation_and_discards_superseded_lifetimes() {
         (ARMOUR_POOL * POOLS, [0; 20]),
     ]);
     *pending.lock().unwrap() = Some(latest.clone());
-    let rejected = world.send_frame(101, Vec::new(), false, &mut egress, |_| Err::<u32, _>(()));
+    let rejected = world.send_frame(101, Vec::new(), false, None, &mut egress, |_| {
+        Err::<u32, _>(())
+    });
     assert!(matches!(rejected, Err(SendError::Transport(()))));
     world.acknowledge(outcome(Arc::clone(&old), false), Duration::ZERO);
     world.acknowledge(outcome(old, true), Duration::ZERO);
@@ -2335,7 +2342,7 @@ fn owner_correction_for_hero(hero: u64) {
     };
     assert_eq!(corrected(&world), Some(106));
     // A send the transport refuses commits nothing.
-    let rejected = world.send_frame(112, Vec::new(), false, &mut egress, |payload| {
+    let rejected = world.send_frame(112, Vec::new(), false, None, &mut egress, |payload| {
         assert_eq!(read_ack(&payload), 114);
         Err(())
     });
@@ -2664,6 +2671,7 @@ fn an_output_volley_holds_later_commands_until_the_room_publishes_its_actor() {
                     range: None,
                     definition: Some(0x0400_0000_0000_0c19),
                     direct: Some(HitDefinition {
+                        physical: PhysicalImpact::NONE,
                         knockback: None,
                         amount: 40.0,
                         loadout: None,
@@ -2755,6 +2763,7 @@ fn every_physical_index_keeps_its_damage_and_frozen_canonical_identity() {
             range: None,
             definition: Some(DEFINITION),
             direct: Some(HitDefinition {
+                physical: PhysicalImpact::NONE,
                 knockback: None,
                 amount: 40.0,
                 loadout: None,

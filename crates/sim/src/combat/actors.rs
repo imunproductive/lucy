@@ -648,6 +648,7 @@ mod tests {
             [0.0, 0.0, 1.0],
             20.0,
             HitDefinition {
+                physical: lucy_script::weapons::PhysicalImpact::NONE,
                 knockback: None,
                 amount: 40.0,
                 critical: 3.0,
@@ -670,6 +671,8 @@ mod tests {
             distance,
             point: [0.0, 0.0, distance],
             normal: [0.0, 0.0, -1.0],
+            entity: 0,
+            node: 0,
         };
         let mut queries = 0;
         let selected = ray
@@ -687,6 +690,7 @@ mod tests {
                 },
             )
             .unwrap()
+            .and_then(ShotContact::body)
             .unwrap();
         assert_eq!(queries, 1);
         assert_eq!(selected.entity, entity);
@@ -698,17 +702,17 @@ mod tests {
         assert_eq!(
             ray.resolve(&[], point, |_| true, |_, _, _, _| Ok(Some(wall(7.0))))
                 .unwrap(),
-            Some(selected.clone())
+            Some(ShotContact::Body(selected.clone()))
         );
-        assert!(
+        assert_eq!(
             ray.resolve(&[], point, |_| true, |_, _, _, _| Ok(Some(wall(6.0))))
-                .unwrap()
-                .is_none()
+                .unwrap(),
+            Some(ShotContact::Map(wall(6.0)))
         );
         assert_eq!(
             ray.resolve(&[], point, |_| true, |_, _, _, _| Ok(None))
                 .unwrap(),
-            Some(selected)
+            Some(ShotContact::Body(selected))
         );
         let mut empty_queries = 0;
         assert!(

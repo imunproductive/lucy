@@ -671,7 +671,7 @@ fn server_placeables(
 /// The definition's receiver GUID, or zero without the component or a
 /// receiver reference. Native placement filtering reads this same
 /// component-map key and its `m_raycastReceiver` at +16.
-fn raycast_receiver(install: &Install, definition: u64) -> Result<u64> {
+pub(crate) fn raycast_receiver(install: &Install, definition: u64) -> Result<u64> {
     let asset = install.stu(definition)?;
     let Some(Stu::Map(entries)) = asset.root().and_then(|root| root.get("m_componentMap")) else {
         return Ok(0);
@@ -833,20 +833,9 @@ fn placeable_shapes(
         .or(door.as_ref())
         .map(|(skeleton, _)| skeleton);
     let serialize = |part: &props::ModelPart| {
-        let mut json = shape_json(&part.shape);
-        let category = match part.category {
-            1 if state_placed && !posed => ANIMATED,
-            category => category,
-        };
-        json["category"] = json!(category);
-        if let Some(node) = part.node {
-            json["node"] = json!(node);
-        }
-        if let Some((translation, rotation)) = part.node_place {
-            json["node_place"] = json!({
-                "translation": translation.map(short),
-                "rotation": rotation.map(short),
-            });
+        let mut json = part_json(part);
+        if part.category == 1 && state_placed && !posed {
+            json["category"] = json!(ANIMATED);
         }
         let bone = skeleton
             .zip(part.node)
@@ -976,6 +965,23 @@ fn idle_animation(
     let mut json = bot_animation::idle_rig(&skeleton, &animation);
     json["frames"] = json!(frames);
     Ok(Some((skeleton, json)))
+}
+
+/// A model part as the server reads it: its shape ([`shape_json`]), the
+/// category the client files it under, and its node with that node's place.
+pub(crate) fn part_json(part: &props::ModelPart) -> Json {
+    let mut json = shape_json(&part.shape);
+    json["category"] = json!(part.category);
+    if let Some(node) = part.node {
+        json["node"] = json!(node);
+    }
+    if let Some((translation, rotation)) = part.node_place {
+        json["node_place"] = json!({
+            "translation": translation.map(short),
+            "rotation": rotation.map(short),
+        });
+    }
+    json
 }
 
 /// One model-space physics shape (`crate::props`), as the server reads it

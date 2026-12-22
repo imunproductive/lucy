@@ -2,7 +2,9 @@
 
 use std::{borrow::Borrow, collections::VecDeque, error::Error, fmt, mem};
 
-use lucy_wire::entity::{EntityUpdate, FrameCandidates, SelectedFrame, WorldError, select_frame};
+use lucy_wire::entity::{
+    EntityUpdate, FrameCandidates, MapBits, SelectedFrame, WorldError, select_frame,
+};
 use lucy_wire::link::delivery;
 use lucy_wire::messages::Encoded;
 
@@ -47,6 +49,8 @@ pub struct FrameRecords<'a, Queued = EntityUpdate> {
     pub tick: u32,
     /// The ch3 clock flags (`lucy_wire::entity::CLOCK_*`).
     pub clock: u8,
+    /// `since` is replaced with this peer's highest ACKed revision before selection.
+    pub map_bits: Option<MapBits<'a>>,
     /// The match supplies the records eligible to send in dependency order.
     pub queued: &'a [Queued],
     pub movements: &'a [EntityUpdate],
@@ -65,6 +69,7 @@ pub struct SentFrame {
     pub sequence: u32,
     /// Records actually sent, including best-effort movement, in wire order.
     pub records: Vec<RecordSource>,
+    pub map_revision: Option<u64>,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -86,6 +91,7 @@ struct InFlight<T> {
     sequence: u32,
     reliable: Vec<Reliable>,
     records: Vec<T>,
+    map_revision: Option<u64>,
 }
 
 pub struct GameEgress<T> {
@@ -93,6 +99,7 @@ pub struct GameEgress<T> {
     reliable: VecDeque<Reliable>,
     unreliable: VecDeque<Encoded>,
     in_flight: VecDeque<InFlight<T>>,
+    map_acked: u64,
 }
 
 impl<T> Default for GameEgress<T> {
@@ -102,6 +109,7 @@ impl<T> Default for GameEgress<T> {
             reliable: VecDeque::new(),
             unreliable: VecDeque::new(),
             in_flight: VecDeque::new(),
+            map_acked: 0,
         }
     }
 }
@@ -138,6 +146,15 @@ impl<T> GameEgress<T> {
         self.oldest_pending_reliable() > u64::from(ordinal)
     }
 
+    /// Reset with the world/map delivery state. Old packets must not ACK the
+    /// new map, whose revision numbering starts again at 1.
+    pub fn reset_map_delivery(&mut self) {
+        self.map_acked = 0;
+        for packet in &mut self.in_flight {
+            packet.map_revision = None;
+        }
+    }
+
     /// Select and attempt one frame. The transport owns packet sequence
     /// allocation and returns the sequence only after the datagram is sent.
     /// Record associations and queue removal follow that successful send.
@@ -153,12 +170,17 @@ impl<T> GameEgress<T> {
             reliable_count,
             unreliable_count,
             entities,
+            map_revision,
         } = select_frame(
             FrameCandidates {
                 tick: records.tick,
                 clock: records.clock,
                 reliable: self.reliable.make_contiguous(),
                 unreliable: self.unreliable.make_contiguous(),
+                map_bits: records.map_bits.map(|map| MapBits {
+                    since: self.map_acked,
+                    ..map
+                }),
                 queued: records.queued,
                 movements: records.movements,
                 owner_correction: records.owner_correction,
@@ -193,16 +215,18 @@ impl<T> GameEgress<T> {
             }
         }
         self.unreliable.drain(..unreliable_count);
-        if reliable_count != 0 || !tracked.is_empty() {
+        if reliable_count != 0 || !tracked.is_empty() || map_revision.is_some() {
             self.in_flight.push_back(InFlight {
                 sequence,
                 reliable: self.reliable.drain(..reliable_count).collect(),
                 records: tracked,
+                map_revision,
             });
         }
         Ok(SentFrame {
             sequence,
             records: sent,
+            map_revision,
         })
     }
 
@@ -211,12 +235,16 @@ impl<T> GameEgress<T> {
     pub fn acknowledge(&mut self, ack: u32, ack_bits: u64) -> DeliveryReport<T> {
         let mut lost = Vec::new();
         let mut packets = Vec::new();
+        let mut map_acked = self.map_acked;
         self.in_flight.retain_mut(|packet| {
             let Some(arrived) = delivery(packet.sequence, ack, ack_bits) else {
                 return true;
             };
             if !arrived {
                 lost.append(&mut packet.reliable);
+            }
+            if arrived && let Some(revision) = packet.map_revision {
+                map_acked = map_acked.max(revision);
             }
             packets.push(PacketDelivery {
                 sequence: packet.sequence,
@@ -225,6 +253,7 @@ impl<T> GameEgress<T> {
             });
             false
         });
+        self.map_acked = map_acked;
         let requeued_reliable = lost.len();
         if requeued_reliable != 0 {
             lost.extend(self.reliable.drain(..));

@@ -224,6 +224,10 @@ type MeshRecords = (Vec<[f32; 3]>, Vec<Record>, Vec<u8>);
 /// mover's bits ([`MOVER`]). `native_flags` packs holder masks as the
 /// client does (`0x7FF78A6B8FC0`), else in the movement cache's historical
 /// packing.
+///
+/// A prop with breakable zones is left out, unless it breaks on each client
+/// by itself ([`BreakableModel::client_only`]): its shapes go when its zones
+/// break, so the server's scene owns them (`crate::map_breakables`).
 pub(crate) fn map_shapes(
     install: &Install,
     map: u64,
@@ -251,6 +255,11 @@ pub(crate) fn map_shapes(
             }
         };
         let Some((model, look)) = model else { continue };
+        if entity.zone_count != 0
+            && breakable_model(install, entity.definition)?.is_some_and(|found| !found.client_only)
+        {
+            continue;
+        }
         let look = model_look_override(&entity).unwrap_or(look);
         let number = match index.get(&(model, look)) {
             Some(number) => *number,
@@ -298,31 +307,60 @@ pub(crate) fn map_shapes(
 /// models without static shapes (see the collision test).
 fn root_model(install: &Install, definition: u64) -> Option<(u64, u64)> {
     let asset = install.stu(definition).ok()?;
-    first_model(&asset, false)
+    let found = component_models(&asset).find(|found| !found.client_only)?;
+    Some((found.model, found.look))
 }
 
-fn first_model(asset: &Asset, include_client_only: bool) -> Option<(u64, u64)> {
-    let Stu::Map(entries) = asset.root()?.get("m_componentMap")? else {
-        return None;
+/// A model component's model and look, and its inline `STUBreakableConfig`:
+/// whether each client breaks it by itself (`m_clientOnly`) and whether its
+/// zones can't break (`06CC8602`); both false when the asset leaves the
+/// config out (the class's defaults, `0x7FF78A368C10`).
+#[derive(Clone, Copy)]
+pub(crate) struct BreakableModel {
+    pub model: u64,
+    pub look: u64,
+    pub client_only: bool,
+    pub invulnerable: bool,
+}
+
+/// The model a definition's breakable zones belong to: its first model
+/// component's, client-only or not.
+pub(crate) fn breakable_model(
+    install: &Install,
+    definition: u64,
+) -> Result<Option<BreakableModel>> {
+    Ok(component_models(&install.stu(definition)?).next())
+}
+
+/// The definition's model components that name a model, in component map
+/// order.
+fn component_models(asset: &Asset) -> impl Iterator<Item = BreakableModel> + '_ {
+    let entries = match asset.root().and_then(|root| root.get("m_componentMap")) {
+        Some(Stu::Map(entries)) => entries.as_slice(),
+        _ => &[],
     };
     entries
         .iter()
         .filter_map(|(_, index)| asset.instances.get((*index)?)?.as_ref())
         .filter(|object| object.class == MODEL_COMPONENT)
-        .find_map(|component| {
+        .filter_map(|component| {
             let Some(Stu::Guid(model)) = component.get("m_model") else {
                 return None;
             };
-            let client_only = component
+            let config = component
                 .get("m_breakableConfig")
-                .and_then(|config| asset.resolve(config))
-                .and_then(|config| config.get("m_clientOnly"))
-                .is_some_and(|value| matches!(value, Stu::Int(1) | Stu::UInt(1)));
+                .and_then(|config| asset.resolve(config));
+            let set = |value: Option<&Stu>| matches!(value, Some(Stu::Int(1) | Stu::UInt(1)));
             let look = match component.get("m_look") {
                 Some(Stu::Guid(look)) => *look,
                 _ => 0,
             };
-            (*model != 0 && (include_client_only || !client_only)).then_some((*model, look))
+            (*model != 0).then_some(BreakableModel {
+                model: *model,
+                look,
+                client_only: set(config.and_then(|config| config.get("m_clientOnly"))),
+                invulnerable: set(config.and_then(|config| config.stored(0x06CC_8602))),
+            })
         })
 }
 
@@ -397,8 +435,7 @@ pub(crate) fn definition_query_shapes(
     mask: u16,
     look_override: Option<u64>,
 ) -> Result<Option<(u64, Vec<ModelPart>)>> {
-    let asset = install.stu(definition)?;
-    let Some((model, look)) = first_model(&asset, true) else {
+    let Some(BreakableModel { model, look, .. }) = breakable_model(install, definition)? else {
         return Ok(None);
     };
     let read = read_model_parts(
@@ -429,24 +466,8 @@ pub(crate) fn definition_query_shapes(
 /// The entity's STUModelComponent models and whether each is a client-only
 /// breakable (m_breakableConfig m_clientOnly = 1), in component map order.
 pub(crate) fn model_components(asset: &Asset) -> Vec<(u64, bool)> {
-    let Some(Stu::Map(entries)) = asset.root().and_then(|root| root.get("m_componentMap")) else {
-        return Vec::new();
-    };
-    entries
-        .iter()
-        .filter_map(|(_, index)| asset.instances.get((*index)?)?.as_ref())
-        .filter(|object| object.class == MODEL_COMPONENT)
-        .filter_map(|object| {
-            let Some(Stu::Guid(model)) = object.get("m_model") else {
-                return None;
-            };
-            let client_only = object
-                .get("m_breakableConfig")
-                .and_then(|config| asset.resolve(config))
-                .and_then(|config| config.get("m_clientOnly"))
-                .is_some_and(|value| matches!(value, Stu::Int(1) | Stu::UInt(1)));
-            (*model != 0).then_some((*model, client_only))
-        })
+    component_models(asset)
+        .map(|found| (found.model, found.client_only))
         .collect()
 }
 

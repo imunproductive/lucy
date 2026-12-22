@@ -1161,6 +1161,11 @@ impl RoomState {
                     Some(world) if simulate => peer.world.movement(&world.scene, tick),
                     _ => Vec::new(),
                 };
+                let map_bits = self
+                    .room
+                    .world
+                    .as_ref()
+                    .and_then(|world| world.scene.map_bits());
                 peer.send_frame(
                     &self.schemas,
                     &mut self.links,
@@ -1169,6 +1174,7 @@ impl RoomState {
                     tick,
                     movements,
                     drain,
+                    map_bits,
                     clock(),
                 );
             }
@@ -1185,6 +1191,7 @@ impl RoomState {
                     tick,
                     Vec::new(),
                     true,
+                    None,
                     clock(),
                 );
             }

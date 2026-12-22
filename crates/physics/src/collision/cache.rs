@@ -1,6 +1,6 @@
 //! Prepared static collision geometry for retail build 104319.
 //!
-//! Version 8 keeps every native shape descriptor word a scene query reads
+//! Version 9 keeps every native shape descriptor word a scene query reads
 //! (`0x7FF789D044F0`): the body category (proxy `+144`), the admission mask
 //! (`+146`), the low material and high surface words of solids and of every
 //! triangle (`0x7FF789CF3B20` copies triangle `+24/+26`), the chunk's
@@ -22,8 +22,9 @@ use serde::{Deserialize, Deserializer, de};
 use serde_json::Value;
 
 pub const MAGIC: &[u8; 8] = b"OW174COL";
-/// Native descriptor words, chunk round tables and mesh BVHs.
-pub const VERSION: u32 = 8;
+/// Native descriptor words, chunk round tables and mesh BVHs, without the
+/// props that can break (the scene owns those, `lucy_assets` `props`).
+pub const VERSION: u32 = 9;
 pub const RAY_GEOMETRY: &str = "expanded-static-rays";
 pub const RAY_PROP_SCOPE: &str = "indexed-static-models";
 pub const RAY_ROOT_PROP_SCOPE: &str = "indexed-and-authenticated-roots";

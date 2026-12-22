@@ -39,9 +39,10 @@ use crate::{
     bot_script::SeenRocket,
     bots::{BOT_ENTITY, BOT_RECORD_DELAY, Bot},
     hitscan::{
-        ActorTarget, HitscanShot, Impact, TargetHistory, TargetPose, TargetRelation, ViewFrame,
+        ActorTarget, HitscanShot, Impact, ShotContact, TargetHistory, TargetPose, TargetRelation,
+        ViewFrame,
     },
-    projectile_flight::{FlightEnd, ProjectileActorContact, ProjectileFlight},
+    projectile_flight::{ContactKind, FlightEnd, ProjectileActorContact, ProjectileFlight},
     projectiles::{
         FieldDeliver, FieldIds, FiredProjectile, ProjectileActorKey, ProjectileEvent, SeenIds,
         ShotKey,
@@ -1282,7 +1283,7 @@ impl Combat {
         } else {
             None
         };
-        let impact = {
+        let met = {
             let (mut wall, bot_scripts, bots, _) = scene.projectile_rays_and_bots();
             let eligible = |entity| {
                 let enemy = target_enemy(&self.players, bots, shooter, free_for_all, entity);
@@ -1316,6 +1317,14 @@ impl Combat {
                 },
             )
             .map_err(io::Error::other)?
+        };
+        let impact = match met {
+            Some(ShotContact::Body(impact)) => Some(impact),
+            Some(ShotContact::Map(wall)) => {
+                scene.map_impact(wall.entity, wall.node, ray.hit.physical);
+                None
+            }
+            None => None,
         };
         if traced {
             tracing::debug!(
@@ -1902,6 +1911,13 @@ impl Combat {
                 aura,
                 instigator: shooter.source,
             }));
+        if let Some(direct) = flight.direct() {
+            for contact in &step.contacts {
+                if let ContactKind::Map { entity, node, .. } = contact.kind {
+                    scene.map_impact(entity, node, direct.physical);
+                }
+            }
+        }
         if let Some((key, entity)) = actor {
             self.projectile_contacts
                 .extend(
