@@ -18,6 +18,8 @@ mod messages;
 mod motions;
 mod move_to;
 mod placement;
+mod placement_probes;
+mod placement_prompt;
 mod rays;
 mod track;
 

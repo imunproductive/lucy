@@ -28,6 +28,11 @@ pub struct PlacementHit {
     pub entity: u32,
     /// Native scene-hit flags, not the triangle's material id.
     pub surface: u32,
+    /// Original primitive hit fraction; never reconstructed from its point.
+    pub fraction: f32,
+    /// The contact world's proxy or the model part it met, for the ground
+    /// query around it.
+    pub shape: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -209,7 +214,7 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
     }
 
     #[allow(clippy::too_many_arguments)] // Native cast inputs plus the VM graph site.
-    fn placement_cast(
+    pub(super) fn placement_cast(
         &mut self,
         id: u16,
         node: &Node,
@@ -247,7 +252,13 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
         }
     }
 
-    fn placement_admits(&mut self, id: u16, node: &Node, name: &str, entity: u32) -> Option<bool> {
+    pub(super) fn placement_admits(
+        &mut self,
+        id: u16,
+        node: &Node,
+        name: &str,
+        entity: u32,
+    ) -> Option<bool> {
         let config = field(&node.fields, name);
         let filter = targets::BodyFilter::read(
             config,

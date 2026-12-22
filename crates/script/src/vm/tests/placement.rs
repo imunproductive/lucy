@@ -44,6 +44,8 @@ impl MapRays for Floor {
             normal: [0.0, 1.0, 0.0],
             entity: 0,
             surface: if self.no_placement { 0x10000 } else { 0 },
+            fraction,
+            shape: 0,
         }))
     }
 

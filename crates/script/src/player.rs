@@ -937,6 +937,30 @@ impl World for PlayerWorld {
         Some((body.eye_position?, [body.yaw_units(), 0]))
     }
 
+    /// The prompt selector's view (`0x7FF789C2D280`): the body's eye and aim,
+    /// its level right, and the masks its team's casts take. Free for all
+    /// (team 4) samples the ground with both team walls.
+    fn placement_prompt_frame(
+        &self,
+        site: Site,
+        entity: u32,
+    ) -> Option<crate::vm::placement_prompt::PlacementPromptFrame> {
+        let (eye, angles) = self.eye(site, entity)?;
+        let team = crate::expr::team_from_filter(self.body_filter);
+        Some(crate::vm::placement_prompt::PlacementPromptFrame {
+            eye: eye.map(|value| value as f32),
+            aim: crate::expr::aim(angles).map(|value| value as f32),
+            right: crate::expr::aim([angles[0].wrapping_add(16_384), 0]).map(|value| value as f32),
+            up: [0.0, 1.0, 0.0],
+            map_mask: match team {
+                0 => 8,
+                1 => 16,
+                _ => 24,
+            },
+            body_mask: if team == 4 { 0x1099 } else { 0x1081 },
+        })
+    }
+
     /// The body's own mover's, as the match gives it each move.
     fn speed_scale(&self, site: Site, entity: u32) -> Option<f64> {
         (self.is_player_site(site) && entity == self.entity)
