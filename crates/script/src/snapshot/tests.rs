@@ -2698,12 +2698,16 @@ fn kill_feed_graphs() -> std::sync::Arc<GraphStore> {
                     "m_outPlug":{"$":"Plug","links":[[1,"m_beginPlug"]],"m_FF3DAF1E":[]},
                 }),
             ),
-            node(
-                1,
-                "STU_B9898052",
-                Some(108),
-                json!({"m_B6A27F9A":{"$":"Plug","links":[[2,"m_inPlug"]]}}),
-            ),
+            {
+                let mut pulser = node(
+                    1,
+                    "STU_B9898052",
+                    Some(108),
+                    json!({"m_B6A27F9A":{"$":"Plug","links":[[2,"m_inPlug"]]}}),
+                );
+                pulser["remote"] = json!(0);
+                pulser
+            },
             {
                 // Its client-only plug posts the kill feed line.
                 let mut post = node(
@@ -2718,7 +2722,7 @@ fn kill_feed_graphs() -> std::sync::Arc<GraphStore> {
         ],
         json!(states),
         json!([0]),
-        json!([]),
+        json!([1]),
         json!([]),
     );
     feed["header"]["m_statesBitCount"] = json!(8);
@@ -2767,11 +2771,15 @@ fn an_actors_first_frame_pulse_is_fresh_to_a_player_already_there() {
                 None,
                 json!({"m_outPlug":{"$":"Plug","links":[[1,"m_beginPlug"]],"m_FF3DAF1E":[]}}),
             ),
-            node(1, "STU_B9898052", Some(0), json!({})),
+            {
+                let mut pulser = node(1, "STU_B9898052", Some(0), json!({}));
+                pulser["remote"] = json!(0);
+                pulser
+            },
         ],
         json!([1]),
         json!([0]),
-        json!([]),
+        json!([1]),
         json!([]),
     );
     raw["header"]["m_statesBitCount"] = json!(8);

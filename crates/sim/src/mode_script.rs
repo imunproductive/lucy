@@ -933,14 +933,16 @@ mod tests {
     /// only that runs the graph's client-only part (`027F`'s
     /// VICTORY/DEFEAT).
     #[test]
-    #[ignore = "requires the derived 104319 data"]
+    #[ignore = "requires the derived 104319 data and the install (Anubis' collision)"]
     fn the_match_end_plays_its_cards_and_then_ends_the_game() {
         use lucy_content::maps::MapCatalog;
         use lucy_script::{snapshot::Seen, timeline::FRAME_MS};
         const ANUBIS: u64 = 0x0800_0000_0000_005b;
         const CARDS: u16 = 7;
         let runtime = lucy_testkit::runtime_dir();
-        let assets = SceneAssets::load(&runtime).unwrap();
+        let assets = SceneAssets::load(&runtime).unwrap().with_collision_build(
+            crate::scene_assets::install_collision_build(lucy_testkit::game_dir()),
+        );
         let catalog = MapCatalog::load(runtime.join("data")).unwrap();
         let mut map = catalog
             .game_map(
