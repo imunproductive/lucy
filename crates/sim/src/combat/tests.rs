@@ -17,7 +17,10 @@ const SHOOTER: Shooter = Shooter {
 #[test]
 #[ignore = "requires a derived 104319 Practice Range scene"]
 fn created_entities_find_their_creators_body_at_birth() {
-    use lucy_script::{player::EntityChange, vm::EntityCreation};
+    use lucy_script::{
+        player::EntityChange,
+        vm::{EntityCreation, Site},
+    };
 
     const CREATOR: u32 = 0xa000_0101;
     const CONTROLLER: u32 = 0xa000_0100;
