@@ -1,0 +1,99 @@
+settings
+{
+	lobby
+	{
+		Max Team 1 Players: 6
+		Max Team 2 Players: 6
+	}
+	modes
+	{
+		Escort
+		{
+			Competitive Rules: Enabled
+			enabled maps
+			{
+				Watchpoint: Gibraltar
+			}
+		}
+		General
+		{
+			Game Mode Start: Immediately
+			Hero Limit: Off
+		}
+	}
+}
+rule("Each press of Interact is the next stage")
+{
+	event
+	{
+		Ongoing - Each Player;
+		All;
+		All;
+	}
+	conditions
+	{
+		Is Dummy Bot(Event Player) == False;
+		Is Button Held(Event Player, Interact) == True;
+	}
+	actions
+	{
+		Modify Global Variable(A, Add, 1);
+	}
+}
+rule("1: watch the first checkpoint, an attacker on the payload")
+{
+	event
+	{
+		Ongoing - Each Player;
+		All;
+		All;
+	}
+	conditions
+	{
+		Is Dummy Bot(Event Player) == False;
+		Global Variable(A) == 1;
+	}
+	actions
+	{
+		Teleport(Event Player, Vector(38, -4.5, -65));
+		Set Facing(Event Player, Vector(-0.8, 0, -0.6), To World);
+		Create Dummy Bot(Hero(Reinhardt), Team 2, 5, Vector(34.34, 1.5, -137.59), Vector(0, 0, 1));
+	}
+}
+rule("2: the attacker leaves")
+{
+	event
+	{
+		Ongoing - Each Player;
+		All;
+		All;
+	}
+	conditions
+	{
+		Is Dummy Bot(Event Player) == False;
+		Global Variable(A) == 2;
+	}
+	actions
+	{
+		Destroy Dummy Bot(Team 2, 5);
+	}
+}
+rule("3: onto the payload at its start")
+{
+	event
+	{
+		Ongoing - Each Player;
+		All;
+		All;
+	}
+	conditions
+	{
+		Is Dummy Bot(Event Player) == False;
+		Global Variable(A) == 3;
+	}
+	actions
+	{
+		Teleport(Event Player, Vector(34.34, 1.5, -137.59));
+		Set Facing(Event Player, Vector(0.69, 0, 0.72), To World);
+	}
+}
