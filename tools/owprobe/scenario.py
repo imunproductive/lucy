@@ -296,8 +296,13 @@ def open_match(lucy, hero, script, out, at=None, bots=(), rust_log=None, owner=N
 def run(lucy, hero, script, input_text, out, seconds=10.0, at=None, bots=(), hooks=(), scripts=(), reads=(),
         camera=True, rust_log=None, owner=None, game=None, log=print):
     """One scenario (see the module's doc); returns the summary, also written to `out`/summary.json. `at` and
-    `bots`: where the script puts the player and the dummy bots, checked before the input (`unsettled`)."""
+    `bots`: where the script puts the player and the dummy bots, checked against the map's geometry before the
+    launch (`ground.check`) and in the match before the input (`unsettled`)."""
+    from . import ground
     out = Path(out)
+    maps = re.search(r"enabled maps\s*\{\s*([^\n{}]+?)\s*[\n}]", Path(script).read_text("utf-8"))
+    if at is not None and not (maps and ground.check(maps[1], [("this scenario", at, bots, hero)])):
+        log(f"[scenario] no collision cache of {maps and maps[1]}: the points are not checked (tools.owprobe.ground)")
     with open_match(lucy, hero, script, out, at=at, bots=bots, rust_log=rust_log, owner=owner, game=game,
                     log=log) as (s, picked):
         body = s.probe.info()["body"]

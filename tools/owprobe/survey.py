@@ -30,8 +30,7 @@ import unicodedata
 from collections import defaultdict
 from pathlib import Path
 
-from tools import paths
-
+from . import ground
 from .__main__ import trace
 from .client import Probe, ProbeError
 from .compare import ANSI, POSE, _floats, _names
@@ -39,7 +38,7 @@ from .scenario import AIRBORNE, open_match, parse_bot, server_bodies, settle, su
 from .screenshot import screenshot
 
 HEROES = Path(__file__).parent / "scenarios" / "heroes"
-AT = (24.0, 0.0, -7.0)  # Hanamura: flat and open at y 0.0 from here to z 8, x 22 to 26 (tools.owprobe.ground)
+AT = (24.0, 0.0, -7.0)  # Hanamura: flat and open at y 0.0 from here to z 8, x 22 to 26 (ground.py)
 FACING = (0.0, 0.0, 1.0)
 PLACE_GAP = 0.1  # how far a dummy may stand from its point (m)
 # What a scenario may leave on the player (the dummies are new in each).
@@ -365,24 +364,6 @@ def judge(folder, ability, graphs, body, watch, log):
     return result
 
 
-def check_ground(abilities, at, hero):
-    """RuntimeError when a scenario puts the player or a dummy into the map's geometry, off the floor or out of the
-    player's sight, naming the slot and the point: checked in the map's collision cache, before the game starts."""
-    from .ground import Ground, scenario_problems
-    from .session import AGENT_SEED
-    folders = [f.parent for f in [*AGENT_SEED.glob("*/cache/*/collision/0165.col"),
-                                  *paths.LUCY_STATE.glob("cache/*/collision/0165.col")]]
-    if not folders:
-        raise RuntimeError(f"no collision cache of Hanamura under {AGENT_SEED} or {paths.LUCY_STATE}: the dummies' "
-                           "points can't be checked")
-    ground = Ground(folders[0], at)
-    found = [f"{ability['name']}: {problem}" for ability in abilities
-             for problem in scenario_problems(ground, tuple(ability.get("at", at)),
-                                              [parse_bot(b) for b in ability.get("bots", ())], hero)]
-    if found:
-        raise RuntimeError("bad scenario points:\n  " + "\n  ".join(found))
-
-
 def misplaced(bots, poses, player):
     """The dummies that don't stand at their points: no grounded server body within PLACE_GAP of one."""
     out = []
@@ -397,7 +378,9 @@ def misplaced(bots, poses, player):
 
 def run(lucy, hero, abilities, graphs, out, at=AT, facing=FACING, rust_log=None, owner=None, game=None, log=print):
     out = Path(out)
-    check_ground(abilities, at, hero)
+    if not ground.check("Hanamura", [(a["name"], tuple(a.get("at", at)), [parse_bot(b) for b in a.get("bots", ())], hero)
+                                     for a in abilities]):
+        raise RuntimeError("no collision cache of Hanamura: the dummies' points can't be checked")
     out.mkdir(parents=True, exist_ok=True)
     script = out / "scenario.workshop"
     script.write_text(survey_script(abilities, at, facing), encoding="utf-8")

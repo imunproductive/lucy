@@ -1,8 +1,8 @@
 """Whether a scenario's points are open floor, from the map's collision caches (`<state>/cache/104319/collision/`), so
 no game is needed: a dummy made inside a wall can't be hit or seen, and an ability then looks broken that isn't.
 
-    python -m tools.owprobe.ground --cache <collision folder> tools/owprobe/scenarios/heroes/*.json
-    python -m tools.owprobe.ground --cache <collision folder> --floor 5.5,0,-3.078 --floor 8.5,0.2,6
+    python -m tools.owprobe.ground tools/owprobe/scenarios/heroes/*.json
+    python -m tools.owprobe.ground --floor 24,0,-7 --floor 8.5,0.2,6 [--map Hanamura]
 
 For the player and each dummy: a floor within FLOOR_GAP of the requested height, no solid geometry in the room a
 body takes above step height, and (dummies) a clear line from the player's eye to the chest, unless the bot says
@@ -20,7 +20,6 @@ from pathlib import Path
 
 import numpy as np
 
-HANAMURA = 0x165
 SENSOR = 0x800  # the body category of trigger volumes: nothing stands on or stops at them
 PLAYER_BITS = 0x18  # the categories of the two teams' bodies in a surface's mask
 FLOOR_GAP = 0.3
@@ -168,7 +167,7 @@ class Ground:
 
     REACH = 25.0
 
-    def __init__(self, folder, around, map=HANAMURA):
+    def __init__(self, folder, around, map):
         low, high = (tuple(float(v) + side for v in around) for side in (-self.REACH, self.REACH))
         tris, masks = triangles(str(Path(folder) / f"{map:04X}.col"), low, high)
         self.solid = tris[masks & PLAYER_BITS != 0]
@@ -213,6 +212,40 @@ class Ground:
         return out
 
 
+def cache_of(name):
+    """(the folder of derived game data with a map's collision caches, the map's id) by its English name, from the
+    agents' seed, the tools' state folder or the test data (which has the most maps); None without one."""
+    from tools import paths
+
+    from .session import AGENT_SEED
+    for data in (*AGENT_SEED.glob("*/cache/104319"), *paths.LUCY_STATE.glob("cache/104319"),
+                 *(paths.LUCY / "target" / "lucy-test-data" / "104319").glob("*"),
+                 *Path("D:/Work/Coding/ORPHEUS/target/lucy-test-data/104319").glob("*")):
+        try:
+            maps = json.loads((data / "data" / "extracted_maps.json").read_text("utf-8"))
+        except OSError:
+            continue
+        for guid in sorted(g for g, m in maps.items() if (m.get("Name") or "").lower() == name.lower()):
+            number = int(guid.split(".")[0], 16)
+            if all((data / "collision" / f"{number:04X}{kind}").is_file() for kind in (".col", ".rays.col")):
+                return data / "collision", number
+    return None
+
+
+def check(name, scenarios):
+    """RuntimeError when a scenario on map `name` puts the player or a dummy into the map's geometry, off the floor
+    or out of the player's sight, with the slot and the point. `scenarios`: (title, at, bots, hero) each. False when
+    no collision cache of the map is at hand (nothing was checked)."""
+    found = cache_of(name)
+    if not found:
+        return False
+    problems = [f"{title}: {problem}" for title, at, bots, hero in scenarios
+                for problem in scenario_problems(Ground(found[0], tuple(at), found[1]), at, bots, hero)]
+    if problems:
+        raise RuntimeError("bad scenario points:\n  " + "\n  ".join(problems))
+    return True
+
+
 def scenario_problems(ground, at, bots, hero=None):
     """The problems of one scenario: the player at `at` and its `bots` (tools.owprobe.scenario.Bot)."""
     out = ground.problems("the player", at, size=SIZES.get(hero, SIZE))
@@ -235,21 +268,24 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="python -m tools.owprobe.ground", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("files", nargs="*", help="hero scenario files (scenarios/heroes/*.json)")
-    ap.add_argument("--cache", required=True, help="the folder with 0165.col and 0165.rays.col")
+    ap.add_argument("--map", default="Hanamura")
     ap.add_argument("--floor", type=parse_vector, action="append", default=[], help="print a point's floor and room")
     args = ap.parse_args(argv)
+    found = cache_of(args.map)
+    if not found:
+        ap.error(f"no collision cache of {args.map}")
     for point in args.floor:
-        ground = Ground(args.cache, point)
+        ground = Ground(found[0], point, found[1])
         print(point, "floor", ground.floor(point), ground.problems("a body", point) or "open")
     bad = 0
     for path in args.files:
         data = json.loads(Path(path).read_text("utf-8"))
-        ground = Ground(args.cache, tuple(data.get("at", AT)))
         for ability in data["abilities"]:
             at = tuple(ability.get("at", data.get("at", AT)))
-            found = scenario_problems(ground, at, [parse_bot(b) for b in ability.get("bots", ())], data["hero"])
-            bad += bool(found)
-            for problem in found:
+            problems = scenario_problems(Ground(found[0], at, found[1]), at,
+                                         [parse_bot(b) for b in ability.get("bots", ())], data["hero"])
+            bad += bool(problems)
+            for problem in problems:
                 print(f"{data['hero']} / {ability['name']}: {problem}")
     print(f"{bad} scenarios with a bad point")
     return 1 if bad else 0
