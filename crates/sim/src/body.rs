@@ -24,7 +24,11 @@ pub const OWN_CREATE_LEAD: u32 = 18;
 
 pub struct BodyCreate<'a> {
     pub entity: u32,
+    /// The entity definition, independent of its hero identity and pools.
+    pub definition: u64,
     pub hero: &'a Hero,
+    /// Component123 resource actually published at birth, not pool context.
+    pub hero_resource: Option<u64>,
     /// The body's filter bits (component 26, `scene::body_filter`): its
     /// team's (the shared free-for-all one if applicable) and its kind.
     pub filter: u64,
@@ -125,18 +129,23 @@ pub fn body_create(input: BodyCreate<'_>, view: BodyView<'_>, pools: &PoolCatalo
     let health = input
         .health
         .unwrap_or_else(|| pools.body_pools(input.hero.guid).vitals().component());
-    let mut components = vec![
-        health,
-        Component {
-            index: 26,
-            fields: vec![Some(ComponentValue::Id(input.filter))],
-        },
-        Component {
+    let mut components = Vec::with_capacity(
+        2 + usize::from(input.hero_resource.is_some())
+            + usize::from(input.tags.is_some())
+            + usize::from(matches!(&view, BodyView::Owner { leases, .. } if !leases.is_empty())),
+    );
+    components.push(health);
+    components.push(Component {
+        index: 26,
+        fields: vec![Some(ComponentValue::Id(input.filter))],
+    });
+    if let Some(hero) = input.hero_resource {
+        components.push(Component {
             index: 123,
-            fields: vec![Some(ComponentValue::Id(input.hero.guid))],
-        },
-    ];
-    let mut definition = Create::new(input.hero.body, Vec::new());
+            fields: vec![Some(ComponentValue::Id(hero))],
+        });
+    }
+    let mut definition = Create::new(input.definition, Vec::new());
     // The owner's create puts his body's state [`OWN_CREATE_LEAD`] frames
     // past the packet's frame. His client keeps every body's movement
     // states, his own one's too, and takes a later record into them only
@@ -273,7 +282,9 @@ mod tests {
         let update = body_create(
             BodyCreate {
                 entity: BODY,
+                definition: hero.body,
                 hero: &hero,
+                hero_resource: Some(hero.guid),
                 filter: TEAM_BIT << 1,
                 position: [54.56507, 1.0, 42.14788],
                 yaw: -31000,
@@ -437,7 +448,9 @@ mod tests {
         let update = body_create(
             BodyCreate {
                 entity: 0xa000_0201,
+                definition: hero.body,
                 hero: &hero,
+                hero_resource: Some(hero.guid),
                 filter: TEAM_BIT,
                 position: pose.position,
                 yaw: pose.yaw,
@@ -556,6 +569,55 @@ mod tests {
     }
 
     #[test]
+    fn explicit_definition_keeps_hero_identity_and_default_pools() {
+        let hero = Hero {
+            guid: SOLDIER,
+            name: "Soldier: 76".into(),
+            role: "Damage".into(),
+            body: 0x0400_0000_0000_03cf,
+        };
+        let native = 0x0400_0000_0000_0407;
+        let pools = PoolCatalog::default();
+        let create_for = |hero_resource| {
+            body_create(
+                BodyCreate {
+                    entity: BODY,
+                    definition: native,
+                    hero: &hero,
+                    hero_resource,
+                    filter: TEAM_BIT,
+                    position: [0.0; 3],
+                    yaw: 0,
+                    skin: SkinTheme::default(),
+                    health: None,
+                    tags: None,
+                },
+                BodyView::Observer {
+                    pose: Movement::default(),
+                    gravity: 1.75,
+                },
+                &pools,
+            )
+        };
+        let update = create_for(Some(hero.guid));
+        let create = definition(&update);
+        assert_ne!(native, hero.body);
+        assert_eq!(create.definition, native);
+        assert_eq!(
+            create.components[0],
+            pools.body_pools(hero.guid).vitals().component()
+        );
+        assert_eq!(
+            create.components[2].fields,
+            [Some(ComponentValue::Id(hero.guid))]
+        );
+        let unbound = create_for(None);
+        let unbound = definition(&unbound);
+        assert_eq!(unbound.definition, native);
+        assert_eq!(unbound.components, create.components[..2]);
+    }
+
+    #[test]
     #[ignore = "requires the derived 104319 hero and graph catalogs"]
     fn all_heroes_match_python_owner_and_observer_create_bytes() {
         use lucy_content::heroes::HeroCatalog;
@@ -603,7 +665,9 @@ mod tests {
                 let body = body_create(
                     BodyCreate {
                         entity: BODY,
+                        definition: hero.body,
                         hero,
+                        hero_resource: Some(hero.guid),
                         filter: TEAM_BIT << (index % 2),
                         position: pose.position,
                         yaw: pose.yaw,

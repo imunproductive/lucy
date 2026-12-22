@@ -822,6 +822,7 @@ mod tests {
             published_hero: None,
             entity: BODY,
             velocity: None,
+            possession: lucy_script::expr::BodyPossession::same(Some(BODY)),
             team: Some(0),
             dead: false,
             filter: crate::scene::body_filter(lucy_script::vm::BodyRole::Hero, 0x80_0000, false),
@@ -1030,6 +1031,7 @@ mod tests {
             published_hero: None,
             entity: BODY,
             velocity: None,
+            possession: lucy_script::expr::BodyPossession::same(Some(BODY)),
             team: Some(0),
             dead: false,
             filter: crate::scene::body_filter(lucy_script::vm::BodyRole::Hero, 0x80_0000, false),
@@ -1151,7 +1153,9 @@ mod tests {
                 112,
             )
             .unwrap();
-        controller.possessed(BODY, SOLDIER);
+        controller
+            .possessed(lucy_script::expr::BodyPossession::same(Some(BODY)), SOLDIER)
+            .unwrap();
         let picker = controller.change_scope(113, scope_126).unwrap().unwrap();
         controller.take_messages();
         let pick = Variables::from([(0x08e6, Value::Asset(ANA)), (0x08e7, Value::Bool(true))]);
@@ -1251,6 +1255,7 @@ mod tests {
             published_hero: None,
             entity,
             velocity: None,
+            possession: lucy_script::expr::BodyPossession::same(Some(entity)),
             team: Some(team),
             dead,
             filter: crate::scene::body_filter(
@@ -1390,6 +1395,7 @@ mod tests {
             published_hero: None,
             entity: 0xa000_0101,
             velocity: None,
+            possession: lucy_script::expr::BodyPossession::same(Some(0xa000_0101)),
             team: Some(0),
             dead: false,
             filter: crate::scene::body_filter(lucy_script::vm::BodyRole::Hero, 0x80_0000, false),

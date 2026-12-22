@@ -34,7 +34,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use serde_json::Value as Json;
 
 use crate::{
-    expr::EntityRelation,
+    expr::{BodyPossession, EntityRelation},
     graph::GraphStore,
     vm::{
         BodyMove, Component, CooldownWrite, GameMessage, InitFault, MAX_INIT_WORK, PlayRequest,
@@ -160,16 +160,16 @@ pub struct ControllerWorld {
     /// mode in `06FF`; `STU_9AE5FC4C` tests a hero against it, then the
     /// HeroSelect limits).
     pub heroes: Vec<PlayableHero>,
-    /// The body the controller possesses; none before the first spawn.
-    pub body: Option<u32>,
+    /// Component 44's distinct current and primary bodies.
+    pub bodies: BodyPossession,
     /// The hero in the controller's own component 75 (the last
     /// possession's: `scene::Possession`); none before the first.
     /// `STU_93DCDDFD` of the controller reads it, never the body's.
     pub hero: Option<u64>,
-    /// Whether the possessed body is dead: its dead flag #478e, which
-    /// `288B` st95 reads (no graph writes it; `lucy_script::bot::DEAD_FLAG`).
+    /// Whether the current body is dead: its dead flag #478e, which `288B`
+    /// st95 reads (no graph writes it; `lucy_script::bot::DEAD_FLAG`).
     pub body_dead: bool,
-    /// The possessed body's entity variables the graphs read, as the body's
+    /// The current body's entity variables the graphs read, as the body's
     /// script holds them, stacked values included
     /// ([`ControllerScript::sync_body_variables`]): the Training Partner
     /// console's scope 126 on the controller (`265F` st13) reads
@@ -177,7 +177,9 @@ pub struct ControllerWorld {
     /// stacks (st17) while the picker is open.
     body_variables: BTreeMap<u32, Value>,
     /// The same authoritative per-tick entity snapshot all script worlds
-    /// read, including native actors with no scalar variables.
+    /// read, including native actors with no scalar variables. A primary
+    /// body that isn't the current one (D.Va's pilot in her mech) is read
+    /// from it.
     map_variables: Option<Arc<[(u32, Variables)]>>,
     /// Whether the player may pick a hero now (`STU_E4C6AAB4`): the
     /// client reads only component 74 field 6 (ControllerWorld.md, "Client
@@ -216,7 +218,7 @@ impl ControllerWorld {
             entity,
             team: None,
             heroes: Vec::new(),
-            body: None,
+            bodies: BodyPossession::default(),
             hero: None,
             body_dead: false,
             body_variables: BTreeMap::new(),
@@ -245,6 +247,10 @@ impl ControllerWorld {
 
     fn playable(&self, hero: u64) -> Option<&PlayableHero> {
         self.heroes.iter().find(|listed| listed.hero == hero)
+    }
+
+    fn has_body(&self, entity: u32) -> bool {
+        self.bodies.current() == Some(entity) || self.bodies.primary() == Some(entity)
     }
 
     fn owner(&self, config: &Json, operand: &str) -> bool {
@@ -290,14 +296,16 @@ impl World for ControllerWorld {
 
     /// The mode entity's variables come from the bundle (`0C5`
     /// `m_3CE93B76` and the game ruleset's over them), as in `ModeWorld`; of
-    /// the possessed body the world knows its dead flag #478e and the
-    /// variables its graphs read.
+    /// the current body the world knows its dead flag #478e and the
+    /// variables its graphs read, of the other bodies the match's snapshot.
     fn entity_variable(&mut self, entity: u32, id: u32) -> Value {
-        if self.body == Some(entity) {
+        if self.bodies.current() == Some(entity) {
             if id == BODY_DEAD {
                 return Value::Bool(self.body_dead);
             }
-            return self.body_variables.get(&id).cloned().unwrap_or(Value::Null);
+            if let Some(value) = self.body_variables.get(&id) {
+                return value.clone();
+            }
         }
         if let Some(value) = self
             .map_variables
@@ -338,7 +346,11 @@ impl World for ControllerWorld {
             "STU_AC829876" => Some(Value::Bool(true)),
             "STU_9AD08FCC" | "STU_F80D09DB" => Some(Value::Null),
             "STU_3D5F853C" if self.possessed_body(config, "m_entity") => {
-                Some(Value::Bool(self.body.is_some() && !self.body_dead))
+                let dead = self
+                    .bodies
+                    .primary()
+                    .is_none_or(|body| crate::expr::truthy(&self.entity_variable(body, BODY_DEAD)));
+                Some(Value::Bool(!dead))
             }
             _ => None,
         }
@@ -347,7 +359,7 @@ impl World for ControllerWorld {
     fn entity_exists(&self, _site: Site, entity: u32) -> Option<bool> {
         let known = entity == self.entity
             || entity == GAME_MODE_ENTITY
-            || self.body == Some(entity)
+            || self.has_body(entity)
             || self.players.iter().any(|&(player, _)| player == entity)
             || self
                 .map_variables
@@ -357,7 +369,7 @@ impl World for ControllerWorld {
     }
 
     fn entity_team(&self, _site: Site, entity: u32) -> Option<i64> {
-        if entity == self.entity || self.body == Some(entity) {
+        if entity == self.entity || self.has_body(entity) {
             return self.team;
         }
         self.players
@@ -388,25 +400,41 @@ impl World for ControllerWorld {
         (entity == self.entity && tag == RESPAWN_CAMERA_SKIP).then_some(false)
     }
 
-    /// The controller possesses its body, or nothing (entity 0) before the
-    /// first spawn. `STU_DB742151` is the controller itself once it
-    /// possesses a body (component 44), else none; its body's is the
-    /// controller. A controller has no owner (component 72); a human
-    /// controller has no AI control entity.
+    /// Component 44's primary reverse relation remains on the primary
+    /// body, while current-possession belongs only to its current body.
     fn related_entity(
         &mut self,
         _site: Site,
         relation: EntityRelation,
         entity: u32,
     ) -> Option<u32> {
-        let possessing = self.body.map(|_| self.entity);
         match relation {
-            EntityRelation::PossessedBody if entity == self.entity => Some(self.body.unwrap_or(0)),
-            EntityRelation::Controller if entity == self.entity => Some(possessing.unwrap_or(0)),
-            EntityRelation::Controller | EntityRelation::CurrentPossessor
-                if self.body == Some(entity) =>
-            {
-                possessing
+            EntityRelation::PossessedBody if entity == self.entity => {
+                Some(self.bodies.primary().unwrap_or(0))
+            }
+            EntityRelation::CurrentBody if entity == self.entity => {
+                Some(self.bodies.current().unwrap_or(0))
+            }
+            EntityRelation::Controller if entity == self.entity => Some(
+                if self.bodies.current().is_some() || self.bodies.primary().is_some() {
+                    self.entity
+                } else {
+                    0
+                },
+            ),
+            EntityRelation::Controller if self.has_body(entity) => {
+                Some(if self.bodies.primary() == Some(entity) {
+                    self.entity
+                } else {
+                    0
+                })
+            }
+            EntityRelation::CurrentPossessor if self.has_body(entity) => {
+                Some(if self.bodies.current() == Some(entity) {
+                    self.entity
+                } else {
+                    0
+                })
             }
             EntityRelation::Owner if entity == self.entity => Some(0),
             EntityRelation::AiControlEntity if entity == self.entity => Some(0),
@@ -467,7 +495,7 @@ impl World for ControllerWorld {
     /// corrects the client ([`ControllerScript::take_body_moves`]); another
     /// body is not this controller's to move.
     fn move_body(&mut self, _site: Site, body_move: BodyMove) -> bool {
-        if self.body != Some(body_move.body) {
+        if !self.has_body(body_move.body) {
             return false;
         }
         self.body_moves.push(body_move);
@@ -477,7 +505,7 @@ impl World for ControllerWorld {
     /// The possessed body's cooldown waits for the match, which writes it
     /// in the body's script ([`ControllerScript::take_cooldowns`]).
     fn set_ability_cooldown(&mut self, _site: Site, cooldown: CooldownWrite) -> bool {
-        if self.body != Some(cooldown.body) {
+        if !self.has_body(cooldown.body) {
             return false;
         }
         self.cooldowns.push(cooldown);
@@ -851,13 +879,30 @@ impl ControllerScript {
         self.component.play_script(request, &mut self.world)
     }
 
-    /// The controller now possesses `body` playing `hero`: its components
-    /// 44 and 75 (`scene::Possession`).
-    pub fn possessed(&mut self, body: u32, hero: u64) {
-        self.world.body = Some(body);
+    /// Update the controller's native component 44 and selected hero
+    /// (component 75), invalidating states that read either body pointer.
+    pub fn possessed(&mut self, bodies: BodyPossession, hero: u64) -> Result<(), InitFault> {
+        if self.world.bodies == bodies && self.world.hero == Some(hero) {
+            return Ok(());
+        }
+        if self.world.bodies.current() != bodies.current() {
+            self.world.body_dead = false;
+            self.world.body_variables.clear();
+        }
+        self.world.bodies = bodies;
         self.world.hero = Some(hero);
-        self.world.body_dead = false;
-        self.world.body_variables.clear();
+        self.component.natives_changed(
+            &[
+                "STU_F7262B36",
+                "STU_DB742151",
+                "STU_0AC15F78",
+                "STU_00707E1E",
+                "STU_69DBE90D",
+                "STU_93DCDDFD",
+            ],
+            &mut self.world,
+        )?;
+        self.component.run_now(&mut self.world)
     }
 
     /// The native hero/possession change finished. `06E4` has no parameters
@@ -881,7 +926,7 @@ impl ControllerScript {
         Ok(())
     }
 
-    /// The possessed body's entity variables that the graphs read, from
+    /// The current body's entity variables that the graphs read, from
     /// `value_of` (what the body's script holds): each changed one
     /// re-evaluates the states that read it, as on the client, where the
     /// controller's graphs read the body's variables themselves.
@@ -889,28 +934,26 @@ impl ControllerScript {
         &mut self,
         value_of: impl Fn(u32) -> Value,
     ) -> Result<(), InitFault> {
-        let Some(body) = self.world.body else {
+        let Some(body) = self.world.bodies.current() else {
             return Ok(());
         };
-        let changed: Vec<(u32, Value)> = self
+        let ids: Vec<u32> = self
             .component
             .foreign_reads(body)
             .filter(|&id| id != BODY_DEAD)
-            .filter_map(|id| {
-                let value = value_of(id);
-                let known = self.world.body_variables.get(&id).unwrap_or(&Value::Null);
-                (*known != value).then_some((id, value))
-            })
             .collect();
-        for (id, value) in changed {
-            self.world.body_variables.insert(id, value);
-            self.component
-                .foreign_variable_changed(body, id, &mut self.world)?;
+        for id in ids {
+            let value = value_of(id);
+            if self.world.entity_variable(body, id) != value {
+                self.world.body_variables.insert(id, value);
+                self.component
+                    .foreign_variable_changed(body, id, &mut self.world)?;
+            }
         }
         Ok(())
     }
 
-    /// The possessed body died (or, false, lives again): its dead flag
+    /// The current body died (or, false, lives again): its dead flag
     /// #478e, which `288B` st95 reads.
     pub fn set_body_dead(&mut self, dead: bool) {
         self.world.body_dead = dead;
@@ -1021,6 +1064,147 @@ pub struct Multikill {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn distinct_body_pointers_and_both_foreign_snapshots_update_live_graph_reads() {
+        use serde_json::json;
+
+        const PILOT: u32 = 0xa000_0101;
+        const MECH: u32 = 0xa008_0000;
+        let owner = json!({"$":"STU_B5A0CAF0"});
+        let current = json!({"$":"STU_00707E1E","m_00903303":owner});
+        let primary = json!({"$":"STU_0AC15F78","m_entity":owner});
+        let both = json!({"$":"STU_69DBE90D","m_entity":owner});
+        let variable = |id, entity| {
+            json!({
+                "$":"STUConfigVarDynamic","m_identifier":id,"m_60DB8F99":entity
+            })
+        };
+        let foreign = |body| {
+            json!({
+                "$":"STU_919FD47C",
+                "m_expression":{
+                    "m_opcodes":[14,0,7,0,15,0],"m_dynamicVars":[variable(700,false)]
+                },
+                "m_configVars":[body]
+            })
+        };
+        let values = [
+            current.clone(),
+            primary.clone(),
+            both,
+            foreign(current),
+            foreign(primary),
+        ];
+        let mut nodes = vec![json!({
+            "pos":0,"class":"STUStatescriptEntry","uid":0,"rid":0,"remote":-1,
+            "state":null,"client_only":false,"server_only":false,
+            "fields":{"m_outPlug":{"$":"Plug",
+                "links":[[1,"m_beginPlug"],[2,"m_beginPlug"],[3,"m_beginPlug"],
+                         [4,"m_beginPlug"],[5,"m_beginPlug"]],"m_FF3DAF1E":[]}}
+        })];
+        for (index, value) in values.into_iter().enumerate() {
+            let position = index + 1;
+            nodes.push(json!({
+                "pos":position,"class":"STUStatescriptStateStack","uid":position,
+                "rid":position,"remote":-1,"state":index,"client_only":false,"server_only":false,
+                "fields":{"m_ADEB6E05":false,"m_2BBEEAB8":true,
+                    "m_out_Var":variable(600 + index,true),"m_value":value}
+            }));
+        }
+        let graphs = Arc::new(
+            GraphStore::from_json(
+                &serde_json::to_vec(&json!({
+                    "version":1,"bodies":{},"missing":[],"graphs":[{
+                        "index":42,"items":nodes.len(),"nodes":nodes,"states":[1,2,3,4,5],
+                        "entries":[0],"remote":[],"sync_vars":[],"containers":{},
+                        "unknown_nodes":[],"fields":{},
+                        "header":{"m_nodesBitCount":4,"m_statesBitCount":4,
+                            "m_remoteSyncNodesBitCount":4,"m_syncVarsBitCount":4}
+                    }]
+                }))
+                .unwrap(),
+            )
+            .unwrap(),
+        );
+        let mut world = ControllerWorld::new(graphs, 0, CONTROLLER, Unknowns::Refuse);
+        world.bodies = BodyPossession::same(Some(PILOT));
+        let mut script = ControllerScript::start(world, 42, 10).unwrap();
+        assert!(
+            script.snapshot().unwrap().diagnostics.is_empty(),
+            "{:?}",
+            script.snapshot().unwrap().diagnostics
+        );
+        assert_eq!(
+            script.component.foreign_reads(PILOT).collect::<Vec<_>>(),
+            [700],
+            "both body-member expressions must subscribe before snapshot publication"
+        );
+        let read = |script: &ControllerScript, id| script.component.entity_value(id);
+        let snapshot: Arc<[(u32, Variables)]> = Arc::from([
+            (PILOT, Variables::from([(700, Value::Integer(111))])),
+            (MECH, Variables::from([(700, Value::Integer(222))])),
+        ]);
+        script.set_map_variables(&snapshot).unwrap();
+        assert!(Arc::ptr_eq(
+            script.world.map_variables.as_ref().unwrap(),
+            &snapshot
+        ));
+        assert_eq!(read(&script, 603), Value::Integer(111));
+        assert_eq!(read(&script, 604), Value::Integer(111));
+        script
+            .possessed(BodyPossession::new(Some(MECH), Some(PILOT)), SOLDIER)
+            .unwrap();
+        assert_eq!(read(&script, 600), Value::Entity(MECH));
+        assert_eq!(read(&script, 601), Value::Entity(PILOT));
+        assert_eq!(
+            read(&script, 602),
+            Value::Array(vec![Value::Entity(MECH), Value::Entity(PILOT)])
+        );
+        assert_eq!(read(&script, 603), Value::Integer(222));
+        assert_eq!(read(&script, 604), Value::Integer(111));
+        let site = Site {
+            entity: CONTROLLER,
+            instance: 1,
+            graph: 42,
+            node: None,
+        };
+        for (relation, entity, expected) in [
+            (EntityRelation::Controller, PILOT, CONTROLLER),
+            (EntityRelation::Controller, MECH, 0),
+            (EntityRelation::CurrentPossessor, PILOT, 0),
+            (EntityRelation::CurrentPossessor, MECH, CONTROLLER),
+        ] {
+            assert_eq!(
+                script.world.related_entity(site, relation, entity),
+                Some(expected)
+            );
+        }
+        let snapshot = Arc::from([
+            (PILOT, Variables::from([(700, Value::Integer(333))])),
+            (MECH, Variables::from([(700, Value::Integer(444))])),
+        ]);
+        script.set_map_variables(&snapshot).unwrap();
+        assert_eq!(read(&script, 603), Value::Integer(444));
+        assert_eq!(read(&script, 604), Value::Integer(333));
+        // What the current body's script holds now goes before the
+        // snapshot of the tick before, and only for the current body.
+        script.sync_body_variables(|_| Value::Integer(555)).unwrap();
+        assert_eq!(read(&script, 603), Value::Integer(555));
+        assert_eq!(read(&script, 604), Value::Integer(333));
+        script.sync_body_variables(|_| Value::Integer(444)).unwrap();
+        script
+            .possessed(BodyPossession::same(Some(MECH)), SOLDIER)
+            .unwrap();
+        assert_eq!(read(&script, 601), Value::Entity(MECH));
+        assert_eq!(read(&script, 602), Value::Array(vec![Value::Entity(MECH)]));
+        assert_eq!(read(&script, 604), Value::Integer(444));
+        let empty: Arc<[(u32, Variables)]> = Arc::from([]);
+        script.set_map_variables(&empty).unwrap();
+        script.sync_body_variables(|_| Value::Null).unwrap();
+        assert_eq!(read(&script, 603), Value::Null);
+        assert_eq!(read(&script, 604), Value::Null);
+    }
+
     use super::*;
     use crate::timeline::FRAME_MS;
 
@@ -1182,7 +1366,9 @@ mod tests {
         assert!(broadcasts.contains(&(0x070b, role)), "{broadcasts:?}");
         let picked = Variables::from([(0x5d, Value::Asset(SOLDIER))]);
         assert!(broadcasts.contains(&(0x08be, picked)), "{broadcasts:?}");
-        script.possessed(0x20, SOLDIER);
+        script
+            .possessed(BodyPossession::same(Some(0x20)), SOLDIER)
+            .unwrap();
         script.hero_ready(32).unwrap();
         assert_eq!(
             script.snapshot().unwrap().instances[&1]
@@ -1209,7 +1395,9 @@ mod tests {
             .unwrap();
         let dead = script.hero_select(80, HeroSelectRequest::Pick(ANA));
         assert_eq!(dead.unwrap(), state(false, Some(ANA)));
-        script.possessed(0x21, ANA);
+        script
+            .possessed(BodyPossession::same(Some(0x21)), ANA)
+            .unwrap();
         script.hero_ready(80).unwrap();
         assert_eq!(
             script.snapshot().unwrap().instances[&1]
@@ -1222,7 +1410,9 @@ mod tests {
             .unwrap();
         let back = script.hero_select(92, HeroSelectRequest::Pick(SOLDIER));
         assert_eq!(back.unwrap(), state(true, Some(SOLDIER)));
-        script.possessed(0x22, SOLDIER);
+        script
+            .possessed(BodyPossession::same(Some(0x22)), SOLDIER)
+            .unwrap();
         script.hero_ready(92).unwrap();
         assert_eq!(
             script.snapshot().unwrap().instances[&1]
@@ -1264,7 +1454,9 @@ mod tests {
         assert_eq!(close.unwrap(), state(true, None));
         let pick = script.hero_select(30, HeroSelectRequest::Pick(SOLDIER));
         assert_eq!(pick.unwrap(), state(true, Some(SOLDIER)));
-        script.possessed(0x20, SOLDIER);
+        script
+            .possessed(BodyPossession::same(Some(0x20)), SOLDIER)
+            .unwrap();
         script.advance(40).unwrap();
         assert_eq!(script.hero_select_state(), state(false, Some(SOLDIER)));
     }
@@ -1319,7 +1511,9 @@ mod tests {
                 &message.parameters,
             ) == (0x0685, GAME_MODE_ENTITY, &request)
         }));
-        script.possessed(0x20, SOLDIER);
+        script
+            .possessed(BodyPossession::same(Some(0x20)), SOLDIER)
+            .unwrap();
         script.hero_ready(30).unwrap();
         let spawn = Variables::from([(0x3a1, Value::Entity(0x8000_0254)), (0x3d9, Value::Null)]);
         script.receive(RESPAWN_HERE, spawn.clone()).unwrap();

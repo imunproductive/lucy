@@ -149,6 +149,7 @@ fn hit(body: u32, amount: f64) -> PlayerHit {
         body,
         shooter: Shooter {
             source: 0xa000_0201,
+            owner: Some(0xa000_0200),
             team: 1,
             bot: false,
         },
@@ -555,6 +556,7 @@ fn blasted(
     };
     let enemy = Shooter {
         source: 0xa000_0201,
+        owner: Some(0xa000_0200),
         team: 1,
         bot: false,
     };
@@ -958,6 +960,98 @@ fn a_fall_after_an_enemys_knock_is_the_enemys_kill() {
                 final_blow: true,
             },
         ]
+    );
+}
+
+/// A retired source has no world or body membership to look up. Its
+/// captured participant still receives damage and later elimination credit.
+#[test]
+#[ignore = "requires a derived 104319 Practice Range pack"]
+fn damage_from_a_retired_body_keeps_participant_credit() {
+    const ATTACKER: u32 = 0xa000_0200;
+    const RETIRED_BODY: u32 = 0x9012_3456;
+    let scene = scene();
+    let card = PlayerCard::default();
+    let viewer = viewer(&card);
+    let mut world = spawned(&scene, &viewer);
+    place(&mut world, &scene, outside(&scene), 0);
+    world.area_step(&scene, &viewer);
+    let body = world.current_body().unwrap();
+    let (mut stats, mut attacker_stats) = (PlayerStats::default(), PlayerStats::default());
+    let at = Duration::from_secs(5);
+    let mut damage = hit(body, 1.0);
+    damage.shooter = Shooter {
+        source: RETIRED_BODY,
+        owner: Some(ATTACKER),
+        team: 1,
+        bot: false,
+    };
+    let (_, events) = apply_player_hits(
+        &scene,
+        vec![damage],
+        &mut [
+            CombatPlayer {
+                entity: OWNER,
+                world: Some(&mut world),
+                stats: &mut stats,
+            },
+            CombatPlayer {
+                entity: ATTACKER,
+                world: None,
+                stats: &mut attacker_stats,
+            },
+        ],
+        FIRST_TICK,
+        at,
+    );
+    assert!(matches!(
+        events.as_slice(),
+        [PlayerEvent::Damage {
+            attacker: Some(ATTACKER),
+            dealt: 1.0,
+            killed: false,
+            ..
+        }]
+    ));
+    assert_eq!(attacker_stats.value(scene.board_stats().hero_damage), 1.0);
+    assert_eq!(world.recent_attackers(body, at), [ATTACKER]);
+
+    // A later self-kill has no enemy final blow, but credits the recorded
+    // participant's recent damage even though its source body is absent.
+    damage.amount = ENVIRONMENT_DAMAGE;
+    damage.shooter = Shooter {
+        source: body,
+        owner: Some(OWNER),
+        team: 0,
+        bot: false,
+    };
+    let (notices, _) = apply_player_hits(
+        &scene,
+        vec![damage],
+        &mut [
+            CombatPlayer {
+                entity: OWNER,
+                world: Some(&mut world),
+                stats: &mut stats,
+            },
+            CombatPlayer {
+                entity: ATTACKER,
+                world: None,
+                stats: &mut attacker_stats,
+            },
+        ],
+        FIRST_TICK + 1,
+        at + Duration::from_millis(16),
+    );
+    assert!(world.body_dead());
+    assert_eq!(attacker_stats.value(scene.board_stats().eliminations), 1.0);
+    assert_eq!(attacker_stats.value(FINAL_BLOWS), 0.0);
+    assert_eq!(
+        notices[0],
+        [CombatNotice::Death {
+            source: body,
+            killed_by: false
+        }]
     );
 }
 
@@ -1520,6 +1614,7 @@ fn direct_force_refuses_invulnerable_dead_and_replaced_player_bodies() {
     let body = world.current_body().unwrap();
     let by = Shooter {
         source: 0xa000_0201,
+        owner: Some(0xa000_0200),
         team: 1,
         bot: false,
     };

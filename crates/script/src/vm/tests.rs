@@ -5845,6 +5845,7 @@ const SECOND_ENEMY: u32 = 0xa000_0302;
 
 fn body(entity: u32, team: u8, feet: [f64; 3]) -> TargetCandidate {
     TargetCandidate {
+        possession: expr::BodyPossession::same(Some(entity)),
         published_hero: None,
         entity,
         velocity: None,
@@ -5951,8 +5952,25 @@ fn the_participants_bodies_are_the_listed_bodies_of_players() {
         ..body(ALLY, 1, [0.0; 3])
     };
     let world = Bodies(vec![player(ENEMY), training_bot, player(SEARCHER)]);
-    assert_eq!(world.participant_bodies(site), Some(vec![ENEMY, SEARCHER]));
-    assert_eq!(EmptyWorld.participant_bodies(site), None);
+    for primary in [false, true] {
+        assert_eq!(
+            world.participant_bodies(site, primary),
+            Some(vec![ENEMY, SEARCHER])
+        );
+        assert_eq!(EmptyWorld.participant_bodies(site, primary), None);
+    }
+    // One player's pilot kept behind the mech he plays.
+    let bodies = expr::BodyPossession::new(Some(SECOND_ENEMY), Some(ENEMY));
+    let mut kept = player(ENEMY);
+    kept.possession = bodies;
+    let mut played = player(SECOND_ENEMY);
+    played.possession = bodies;
+    let world = Bodies(vec![played, kept]);
+    assert_eq!(
+        world.participant_bodies(site, false),
+        Some(vec![SECOND_ENEMY])
+    );
+    assert_eq!(world.participant_bodies(site, true), Some(vec![ENEMY]));
 }
 
 #[test]

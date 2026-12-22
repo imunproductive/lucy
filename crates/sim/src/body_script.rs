@@ -147,6 +147,8 @@ pub struct PlayerBodyFactory {
     mode: u64,
     ruleset: u64,
     hero: u64,
+    definition: u64,
+    hero_body: bool,
     roots: Vec<Root>,
     variables: Variables,
     pools: Option<HealthPools>,
@@ -157,7 +159,40 @@ pub struct PlayerBodyFactory {
     mode_body: ModeBody,
 }
 
+pub(crate) fn definition_hero(
+    body: &lucy_script::graph::Body,
+    source_hero: u64,
+) -> io::Result<u64> {
+    body.hero.as_deref().map_or(Ok(source_hero), |hero| {
+        parse_guid(hero).ok_or_else(|| unsupported("the body definition has an invalid hero GUID"))
+    })
+}
+
+/// Native hero inputs shared by ordinary creation and graph-created forms.
+/// These are not graph state: 0B8B and the hero's graphs only read them.
+pub(crate) fn extend_native_hero_variables(
+    variables: &mut Variables,
+    graphs: &GraphStore,
+    hero: u64,
+    mode: u64,
+    ruleset: u64,
+    ult_generation: Option<Variables>,
+) {
+    if let Some(values) = ult_generation {
+        variables.extend(values);
+    } else {
+        variables.extend(lucy_script::ultimate::generation_variables(|key| {
+            graphs.ruleset_value(key, hero, mode, ruleset)
+        }));
+    }
+    variables.extend(
+        hero_setting_variables(&HeroSettings::default(), hero)
+            .filter(|(_, value)| *value != Value::Null),
+    );
+}
+
 impl PlayerBodyFactory {
+    #[cfg(any(test, feature = "fixtures"))]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn prepare(
         graphs: Arc<GraphStore>,
@@ -173,30 +208,59 @@ impl PlayerBodyFactory {
         mode_body: ModeBody,
         probe: OwnerBodySpawn,
     ) -> io::Result<Self> {
+        Self::prepare_definition(
+            graphs,
+            codecs,
+            mode,
+            ruleset,
+            hero,
+            hero.body,
+            pools,
+            controller_on_fire,
+            combat,
+            unknowns,
+            ult_generation,
+            mode_body,
+            Some(probe),
+        )
+    }
+
+    /// Prepare native services for this definition without probing when
+    /// adopting an already running actor. Native definitions may inherit
+    /// their hero from the graph that created them.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_definition(
+        graphs: Arc<GraphStore>,
+        codecs: Arc<CodecTable>,
+        mode: u64,
+        ruleset: u64,
+        hero: &Hero,
+        definition: u64,
+        pools: Option<HealthPools>,
+        controller_on_fire: bool,
+        combat: BodyCombat,
+        unknowns: Unknowns,
+        ult_generation: Option<Variables>,
+        mode_body: ModeBody,
+        probe: Option<OwnerBodySpawn>,
+    ) -> io::Result<Self> {
         let body = graphs
             .bodies()
-            .get(&hero.body)
-            .filter(|body| body.hero.as_deref().and_then(parse_guid) == Some(hero.guid))
-            .ok_or_else(|| {
-                unsupported("the hero body definition is absent from the graph bundle")
-            })?;
+            .get(&definition)
+            .or_else(|| graphs.entity_body(definition))
+            .ok_or_else(|| unsupported("the body definition is absent from the graph bundle"))?;
+        let hero_guid = definition_hero(body, hero.guid)?;
+        let hero_body = body.hero_body;
         let roots = lucy_script::vm::player_roots(body, &graphs).map_err(unsupported)?;
         let health = pools.unwrap_or(FALLBACK_POOLS).total();
         let mut variables = lucy_script::vm::player_entity_variables(body, health, health);
-        // The ruleset's ultimate generation settings, which `0B8B` reads as
-        // entity variables (`lucy_script::ultimate`), a match's own
-        // ruleset first (a Workshop script's), or the override.
-        variables.extend(ult_generation.unwrap_or_else(|| {
-            lucy_script::ultimate::generation_variables(|key| {
-                graphs.ruleset_value(key, hero.guid, mode, ruleset)
-            })
-        }));
-        // The hero settings its graphs read, at their defaults; what the
-        // client sent replaces them once the body runs (`WorldDelivery`).
-        variables.extend(
-            hero_setting_variables(&HeroSettings::default(), hero.guid)
-                .into_iter()
-                .filter(|(_, value)| *value != Value::Null),
+        extend_native_hero_variables(
+            &mut variables,
+            &graphs,
+            hero_guid,
+            mode,
+            ruleset,
+            ult_generation,
         );
         let target_tags = body.target_tags.clone();
         let mut factory = Self {
@@ -204,7 +268,9 @@ impl PlayerBodyFactory {
             codecs,
             mode,
             ruleset,
-            hero: hero.guid,
+            hero: hero_guid,
+            definition,
+            hero_body,
             roots,
             variables,
             pools,
@@ -218,6 +284,9 @@ impl PlayerBodyFactory {
         // debug build) leaves the body without it, as a mode graph that
         // doesn't run whole leaves the mode entity to the match flow
         // (`crate::mode_script`).
+        let Some(probe) = probe else {
+            return Ok(factory);
+        };
         if let Err(error) = factory.probe(probe) {
             if factory.mode_body.scripts.is_empty() {
                 return Err(error);
@@ -274,6 +343,7 @@ impl PlayerBodyFactory {
             self.hero,
         );
         world.ruleset = self.ruleset;
+        world.body = Some(self.definition);
         world.ai = spawn.ai;
         world.position = spawn.pose.position;
         world.mode_random = Some(spawn.mode_random);
@@ -361,12 +431,106 @@ impl PlayerBodyFactory {
                 .is_some_and(|graph| graph.sends_message(RESPAWN_READY))
         });
         world.vitals.clear_changed();
+        self.finish(
+            component,
+            world,
+            spawn,
+            respawn_counter,
+            counted.is_some() && respawn_counter,
+            pose,
+        )
+    }
+
+    /// Transfer the exact live VM and world without resetting actor roots,
+    /// variables or pools. Hero forms acquire their mode graph once.
+    pub(crate) fn adopt_actor(
+        &self,
+        mut spawn: OwnerBodySpawn,
+        actor: crate::spawned::Actor,
+        map: Option<BodyMap>,
+    ) -> io::Result<PlayerBodyRuntime> {
+        if spawn.quanta != RETAIL_QUANTA {
+            return Err(unsupported("the owner VM requires the 16 ms retail clock"));
+        }
+        if actor.entity != spawn.entity || actor.creation.definition != self.definition {
+            return Err(unsupported(
+                "the live actor does not match its owner body definition",
+            ));
+        }
+        let (mut component, mut world) = actor.into_parts();
+        let actor_frame = u32::try_from(component.now_ms() / FRAME_MS)
+            .map_err(|_| unsupported("the actor clock exceeds the owner frame range"))?;
+        world.controller = spawn.controller;
+        world.ai = spawn.ai;
+        world.body_filter = spawn.body_filter;
+        world.body = Some(self.definition);
+        world.hero = self.hero;
+        world.unknowns = self.unknowns;
+        world.controller_on_fire = self.controller_on_fire;
+        if self.hero_body {
+            world.team_sizes = self.mode_body.team_sizes.clone();
+        }
+        world.position = spawn.pose.position;
+        world.movement = spawn.pose;
+        if let Some(map) = map {
+            world.map_rays = Some(map.rays);
+            world.map_tags = Some(map.tags);
+            world.volumes = Some(map.volumes);
+        }
+        world.speed_scale.get_or_insert(1.0);
+        world.knockback_scale.get_or_insert(1.0);
+        world.eye_height = Some(self.combat.eyes.height(spawn.pose.flags & 2 != 0));
+        // Catch up only when the owner's input clock is ahead. Advancing
+        // retains instance ids and original state start timestamps.
+        if spawn.frame > actor_frame {
+            component
+                .advance_frame(spawn.frame, &mut world)
+                .map_err(unsupported)?;
+        }
+        spawn.frame = u32::try_from(component.now_ms() / FRAME_MS)
+            .map_err(|_| unsupported("the actor clock exceeds the owner frame range"))?;
+        if self.hero_body {
+            let team = team_from_filter(world.body_filter);
+            if let Some(&graph) = self.mode_body.scripts.get(&team) {
+                let running = component.snapshot().is_some_and(|snapshot| {
+                    snapshot
+                        .instances
+                        .values()
+                        .any(|instance| instance.graph == graph)
+                });
+                if !running {
+                    component
+                        .add_instance(graph, Variables::new(), &mut world)
+                        .map_err(unsupported)?
+                        .ok_or_else(|| {
+                            unsupported("the hero form's mode body graph did not start")
+                        })?;
+                    component.run_now(&mut world).map_err(unsupported)?;
+                }
+            }
+        }
+        // Its component recorded no animation plays from its start, so it
+        // has no live model pose: hits meet its definition's rest pose.
+        self.finish(component, world, spawn, false, false, None)
+    }
+
+    fn finish(
+        &self,
+        mut component: Component,
+        mut world: PlayerWorld,
+        spawn: OwnerBodySpawn,
+        respawn_counter: bool,
+        counts_respawn: bool,
+        pose: Option<crate::model_pose::body::BodyPose>,
+    ) -> io::Result<PlayerBodyRuntime> {
         let modifiers = component
             .movement_modifiers(&mut world)
             .map_err(unsupported)?;
         let leases = ProjectileLeases::from_authored(
             &self.graphs,
-            component.snapshot().expect("body startup has a snapshot"),
+            component
+                .snapshot()
+                .ok_or_else(|| unsupported("the live body has no snapshot"))?,
             spawn.slot,
             spawn.frame,
             |instance, raw, config| {
@@ -382,7 +546,7 @@ impl PlayerBodyFactory {
             frame: spawn.frame,
             combat: self.combat.clone(),
             respawn_counter,
-            counts_respawn: counted.is_some() && respawn_counter,
+            counts_respawn,
             pose,
         };
         runtime.log_assumptions();
@@ -862,6 +1026,33 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
 
     fn take_entity_changes(&mut self) -> Vec<lucy_script::player::EntityChange> {
         self.world.take_entity_changes()
+    }
+
+    fn take_possession_changes(&mut self) -> Vec<lucy_script::vm::PossessionChange> {
+        self.world.take_possession_changes()
+    }
+
+    fn set_possession_bodies(
+        &mut self,
+        bodies: lucy_script::expr::BodyPossession,
+    ) -> io::Result<()> {
+        if self.world.bodies == Some(bodies) {
+            return Ok(());
+        }
+        self.world.bodies = Some(bodies);
+        self.component
+            .natives_changed(
+                &[
+                    "STU_F7262B36",
+                    "STU_DB742151",
+                    "STU_0AC15F78",
+                    "STU_00707E1E",
+                    "STU_69DBE90D",
+                ],
+                &mut self.world,
+            )
+            .and_then(|()| self.component.run_now(&mut self.world))
+            .map_err(unsupported)
     }
 
     fn play_script(&mut self, request: &PlayRequest) -> io::Result<bool> {

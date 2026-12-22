@@ -288,13 +288,13 @@ impl<W: World + ?Sized> Context for InstanceContext<'_, W> {
     /// Recorded under the class, as [`Self::native`] records its reads, so
     /// a change of the participants re-evaluates the readers
     /// (`Component::natives_changed`; the client's dependency channel 2).
-    fn participant_bodies(&mut self) -> Option<Vec<u32>> {
+    fn participant_bodies(&mut self, primary: bool) -> Option<Vec<u32>> {
         const CLASS: &str = "STU_BD2D717B";
         self.read_native = true;
         if !self.natives.iter().any(|read| read == CLASS) {
             self.natives.push(CLASS.to_owned());
         }
-        self.world.participant_bodies(self.site)
+        self.world.participant_bodies(self.site, primary)
     }
 
     /// The world's answer, then, for this entity's own controller, every
@@ -424,6 +424,26 @@ impl<W: World + ?Sized> Context for InstanceContext<'_, W> {
 
     fn related_entity(&mut self, relation: EntityRelation, entity: u32) -> Option<u32> {
         self.read_native = true;
+        // Built-in relation configs bypass Context::native. Record their
+        // dependency here as well, so native pointer changes reach stack
+        // readers (which are not polled each frame). 69DBE90D reads both
+        // component-44 pointers; either change invalidates its readers.
+        let classes: &[&str] = match relation {
+            EntityRelation::Owner => &["STU_F76C486C"],
+            EntityRelation::CurrentPossessor => &["STU_F7262B36"],
+            EntityRelation::PossessedBody => &["STU_0AC15F78", "STU_69DBE90D"],
+            EntityRelation::CurrentBody => &["STU_00707E1E", "STU_69DBE90D"],
+            EntityRelation::Controller => &["STU_DB742151"],
+            // A server-side relation, not an expression native of its own.
+            EntityRelation::AiControlEntity => &[],
+            EntityRelation::Shooter => &["STU_2B2E2F6D"],
+            EntityRelation::MovementParent => &["STU_42259244"],
+        };
+        for &class in classes {
+            if !self.natives.iter().any(|read| read == class) {
+                self.natives.push(class.to_owned());
+            }
+        }
         self.world.related_entity(self.site, relation, entity)
     }
 

@@ -536,7 +536,7 @@ impl World for BotWorld {
             // [INFERENCE] Lucy's collapsed host has no separate AI-control
             // entity. Native requests to that absent entity finish at once.
             EntityRelation::AiControlEntity if entity == self.entity => Some(0),
-            EntityRelation::PossessedBody
+            EntityRelation::PossessedBody | EntityRelation::CurrentBody
                 if site.graph == PATROL_GRAPH && entity == site.entity =>
             {
                 Some(entity)
@@ -2008,6 +2008,7 @@ mod tests {
         let projectile = ENTITY + 3;
         let deployable = ENTITY + 4;
         world.targets = Some(vec![TargetCandidate {
+            possession: crate::expr::BodyPossession::same(Some(other)),
             transform: None,
             model_frames: None,
             eye_position: None,
@@ -2146,6 +2147,7 @@ mod tests {
 
         world.owner_position = Some([1.0, 2.0, 3.0]);
         let mut candidate = TargetCandidate {
+            possession: crate::expr::BodyPossession::same(Some(ENTITY + 1)),
             velocity: None,
             transform: None,
             model_frames: None,
@@ -2842,6 +2844,7 @@ mod tests {
                 published_hero: None,
                 entity,
                 velocity: None,
+                possession: crate::expr::BodyPossession::same(Some(entity)),
                 team: Some(team),
                 dead: false,
                 filter: (0x80_0000 << team) | 0x1_0041,
@@ -2919,6 +2922,7 @@ mod tests {
         // The room supplies these before a real recipient runs.
         // 224E pos9 tests the owner against that actor/tag registry.
         let targets = [(ENTITY, 1), (APPLIER, 0)].map(|(entity, team)| TargetCandidate {
+            possession: crate::expr::BodyPossession::same(Some(entity)),
             velocity: None,
             entity,
             team: Some(team),

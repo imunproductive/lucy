@@ -20,7 +20,7 @@ use std::{
 use serde::Deserialize;
 
 use crate::{
-    body_script::{BodyMap, ModeBody, OwnerBodySpawn, PlayerBodyFactory},
+    body_script::{BodyMap, ModeBody, OwnerBodySpawn, PlayerBodyFactory, definition_hero},
     bot_animation::{BotRigCatalog, ScriptAnims},
     bot_script::{BotEvent, BotScripts, BotShot},
     bots::{Bot, BotCatalog},
@@ -157,6 +157,9 @@ type OwnerBodyFactory = dyn Fn(&Hero, OwnerBodySpawn, BodyMap) -> io::Result<Opt
     + Send
     + Sync;
 
+type OwnerBodyPrepare =
+    dyn Fn(&Hero, u64, Option<OwnerBodySpawn>) -> io::Result<Arc<PlayerBodyFactory>> + Send + Sync;
+
 /// A map's two collision cache files: the movement cache
 /// (`lucy_assets::collision_cache`) and the ray cache the shots meet
 /// (`lucy_assets::ray_cache`).
@@ -183,7 +186,7 @@ pub struct SceneAssets {
     codecs: Option<Arc<CodecTable>>,
     /// Each mode's owner body factory, made the first time a scene of the
     /// mode is prepared.
-    owner_bodies: Mutex<HashMap<u64, Option<Arc<OwnerBodyFactory>>>>,
+    owner_bodies: Mutex<HashMap<u64, Option<Arc<OwnerBodyPrepare>>>>,
     bot_unknowns: Unknowns,
     player_unknowns: Unknowns,
     /// A test's seed for each match's random values
@@ -303,6 +306,7 @@ pub struct PreparedScene {
     stats: Arc<StatsCatalog>,
     board: BoardStats,
     pub owner_body_factory: Option<Arc<OwnerBodyFactory>>,
+    owner_body_prepare: Option<Arc<OwnerBodyPrepare>>,
     spawn_geometry: Arc<crate::spawn_geometry::SpawnGeometry>,
     /// The mode posts hero switches in the chat (notices.py).
     switch_notices: bool,
@@ -784,6 +788,7 @@ impl SceneAssets {
             stats: Arc::clone(&self.stats),
             board: self.board,
             owner_body_factory: None,
+            owner_body_prepare: None,
             spawn_geometry: Arc::clone(&self.spawn_geometry),
             switch_notices: switch_notices(self.modes.get(map_mode)),
             navigation,
@@ -816,10 +821,19 @@ impl SceneAssets {
             .owner_bodies
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        scene.owner_body_factory = factories
+        scene.owner_body_prepare = factories
             .entry(scene.map.mode_guid)
             .or_insert_with(|| self.prepare_owner_body(scripts, &scene))
             .clone();
+        scene.owner_body_factory = scene.owner_body_prepare.as_ref().map(|prepare| {
+            let prepare = Arc::clone(prepare);
+            Arc::new(move |hero: &Hero, spawn, map| {
+                let factory = prepare(hero, hero.body, Some(spawn))?;
+                let runtime: Box<dyn OwnerBodyRuntime> =
+                    Box::new(factory.start_on(spawn, Some(map))?);
+                Ok(Some(runtime))
+            }) as Arc<OwnerBodyFactory>
+        });
         Ok(scene)
     }
 
@@ -895,7 +909,7 @@ impl SceneAssets {
         &self,
         scripts: &Scripts,
         scene: &PreparedScene,
-    ) -> Option<Arc<OwnerBodyFactory>> {
+    ) -> Option<Arc<OwnerBodyPrepare>> {
         let graphs = Arc::clone(&scripts.graphs);
         let pools = Arc::clone(&scripts.pools);
         let eyes = Arc::clone(&self.eyes);
@@ -944,31 +958,31 @@ impl SceneAssets {
                 })?;
                 Ok((codecs, on_fire))
             });
-        let prepared: Mutex<HashMap<u64, Result<Arc<PlayerBodyFactory>, String>>> =
-            Mutex::default();
-        Some(Arc::new(move |hero, spawn, map| {
+        let prepared = Mutex::new(HashMap::new());
+        Some(Arc::new(move |hero, definition, probe| {
             let factory = prepared
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .entry(hero.guid)
+                .entry((hero.guid, definition))
                 .or_insert_with(|| {
                     let (codecs, on_fire) = ready.clone()?;
-                    let factory = PlayerBodyFactory::prepare(
+                    let factory = PlayerBodyFactory::prepare_definition(
                         Arc::clone(&graphs),
                         codecs,
                         mode,
                         ruleset,
                         hero,
+                        definition,
                         pools.hero_pools(hero.guid),
                         on_fire,
                         BodyCombat {
-                            eyes: eyes.for_body(hero.body),
-                            pose: pose_source(hero.body),
+                            eyes: eyes.for_body(definition),
+                            pose: pose_source(definition),
                         },
                         player_unknowns,
                         ult_generation.clone(),
                         mode_body.clone(),
-                        spawn,
+                        probe,
                     )
                     .map(Arc::new)
                     .map_err(|error| error.to_string());
@@ -979,8 +993,7 @@ impl SceneAssets {
                 })
                 .clone()
                 .map_err(|reason| io::Error::new(io::ErrorKind::Unsupported, reason))?;
-            let runtime: Box<dyn OwnerBodyRuntime> = Box::new(factory.start_on(spawn, Some(map))?);
-            Ok(Some(runtime))
+            Ok(factory)
         }))
     }
 }
@@ -1102,6 +1115,40 @@ impl PreparedScene {
         self.owner_body_factory
             .as_ref()
             .map_or(Ok(None), |factory| factory(hero, spawn, self.body_map()))
+    }
+
+    /// Adopt an existing actor's live graphs and native facts, using the
+    /// actor's actual definition rather than the source hero's default body.
+    pub fn adopt_owner_body_runtime(
+        &self,
+        hero: &Hero,
+        spawn: OwnerBodySpawn,
+        actor: crate::spawned::Actor,
+    ) -> io::Result<Box<dyn OwnerBodyRuntime>> {
+        let prepare = self.owner_body_prepare.as_ref().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "the owner body services are unavailable",
+            )
+        })?;
+        let factory = prepare(hero, actor.creation.definition, None)?;
+        Ok(Box::new(factory.adopt_actor(
+            spawn,
+            actor,
+            Some(self.body_map()),
+        )?))
+    }
+
+    /// The controlled body's hero, separate from the controller's selected
+    /// hero. Native definitions without hero metadata inherit their source.
+    pub fn owner_body_hero(&self, definition: u64, source_hero: u64) -> io::Result<u64> {
+        let body = self
+            .graphs
+            .bodies()
+            .get(&definition)
+            .or_else(|| self.graphs.entity_body(definition))
+            .ok_or_else(|| invalid("the possessed body definition is unavailable"))?;
+        definition_hero(body, source_hero)
     }
 
     /// The map as a player body's scripts meet it: its collision for their
@@ -1579,14 +1626,14 @@ impl PreparedScene {
     /// shoulders). Assumption: the rest pose stands for the client's
     /// animated one (the idle holds the arms forward; the torso, head and
     /// legs barely move).
-    pub(crate) fn player_target(
+    pub(crate) fn body_target(
         &self,
-        hero: &Hero,
+        body: u64,
         feet: [f64; 3],
         yaw: i32,
         crouched: bool,
     ) -> crate::hitscan::TargetPose {
-        let settings = self.movers.for_body(Some(hero.body));
+        let settings = self.movers.for_body(Some(body));
         crate::hitscan::TargetPose {
             feet,
             height: if crouched {
@@ -1595,11 +1642,9 @@ impl PreparedScene {
                 settings.stand_height
             },
             radius: settings.stand_radius,
-            eye: self.eyes.for_body(hero.body).height(crouched),
+            eye: self.eyes.for_body(body).height(crouched),
             yaw: f64::from(yaw) * std::f64::consts::TAU / 65_536.0,
-            shapes: (!crouched)
-                .then(|| self.hitboxes.for_body(hero.body))
-                .flatten(),
+            shapes: (!crouched).then(|| self.hitboxes.for_body(body)).flatten(),
         }
     }
 
@@ -2234,7 +2279,7 @@ mod tests {
         world.players = (0..2)
             .map(|team| ModePlayer {
                 controller: 0x1001 + team as u32,
-                body: None,
+                bodies: lucy_script::expr::BodyPossession::default(),
                 hero: None,
                 team,
             })
@@ -2528,6 +2573,7 @@ mod tests {
             published_hero: None,
             entity,
             velocity: None,
+            possession: lucy_script::expr::BodyPossession::same(Some(entity)),
             team: Some(team),
             dead: false,
             filter: crate::scene::body_filter(
@@ -2647,6 +2693,7 @@ mod tests {
             published_hero: None,
             entity,
             velocity: None,
+            possession: lucy_script::expr::BodyPossession::same(Some(entity)),
             team: Some(team),
             dead: false,
             filter: crate::scene::body_filter(
@@ -2777,6 +2824,8 @@ mod tests {
         let player = |body, team, [dx, dz]: [f64; 2]| PlayerTarget {
             published_hero: None,
             body,
+            owner: body & !0xff,
+            possession: lucy_script::expr::BodyPossession::same(Some(body)),
             velocity: None,
             team,
             filter: crate::scene::body_filter(
@@ -2784,7 +2833,7 @@ mod tests {
                 0x80_0000 << team,
                 false,
             ),
-            pose: scene.player_target(hero, [x + dx, y, z + dz], 0, false),
+            pose: scene.body_target(hero.body, [x + dx, y, z + dz], 0, false),
             eye_position: None,
             dead: false,
             health: None,
@@ -2957,16 +3006,16 @@ mod tests {
             let (distance, entered) = pose.entry([x, y, 0.0], [0.0, 0.0, 1.0], 100.0, 0.0)?;
             Some((distance, pose.head(entered, y)))
         };
-        let tracer = scene.player_target(hero("Tracer"), feet, 0, false);
+        let tracer = scene.body_target(hero("Tracer").body, feet, 0, false);
         assert!(tracer.shapes.is_some());
         assert_eq!(shot(&tracer, 0.35, 1.5), None);
         assert!(shot(&tracer, 0.0, 1.52).unwrap().1);
-        let mercy = scene.player_target(hero("Mercy"), feet, 0, false);
+        let mercy = scene.body_target(hero("Mercy").body, feet, 0, false);
         assert!(!shot(&mercy, 0.0, 1.3).unwrap().1);
         assert!(shot(&tracer, 0.45, 0.97).is_some(), "her hand");
-        let turned = scene.player_target(hero("Tracer"), feet, 16_384, false);
+        let turned = scene.body_target(hero("Tracer").body, feet, 16_384, false);
         assert_eq!(shot(&turned, 0.45, 0.97), None);
-        let crouched = scene.player_target(hero("Tracer"), feet, 0, true);
+        let crouched = scene.body_target(hero("Tracer").body, feet, 0, true);
         assert!(crouched.shapes.is_none());
         assert!(shot(&crouched, 0.35, 1.0).is_some());
     }
@@ -3081,10 +3130,12 @@ mod tests {
         let me = PlayerTarget {
             published_hero: None,
             body: spawn.entity,
+            owner: spawn.controller,
+            possession: lucy_script::expr::BodyPossession::same(Some(spawn.entity)),
             velocity: None,
             team: 0,
             filter: crate::scene::body_filter(lucy_script::vm::BodyRole::Hero, 0x80_0000, false),
-            pose: scene.player_target(hero, feet, yaw, false),
+            pose: scene.body_target(hero.body, feet, yaw, false),
             eye_position: None,
             dead: false,
             health: None,

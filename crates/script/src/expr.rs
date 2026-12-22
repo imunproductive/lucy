@@ -87,8 +87,11 @@ pub enum EntityRelation {
     Owner,
     /// `STU_F7262B36`: the entity that currently possesses the body.
     CurrentPossessor,
-    /// `STU_0AC15F78`: the body the entity possesses.
+    /// `STU_0AC15F78`: the controller's primary body (component 44 +D8).
+    /// This remains D.Va's pilot while the mech is controlled.
     PossessedBody,
+    /// `STU_00707E1E`: the controller's current body (component 44 +D0).
+    CurrentBody,
     /// `STU_DB742151`: the entity itself if it has component 44 (it
     /// possesses a body: a controller), else its possessor from the
     /// client's reverse table of component 44 (`0x7FF789CB7F10`).
@@ -107,6 +110,34 @@ pub enum EntityRelation {
     /// (component 31 state +0xB0, else component 28 +0x380;
     /// `Eval_STU_42259244` 0x7FF789BE5950), null when unparented.
     MovementParent,
+}
+
+/// The two distinct body relations in native component 44.
+///
+/// `00707E1E` reads +D0 (`AE4A90`); `0AC15F78` reads +D8 (`AE56F0`).
+/// `69DBE90D` enumerates both, current first, without duplicates.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct BodyPossession {
+    current: Option<u32>,
+    primary: Option<u32>,
+}
+
+impl BodyPossession {
+    pub const fn new(current: Option<u32>, primary: Option<u32>) -> Self {
+        Self { current, primary }
+    }
+
+    pub const fn same(body: Option<u32>) -> Self {
+        Self::new(body, body)
+    }
+
+    pub const fn current(self) -> Option<u32> {
+        self.current
+    }
+
+    pub const fn primary(self) -> Option<u32> {
+        self.primary
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -308,10 +339,10 @@ pub trait Context {
         None
     }
 
-    /// `STU_BD2D717B`: the body of each participant in the game's
-    /// participant list, in its order; a participant without a body gives
-    /// none. None: the world can't list the participants.
-    fn participant_bodies(&mut self) -> Option<Vec<u32>> {
+    /// `STU_BD2D717B`: the current or the primary body of each participant
+    /// in the game's participant list, in its order; a participant without
+    /// one gives none. None: the world can't list the participants.
+    fn participant_bodies(&mut self, _primary: bool) -> Option<Vec<u32>> {
         None
     }
 
@@ -2357,14 +2388,19 @@ impl Evaluator<'_> {
             // so both bytes read it; a participant without one gives no row.
             "STU_BD2D717B" => {
                 let unsupported = || EvalError::UnsupportedConfig(class.into());
-                if !native_fields(config, &["m_B257A3A4"])
-                    || !matches!(child(config, "m_B257A3A4").as_u64(), Some(0 | 1))
-                {
+                if !native_fields(config, &["m_B257A3A4"]) {
                     return Err(unsupported());
                 }
+                // 0 reads each participant's component 44 +0xD0
+                // (0x7FF789CB5E40), 1 its +0xD8 (0x7FF789CB7460).
+                let primary = match child(config, "m_B257A3A4").as_u64() {
+                    Some(0) => false,
+                    Some(1) => true,
+                    _ => return Err(unsupported()),
+                };
                 Value::Array(
                     context
-                        .participant_bodies()
+                        .participant_bodies(primary)
                         .ok_or_else(unsupported)?
                         .into_iter()
                         .map(Value::Entity)
@@ -3427,19 +3463,10 @@ impl Evaluator<'_> {
                     }
                 }
             }
-            // The body a controller possesses: `Eval_STU_00707E1E`
-            // (0x7FF789BF7660) takes the entity's component 44 (a
-            // controller's) and answers its possessed entity
-            // (`sub_7FF789AE4A90`); an entity without one answers none.
-            // `STU_69DBE90D` (0x7FF789C02EE0, a list) answers the same
-            // entity, then the controller's other one (`sub_7FF789AE56F0`)
-            // when that differs, none without component 44. The console
-            // `265F` sends `1214` from a player's scope 126 (on his
-            // controller) to `STU_69DBE90D(owner())`, which its scope 12 (on
-            // his body) takes, and reads `STU_00707E1E(owner()).#25456`,
-            // which scope 12 writes on the body. Assumption: the second
-            // entity is the body as well (the server's controllers possess
-            // their body and view it).
+            // Component44 +D0 is the current body (`00707E1E`, BF7660
+            // -> AE4A90). +D8 is the primary body (`0AC15F78`, C34F40
+            // -> AE56F0). `69DBE90D` (C02EE0) enumerates both in that
+            // order, omitting the duplicate when they are equal.
             "STU_00707E1E" | "STU_69DBE90D"
                 if native_shape(
                     config,
@@ -3459,24 +3486,38 @@ impl Evaluator<'_> {
                 let unsupported = || EvalError::UnsupportedConfig(class.into());
                 let entity = to_entity(&self.config(child(config, operand), context, nested)?)
                     .filter(|&entity| valid_entity(entity));
-                let body = match entity {
+                let bodies = match entity {
                     Some(entity)
                         if context.related_entity(EntityRelation::Controller, entity)
                             == Some(entity) =>
                     {
-                        Some(
+                        let current = context
+                            .related_entity(EntityRelation::CurrentBody, entity)
+                            .ok_or_else(unsupported)?;
+                        let primary = if class == "STU_69DBE90D" {
                             context
                                 .related_entity(EntityRelation::PossessedBody, entity)
-                                .ok_or_else(unsupported)?,
+                                .ok_or_else(unsupported)?
+                        } else {
+                            0
+                        };
+                        BodyPossession::new(
+                            valid_entity(current).then_some(current),
+                            valid_entity(primary).then_some(primary),
                         )
                     }
-                    _ => None,
-                }
-                .filter(|&body| valid_entity(body));
+                    _ => BodyPossession::default(),
+                };
                 if class == "STU_00707E1E" {
-                    Value::Entity(body.unwrap_or(0))
+                    Value::Entity(bodies.current().unwrap_or(0))
                 } else {
-                    Value::Array(body.map(Value::Entity).into_iter().collect())
+                    Value::Array(match (bodies.current(), bodies.primary()) {
+                        (Some(current), Some(primary)) if current != primary => {
+                            vec![Value::Entity(current), Value::Entity(primary)]
+                        }
+                        (Some(body), _) | (_, Some(body)) => vec![Value::Entity(body)],
+                        (None, None) => Vec::new(),
+                    })
                 }
             }
             // "`m_target` is not an enemy of `m_source`", as the client's

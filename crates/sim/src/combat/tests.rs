@@ -4,6 +4,7 @@ use lucy_content::maps::GameMap;
 
 const SHOOTER: Shooter = Shooter {
     source: 0xa000_0101,
+    owner: Some(0xa000_0100),
     team: 0,
     bot: false,
 };
@@ -231,7 +232,7 @@ fn repeated_rifle_hits_retire_and_respawn_only_the_hit_bot() {
     let board = *scene.board_stats();
     let mut stats = PlayerStats::default();
     for tracked in combat.take_tracked_stats() {
-        assert_eq!(tracked.targets, [SHOOTER.source]);
+        assert_eq!(tracked.targets, [SHOOTER.owner.unwrap()]);
         for stat in tracked.stats {
             catalog.credit(&mut stats, stat, tracked.amount);
         }
@@ -503,8 +504,33 @@ fn a_killing_hit_sends_its_damage_message_before_the_death_message() {
 /// killer).
 #[test]
 fn a_kill_credits_recent_damagers_and_the_assist_states_assisters() {
-    let body = |slot: u32| 0xa000_0001 + (slot << 8);
-    let player_of = |entity: u32| Some(((entity >> 8) & 0xff) as usize);
+    const OWNERS: [u32; 7] = [101, 203, 307, 409, 503, 607, 709];
+    const BODIES: [u32; 7] = [
+        0x9010_3027,
+        0x9071_2546,
+        0x9028_6501,
+        0x9049_1375,
+        0x9062_8573,
+        0x9036_4912,
+        0x9057_1248,
+    ];
+    let body = |slot: u32| BODIES[slot as usize];
+    let owner = |slot: u32| OWNERS[slot as usize];
+    let mut stats = [(); 7].map(|_| PlayerStats::default());
+    // No source body remains in a world; only immutable participant IDs
+    // in the damage ledger and assist entries can resolve these players.
+    let players: Vec<_> = OWNERS
+        .iter()
+        .zip(&mut stats)
+        .map(|(&entity, stats)| CombatPlayer {
+            entity,
+            world: None,
+            stats,
+        })
+        .collect();
+    let player_of = |entity| super::player_of(&players, entity);
+    assert_eq!(player_of(body(2)), None);
+    assert_eq!(player_of(owner(2)), Some(2));
     let death = Duration::from_secs(20);
     assert!(credits_damage(death - DAMAGE_CREDIT, death));
     assert!(!credits_damage(
@@ -512,7 +538,7 @@ fn a_kill_credits_recent_damagers_and_the_assist_states_assisters() {
         death
     ));
     let link = |assister: u32, target: u32, kind| AssistLink {
-        assisters: vec![body(assister)],
+        assisters: vec![owner(assister)],
         targets: vec![body(target)],
         kind,
         linger_ms: 0,
@@ -529,7 +555,7 @@ fn a_kill_credits_recent_damagers_and_the_assist_states_assisters() {
     let credit = kill_credit(
         (1, body(1)),
         Some(0),
-        &[body(2), body(0)],
+        &[owner(2), owner(0)],
         &links,
         &bodies,
         player_of,
@@ -554,6 +580,7 @@ fn an_environment_kill_credits_the_last_knock_until_a_jump_or_a_landing() {
     const BODY: u32 = 0xa000_0201;
     let other = Shooter {
         source: 0xa000_0301,
+        owner: Some(0xa000_0300),
         ..SHOOTER
     };
     let at = Duration::from_secs(20);
@@ -600,6 +627,8 @@ fn shooters_hit_other_teams_and_everyone_in_a_free_for_all() {
             published_hero: None,
             body,
             velocity: None,
+            owner: body & !0xff,
+            possession: BodyPossession::same(Some(body)),
             team,
             filter: crate::scene::body_filter(
                 lucy_script::vm::BodyRole::Hero,
@@ -727,6 +756,9 @@ fn shooters_hit_other_teams_and_everyone_in_a_free_for_all() {
 #[test]
 #[ignore = "requires a derived 104319 Practice Range scene"]
 fn target_searches_see_the_players_then_the_bots() {
+    const CURRENT: u32 = 0x9012_3456;
+    const PRIMARY: u32 = 0x9076_5432;
+    let possession = BodyPossession::new(Some(CURRENT), Some(PRIMARY));
     let scene = SceneAssets::load(lucy_testkit::runtime_dir())
         .unwrap()
         .prepare(GameMap::practice_range())
@@ -741,6 +773,9 @@ fn target_searches_see_the_players_then_the_bots() {
         shapes: None,
     };
     let player = PlayerTarget {
+        body: CURRENT,
+        owner: SHOOTER.owner.unwrap(),
+        possession,
         published_hero: Some(Some(lucy_content::heroes::SOLDIER)),
         body: SHOOTER.source,
         velocity: None,
@@ -757,20 +792,22 @@ fn target_searches_see_the_players_then_the_bots() {
         dealt: Vec::new(),
         movement_parent: Some(0x8000_0123),
     };
-    combat.record_poses(&scene, &[player], 1000);
+    combat.record_poses(&scene, std::slice::from_ref(&player), 1000);
     let candidates = combat.target_candidates(&scene);
     assert_eq!(candidates.len(), 1 + scene.bots().len());
     assert_eq!(
         candidates[0],
         TargetCandidate {
+            entity: CURRENT,
+            possession,
             published_hero: Some(Some(lucy_content::heroes::SOLDIER)),
             entity: SHOOTER.source,
             velocity: None,
             team: Some(1),
             dead: true,
             filter: crate::scene::body_filter(lucy_script::vm::BodyRole::Hero, 0x100_0000, true),
-            controller: Some(SHOOTER.source & !0xff),
-            player: Some(SHOOTER.source & !0xff),
+            controller: SHOOTER.owner,
+            player: SHOOTER.owner,
             ai: false,
             ai_control: None,
             feet: pose.feet,
@@ -816,6 +853,82 @@ fn target_searches_see_the_players_then_the_bots() {
                 .map(|eyes| [x, y + eyes.standing, z])
         );
     }
+    assert_eq!(
+        candidates[1].possession,
+        BodyPossession::same(Some(scene.bots()[0].entity))
+    );
+    let mut retained = player.clone();
+    retained.body = PRIMARY;
+    combat.record_poses(&scene, &[retained.clone(), player], 1001);
+    let owner = SHOOTER.owner.unwrap();
+    let shooter = combat.shooter(&scene, owner).unwrap();
+    assert_eq!(
+        shooter.source, CURRENT,
+        "controller selects current, not first body"
+    );
+    assert_eq!(shooter.owner, Some(owner));
+    assert_eq!(combat.shooter(&scene, PRIMARY).unwrap().source, PRIMARY);
+    combat.record_poses(&scene, &[retained], 1002);
+    assert_eq!(combat.shooter(&scene, owner), None, "no current body");
+    assert_eq!(combat.shooter(&scene, PRIMARY).unwrap().source, PRIMARY);
+
+    // The launch's attribution survives both bodies retiring. The native
+    // source remains the dealer, while the participant receives the stats.
+    combat.record_poses(&scene, &[], 1003);
+    let bot = scene
+        .bots()
+        .iter()
+        .find(|bot| bot.spawn.team != shooter.team)
+        .unwrap();
+    let impact = Impact {
+        entity: bot.entity,
+        distance: 0.0,
+        damage: 1.0,
+        critical: false,
+        loadout: None,
+        tags: DamageTags::NONE,
+        heal: 0.0,
+    };
+    let context = ShotContext {
+        quanta: RETAIL_QUANTA,
+        tick: 1003,
+        now: Duration::from_secs(4),
+    };
+    let mut scene = scene;
+    let hit = combat
+        .apply_bot_impact(
+            &mut scene,
+            shooter,
+            context.tick,
+            None,
+            context,
+            &impact,
+            None,
+        )
+        .unwrap();
+    assert_eq!(hit.dealer, CURRENT);
+    assert_eq!(hit.damage.unwrap().source, CURRENT);
+    let stats = combat.take_tracked_stats();
+    assert_eq!(stats.len(), 1);
+    assert_eq!(stats[0].targets, [owner]);
+    assert_eq!(stats[0].stats, [scene.board_stats().hero_damage]);
+    assert_eq!(stats[0].amount, 1.0);
+
+    let bot_slot = scene
+        .bots()
+        .iter()
+        .position(|bot| bot.entity == impact.entity)
+        .unwrap();
+    let bot_shooter = combat.shooter(&scene, impact.entity).unwrap();
+    assert_eq!(
+        bot_shooter.owner,
+        Some(crate::scene::bot_controller_entity(bot_slot).unwrap())
+    );
+    combat.count_shot(bot_shooter, Some(false));
+    assert!(
+        combat.take_tracked_stats().is_empty(),
+        "a bot controller earns no participant stats"
+    );
 }
 
 /// A player's shot on another player's body: the hit waits for the match
@@ -842,6 +955,8 @@ fn a_players_shot_on_another_player_carries_its_tags_and_way() {
         published_hero: None,
         body,
         velocity: None,
+        owner: body & !0xff,
+        possession: BodyPossession::same(Some(body)),
         team,
         filter: crate::scene::body_filter(
             lucy_script::vm::BodyRole::Hero,
@@ -1047,6 +1162,8 @@ fn the_biotic_rifle_heals_hurt_allies_and_damages_enemies() {
         published_hero: None,
         body: 0xa000_0201,
         velocity: None,
+        owner: 0xa000_0200,
+        possession: BodyPossession::same(Some(0xa000_0201)),
         team: 0,
         filter: crate::scene::body_filter(lucy_script::vm::BodyRole::Hero, 0x80_0000, false),
         pose: TargetPose {
@@ -1236,6 +1353,8 @@ fn a_projectile_deals_with_the_modifiers_of_its_launch() {
         published_hero: None,
         body,
         velocity: None,
+        owner: body & !0xff,
+        possession: BodyPossession::same(Some(body)),
         team: 0,
         filter: crate::scene::body_filter(lucy_script::vm::BodyRole::Hero, 0x80_0000, false),
         pose: TargetPose {

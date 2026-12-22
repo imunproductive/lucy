@@ -3250,6 +3250,76 @@ fn practice_world<const N: usize>(
     (server, schemas, watchers, spawns)
 }
 
+#[test]
+#[ignore = "requires an Overwatch 1.74 install"]
+fn dva_spawn_possesses_the_graph_created_mech_without_destroying_her_pilot() {
+    use lucy_script::vm::Unknowns;
+    use lucy_sim::scene_assets::SceneAssets;
+
+    // Run the installed 026A creation/hold path, rather than constructing a
+    // fake mech or changing the hero catalog's authored pilot definition.
+    let mut assets = SceneAssets::load(lucy_testkit::runtime_dir()).unwrap();
+    assets.set_player_unknowns(Unknowns::Tolerate);
+    assets.set_bot_unknowns(Unknowns::Tolerate);
+    let (mut server, schemas, [mut dva], _) =
+        practice_world([("Dva#1111", 0, "D.Va")], &assets, |_| {});
+    let pilot = dva.owner | 1;
+    let current_body = |watcher: &Watcher| {
+        watcher
+            .datagrams
+            .iter()
+            .flat_map(|(_, records)| records)
+            .rev()
+            .filter(|record| record.entity == watcher.owner)
+            .filter_map(|record| record.components.as_ref())
+            .flatten()
+            .find_map(|(index, fields)| {
+                if *index != 44 {
+                    return None;
+                }
+                match fields.first()?.as_ref()? {
+                    DecodedField::Entity(entity) => Some(*entity),
+                    _ => None,
+                }
+            })
+    };
+    pump_until(
+        &mut [&mut dva],
+        &schemas,
+        "D.Va's graph-created mech possession",
+        |watchers| current_body(watchers[0]).is_some_and(|body| body != pilot),
+    );
+    let mech = current_body(&dva).unwrap();
+    assert_ne!(mech, pilot);
+    assert!(
+        dva.datagrams
+            .iter()
+            .flat_map(|(_, records)| records)
+            .any(|record| {
+                record.entity == mech && record.is_create() && record.definition == Some(0x0407)
+            }),
+        "the owned body must be the 0407 created by 026A"
+    );
+    assert!(
+        dva.created(pilot).is_some(),
+        "the authored 040A pilot also exists"
+    );
+    assert!(
+        !dva.datagrams
+            .iter()
+            .flat_map(|(_, records)| records)
+            .any(|record| { record.entity == pilot && record.operation == Some(1) }),
+        "a possession hold must not retire the healthy pilot"
+    );
+    let body = &server.bodies(MATCH).unwrap()[0];
+    assert!(body.scripted, "the mech retains the live actor VM");
+    assert_eq!(
+        body.hero,
+        Some(assets.heroes().find_hero("D.Va").unwrap().guid)
+    );
+    server.stop().unwrap();
+}
+
 /// A hero change in the Practice Range and back (the user's report of
 /// 2026-11-19, release 385edf5): Soldier: 76 (the first pick), reopen,
 /// Tracer, reopen, Soldier: 76. Each pick replaces the body (the old one

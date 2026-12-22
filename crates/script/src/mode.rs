@@ -15,7 +15,7 @@ use std::{
 use serde_json::Value as Json;
 
 use crate::{
-    expr::EntityRelation,
+    expr::{BodyPossession, EntityRelation},
     graph::GraphStore,
     map_tags::MapTags,
     placed::{DummyChange, Gaps, MapEntityWorld, NextDummy, PlacedEntity},
@@ -23,7 +23,8 @@ use crate::{
     vm::{
         ACTION_PARAMETERS, ActionOutcome, Component, DummyBot, EntityCreation, GameMessage,
         HealthChange, InitFault, MAX_INIT_WORK, MapRays, MessageEnd, PlayRequest, Root,
-        ScopeChange, ScopeSource, Site, Snapshot, TargetTagEffect, Unknowns, World,
+        ScopeChange, ScopeSource, Site, Snapshot, TargetCandidate, TargetTagEffect, Unknowns,
+        World,
     },
     wire::{Value, Variables},
 };
@@ -79,26 +80,33 @@ pub fn team_size(entries: &[(u8, u8)], team: i64) -> Option<i64> {
     entry(team).or_else(|| entry(ANY_TEAM))
 }
 
-/// A player of the match as the mode graph knows him: his controller, his
-/// current body and its hero (none while he has none) and his team as the
-/// client reads it from the entity's filter bits (a free-for-all player is
-/// on team 4).
+/// A player of the match as the mode graph knows him: his controller,
+/// current and primary bodies, selected hero, and team as the client reads
+/// it from the entity's filter bits (a free-for-all player is on team 4).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ModePlayer {
     pub controller: u32,
-    pub body: Option<u32>,
+    pub bodies: BodyPossession,
     pub hero: Option<u64>,
     pub team: i64,
 }
 
 /// The native configs whose answers come from the match's players and its
-/// start condition ([`ModeScript::set_players`]), and the participant
-/// list's bodies (`STU_BD2D717B`, [`World::participant_bodies`]).
-const PLAYER_NATIVES: [&str; 4] = [
+/// start condition ([`ModeScript::set_players`]), the participant list's
+/// bodies (`STU_BD2D717B`, [`World::participant_bodies`]) and the relations
+/// between controllers and their bodies.
+const PLAYER_NATIVES: [&str; 11] = [
     "STU_A5B9EAAD",
     "STU_A90795E2",
     "STU_81A9AB10",
     "STU_BD2D717B",
+    "STU_00707E1E",
+    "STU_0AC15F78",
+    "STU_DB742151",
+    "STU_F7262B36",
+    "STU_69DBE90D",
+    "STU_0165541D",
+    "STU_CF348C08",
 ];
 
 /// What the mode graph asks outside its own entity. The mode entity's
@@ -148,6 +156,10 @@ pub struct ModeWorld {
     /// `034D`, which only the Elimination controller's client-only `0D5E`
     /// reads).
     placeable_tags: BTreeMap<u32, TargetTags>,
+    /// The players' bodies' own definitions' tags, as the match lists the
+    /// bodies ([`ModeScript::set_body_tags`]): D.Va's mech has others than
+    /// her hero's body.
+    body_tags: Vec<(u32, Option<Arc<BTreeSet<u64>>>)>,
     /// Mode entity variables that hold before the root graph starts, over
     /// the mode's: what the map's placeables reported before it (the
     /// objectives' `0813`, `lucy_sim::mode_script`).
@@ -226,6 +238,7 @@ impl ModeWorld {
             heroes: None,
             placeables: BTreeMap::new(),
             placeable_tags: BTreeMap::new(),
+            body_tags: Vec::new(),
             start_variables: Variables::new(),
             foreign: BTreeMap::new(),
             map_variables: None,
@@ -266,11 +279,13 @@ impl ModeWorld {
             .count() as i64
     }
 
-    /// The player whose controller or body `entity` is.
+    /// The player whose controller, current body or primary body `entity` is.
     fn player_of(&self, entity: u32) -> Option<&ModePlayer> {
-        self.players
-            .iter()
-            .find(|player| player.controller == entity || player.body == Some(entity))
+        self.players.iter().find(|player| {
+            player.controller == entity
+                || player.bodies.current() == Some(entity)
+                || player.bodies.primary() == Some(entity)
+        })
     }
 
     /// An entity the graphs made, started or not.
@@ -309,11 +324,10 @@ impl World for ModeWorld {
         self.graphs.ruleset_value(id, 0, self.mode, self.ruleset)
     }
 
-    /// The players' controllers and bodies relate as a player's world
-    /// answers for his own (`ControllerWorld`): a controller possesses
-    /// his current body (entity 0 while he has none, `STU_0AC15F78`) and
-    /// is his own controller once he has one; a body's controller and
-    /// current possessor is its player's controller. The Workshop's
+    /// Component 44's +D0 and +D8 are distinct body relations. Its reverse
+    /// primary lookup (`DB742151`) and current-possession lookup
+    /// (`F7262B36`) must not give a retained body the other's relation. A
+    /// controller is its own controller once it has a body. The Workshop's
     /// Respawn `1383` sends `06B6` to `STU_0AC15F78` of each player, a dead
     /// body included. Others: unknown.
     fn related_entity(
@@ -323,27 +337,46 @@ impl World for ModeWorld {
         entity: u32,
     ) -> Option<u32> {
         let player = self.player_of(entity)?;
-        let possessing = player.body.map(|_| player.controller);
+        let current = player.bodies.current();
+        let primary = player.bodies.primary();
         if entity == player.controller {
             return match relation {
-                EntityRelation::PossessedBody => Some(player.body.unwrap_or(0)),
-                EntityRelation::Controller => Some(possessing.unwrap_or(0)),
+                EntityRelation::CurrentBody => Some(current.unwrap_or(0)),
+                EntityRelation::PossessedBody => Some(primary.unwrap_or(0)),
+                EntityRelation::Controller => {
+                    Some(current.or(primary).map_or(0, |_| player.controller))
+                }
                 _ => None,
             };
         }
         match relation {
-            EntityRelation::Controller | EntityRelation::CurrentPossessor => possessing,
+            EntityRelation::Controller => Some(if primary == Some(entity) {
+                player.controller
+            } else {
+                0
+            }),
+            EntityRelation::CurrentPossessor => Some(if current == Some(entity) {
+                player.controller
+            } else {
+                0
+            }),
             _ => None,
         }
     }
 
     /// The players' bodies in the players' order; a player without one
     /// gives none (`expr`'s `STU_BD2D717B`).
-    fn participant_bodies(&self, _site: Site) -> Option<Vec<u32>> {
+    fn participant_bodies(&self, _site: Site, primary: bool) -> Option<Vec<u32>> {
         Some(
             self.players
                 .iter()
-                .filter_map(|player| player.body)
+                .filter_map(|player| {
+                    if primary {
+                        player.bodies.primary()
+                    } else {
+                        player.bodies.current()
+                    }
+                })
                 .collect(),
         )
     }
@@ -387,13 +420,17 @@ impl World for ModeWorld {
         self.map_tags.as_ref()?.with_tag(tag)
     }
 
-    /// The map's tagged placeables, then the players' bodies (every hero
-    /// body's definition has a target tag component, the bundle's
-    /// `bodies`). Assumption (as `crate::map_tags`): no other entity
-    /// carries a tag.
+    /// The map's tagged placeables, then the players' bodies, a current one
+    /// and the primary one it isn't (every hero body's definition has a
+    /// target tag component, the bundle's `bodies`). Assumption (as
+    /// `crate::map_tags`): no other entity carries a tag.
     fn tagged_entities(&self, _site: Site) -> Option<Vec<u32>> {
         let mut entities: Vec<u32> = self.map_tags.as_ref()?.entities().collect();
-        entities.extend(self.players.iter().filter_map(|player| player.body));
+        for player in &self.players {
+            let (current, primary) = (player.bodies.current(), player.bodies.primary());
+            entities.extend(current);
+            entities.extend(primary.filter(|_| primary != current));
+        }
         Some(entities)
     }
 
@@ -401,12 +438,16 @@ impl World for ModeWorld {
     /// its authored ones (none for a server placeable the map lists no tag
     /// of: Workshop Chamber's capture point, whose `07CB` Skirmish's
     /// `0D76` rid33 asks for tag `041B`); a player's body's are its
-    /// definition's (the bundle's `bodies`), as the victim's tags at a kill
-    /// (`lucy_sim::replication`). Assumption: a body's states add or
-    /// remove none the mode graph asks about.
+    /// definition's, as the victim's tags at a kill
+    /// (`lucy_sim::replication`): as the match lists the body, else his
+    /// hero's (the bundle's `bodies`) for the primary body. Assumption: a
+    /// body's states add or remove none the mode graph asks about.
     fn has_target_tag(&self, site: Site, entity: u32, tag: u64) -> Option<bool> {
+        if let Some((_, tags)) = self.body_tags.iter().find(|(body, _)| *body == entity) {
+            return Some(tags.as_ref()?.contains(&tag));
+        }
         if let Some(player) = self.player_of(entity)
-            && player.body == Some(entity)
+            && player.bodies.primary() == Some(entity)
         {
             let definition = self.hero_body(site, player.hero?)?;
             let tags = self
@@ -1447,6 +1488,38 @@ impl ModeScript {
             .natives_changed(&PLAYER_NATIVES, &mut self.world)
     }
 
+    /// The tags of the players' bodies among those the match lists now.
+    pub fn set_body_tags(&mut self, candidates: &[TargetCandidate]) -> Result<(), InitFault> {
+        fn players(
+            candidates: &[TargetCandidate],
+        ) -> impl Iterator<Item = (u32, &Option<Arc<BTreeSet<u64>>>)> {
+            candidates
+                .iter()
+                .filter(|body| body.player.is_some())
+                .map(|body| (body.entity, &body.tags))
+        }
+        let known = &mut self.world.body_tags;
+        if known
+            .iter()
+            .map(|(entity, tags)| (*entity, tags))
+            .eq(players(candidates))
+        {
+            return Ok(());
+        }
+        known.clear();
+        known.extend(players(candidates).map(|(entity, tags)| (entity, tags.clone())));
+        self.component.natives_changed(
+            &[
+                "STU_25ECB55F",
+                "STU_42578342",
+                "STU_160F2578",
+                "STU_EB216A0B",
+                "STU_B3E67A36",
+            ],
+            &mut self.world,
+        )
+    }
+
     /// Advance to a later server frame; false for an old one.
     pub fn advance(&mut self, frame: u32) -> Result<bool, InitFault> {
         if frame <= self.frame {
@@ -1586,11 +1659,221 @@ mod tests {
         (0..2)
             .map(|team| ModePlayer {
                 controller: 0x100 + team as u32,
-                body: Some(0x200 + team as u32),
+                bodies: BodyPossession::same(Some(0x200 + team as u32)),
                 hero: None,
                 team,
             })
             .collect()
+    }
+
+    fn empty_world() -> ModeWorld {
+        let graphs = Arc::new(
+            GraphStore::from_json(br#"{"version":1,"graphs":[],"bodies":{},"missing":[]}"#)
+                .unwrap(),
+        );
+        ModeWorld::new(graphs, ASSAULT, Unknowns::Refuse)
+    }
+
+    fn mode_site() -> Site {
+        Site {
+            entity: GAME_MODE_ENTITY,
+            instance: 1,
+            graph: 0xec2,
+            node: None,
+        }
+    }
+
+    #[test]
+    fn player_selectors_follow_both_slots_and_omit_unspawned_players() {
+        let mut world = empty_world();
+        world.players = one_a_team();
+        world.players.push(ModePlayer {
+            controller: 0x102,
+            bodies: BodyPossession::default(),
+            hero: None,
+            team: 0,
+        });
+        for current in [0x200, 0x9000_0042] {
+            world.players[0].bodies = BodyPossession::new(Some(current), Some(0x200));
+            for (primary, first) in [(false, current), (true, 0x200)] {
+                assert_eq!(
+                    world.participant_bodies(mode_site(), primary),
+                    Some(vec![first, 0x201])
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn body_native_aliases_keep_primary_and_current_reverse_relations_distinct() {
+        struct Context<'a> {
+            world: &'a mut ModeWorld,
+            entity: u32,
+        }
+        impl crate::expr::Context for Context<'_> {
+            fn owner(&mut self) -> Value {
+                Value::Entity(self.entity)
+            }
+
+            fn related_entity(&mut self, relation: EntityRelation, entity: u32) -> Option<u32> {
+                self.world.related_entity(mode_site(), relation, entity)
+            }
+        }
+        let mut world = empty_world();
+        world.players = one_a_team();
+        for current in [Some(0x200), Some(0x9000_0042), None] {
+            world.players[0].bodies = BodyPossession::new(current, Some(0x200));
+            for (class, field, entity, expected) in [
+                ("STU_00707E1E", "m_00903303", 0x100, current.unwrap_or(0)),
+                ("STU_0AC15F78", "m_entity", 0x100, 0x200),
+                ("STU_0165541D", "m_entity", 0x100, 0x200),
+                ("STU_CF348C08", "m_entity", 0x100, 0x200),
+                ("STU_DB742151", "m_entity", 0x100, 0x100),
+                ("STU_DB742151", "m_entity", 0x200, 0x100),
+                (
+                    "STU_F7262B36",
+                    "m_801B298F",
+                    0x200,
+                    if current == Some(0x200) { 0x100 } else { 0 },
+                ),
+            ] {
+                let config = serde_json::json!({
+                    "$":class, (field):{"$":"STU_B5A0CAF0"}
+                });
+                assert_eq!(
+                    crate::expr::evaluate(
+                        &config,
+                        &mut Context {
+                            world: &mut world,
+                            entity
+                        }
+                    ),
+                    Ok(Value::Entity(expected)),
+                    "{class}, current {current:?}"
+                );
+            }
+            let expected = match current {
+                Some(body) if body != 0x200 => vec![Value::Entity(body), Value::Entity(0x200)],
+                _ => vec![Value::Entity(0x200)],
+            };
+            assert_eq!(
+                crate::expr::evaluate(
+                    &serde_json::json!({"$":"STU_69DBE90D","m_entity":{"$":"STU_B5A0CAF0"}}),
+                    &mut Context {
+                        world: &mut world,
+                        entity: 0x100
+                    },
+                ),
+                Ok(Value::Array(expected))
+            );
+            if let Some(body) = current.filter(|&body| body != 0x200) {
+                assert_eq!(
+                    world.player_of(body).map(|player| player.controller),
+                    Some(0x100)
+                );
+                assert_eq!(
+                    world.related_entity(mode_site(), EntityRelation::Controller, body),
+                    Some(0)
+                );
+                assert_eq!(
+                    world.related_entity(mode_site(), EntityRelation::CurrentPossessor, body),
+                    Some(0x100)
+                );
+            }
+        }
+        world.players[0].bodies = BodyPossession::default();
+        assert_eq!(
+            world.related_entity(mode_site(), EntityRelation::Controller, 0x100),
+            Some(0x100)
+        );
+    }
+
+    #[test]
+    fn a_kept_body_and_a_played_one_each_have_their_own_tags() {
+        use crate::map_tags::TaggedEntity;
+
+        const PILOT: u32 = 0x200;
+        const MECH: u32 = 0x9000_0042;
+        const PLACE: u32 = 0x8000_0001;
+        const PILOT_TAG: u64 = 0x0d60_0000_0000_0010;
+        const MECH_TAG: u64 = 0x0d60_0000_0000_0020;
+        let mut world = empty_world();
+        world.players = one_a_team();
+        world.players.truncate(1);
+        let bodies = BodyPossession::new(Some(MECH), Some(PILOT));
+        world.players[0].bodies = bodies;
+        world.map_tags = Some(Arc::new(MapTags::new(
+            vec![TaggedEntity {
+                entity: PLACE,
+                position: [0.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                tags: BTreeSet::from([PILOT_TAG]),
+            }],
+            &world.graphs,
+        )));
+        let body = |entity, tag| TargetCandidate {
+            published_hero: None,
+            filter: 0,
+            velocity: None,
+            transform: None,
+            model_frames: None,
+            entity,
+            movement_parent: None,
+            team: Some(0),
+            dead: entity == PILOT,
+            controller: Some(0x100),
+            possession: bodies,
+            player: Some(0x100),
+            ai: false,
+            ai_control: None,
+            feet: [0.0; 3],
+            eye_position: None,
+            height: 1.8,
+            radius: 0.4,
+            yaw: 0.0,
+            tags: Some(Arc::new(BTreeSet::from([tag]))),
+            health: None,
+            spawned: Vec::new(),
+            hardpoints: None,
+        };
+        let mut candidates = vec![body(MECH, MECH_TAG), body(PILOT, PILOT_TAG)];
+        let mut script = ModeScript::start_host(world, 1).unwrap();
+        script.set_body_tags(&candidates).unwrap();
+        assert_eq!(
+            script.world.tagged_entities(mode_site()),
+            Some(vec![PLACE, MECH, PILOT])
+        );
+        for (entity, own, other) in [(MECH, MECH_TAG, PILOT_TAG), (PILOT, PILOT_TAG, MECH_TAG)] {
+            assert_eq!(
+                script.world.has_target_tag(mode_site(), entity, own),
+                Some(true)
+            );
+            assert_eq!(
+                script.world.has_target_tag(mode_site(), entity, other),
+                Some(false)
+            );
+        }
+        assert_eq!(
+            script.world.has_target_tag(mode_site(), PLACE, PILOT_TAG),
+            Some(true)
+        );
+        assert_eq!(
+            script.world.has_target_tag(mode_site(), 0x9999, MECH_TAG),
+            None
+        );
+        // Unknown tags stay unknown: they aren't the picked hero's.
+        candidates[0].tags = None;
+        script.set_body_tags(&candidates).unwrap();
+        assert_eq!(
+            script.world.has_target_tag(mode_site(), MECH, MECH_TAG),
+            None
+        );
+        script.world.players[0].bodies = BodyPossession::same(Some(PILOT));
+        script.set_body_tags(&candidates[1..]).unwrap();
+        assert_eq!(
+            script.world.tagged_entities(mode_site()),
+            Some(vec![PLACE, PILOT])
+        );
     }
 
     /// Team Deathmatch's `0F60` waits in phase 0 (#59e) while its teams of

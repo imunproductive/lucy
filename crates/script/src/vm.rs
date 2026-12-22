@@ -328,10 +328,14 @@ pub struct TargetCandidate {
     /// The authoritative component26 word, including kind/routing and
     /// current team, death and status bits. Never inferred from ownership.
     pub filter: u64,
-    /// The entity that controls it (its primary possessor, `STU_DB742151`):
-    /// a player's controller, an AI hero's AI entity, a training bot's
-    /// stand-in controller; none when the match has none.
+    /// The controller it belongs to: a player's, an AI hero's AI entity, a
+    /// training bot's stand-in controller; none when the match has none.
+    /// Which of his bodies that controller possesses is [`Self::possession`].
     pub controller: Option<u32>,
+    /// The two body pointers of that controller's component 44: a body he
+    /// keeps while he plays another (D.Va's pilot in her mech) is the
+    /// primary one only.
+    pub possession: expr::BodyPossession,
     /// The player whose body it is: his controller, whose component 44
     /// the clients see possessing it (a human's is also its `controller`;
     /// an AI hero's is not, it is his AI entity); none for a training bot.
@@ -561,8 +565,9 @@ impl TargetCandidate {
 }
 
 /// How `entity` relates, as far as the listed bodies tell: a listed body's
-/// controller, which also possesses it now; a listed controller or player
-/// is its own (it has component 44) and possesses its body; a spawned
+/// controller while it is his primary body, and its current possessor while
+/// it is his current one; a listed controller or player is its own (it has
+/// component 44) and possesses his bodies; a spawned
 /// entity a body lists ([`TargetCandidate::spawned`]) is owned by that
 /// body's controller, and a projectile among them was shot by that body,
 /// while a listed body, controller or spawned entity that isn't a
@@ -605,11 +610,26 @@ pub fn listed_relation(
         EntityRelation::Controller => bodies
             .iter()
             .find(|body| body.entity == entity)
-            .map_or_else(|| by_controller().map(|_| entity), |body| body.controller),
+            .map_or_else(
+                || by_controller().map(|_| entity),
+                |body| {
+                    if body.possession.primary() == Some(entity) {
+                        body.controller
+                    } else {
+                        Some(0)
+                    }
+                },
+            ),
         EntityRelation::CurrentPossessor => {
-            bodies.iter().find(|body| body.entity == entity)?.controller
+            let body = bodies.iter().find(|body| body.entity == entity)?;
+            if body.possession.current() == Some(entity) {
+                body.controller
+            } else {
+                Some(0)
+            }
         }
-        EntityRelation::PossessedBody => by_controller().map(|body| body.entity),
+        EntityRelation::PossessedBody => Some(by_controller()?.possession.primary().unwrap_or(0)),
+        EntityRelation::CurrentBody => Some(by_controller()?.possession.current().unwrap_or(0)),
         EntityRelation::Owner => owner_of()?.0.controller,
         EntityRelation::Shooter => match owner_of() {
             Some((body, true)) => Some(body.entity),
@@ -940,13 +960,21 @@ pub trait World {
     /// `STU_BD2D717B` ([`expr::Context::participant_bodies`]): the bodies
     /// of [`Self::target_candidates`] that a participant possesses (a
     /// player's or an AI hero's, [`TargetCandidate::player`]; a training
-    /// bot is no participant), in their order, which is the match's player
-    /// order. None: this world lists no bodies.
-    fn participant_bodies(&self, site: Site) -> Option<Vec<u32>> {
+    /// bot is no participant), his current or his primary one, in their
+    /// order, which is the match's player order. None: this world lists no
+    /// bodies.
+    fn participant_bodies(&self, site: Site, primary: bool) -> Option<Vec<u32>> {
         Some(
             self.target_candidates(site)?
                 .iter()
-                .filter(|body| body.player.is_some())
+                .filter(|body| {
+                    let named = if primary {
+                        body.possession.primary()
+                    } else {
+                        body.possession.current()
+                    };
+                    body.player.is_some() && named == Some(body.entity)
+                })
                 .map(|body| body.entity)
                 .collect(),
         )

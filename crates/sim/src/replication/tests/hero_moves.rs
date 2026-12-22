@@ -1721,6 +1721,7 @@ fn doomfists_slam_shockwave_strikes_the_enemies_ahead_of_its_landing() {
         published_hero: None,
         entity,
         velocity: None,
+        possession: lucy_script::expr::BodyPossession::same(Some(entity)),
         team: Some(team),
         dead: false,
         filter: crate::scene::body_filter(
@@ -2403,6 +2404,7 @@ fn doomfists_meteor_strike_flies_over_the_range_and_lands_where_his_client_did()
         published_hero: None,
         entity,
         velocity: None,
+        possession: lucy_script::expr::BodyPossession::same(Some(entity)),
         team: Some(team),
         dead: false,
         filter: crate::scene::body_filter(

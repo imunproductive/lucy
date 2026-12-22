@@ -1203,9 +1203,9 @@ fn eye_points_resolve_dynamic_entities_without_reconstructing_the_eye() {
     }
 }
 
-/// `STU_BD2D717B` walks the participant list: both selector bytes read
-/// each participant's body (component 44 `+0xD0` and `+0xD8`, which hold
-/// the one body a Lucy participant has), never its controller.
+/// `STU_BD2D717B` walks the participant list: selector byte 0 reads each
+/// participant's current body, 1 his primary one (component 44 `+0xD0` and
+/// `+0xD8`), neither his controller.
 #[test]
 fn the_participant_selector_reads_each_participants_body() {
     struct Participants(Option<Vec<u32>>);
@@ -1216,18 +1216,22 @@ fn the_participant_selector_reads_each_participants_body() {
         fn owner(&mut self) -> Value {
             Value::Entity(BODY)
         }
-        fn participant_bodies(&mut self) -> Option<Vec<u32>> {
-            self.0.clone()
+        fn participant_bodies(&mut self, primary: bool) -> Option<Vec<u32>> {
+            let mut bodies = self.0.clone()?;
+            if primary && !bodies.is_empty() {
+                bodies[0] = UNKNOWN;
+            }
+            Some(bodies)
         }
     }
     let selector = |byte: u64| json!({"$":"STU_BD2D717B","m_B257A3A4":byte,"m_EE729DCB":0});
     let unsupported = || Err(EvalError::UnsupportedConfig("STU_BD2D717B".into()));
     let mut world = Participants(Some(vec![OTHER, BODY]));
-    for byte in [0, 1] {
+    for (byte, first) in [(0, OTHER), (1, UNKNOWN)] {
         assert_eq!(
             evaluate(&selector(byte), &mut world),
             Ok(Value::Array(vec![
-                Value::Entity(OTHER),
+                Value::Entity(first),
                 Value::Entity(BODY)
             ]))
         );

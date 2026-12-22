@@ -865,6 +865,7 @@ mod tests {
 
     fn body(entity: u32, team: u8, feet: [f64; 3]) -> TargetCandidate {
         TargetCandidate {
+            possession: lucy_script::expr::BodyPossession::same(Some(entity)),
             published_hero: None,
             entity,
             velocity: None,

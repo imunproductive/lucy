@@ -10,7 +10,7 @@ use lucy_script::{
     player::PlayerWorld,
     snapshot::{ProjectedSnapshot, SnapshotEncoder, View},
     vm::{
-        Component, EntityCreation, GameMessage, InitFault, MAX_INIT_WORK, MapRays, Site,
+        BodyRole, Component, EntityCreation, GameMessage, InitFault, MAX_INIT_WORK, MapRays, Site,
         TargetCandidate, World, player_entity_variables, player_roots,
     },
     wire::Value,
@@ -23,7 +23,7 @@ use lucy_wire::entity::{
 use crate::{
     map_areas::StatePlace,
     placed_script::PlacedFrame,
-    scene::{filter_component, team_bit},
+    scene::{body_filter, filter_component, team_bit},
 };
 
 #[path = "attachment.rs"]
@@ -112,15 +112,32 @@ impl Actor {
             ))
         })?;
         let pet = definition.pet;
+        let hero = crate::body_script::definition_hero(definition, hero)?;
+        let hero_body = definition.hero_body;
         let tags = definition.target_tags.clone();
         let roots = player_roots(definition, &graphs).map_err(io::Error::other)?;
-        let variables = player_entity_variables(definition, 0.0, 0.0);
+        let mut variables = player_entity_variables(definition, 0.0, 0.0);
+        if hero_body {
+            crate::body_script::extend_native_hero_variables(
+                &mut variables,
+                &graphs,
+                hero,
+                mode,
+                ruleset,
+                None,
+            );
+        }
         let team_bit = u8::try_from(team)
             .ok()
             .and_then(|team| team_bit(team).ok())
             .unwrap_or(0);
         let mut world = PlayerWorld::new(Arc::clone(&graphs), owner, entity, team_bit, mode, hero);
-        world.body_filter |= filter_bits;
+        world.body_filter |= if hero_body {
+            body_filter(BodyRole::Hero, team_bit, false)
+        } else {
+            filter_bits
+        };
+        world.bodies = None;
         world.body = Some(creation.definition);
         world.actor_owner = Some(if pet {
             creation.owner.unwrap_or(owner)
@@ -184,7 +201,11 @@ impl Actor {
         let component = started.map_err(io::Error::other)?;
         let health = world.vitals.maximum() > 0.0;
         let mut components = Vec::with_capacity(1 + usize::from(pet) + usize::from(health));
-        components.push(filter_component(team_bit));
+        components.push(filter_component(if hero_body {
+            world.body_filter
+        } else {
+            team_bit
+        }));
         if pet {
             components.push(WireComponent {
                 index: 72,

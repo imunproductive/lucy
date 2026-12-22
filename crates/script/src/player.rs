@@ -22,7 +22,7 @@ use serde_json::Value as Json;
 
 use crate::{
     ai_definitions::AiControl,
-    expr::{EntityRelation, native_shape, team_from_filter, valid_entity},
+    expr::{BodyPossession, EntityRelation, native_shape, team_from_filter, valid_entity},
     graph::GraphStore,
     map_tags::{MapTags, TaggedEntity},
     placed::{DummyChange, EntityVolumes, NextDummy},
@@ -107,6 +107,11 @@ pub struct PlayerWorld {
     /// The player's controller (his participant entity, `0C90`'s).
     pub controller: u32,
     pub entity: u32,
+    /// The body pointers of the controller's component 44: this body, and
+    /// another of his bodies while he plays that. None for a spawned entity
+    /// no controller has possessed: it reads its owner's from the bodies the
+    /// match lists.
+    pub bodies: Option<BodyPossession>,
     /// An AI hero's AI entity, which possesses the body
     /// ([`crate::ai_definitions`]); none for a human player's body, whose
     /// primary possessor is his controller.
@@ -1174,7 +1179,26 @@ impl World for PlayerWorld {
             return match relation {
                 EntityRelation::Owner => self.actor_owner,
                 EntityRelation::Shooter => Some(self.projectile_shooter.unwrap_or(0)),
-                EntityRelation::Controller | EntityRelation::CurrentPossessor => Some(0),
+                EntityRelation::Controller => Some(
+                    if self
+                        .bodies
+                        .is_some_and(|bodies| bodies.primary() == Some(self.entity))
+                    {
+                        self.controller
+                    } else {
+                        0
+                    },
+                ),
+                EntityRelation::CurrentPossessor => Some(
+                    if self
+                        .bodies
+                        .is_some_and(|bodies| bodies.current() == Some(self.entity))
+                    {
+                        self.controller
+                    } else {
+                        0
+                    },
+                ),
                 _ => crate::vm::listed_relation(self.targets.as_deref()?, relation, entity),
             };
         }
@@ -1193,15 +1217,38 @@ impl World for PlayerWorld {
             // The controller, which the clients see possessing every
             // player's body. Assumption for an AI hero's body: whether
             // retail's current possessor was its AI entity is open.
-            EntityRelation::CurrentPossessor if entity == self.entity => Some(self.controller),
+            EntityRelation::CurrentPossessor if entity == self.entity => Some(
+                if self
+                    .bodies
+                    .is_some_and(|bodies| bodies.current() == Some(self.entity))
+                {
+                    self.controller
+                } else {
+                    0
+                },
+            ),
             // The body's primary possessor (component 44): a human's
             // controller, an AI hero's AI entity (`crate::ai_definitions`).
             // A possessor is its own.
-            EntityRelation::Controller if entity == self.entity => {
-                Some(ai.unwrap_or(self.controller))
-            }
+            EntityRelation::Controller if entity == self.entity => Some(
+                if self
+                    .bodies
+                    .is_some_and(|bodies| bodies.primary() == Some(self.entity))
+                {
+                    ai.unwrap_or(self.controller)
+                } else {
+                    0
+                },
+            ),
             EntityRelation::Controller if known => Some(entity),
-            EntityRelation::PossessedBody if known && entity != self.entity => Some(self.entity),
+            EntityRelation::PossessedBody if known && entity != self.entity => self
+                .bodies
+                .map(|bodies| bodies.primary().unwrap_or(0))
+                .or_else(|| crate::vm::listed_relation(self.targets.as_deref()?, relation, entity)),
+            EntityRelation::CurrentBody if known && entity != self.entity => self
+                .bodies
+                .map(|bodies| bodies.current().unwrap_or(0))
+                .or_else(|| crate::vm::listed_relation(self.targets.as_deref()?, relation, entity)),
             // Neither a body nor a controller has component 72.
             EntityRelation::Owner if known => Some(0),
             // A human's body has no AI entity. An AI hero's runs none of
@@ -1325,6 +1372,7 @@ impl PlayerWorld {
             graphs,
             controller,
             entity,
+            bodies: Some(BodyPossession::same(Some(entity))),
             ai: None,
             body_filter,
             position: [0.0; 3],
@@ -1582,6 +1630,7 @@ mod tests {
             published_hero: None,
             entity,
             velocity: None,
+            possession: BodyPossession::same(Some(entity)),
             team,
             dead: false,
             filter: (0x80_0000 << team.unwrap_or(4)) | 0x1_0041,
@@ -1678,6 +1727,93 @@ mod tests {
         assert_eq!(
             world.related_entity(site, EntityRelation::PossessedBody, CASTER_CONTROLLER),
             None,
+        );
+    }
+
+    #[test]
+    fn retained_bodies_read_the_controllers_actual_possession() {
+        let graphs =
+            GraphStore::from_json(br#"{"version":1,"graphs":[],"bodies":{},"missing":[]}"#)
+                .unwrap();
+        let mut world = PlayerWorld::new(Arc::new(graphs), CONTROLLER, BODY, 0, 0, 0);
+        let site = Site {
+            entity: BODY,
+            instance: 1,
+            graph: 42,
+            node: None,
+        };
+        const MECH: u32 = 0x9000_0001;
+        for current in [Some(BODY), Some(MECH), None, Some(BODY)] {
+            world.bodies = Some(BodyPossession::new(current, Some(BODY)));
+            let possessor = if current == Some(BODY) { CONTROLLER } else { 0 };
+            assert_eq!(
+                world.related_entity(site, EntityRelation::CurrentPossessor, BODY),
+                Some(possessor)
+            );
+            // DB742151 uses the primary reverse table, not the current one.
+            assert_eq!(
+                world.related_entity(site, EntityRelation::Controller, BODY),
+                Some(CONTROLLER)
+            );
+            assert_eq!(
+                world.related_entity(site, EntityRelation::PossessedBody, CONTROLLER),
+                Some(BODY)
+            );
+            assert_eq!(
+                world.related_entity(site, EntityRelation::CurrentBody, CONTROLLER),
+                Some(current.unwrap_or(0))
+            );
+            assert_eq!(world.entity_exists(site, BODY), Some(true));
+        }
+        world.actor_owner = Some(CONTROLLER);
+        world.bodies = Some(BodyPossession::default());
+        assert_eq!(
+            world.related_entity(site, EntityRelation::Controller, BODY),
+            Some(0)
+        );
+        world.bodies = Some(BodyPossession::new(Some(MECH), Some(BODY)));
+        assert_eq!(
+            world.related_entity(site, EntityRelation::Controller, BODY),
+            Some(CONTROLLER)
+        );
+        assert_eq!(
+            world.related_entity(site, EntityRelation::CurrentPossessor, BODY),
+            Some(0)
+        );
+        assert_eq!(
+            world.related_entity(site, EntityRelation::Owner, BODY),
+            Some(CONTROLLER)
+        );
+        // Before adoption an actor has no local C44 context. Its owner's
+        // pointers come from the canonical bodies, not from the actor id.
+        const ACTOR: u32 = 0x8800_0014;
+        world.entity = ACTOR;
+        world.bodies = None;
+        world.targets = Some(vec![TargetCandidate {
+            controller: Some(CONTROLLER),
+            player: Some(CONTROLLER),
+            possession: BodyPossession::new(Some(MECH), Some(BODY)),
+            ..body(BODY, Some(0), [0.0; 3])
+        }]);
+        let site = Site {
+            entity: ACTOR,
+            ..site
+        };
+        assert_eq!(
+            world.related_entity(site, EntityRelation::Controller, ACTOR),
+            Some(0)
+        );
+        assert_eq!(
+            world.related_entity(site, EntityRelation::CurrentPossessor, ACTOR),
+            Some(0)
+        );
+        assert_eq!(
+            world.related_entity(site, EntityRelation::PossessedBody, CONTROLLER),
+            Some(BODY)
+        );
+        assert_eq!(
+            world.related_entity(site, EntityRelation::CurrentBody, CONTROLLER),
+            Some(MECH)
         );
     }
 

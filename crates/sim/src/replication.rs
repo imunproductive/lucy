@@ -2,7 +2,7 @@
 
 use std::{
     borrow::Borrow,
-    collections::{BTreeSet, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     io,
     ops::Range,
     sync::Arc,
@@ -39,9 +39,7 @@ use crate::{
         ProjectileActorKey, ProjectileDelivery, ProjectileEvent, ProjectileLeases, ProjectileToken,
         ServerCopies, ShotKey,
     },
-    scene::{
-        PlayerAppearance, Possession, SHIELDED, body_filter, filter_component, player_team_bit,
-    },
+    scene::{PlayerAppearance, Possession, body_filter, filter_component, player_team_bit},
     scene_assets::PreparedScene,
     spawned::ProjectileActorFlight,
     voice_lines::{VoiceLine, VoiceState, delay_ticks, is_death_cry},
@@ -386,9 +384,10 @@ pub(crate) struct BodyId {
 struct Body {
     id: BodyId,
     hero: u64,
-    /// Component123 resource frozen from this body's actual birth create.
+    definition: u64,
+    /// Explicit component123 resource in this lifetime's birth create.
     hero_resource: Option<u64>,
-    /// The full creation word, retained when there is no native VM.
+    /// Frozen full creation word, used when there is no native VM.
     filter: u64,
     skin: SkinTheme,
     /// The filter bit of the player's team (`scene::player_team_bit`).
@@ -545,6 +544,17 @@ pub trait OwnerBodyRuntime: Send {
 
     fn take_entity_changes(&mut self) -> Vec<lucy_script::player::EntityChange> {
         Vec::new()
+    }
+
+    fn take_possession_changes(&mut self) -> Vec<lucy_script::vm::PossessionChange> {
+        Vec::new()
+    }
+
+    fn set_possession_bodies(
+        &mut self,
+        _bodies: lucy_script::expr::BodyPossession,
+    ) -> io::Result<()> {
+        Ok(())
     }
 
     /// Another body's graph played `request.graph` on this body: played
@@ -1475,7 +1485,7 @@ enum Delivery {
     SpawnFlag {
         revision: u64,
     },
-    /// The current body's filter word with or without [`SHIELDED`]
+    /// The current body's filter word with or without [`crate::scene::SHIELDED`]
     /// (`WorldDelivery::shield_step`); a newer one supersedes it.
     Filter {
         revision: u64,
@@ -2220,6 +2230,10 @@ pub struct WorldDelivery {
     /// the respawn seconds from it.
     mode_held: Vec<u64>,
     body: Option<Body>,
+    retained: BTreeMap<u32, StoredBody>,
+    possessions: Possessions,
+    in_body_context: bool,
+    stale_after_context: bool,
     bound: Option<BodyId>,
     generation: u64,
     bodies: HashMap<u32, (u64, Lifetime)>,
@@ -2338,7 +2352,7 @@ pub struct WorldDelivery {
     /// revision; the player's create sends it set.
     spawn_flag: (bool, u64),
     /// Whether the current body's filter word (component 26) as last
-    /// queued carries [`SHIELDED`], and its revision; a new body's create
+    /// queued carries [`crate::scene::SHIELDED`], and its revision; a new body's create
     /// sends it without.
     shield: (bool, u64),
     /// A hero picked while the body was dead: the respawn plays it.
@@ -2391,26 +2405,29 @@ pub struct WorldDelivery {
 /// DEFAULT). A value is encoded as the client
 /// keeps it (`0x7FF789B7F0F0` compares a saved entry with the default so): a
 /// float as the bits of an f64, a bool as 0 or 1, an identifier as its GUID.
-pub fn hero_setting_variables(settings: &HeroSettings, hero: u64) -> Variables {
+/// Values are yielded in entity-map override order, without a temporary map.
+pub fn hero_setting_variables(
+    settings: &HeroSettings,
+    hero: u64,
+) -> impl Iterator<Item = (u32, ScriptValue)> + '_ {
     let sent = SENT_SETTINGS
         .iter()
         .map(|&setting| (setting, SettingDefault::Identifier(None)));
     let read = script_settings(hero).map(|setting| (setting.setting, setting.default));
-    sent.chain(read)
-        .map(|(setting, default)| {
-            let value = match (default, settings.value(hero, setting)) {
-                (SettingDefault::Bool(_), Some(value)) => ScriptValue::Bool(value != 0),
-                (SettingDefault::Bool(value), None) => ScriptValue::Bool(value),
-                (SettingDefault::Float(_), Some(bits)) => ScriptValue::Float(f64::from_bits(bits)),
-                (SettingDefault::Float(value), None) => ScriptValue::Float(f64::from(value)),
-                (SettingDefault::Identifier(_), Some(0))
-                | (SettingDefault::Identifier(None), None) => ScriptValue::Null,
-                (SettingDefault::Identifier(_), Some(value))
-                | (SettingDefault::Identifier(Some(value)), None) => ScriptValue::Asset(value),
-            };
-            (setting as u32, value)
-        })
-        .collect()
+    sent.chain(read).map(move |(setting, default)| {
+        let value = match (default, settings.value(hero, setting)) {
+            (SettingDefault::Bool(_), Some(value)) => ScriptValue::Bool(value != 0),
+            (SettingDefault::Bool(value), None) => ScriptValue::Bool(value),
+            (SettingDefault::Float(_), Some(bits)) => ScriptValue::Float(f64::from_bits(bits)),
+            (SettingDefault::Float(value), None) => ScriptValue::Float(f64::from(value)),
+            (SettingDefault::Identifier(_), Some(0)) | (SettingDefault::Identifier(None), None) => {
+                ScriptValue::Null
+            }
+            (SettingDefault::Identifier(_), Some(value))
+            | (SettingDefault::Identifier(Some(value)), None) => ScriptValue::Asset(value),
+        };
+        (setting as u32, value)
+    })
 }
 
 /// A body's death (combat.py `Vitals.death_tick`, `killer`) and when it
@@ -2512,6 +2529,10 @@ impl WorldDelivery {
             keep_open: false,
             mode_held: Vec::new(),
             body: None,
+            retained: BTreeMap::new(),
+            possessions: Possessions::default(),
+            in_body_context: false,
+            stale_after_context: false,
             bound: None,
             generation: 0,
             bodies: HashMap::new(),
@@ -2696,6 +2717,10 @@ impl WorldDelivery {
         self.mover = None;
         self.teleported = None;
         self.body_script = None;
+        self.retained.clear();
+        self.possessions = Possessions::default();
+        self.in_body_context = false;
+        self.stale_after_context = false;
         self.retired_sends.clear();
         self.script_failed = false;
         self.projectile_destroys.clear();
@@ -2745,61 +2770,14 @@ impl WorldDelivery {
         view.entered = Some(entered);
         view.presented = self.controller.latest_data() != 0;
         view.switch = self.switch;
-        view.body = self
-            .body
-            .zip(self.mover.as_ref())
-            .and_then(|(body, mover)| {
-                let script = self
-                    .body_script
-                    .as_ref()
-                    .filter(|script| script.id == body.id);
-                let runtime = script.map(|script| &script.runtime);
-                let death = self
-                    .death
-                    .filter(|death| death.body == body.id)
-                    .map(|death| RemoteDeath {
-                        tick: death.tick,
-                        killer: death.killer,
-                    });
-                let mut pose = mover.pose();
-                let mut record = mover.record();
-                // match.py `Player.movement`: a dead body's records carry
-                // combat.py `DEAD`, the 3P animation's dead pose.
-                if death.is_some() {
-                    pose.flags |= DEAD;
-                    record.flags |= DEAD;
-                }
-                let hero = scene.heroes().get(body.hero)?;
-                Some(RemoteBody {
-                    id: body.id,
-                    filter: self.filter_word()?,
-                    hero,
-                    gravity: scene.mover(hero.body).gravity_scale,
-                    skin: body.skin,
-                    pose,
-                    record,
-                    vitals: runtime
-                        .and_then(|runtime| runtime.vitals())
-                        .or(self.plain_vitals.as_ref()),
-                    health: self.body_health,
-                    tags: self
-                        .body_tags
-                        .as_ref()
-                        .filter(|(id, ..)| *id == body.id)
-                        .map(|(_, revision, tags)| (*revision, tags)),
-                    death,
-                    script: script.filter(|_| observed(body.id)).and_then(|script| {
-                        let runtime = &script.runtime;
-                        Some(ObservedScript::new(
-                            runtime.encoder(),
-                            runtime.snapshot()?,
-                            || runtime.observer_activity(),
-                            runtime.frame_ms(),
-                            &script.observers,
-                        ))
-                    }),
-                })
-            });
+        view.selected_hero = self.selected_hero();
+        view.bodies = self.possession_bodies();
+        view.body = possession::BodyParts::current(self).view(scene, &observed);
+        view.retained = self
+            .retained
+            .values()
+            .filter_map(|slot| slot.parts().view(scene, &observed))
+            .collect();
         view
     }
 
@@ -3658,9 +3636,7 @@ impl WorldDelivery {
             Delivery::Tags { revision } => self.tag_updates.get(&entity) == Some(&revision),
             Delivery::Board { revision } => self.board.revision == revision,
             Delivery::SpawnFlag { revision } => self.spawn_flag.1 == revision,
-            Delivery::Filter { revision } => {
-                self.shield.1 == revision && self.body.is_some_and(|body| body.id.entity == entity)
-            }
+            Delivery::Filter { revision } => self.filter_revision(entity) == Some(revision),
             Delivery::Script { last, close: true } => {
                 self.controller.queued(last) && last == self.controller.latest_data()
             }
@@ -3672,14 +3648,9 @@ impl WorldDelivery {
                 self.bodies.get(&id.entity) == Some(&(id.generation, Lifetime::Retiring))
             }
             Delivery::Possession(id) => self.body.is_some_and(|body| body.id == id),
-            Delivery::BodyScript { id, .. } => self
-                .body_script
-                .as_ref()
-                .is_some_and(|script| script.id == id),
+            Delivery::BodyScript { id, .. } => self.script_for(id).is_some(),
             Delivery::ProjectileConfirm { id, token } => self
-                .body_script
-                .as_ref()
-                .filter(|script| script.id == id)
+                .script_for(id)
                 .and_then(|script| script.projectiles.as_ref())
                 .is_some_and(|projectiles| projectiles.confirmation_current(token, entity)),
             Delivery::ProjectileDestroy { id, token } => {
@@ -3739,8 +3710,8 @@ impl WorldDelivery {
                 }
                 let retried = retry.len();
                 match (packet.arrived, record.delivery) {
-                    (arrived, Delivery::BodyScript { last, .. }) => {
-                        let script = self.body_script.as_mut().expect("current body stream");
+                    (arrived, Delivery::BodyScript { id, last, .. }) => {
+                        let script = self.script_for_mut(id).expect("current body stream");
                         tracing::debug!(
                             target: "lucy::owner",
                             chunk = last,
@@ -3840,9 +3811,7 @@ impl WorldDelivery {
                     }
                     (true, Delivery::CreateBody(id)) => {
                         self.created.insert(id.entity);
-                        if let Some(script) =
-                            self.body_script.as_mut().filter(|script| script.id == id)
-                        {
+                        if let Some(script) = self.script_for_mut(id) {
                             script.stream.create_arrived();
                         }
                     }
@@ -3856,9 +3825,8 @@ impl WorldDelivery {
                             ),
                         );
                     }
-                    (true, Delivery::ProjectileConfirm { token, .. }) => {
-                        self.body_script
-                            .as_mut()
+                    (true, Delivery::ProjectileConfirm { id, token }) => {
+                        self.script_for_mut(id)
                             .and_then(|script| script.projectiles.as_mut())
                             .expect("current projectile tracker")
                             .create_arrived(token, record.update.entity);
@@ -3917,6 +3885,10 @@ impl WorldDelivery {
     }
 
     fn remove_stale(&mut self) {
+        if self.in_body_context {
+            self.stale_after_context = true;
+            return;
+        }
         let mut queued = std::mem::take(&mut self.queued);
         queued.retain(|record| self.current(record));
         self.queued = queued;
@@ -4005,15 +3977,20 @@ impl WorldDelivery {
                         return None;
                     }
                     Delivery::BodyScript { id, last, delta }
-                        if (delta && !bound)
-                            || !self.body_script.as_ref().is_some_and(|script| {
-                                script.id == id && script.stream.ready_to_send(last)
-                            }) =>
+                        if (delta
+                            && !(if Some(id) == body {
+                                bound
+                            } else {
+                                self.body_bound(id)
+                            }))
+                            || !self
+                                .script_for(id)
+                                .is_some_and(|script| script.stream.ready_to_send(last)) =>
                     {
                         return None;
                     }
                     Delivery::ProjectileConfirm { id, .. }
-                        if self.bound != Some(id) || !self.created.contains(&id.entity) =>
+                        if !self.body_bound(id) || !self.created.contains(&id.entity) =>
                     {
                         // Even a fallback confirmation needs an acknowledged owner lease.
                         return None;
@@ -4055,8 +4032,7 @@ impl WorldDelivery {
         for &index in indexes {
             match self.queued[index].delivery {
                 Delivery::BodyScript { id, last, .. } => {
-                    if let Some(script) = self.body_script.as_mut().filter(|script| script.id == id)
-                    {
+                    if let Some(script) = self.script_for_mut(id) {
                         script.sent(last);
                     }
                 }
@@ -4245,6 +4221,7 @@ impl WorldDelivery {
     }
 
     fn prepare_body_updates(&mut self, tick: u32) {
+        self.for_retained(|world| world.prepare_body_updates(tick));
         // A split input gap can update physics history immediately. The owner
         // VM and health publish only after the queued command completes.
         if matches!(
@@ -4889,6 +4866,11 @@ impl WorldDelivery {
         if let Some(script) = &mut self.body_script {
             script.runtime.set_target_candidates(candidates);
         }
+        for slot in self.retained.values_mut() {
+            if let Some(script) = &mut slot.script {
+                script.runtime.set_target_candidates(candidates);
+            }
+        }
     }
 
     /// The pickups the map's placeables hold now (the health packs), for
@@ -4898,6 +4880,11 @@ impl WorldDelivery {
         self.pickups.extend_from_slice(pickups);
         if let Some(script) = &mut self.body_script {
             script.runtime.set_pickups(pickups);
+        }
+        for slot in self.retained.values_mut() {
+            if let Some(script) = &mut slot.script {
+                script.runtime.set_pickups(pickups);
+            }
         }
     }
 
@@ -4915,6 +4902,13 @@ impl WorldDelivery {
         {
             self.drop_failed_script(&error.to_string());
         }
+        self.for_retained(|world| {
+            if let Some(script) = &mut world.body_script
+                && let Err(error) = script.runtime.set_map_variables(variables)
+            {
+                world.drop_failed_script(&error.to_string());
+            }
+        });
     }
 
     /// The entities every graph of the match holds Invincible this tick
@@ -4943,6 +4937,11 @@ impl WorldDelivery {
                 self.body_script
                     .as_ref()
                     .and_then(|script| script.runtime.snapshot()),
+            )
+            .chain(
+                self.retained
+                    .values()
+                    .filter_map(|slot| slot.script.as_ref()?.runtime.snapshot()),
             )
             .map(|snapshot| (snapshot.entity, snapshot.entity_variables()))
             .collect()
@@ -5062,7 +5061,7 @@ impl WorldDelivery {
         let Some(body) = self.body else {
             return;
         };
-        let variables = hero_setting_variables(&self.hero_settings, body.hero);
+        let variables: Variables = hero_setting_variables(&self.hero_settings, body.hero).collect();
         let failure = self
             .body_script
             .as_mut()
@@ -5142,28 +5141,7 @@ impl WorldDelivery {
     /// The current body's native kind/routing/category word, with its
     /// authoritative current life and invulnerability bits.
     pub fn filter_word(&self) -> Option<u64> {
-        let body = self.body?;
-        let runtime = self
-            .body_script
-            .as_ref()
-            .filter(|script| script.id == body.id)
-            .map(|script| &*script.runtime);
-        let base = runtime
-            .and_then(|runtime| runtime.filter_word())
-            .unwrap_or(body.filter);
-        let vitals = runtime
-            .and_then(|runtime| runtime.vitals())
-            .or(self.plain_vitals.as_ref());
-        let dead = vitals.map_or_else(
-            || self.death.is_some_and(|death| death.body == body.id),
-            |vitals| vitals.death().is_some(),
-        );
-        let shielded = !dead && self.body_effects().is_some_and(BodyEffects::invulnerable);
-        Some(
-            (base & !(crate::scene::DEAD | SHIELDED))
-                | if dead { crate::scene::DEAD } else { 0 }
-                | if shielded { SHIELDED } else { 0 },
-        )
+        possession::BodyParts::current(self).filter_word()
     }
 
     /// The player's body as a target this tick (combat.py `_targets`: a
@@ -5171,53 +5149,13 @@ impl WorldDelivery {
     /// their maximum.
     pub fn combat_target(&self, scene: &PreparedScene, team: u8) -> Option<PlayerTarget> {
         self.started?;
-        let body = self.body?;
-        let mover = self.mover.as_ref()?;
-        let hero = scene.heroes().get(body.hero)?;
-        let vitals = match self
-            .body_script
-            .as_ref()
-            .filter(|script| script.id == body.id)
-        {
-            Some(script) => script.runtime.vitals(),
-            None => self.plain_vitals.as_ref(),
-        };
-        Some(PlayerTarget {
-            published_hero: Some(body.hero_resource),
-            body: body.id.entity,
-            filter: self.filter_word()?,
-            movement_parent: mover.record().parent.map(|parent| parent.entity),
-            eye_position: scene.body_eyes(hero.body).and_then(|_| {
-                self.body_script
-                    .as_ref()
-                    .filter(|script| script.id == body.id)
-                    .and_then(|script| script.runtime.eye_position())
-            }),
+        possession::BodyParts::current(self).combat_target(
+            scene,
+            self.owner,
             team,
-            pose: {
-                let pose = mover.pose();
-                scene.player_target(hero, pose.position, pose.yaw, mover.crouched())
-            },
-            velocity: Some(mover.pose().velocity),
-            dead: self.death.is_some(),
-            health: vitals.map(Vitals::health_snapshot),
-            tags: scene.body_tags(hero.body),
-            hardpoints: scene.body_hardpoints(hero.body),
-            model_frames: self
-                .body_script
-                .as_ref()
-                .filter(|script| script.id == body.id)
-                .and_then(|script| script.runtime.model_frames())
-                .or_else(|| scene.body_model_frames(hero.body)),
-            ai: self.ai_control(scene.graphs(), body.hero),
-            dealt: self.body_effects().map_or_else(Vec::new, |effects| {
-                effects
-                    .modifiers()
-                    .filter(|modifier| [DAMAGE_DEALT, HEALING_DEALT].contains(&modifier.kind))
-                    .cloned()
-                    .collect()
-            }),
-        })
+            self.possession_bodies(),
+            |hero| self.ai_control(scene.graphs(), hero),
+        )
     }
 
     /// Whether this client can name `entity` in a combat notice or a kill
@@ -5228,8 +5166,8 @@ impl WorldDelivery {
         if !self.world_started() {
             return false;
         }
-        if entity & !0xff == self.owner {
-            return self.current_body() == Some(entity);
+        if self.owns_body(entity) {
+            return self.current_body() == Some(entity) || self.created.contains(&entity);
         }
         self.others
             .possession_confirmed(entity)
@@ -5284,6 +5222,11 @@ impl WorldDelivery {
         tick: u32,
         now: Duration,
     ) -> Option<BodyDamage> {
+        if self.current_body() != Some(hit.body) {
+            return self
+                .on_retained(hit.body, |world| world.apply_damage(scene, hit, tick, now))
+                .flatten();
+        }
         let body = self.body.filter(|body| body.id.entity == hit.body)?;
         if self.death.is_some() || hit.amount.is_nan() || hit.amount <= 0.0 {
             return None;
@@ -5358,7 +5301,7 @@ impl WorldDelivery {
             return None;
         }
         self.body_health += 1;
-        let attacker = hit.shooter.source;
+        let attacker = hit.shooter.owner.unwrap_or(hit.shooter.source);
         self.attackers.retain(|attack| {
             attack.body == body.id.entity
                 && attack.source != attacker
@@ -5366,7 +5309,7 @@ impl WorldDelivery {
         });
         self.attackers.push(Attack {
             body: body.id.entity,
-            source: hit.shooter.source,
+            source: attacker,
             at: now,
         });
         if result.killed {
@@ -5399,6 +5342,12 @@ impl WorldDelivery {
     /// (003E.025, which pulses the kill feed line), both naming `assists`
     /// (`03E7`: the assisters' bodies, [`crate::combat::kill_credit`]).
     pub fn send_hit_messages(&mut self, hit: &PlayerHit, damage: &BodyDamage, assists: &[u32]) {
+        if self.current_body() != Some(hit.body) {
+            self.on_retained(hit.body, |world| {
+                world.send_hit_messages(hit, damage, assists)
+            });
+            return;
+        }
         if let Some(from) = hit.from.filter(|_| !self.headless) {
             self.hurt.push(CombatNotice::Hurt {
                 victim: hit.body,
@@ -5486,6 +5435,11 @@ impl WorldDelivery {
     /// tags (Biotic Grenade's anti-heal and heal boost, `vm/statuses.rs`;
     /// party filters tested on the healer). Returns what the pools took.
     pub fn heal_body(&mut self, scene: &PreparedScene, hit: &PlayerHit) -> f64 {
+        if self.current_body() != Some(hit.body) {
+            return self
+                .on_retained(hit.body, |world| world.heal_body(scene, hit))
+                .unwrap_or(0.0);
+        }
         let Some(current) = self.body.filter(|current| current.id.entity == hit.body) else {
             return 0.0;
         };
@@ -5571,7 +5525,7 @@ impl WorldDelivery {
     }
 
     /// The body's filter word follows the statuses its graphs hold
-    /// ([`SHIELDED`], `scene` module notes): the owner's client then
+    /// ([`crate::scene::SHIELDED`], `scene` module notes): the owner's client then
     /// predicts no explosion push on it, as it gets none from the server
     /// ([`Self::can_be_damaged`]). A dead body's word comes with its pools.
     fn shield_step(&mut self) {
@@ -5701,9 +5655,7 @@ impl WorldDelivery {
     /// since the last call (`STU_545AB3B8`), for the match to resolve
     /// ([`crate::combat::Combat::apply_environment_credits`]).
     pub fn take_environment_credits(&mut self) -> Vec<EnvironmentCredit> {
-        self.body_script
-            .as_mut()
-            .map_or_else(Vec::new, |script| script.runtime.take_environment_credits())
+        self.body_outputs(|runtime| runtime.take_environment_credits())
     }
 
     /// A graph named who an environment kill of the player's living body
@@ -5773,9 +5725,8 @@ impl WorldDelivery {
         self.started?;
         let body = self.body?;
         let mover = self.mover.as_ref()?;
-        let hero = scene.heroes().get(body.hero)?;
         let pose = mover.pose();
-        let target = scene.player_target(hero, pose.position, pose.yaw, mover.crouched());
+        let target = scene.body_target(body.definition, pose.position, pose.yaw, mover.crouched());
         let script = self
             .body_script
             .as_ref()
@@ -5906,9 +5857,7 @@ impl WorldDelivery {
     /// The dummy bots the current body's graphs made or removed since the
     /// last call, for the match.
     pub fn take_dummy_changes(&mut self) -> Vec<DummyChange> {
-        self.body_script
-            .as_mut()
-            .map_or_else(Vec::new, |script| script.runtime.take_dummy_changes())
+        self.body_outputs(|runtime| runtime.take_dummy_changes())
     }
 
     /// The scope instances the current body's scope states opened or
@@ -5917,9 +5866,7 @@ impl WorldDelivery {
     /// entities other than his body, for the match.
     pub fn take_scope_changes(&mut self) -> Vec<ScopeChange> {
         let mut changes = std::mem::take(&mut self.controller_scopes);
-        if let Some(script) = &mut self.body_script {
-            changes.extend(script.runtime.take_scope_changes());
-        }
+        changes.extend(self.body_outputs(|runtime| runtime.take_scope_changes()));
         changes
     }
 
@@ -5941,24 +5888,18 @@ impl WorldDelivery {
     /// states' instances since the last call (the console's `#940` on a
     /// re-pick), for the match.
     pub fn take_parent_writes(&mut self) -> Vec<ParentWrite> {
-        self.body_script
-            .as_mut()
-            .map_or_else(Vec::new, |script| script.runtime.take_parent_writes())
+        self.body_outputs(|runtime| runtime.take_parent_writes())
     }
 
     /// The graphs the current body's ability graphs played on other
     /// bodies since the last call (Rocket Punch's `0D07`, Soundwave's
     /// `0ECA`), for the match to play there ([`Self::play_on_body`]).
     pub fn take_body_play_requests(&mut self) -> Vec<PlayRequest> {
-        self.body_script
-            .as_mut()
-            .map_or_else(Vec::new, |script| script.runtime.take_play_requests())
+        self.body_outputs(|runtime| runtime.take_play_requests())
     }
 
     pub fn take_entity_changes(&mut self) -> Vec<lucy_script::player::EntityChange> {
-        self.body_script
-            .as_mut()
-            .map_or_else(Vec::new, |script| script.runtime.take_entity_changes())
+        self.body_outputs(|runtime| runtime.take_entity_changes())
     }
 
     /// Another body's ability graph played `request.graph` on this
@@ -5970,6 +5911,11 @@ impl WorldDelivery {
     /// "WorkshopRuntime6"). Whether this body is its target; a failure
     /// stops the body's script.
     pub fn play_on_body(&mut self, request: &PlayRequest) -> bool {
+        if self.current_body() != Some(request.target) {
+            return self
+                .on_retained(request.target, |world| world.play_on_body(request))
+                .unwrap_or(false);
+        }
         if !self.takes_body_message(request.target) {
             return false;
         }
@@ -6002,9 +5948,7 @@ impl WorldDelivery {
     /// The knockbacks the current body's graphs reported since the last
     /// call (`STU_AFBB59E9`), for the match's knockback credit.
     pub fn take_knockbacks(&mut self) -> Vec<Knockback> {
-        self.body_script
-            .as_mut()
-            .map_or_else(Vec::new, |script| script.runtime.take_knockbacks())
+        self.body_outputs(|runtime| runtime.take_knockbacks())
     }
 
     /// Body placements requested by the current body's graphs since the last call.
@@ -6073,9 +6017,7 @@ impl WorldDelivery {
         if !self.world_started() {
             return Vec::new();
         }
-        self.body_script
-            .as_mut()
-            .map_or_else(Vec::new, |script| script.runtime.take_aura_changes())
+        self.body_outputs(|runtime| runtime.take_aura_changes())
     }
 
     /// The player's body `dealer` dealt `amount` of damage or healing
@@ -6385,6 +6327,7 @@ impl WorldDelivery {
     /// every entity after a pick, `06FF` to the mode).
     pub fn take_messages(&mut self) -> Vec<GameMessage> {
         let mut messages = self.take_body_messages();
+        self.for_retained(|world| messages.extend(world.take_body_messages()));
         messages.append(&mut self.modified);
         if let Some(controller) = &mut self.controller_script {
             messages.extend(controller.take_messages());
@@ -6397,10 +6340,8 @@ impl WorldDelivery {
     /// route with his messages ([`crate::messages::deliver`]).
     pub fn take_message_ends(&mut self) -> Vec<MessageEnd> {
         let mut ends = std::mem::take(&mut self.retired_sends);
-        if self.world_started()
-            && let Some(script) = self.body_script.as_mut()
-        {
-            ends.extend(script.runtime.take_message_ends());
+        if self.world_started() {
+            ends.extend(self.body_outputs(|runtime| runtime.take_message_ends()));
         }
         ends
     }
@@ -6411,9 +6352,7 @@ impl WorldDelivery {
         if !self.world_started() {
             return Vec::new();
         }
-        self.body_script
-            .as_mut()
-            .map_or_else(Vec::new, |script| script.runtime.take_message_updates())
+        self.body_outputs(|runtime| runtime.take_message_updates())
     }
 
     fn take_body_messages(&mut self) -> Vec<GameMessage> {
@@ -6451,10 +6390,7 @@ impl WorldDelivery {
     /// body's (TrackStat, TrackStatTime in its hero and ability graphs) and
     /// his controller's (`0215`, `0C90`), for the match's stat table.
     pub fn take_tracked_stats(&mut self) -> Vec<TrackedStat> {
-        let mut stats = self
-            .body_script
-            .as_mut()
-            .map_or_else(Vec::new, |script| script.runtime.take_tracked_stats());
+        let mut stats = self.body_outputs(|runtime| runtime.take_tracked_stats());
         if let Some(controller) = &mut self.controller_script {
             stats.extend(controller.take_tracked_stats());
         }
@@ -6553,7 +6489,12 @@ impl WorldDelivery {
     /// Whether this client's current body runs a script that takes messages
     /// sent to `target` (match.py `_message_player`).
     fn takes_body_message(&self, target: u32) -> bool {
-        self.world_started() && self.current_body() == Some(target) && self.body_script.is_some()
+        self.world_started()
+            && ((self.current_body() == Some(target) && self.body_script.is_some())
+                || self
+                    .retained
+                    .get(&target)
+                    .is_some_and(|slot| slot.script.is_some()))
     }
 
     /// Whether this player's graphs are entity `entity`'s: his current
@@ -6575,7 +6516,14 @@ impl WorldDelivery {
             .controller_script
             .as_ref()
             .map(ControllerScript::entity);
-        body.into_iter().chain(controller).collect()
+        body.into_iter()
+            .chain(controller)
+            .chain(
+                self.retained
+                    .iter()
+                    .filter_map(|(&entity, slot)| slot.script.as_ref().map(|_| entity)),
+            )
+            .collect()
     }
 
     /// A game message at `tick` ([`crate::messages`]) to the player's body
@@ -6588,12 +6536,20 @@ impl WorldDelivery {
             .as_ref()
             .map(ControllerScript::entity);
         if message.target == EVERY_ENTITY {
-            if let Some(body) = self.current_body().filter(|&body| body != message.sender) {
-                self.receive_body_message(&GameMessage {
-                    target: body,
-                    ..message.clone()
-                });
+            if self
+                .current_body()
+                .is_some_and(|body| body != message.sender)
+            {
+                self.receive_current_body_message(message);
             }
+            self.for_retained(|world| {
+                if world
+                    .current_body()
+                    .is_some_and(|body| body != message.sender)
+                {
+                    world.receive_current_body_message(message);
+                }
+            });
             if controller.is_some_and(|controller| controller != message.sender) {
                 self.receive_controller_message(tick, players, message);
             }
@@ -6626,20 +6582,15 @@ impl WorldDelivery {
     /// its entries run now; a failure stops the body's script. False when
     /// the message is not for this body.
     fn receive_body_message(&mut self, message: &GameMessage) -> bool {
+        if self.current_body() != Some(message.target) {
+            return self
+                .on_retained(message.target, |world| world.receive_body_message(message))
+                .unwrap_or(false);
+        }
         if !self.takes_body_message(message.target) {
             return false;
         }
-        let Some(script) = &mut self.body_script else {
-            return false;
-        };
-        if let Err(error) = script.runtime.receive_message(
-            message.sender,
-            message.message,
-            message.parameters.clone(),
-        ) {
-            self.drop_failed_script(&error.to_string());
-        }
-        true
+        self.receive_current_body_message(message)
     }
 
     /// A persistent sender let its message go for the current body
@@ -6647,6 +6598,11 @@ impl WorldDelivery {
     /// held it go back to idle now; a failure stops the body's script.
     /// False when the end is not for this body.
     fn end_body_message(&mut self, end: &MessageEnd) -> bool {
+        if self.current_body() != Some(end.target) {
+            return self
+                .on_retained(end.target, |world| world.end_body_message(end))
+                .unwrap_or(false);
+        }
         if !self.takes_body_message(end.target) {
             return false;
         }
@@ -7556,6 +7512,7 @@ impl WorldDelivery {
         let body = Body {
             id,
             hero: hero.guid,
+            definition: hero.body,
             hero_resource: Some(hero.guid),
             filter: body_filter,
             skin,
@@ -7590,8 +7547,12 @@ impl WorldDelivery {
                 runtime.set_map_variables(&self.map_variables).ok()?;
                 // The body starts with the defaults; what the client sent
                 // replaces them.
-                let settings = hero_setting_variables(&self.hero_settings, hero.guid);
-                if settings != hero_setting_variables(&HeroSettings::default(), hero.guid) {
+                let settings: Variables =
+                    hero_setting_variables(&self.hero_settings, hero.guid).collect();
+                if settings
+                    != hero_setting_variables(&HeroSettings::default(), hero.guid)
+                        .collect::<Variables>()
+                {
                     runtime.set_entity_variables(&settings).ok()?;
                 }
                 Some(runtime)
@@ -7613,6 +7574,8 @@ impl WorldDelivery {
             BodyCreate {
                 entity,
                 hero,
+                definition: hero.body,
+                hero_resource: body.hero_resource,
                 filter: body_filter,
                 position: pose.position,
                 yaw: pose.yaw,
@@ -7633,7 +7596,7 @@ impl WorldDelivery {
             scene.pools(),
         );
         let possession = Possession {
-            body: entity,
+            bodies: lucy_script::expr::BodyPossession::same(Some(entity)),
             hero: hero.guid,
             skin: (skin.guid != 0).then_some(skin.guid),
             wheel,
@@ -7643,10 +7606,12 @@ impl WorldDelivery {
         self.generation = generation;
         self.bodies.insert(entity, (generation, Lifetime::Live));
         self.created.remove(&entity);
+        self.retire_retained();
         let old = self.body.replace(body);
         self.shield.0 = false;
         self.cancel_body_script();
         self.body_script = script;
+        self.sync_possession_bodies(lucy_script::expr::BodyPossession::same(Some(entity)));
         if let Some(tags) = tags {
             self.tag_revision += 1;
             self.body_tags = Some((id, self.tag_revision, tags));
@@ -7686,7 +7651,12 @@ impl WorldDelivery {
         self.spawn_room = None;
         self.spawn_view = placed.then_some((id, movement.yaw));
         if let Some(controller) = &mut self.controller_script {
-            controller.possessed(entity, hero.guid);
+            controller
+                .possessed(
+                    lucy_script::expr::BodyPossession::same(Some(entity)),
+                    hero.guid,
+                )
+                .map_err(invalid)?;
         }
         // A switch from one hero to another, not the first pick: `037F.025`
         // to the player's controller script, whose `0C90` rid220 keeps it
@@ -7971,6 +7941,8 @@ fn parameter_value(value: ParameterValue) -> ScriptValue {
     }
 }
 
+mod possession;
+use possession::{Possessions, StoredBody};
 mod parts;
 #[cfg(test)]
 mod tests;

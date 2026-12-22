@@ -4,7 +4,10 @@
 
 use std::time::Duration;
 
-use lucy_script::vm::{PlayRequest, ScopeChange};
+use lucy_script::{
+    player::EntityChange,
+    vm::{PlayRequest, PossessionChange, ScopeChange},
+};
 use lucy_sim::{
     combat::{Combat, PlayerEvent},
     messages::{Players, Recipients, deliver, deliver_held, deliver_updates},
@@ -18,18 +21,123 @@ use super::{RoomState, combat::room_peers};
 impl RoomState {
     /// Admit body graph creations before possession, messages and plays
     /// consume the handles returned synchronously to those graphs.
-    pub(super) fn admit_body_entities(&mut self, tick: u32) {
+    pub(super) fn admit_body_entities(&mut self, tick: u32) -> (Vec<PossessionChange>, Vec<u32>) {
         let room = &mut self.room;
-        let Some(world) = &mut room.world else { return };
+        let Some(world) = &mut room.world else {
+            return (Vec::new(), Vec::new());
+        };
         let Some(combat) = &mut world.combat else {
-            return;
+            return (Vec::new(), Vec::new());
         };
         let mut peers = room_peers(&mut self.peers, &self.seats, room.players.len());
+        let mut possessions = Vec::new();
+        let mut destroyed = Vec::new();
         let changes = peers
             .iter_mut()
             .flatten()
-            .flat_map(|peer| peer.world.take_entity_changes());
+            .flat_map(|peer| {
+                peer.world.advance_retained(tick);
+                possessions.extend(peer.world.take_possession_changes());
+                peer.world.take_entity_changes()
+            })
+            .inspect(|change| {
+                if let EntityChange::Destroy(entity) = change {
+                    destroyed.push(*entity);
+                }
+            });
         combat.spawned_mut().change_entities(tick, changes);
+        (possessions, destroyed)
+    }
+
+    /// A transferred actor keeps its one live VM. Creation precedes the
+    /// graph's hold; teardown releases holds before retiring owned bodies.
+    fn admit_body_possessions(&mut self, tick: u32) {
+        loop {
+            let (changes, destroyed) = self.admit_body_entities(tick);
+            if changes.is_empty() && destroyed.is_empty() {
+                break;
+            }
+            for change in changes {
+                let target = self.peers.iter().find_map(|(&connection, peer)| {
+                    peer.world
+                        .owns_controller(change.controller)
+                        .then(|| (connection, self.seats[&connection]))
+                });
+                let Some((connection, slot)) = target else {
+                    tracing::error!(?change, "native possession has no owning player");
+                    continue;
+                };
+                let needs_actor = change
+                    .body
+                    .filter(|&entity| !self.peers[&connection].world.owns_body(entity));
+                let actor = needs_actor.and_then(|entity| {
+                    self.room
+                        .world
+                        .as_mut()?
+                        .combat
+                        .as_mut()?
+                        .spawned_mut()
+                        .take_actor(entity)
+                });
+                let quanta = self.room.players[slot].quanta();
+                let Some(viewer) = self.room.appearance(slot) else {
+                    continue;
+                };
+                let owner = viewer.entity;
+                let scene = &self
+                    .room
+                    .world
+                    .as_ref()
+                    .expect("admission has a world")
+                    .scene;
+                let result = self
+                    .peers
+                    .get_mut(&connection)
+                    .expect("owning peer exists")
+                    .world
+                    .change_possession(scene, &viewer, tick, quanta, change, actor);
+                match result {
+                    Ok(Some((entity, generation))) => {
+                        for (&other, peer) in &mut self.peers {
+                            if other != connection {
+                                peer.world.adopt_spawned_entity(owner, entity, generation);
+                            }
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => tracing::error!(?change, %error, "native possession failed"),
+                }
+            }
+            for entity in destroyed {
+                let target = self.peers.iter().find_map(|(&connection, peer)| {
+                    peer.world
+                        .owns_body(entity)
+                        .then(|| (connection, self.seats[&connection]))
+                });
+                let Some((connection, slot)) = target else {
+                    continue;
+                };
+                let quanta = self.room.players[slot].quanta();
+                let Some(viewer) = self.room.appearance(slot) else {
+                    continue;
+                };
+                let scene = &self
+                    .room
+                    .world
+                    .as_ref()
+                    .expect("admission has a world")
+                    .scene;
+                if let Err(error) = self
+                    .peers
+                    .get_mut(&connection)
+                    .expect("owning peer exists")
+                    .world
+                    .destroy_possessed_entity(scene, &viewer, tick, quanta, entity)
+                {
+                    tracing::error!(entity, %error, "owned actor destruction failed");
+                }
+            }
+        }
     }
 
     /// The game messages the room's entities sent since the last tick
@@ -41,7 +149,7 @@ impl RoomState {
     /// After the players' steps, so a pick's hero limit broadcasts reach
     /// the other controllers in its tick.
     pub(super) fn route_messages(&mut self, tick: u32) {
-        self.admit_body_entities(tick);
+        self.admit_body_possessions(tick);
         let (changes, opened, played) = {
             let room = &mut self.room;
             let next = room.next_dummy();
