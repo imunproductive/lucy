@@ -4147,10 +4147,11 @@ fn shields_regenerate_three_seconds_after_the_last_hit() {
         runtime.receive_message(0, message, parameters).unwrap();
     };
     // Runs `frames` frames, applying the body's heals as the match does:
-    // the frames (from 1) and amounts that filled a pool.
+    // the frames (from 1) that filled a pool, and by how much in all.
     let run = |runtime: &mut PlayerBodyRuntime, mover: &Mover, frame: &mut u32, frames: u32| {
         let mut healed = Vec::new();
         for step in 1..=frames {
+            let mut filled = 0.0;
             *frame += 1;
             runtime
                 .advance(
@@ -4167,9 +4168,12 @@ fn shields_regenerate_three_seconds_after_the_last_hit() {
                 let vitals = runtime.vitals_mut().unwrap();
                 let given = vitals.heal_pools(change.amount, change.pools);
                 if given > 0.0 {
-                    healed.push((step, given));
+                    filled += given;
                     runtime.health_changed().unwrap();
                 }
+            }
+            if filled > 0.0 {
+                healed.push((step, filled));
             }
         }
         healed
