@@ -15,6 +15,14 @@ impl Mover {
         dt: f64,
         requests: impl Iterator<Item = Request<'a>> + Clone,
     ) -> Result<(), HullContactError> {
+        let base = self
+            .profiles
+            .at(command.frame)
+            .unwrap_or(&self.authored_base);
+        if self.base != *base {
+            self.base = *base;
+            self.probe = GroundProbe::new(base).expect("authored mover profile's ground probe");
+        }
         hold_view(&self.view_limits.at(command.frame), &mut command);
         let mut rows = std::mem::take(&mut self.native);
         let result = rows

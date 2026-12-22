@@ -235,6 +235,35 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             for (slot, config) in array_field(&node.fields, "m_BC5E91CF").iter().enumerate() {
                 self.spend("movement modifier")?;
                 let shape = config.get("$").and_then(Json::as_str);
+                if shape == Some("STU_ED2B22BD") {
+                    let Some(profile) = node.mover_profile(slot) else {
+                        continue;
+                    };
+                    let Ok(settings) = profile else {
+                        self.report(
+                            self.site(id, node),
+                            Issue::UnsupportedField("mover profile"),
+                        );
+                        continue;
+                    };
+                    let Some(priority) =
+                        self.movement_number(id, node, field(config, "m_priority"), 0.0)
+                    else {
+                        continue;
+                    };
+                    modifiers.profiles.insert(
+                        ModifierKey {
+                            instance: id,
+                            state: key.raw,
+                            slot,
+                        },
+                        ProfileOverride {
+                            settings: Arc::clone(settings),
+                            priority,
+                        },
+                    );
+                    continue;
+                }
                 let vector_operation = match shape {
                     Some("STU_56F54BF7") => Some((VectorOperation::Add, [0.0; 3])),
                     Some("STU_09441550") => Some((VectorOperation::Multiply, [1.0; 3])),

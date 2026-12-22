@@ -99,6 +99,7 @@ use lucy_physics::mover::{
         Modifier, ModifierKey, MovementModifiers, Operation, VectorModifier, VectorOperation,
         VelocityElement,
     },
+    profiles::ProfileOverride,
 };
 use lucy_wire::{commands::Command, entity::MAX_MOVEMENT_AXIS};
 
