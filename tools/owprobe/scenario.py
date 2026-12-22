@@ -266,10 +266,12 @@ def _pick(s, hero, out):
 
 
 @contextmanager
-def open_match(lucy, hero, script, out, at=None, bots=(), rust_log=None, owner=None, game=None, log=print):
+def open_match(lucy, hero, script, out, at=None, bots=(), rust_log=None, owner=None, game=None, log=print,
+               joined=None):
     """A session in the Workshop match of `script` (copied to `out`/scenario.workshop) with `hero` picked and
     everyone standing at his point (`unsettled`): yields (session, the hero's GUID). It holds the agents' game
-    lock until it ends; the server's finished log is then `out`/play.log."""
+    lock until it ends; the server's finished log is then `out`/play.log. `joined(session)` is called once the game
+    runs, before the hero is picked."""
     from .session import Session
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -282,6 +284,8 @@ def open_match(lucy, hero, script, out, at=None, bots=(), rust_log=None, owner=N
                       play_args=("--workshop", str(workshop_file)))
     try:
         with session as s:
+            if joined:
+                joined(s)
             picked = _pick(s, hero, out)
             settle(s, at, bots, out)
             yield s, picked
