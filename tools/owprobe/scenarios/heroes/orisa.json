@@ -45,7 +45,7 @@
   },
   {
    "name": "Protective Barrier",
-   "input": "wait 300ms; ability2 100ms; wait 6s",
+   "input": "wait 100ms; ability2 100ms; wait 6s",
    "seconds": 7.5,
    "bots": [
     "Soldier: 76; 24,0.1,4; team 2; slot 5; fire"

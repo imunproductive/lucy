@@ -34,7 +34,7 @@
   },
   {
    "name": "Cryo-Freeze",
-   "input": "wait 500ms; ability1 100ms; wait 5s",
+   "input": "wait 100ms; ability1 100ms; wait 5s",
    "seconds": 6.5,
    "bots": [
     "Soldier: 76; 24,0.1,1; team 2; slot 5; fire"
@@ -43,7 +43,7 @@
     2.0
    ],
    "cue": [
-    "Damage(Event Player, Null, 150);"
+    "Damage(Event Player, Null, 60);"
    ]
   },
   {
