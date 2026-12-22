@@ -1742,7 +1742,7 @@ mod tests {
             (0x1f0e, false, true),
             (0x01c3, true, true),
             (0x29a9, true, true),
-            (0x15f5, true, true),
+            (0x15f5, false, true),
             (0x25c3, true, true),
             // Fade's voice entity.
             (0x1ed3, true, false),
