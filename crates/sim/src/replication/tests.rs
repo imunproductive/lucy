@@ -2865,13 +2865,7 @@ fn every_physical_index_keeps_its_damage_and_frozen_canonical_identity() {
                 let step = flight
                     .advance(tick, &targets, |_, _| true, |_, _, _, _, _| Ok(None))
                     .map_err(io::Error::other)?;
-                contacts.extend(step.contacts.iter().copied().map(|contact| {
-                    crate::projectile_flight::ProjectileActorContact {
-                        key,
-                        entity,
-                        contact,
-                    }
-                }));
+                contacts.extend(step.contacts.iter().map(|&contact| (key, entity, contact)));
                 impacts.extend(step.impacts);
                 Ok(step.end)
             })
@@ -2910,15 +2904,15 @@ fn every_physical_index_keeps_its_damage_and_frozen_canonical_identity() {
     }
     assert_eq!(impacts.len(), 6);
     assert_eq!(contacts.len(), 6);
-    for (index, contact) in contacts.iter().enumerate() {
-        assert_eq!(contact.key, actors[index].key);
-        assert_eq!(contact.entity, entities[index]);
+    for (index, (key, entity, contact)) in contacts.iter().enumerate() {
+        assert_eq!(*key, actors[index].key);
+        assert_eq!(*entity, entities[index]);
         assert_eq!(
-            contact.contact.disposition,
+            contact.disposition,
             crate::projectile_flight::ContactDisposition::End
         );
         assert!(matches!(
-            contact.contact.kind,
+            contact.kind,
             crate::projectile_flight::ContactKind::Body { entity, .. }
                 if entity == [2, 3, 4][index % 3]
         ));
