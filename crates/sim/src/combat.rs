@@ -2894,18 +2894,6 @@ pub fn apply_player_hits(
             );
             continue;
         };
-        tracing::debug!(
-            target: "lucy::hits",
-            "{:08X} took {:.3} from {:08X}, {:.1} left",
-            hit.body,
-            damage.dealt,
-            hit.shooter.source,
-            players[victim]
-                .world
-                .as_deref()
-                .and_then(WorldDelivery::vitals)
-                .map_or(0.0, lucy_script::vitals::Vitals::total)
-        );
         let shooter = (!hit.shooter.bot)
             .then(|| player_of(players, hit.shooter.source))
             .flatten();

@@ -5266,10 +5266,17 @@ impl WorldDelivery {
             .filter(|script| script.id == body.id)
         {
             Some(script) => {
-                let result = script
-                    .runtime
-                    .vitals_mut()?
-                    .damage_with_floor(amount, source, unkillable);
+                let vitals = script.runtime.vitals_mut()?;
+                let result = vitals.damage_with_floor(amount, source, unkillable);
+                tracing::debug!(
+                    target: "lucy::hits",
+                    "{:08X} took {:.3} of {:.3} from {:08X}, {:.1} left",
+                    body.id.entity,
+                    result.dealt,
+                    hit.amount,
+                    hit.shooter.source,
+                    vitals.total()
+                );
                 if result.dealt > 0.0 {
                     failure = script.runtime.health_changed().err();
                 }
