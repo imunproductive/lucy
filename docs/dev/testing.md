@@ -23,9 +23,9 @@ While you work on a feature, run only the tests that are directly involved:
 
   The last argument is a name filter, as in `cargo test`. `test-named` uses the debug build, which `just test` has already compiled. For the long match tests of `lucy-server`, add `gametest` to use the optimised build: `just test-named C:\Games\Overwatch lucy-server assault gametest`. That build takes about two minutes after a change in `sim`, but the tests then run two to three times faster.
 
-Before you report, run `just test-affected <install>`: every test, game-install tests included, of the crates your change touches and every crate that depends on them (`tools/affected.py`, changes since `main`), without `slow_` and `serial_`. A name filter misses tests in the crates that depend on yours.
+An agent runs only the tests of what it changed and of its callers before it reports ([AGENTS.md](../../AGENTS.md)). The integrator (whoever merges) runs the full checks on every merge before the push, and the slow suites once after a batch.
 
-Do not run the full game-install suites (`just test-game`, `just test-slow`) for a feature. The integrator (whoever merges) runs them once, after a batch of merges. An agent does not run them before it reports.
+`just test-affected <install>` runs every test, game-install tests included, of the crates your change touches and every crate that depends on them (`tools/affected.py`, changes since `main`), without `slow_` and `serial_`. Use it if you merge by hand, without `tools/integrate.py`.
 
 ## Merging
 
@@ -34,6 +34,7 @@ The integrator lands agent branches with `tools/integrate.py`, from any checkout
 | Command | What it does |
 | --- | --- |
 | `python tools/integrate.py land <branch>...` | For each branch in turn: merge it into `main` (`--no-ff`), run `fmt-check`, `lint`, `test` and `test-game`, push `main`. A conflict aborts the merge and stops; a failed check stops with the merge commit unpushed on `main`. |
+| `python tools/integrate.py land --together <branch>...` | Merge all of them first, then check and push once. Quicker for branches that are ready at the same time; a failed check doesn't say which one caused it. |
 | `python tools/integrate.py check` | The same checks on `main` as it is (after a merge made by hand). |
 | `python tools/integrate.py batch` | `test-slow` and `test-dpk` on `main`, once after a batch of merges. |
 
@@ -66,7 +67,7 @@ It builds into `../lucy-wt/target-mainline`, which only it uses: an agent's buil
 | `just test-game <install>` | ignored tests with `LUCY_GAME_DIR`, optimised, without the slow group, side by side; then the `serial_` tests one at a time | Tests that read the install; the integrator runs them after a batch of merges |
 | `just test-slow <install>` | ignored `slow_` tests, optimised | The game-install tests that play a whole match or run over a minute; the integrator runs them with `test-game` |
 | `just test-named <install> <crate> <filter> [gametest]` | ignored tests of one crate whose names contain the filter; debug build unless `gametest` is given | The game-install tests of the area you work on |
-| `just test-affected <install>` | every test, ignored ones included, of the crates `tools/affected.py` names, without `slow_` and `serial_` | An agent's own check before reporting |
+| `just test-affected <install>` | every test, ignored ones included, of the crates `tools/affected.py` names, without `slow_` and `serial_` | A check of one change without the integrator's run |
 | `just test-assets <install> <pack>` | ignored `matches_the_pack` tests of `lucy-assets` | Derivations against a prepared pack |
 | `just fresh-clone <install>` | `tools/fresh_clone.py`: the committed tree in a temporary folder, checked to ship no derived file, built into an empty target folder; every file derived from the install into an empty state folder; `lucy server` started on free loopback ports until its banner | A fresh clone runs from nothing but the install (about 15-20 minutes) |
 | `just test-datatool <install> <dump>` | ignored `datatool` tests of `lucy-stu` | The asset reader against a DataTool export |
