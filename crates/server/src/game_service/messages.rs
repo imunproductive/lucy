@@ -33,7 +33,7 @@ impl RoomState {
         let mut possessions = Vec::new();
         let mut destroyed = Vec::new();
         let (scene, players) = (&world.scene, &room.players);
-        let changes = peers
+        let changes: Vec<_> = peers
             .iter_mut()
             .zip(players)
             .filter_map(|(peer, player)| Some((peer.as_mut()?, player.quanta())))
@@ -46,8 +46,19 @@ impl RoomState {
                 if let EntityChange::Destroy(entity) = change {
                     destroyed.push(*entity);
                 }
-            });
-        combat.spawned_mut().change_entities(tick, changes);
+            })
+            .collect();
+        let bodies: Vec<_> = if changes.is_empty() {
+            Vec::new()
+        } else {
+            peers
+                .iter()
+                .zip(players)
+                .filter_map(|(peer, player)| Some((peer.as_ref()?, player.info.team)))
+                .flat_map(|(peer, team)| peer.world.combat_targets(scene, team))
+                .collect()
+        };
+        combat.change_entities(scene, &bodies, tick, changes);
         (possessions, destroyed)
     }
 

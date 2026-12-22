@@ -936,6 +936,32 @@ impl Combat {
     /// an AI too (component 92: the bot's AI definition possesses it). A
     /// player's body lists the Biotic Fields its controller owns.
     pub fn target_candidates(&self, scene: &PreparedScene) -> Vec<TargetCandidate> {
+        self.candidates_of(scene, self.players.iter().map(|slot| &slot.target))
+    }
+
+    /// Run the graphs' creations and removals. A created entity's graphs
+    /// read their creator's body and controller in their birth frame, so
+    /// they start with the players' bodies `players` as they are now, not
+    /// as the last [`Self::record_poses`] knew them.
+    pub fn change_entities(
+        &mut self,
+        scene: &PreparedScene,
+        players: &[PlayerTarget],
+        tick: u32,
+        changes: Vec<lucy_script::player::EntityChange>,
+    ) {
+        if !changes.is_empty() {
+            let candidates = self.candidates_of(scene, players.iter());
+            self.spawned.set_candidates(candidates);
+        }
+        self.spawned.change_entities(tick, changes);
+    }
+
+    fn candidates_of<'a>(
+        &self,
+        scene: &PreparedScene,
+        players: impl Iterator<Item = &'a PlayerTarget>,
+    ) -> Vec<TargetCandidate> {
         let free_for_all = scene.map().free_for_all;
         let definitions = scene.graphs().ai_definitions();
         let candidate =
@@ -972,10 +998,8 @@ impl Combat {
                     model_frames: None,
                 }
             };
-        self.players
-            .iter()
-            .map(|slot| {
-                let target = &slot.target;
+        players
+            .map(|target| {
                 let controller = target.ai.map_or(target.owner, |ai| ai.entity);
                 TargetCandidate {
                     player: Some(target.owner),

@@ -2760,14 +2760,19 @@ impl WorldDelivery {
 
     /// His living body's health as a share of its most.
     pub fn health_share(&self) -> Option<f64> {
+        let [total, most] = self.health_totals()?;
+        (most > 0.0).then(|| total / most)
+    }
+
+    /// His living body's health and its most.
+    pub fn health_totals(&self) -> Option<[f64; 2]> {
         self.body?;
         let vitals = self
             .body_script
             .as_ref()
             .and_then(|script| script.runtime.vitals())
             .or(self.plain_vitals.as_ref())?;
-        let most = vitals.maximum();
-        (most > 0.0).then(|| vitals.total() / most)
+        Some([vitals.total(), vitals.maximum()])
     }
 
     pub fn clear(&mut self) {

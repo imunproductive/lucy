@@ -3311,6 +3311,7 @@ fn dva_spawn_possesses_the_graph_created_mech_without_destroying_her_pilot() {
             .any(|record| { record.entity == pilot && record.operation == Some(3) }),
         "a possession hold must not retire the healthy pilot"
     );
+    assert_eq!(mech_gaps(&server, mech), known_mech_gaps());
     let body = &server.bodies(MATCH).unwrap()[0];
     assert!(body.scripted, "the mech retains the live actor VM");
     assert_eq!(
@@ -3342,6 +3343,35 @@ fn possessed_bodies(watcher: &Watcher) -> Option<[u32; 3]> {
             };
             (*index == 44).then_some([*current, *view, *primary])
         })
+}
+
+/// What the graphs of D.Va's mech `mech` leave open now, each as (graph,
+/// node, class or issue).
+fn mech_gaps(server: &Lockstep, mech: u32) -> BTreeSet<(u32, Option<u16>, String)> {
+    server.bodies(MATCH).unwrap()[0]
+        .content_gaps
+        .iter()
+        .filter(|(body, ..)| *body == mech)
+        .map(|(_, graph, node, what)| (*graph, *node, what.clone()))
+        .collect()
+}
+
+/// The gaps the D.Va tests pass over in her mech, whole: another one fails
+/// them. None decides who she controls, where she comes out or her health.
+const MECH_GAPS: [(u32, u16, &str); 3] = [
+    // The Unkillable floor's `m_source` and `m_69603948`.
+    (0x0276, 22, "STU_61FE0F01"),
+    // Server-only, on every deployable; no known effect.
+    (0x0276, 44, "UnsupportedAction(\"STU_A90C5991\")"),
+    // The voice set her lines in the mech come from.
+    (0x0276, 50, "UnsupportedState(\"STU_353AF1A9\")"),
+];
+
+fn known_mech_gaps() -> BTreeSet<(u32, Option<u16>, String)> {
+    MECH_GAPS
+        .iter()
+        .map(|&(graph, node, what)| (graph, Some(node), what.to_owned()))
+        .collect()
 }
 
 /// D.Va in her mech walks off, self-destructs and calls a new one, all by
@@ -3414,6 +3444,7 @@ rule("Charge")
     assert!(play(&mut dva, &server, 5.0, 0, false, &in_mech), "no mech");
     let mech = possessed_bodies(&dva).unwrap()[0];
     assert_eq!(possessed_bodies(&dva), Some([mech, mech, pilot]));
+    let mut gaps = BTreeSet::new();
     play(&mut dva, &server, 1.0, 0, true, &|_| false);
     play(&mut dva, &server, 3.0, 0, false, &|_| false);
     let stood = feet(&server);
@@ -3432,6 +3463,9 @@ rule("Charge")
     let left = feet(&server);
     let away = (left[0] - stood[0]).hypot(left[2] - stood[2]);
     assert!(away < 0.05, "she left at {left:?}, the mech at {stood:?}");
+    // Until just before its blast, which ends it.
+    play(&mut dva, &server, 3.0, 0, false, &|_| false);
+    gaps.extend(mech_gaps(&server, mech));
     let gone = |dva: &Watcher| {
         dva.find(0, |record| {
             record.entity == mech && record.operation == Some(3)
@@ -3474,6 +3508,8 @@ rule("Charge")
         .is_none(),
         "her own body lives on"
     );
+    gaps.extend(mech_gaps(&server, called[0]));
+    assert_eq!(gaps, known_mech_gaps());
     server.stop().unwrap();
 }
 
@@ -3522,11 +3558,13 @@ rule("Wreck")
         possessed_bodies(watchers[0]).is_some_and(|[body, ..]| body != pilot)
     });
     let mech = possessed_bodies(&dva).unwrap()[0];
-    assert_eq!(server.bodies(MATCH).unwrap()[0].health, Some(600.0));
+    let health = |server: &Lockstep| server.bodies(MATCH).unwrap()[0].health_totals;
+    assert_eq!(health(&server), Some([600.0, 600.0]));
     pump_until(&mut [&mut dva], &schemas, "the eject", |watchers| {
         possessed_bodies(watchers[0]) == Some([pilot; 3])
     });
-    assert_eq!(server.bodies(MATCH).unwrap()[0].health, Some(150.0));
+    assert_eq!(health(&server), Some([150.0, 150.0]));
+    assert_eq!(mech_gaps(&server, mech), known_mech_gaps());
     pump_until(&mut [&mut dva], &schemas, "the wreck's end", |watchers| {
         watchers[0]
             .find(0, |record| {
@@ -3534,7 +3572,7 @@ rule("Wreck")
             })
             .is_some()
     });
-    assert_eq!(server.bodies(MATCH).unwrap()[0].health, Some(150.0));
+    assert_eq!(health(&server), Some([150.0, 150.0]));
     assert!(
         dva.find(0, |record| {
             record.entity == pilot && record.operation == Some(3)

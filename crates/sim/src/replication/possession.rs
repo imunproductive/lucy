@@ -221,6 +221,28 @@ impl WorldDelivery {
         )
     }
 
+    /// What his bodies' graphs met that the server leaves out or answers
+    /// without knowing (`Unknowns::Tolerate`): each body, graph, node and
+    /// the class or issue once. For tests to name the gaps they pass over.
+    pub fn content_gaps(&self) -> BTreeSet<(u32, u32, Option<u16>, String)> {
+        self.scripts()
+            .filter_map(|script| script.runtime.snapshot())
+            .flat_map(|snapshot| {
+                let assumed = snapshot
+                    .assumptions
+                    .iter()
+                    .map(|item| (item.site, item.class.clone()));
+                let refused = snapshot
+                    .diagnostics
+                    .iter()
+                    .map(|item| (item.site, format!("{:?}", item.issue)));
+                assumed
+                    .chain(refused)
+                    .map(|(site, what)| (snapshot.entity, site.graph, site.node, what))
+            })
+            .collect()
+    }
+
     pub(super) fn scripts_mut(&mut self) -> impl Iterator<Item = &mut BodyScript> {
         self.body_script.iter_mut().chain(
             self.retained
