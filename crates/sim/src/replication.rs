@@ -3305,6 +3305,7 @@ impl WorldDelivery {
         self.mode.arrived()
     }
 
+    #[cfg(test)]
     pub fn health_pending(&self, entity: u32) -> bool {
         self.health_updates.contains_key(&entity)
     }
@@ -3567,12 +3568,6 @@ impl WorldDelivery {
                 self.queue_tags(entity, revision, tags.clone());
             }
         }
-    }
-
-    /// This bot's statescript frames still owed to this client.
-    pub fn bot_frames_pending(&self, entity: u32) -> bool {
-        self.created.contains(&entity)
-            && self.bot_views.pending(entity, self.health_pending(entity))
     }
 
     /// The client's retained statescript stream of the bot, even before

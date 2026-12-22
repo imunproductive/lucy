@@ -466,9 +466,9 @@ fn a_client_gets_the_bots_frames_nameplates_death_and_respawn() {
     ));
     world.update_bots(&scene, &events, tick);
     late.update_bots(&scene, &events, tick);
-    assert!(world.bot_frames_pending(victim));
+    assert!(world.bot_stream(victim).unwrap().pending().next().is_some());
     assert_eq!(script_chunks(&deliver(&mut world)), [victim, victim]);
-    assert!(!world.bot_frames_pending(victim));
+    assert!(world.bot_stream(victim).unwrap().pending().next().is_none());
     // Its acknowledged frame has the dead flag up.
     let dead = |world: &WorldDelivery| {
         world

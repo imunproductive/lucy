@@ -1358,7 +1358,6 @@ struct BotView {
     nameplate: Option<u32>,
     /// Chunks replaced before their ACK: neither current nor retried.
     cancelled: BTreeSet<u32>,
-    create_acked: bool,
     dirty: bool,
     /// The bot's rocket copies whose launch still needs their volley in
     /// this client's frames, in firing order (`volleys`).
@@ -1398,7 +1397,6 @@ impl BotViews {
     pub(crate) fn create_arrived(&mut self, entity: u32) {
         if let Some(view) = self.views.get_mut(&entity) {
             view.stream.create_arrived();
-            view.create_acked = true;
         }
     }
 
@@ -1441,20 +1439,6 @@ impl BotViews {
         }
         view.dirty = true;
         false
-    }
-
-    /// Whether this client's same-entity stream still owes combat frames.
-    pub(crate) fn pending(&self, entity: u32, health_pending: bool) -> bool {
-        self.views.get(&entity).is_some_and(|view| {
-            view.create_acked
-                && ((view.stream.pending().next().is_some() && view.nameplate.is_none())
-                    || view.live.is_some()
-                    || view
-                        .death_frames
-                        .as_ref()
-                        .is_some_and(|frames| !frames.is_empty())
-                    || (view.death_frames.is_some() && health_pending))
-        })
     }
 
     /// Register new lifetimes, take the room's events, flush what they and
@@ -1606,7 +1590,6 @@ impl Flush<'_, '_> {
                     death_snapshot: None,
                     nameplate: None,
                     cancelled: BTreeSet::new(),
-                    create_acked: false,
                     dirty: false,
                     volleys: VecDeque::new(),
                 })
