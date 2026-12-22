@@ -1338,18 +1338,18 @@ impl ContactWorld {
                 } => cast(&[sphere.center], sphere.radius)?.map(|hit| (hit, None)),
             };
             if let Some((hit, triangle)) = result {
-                let surface_flags = match (&shape.geometry, triangle) {
+                let properties = match (&shape.geometry, triangle) {
                     (StaticGeometry::Mesh(mesh), Some(triangle)) => mesh
-                        .surface_flags(triangle)
-                        .expect("convex scene cast returned a face"),
-                    _ => shape.surface_flags(),
+                        .properties(triangle)
+                        .expect("mesh cast returned a valid triangle"),
+                    _ => shape.properties,
                 };
                 limit = hit.fraction;
                 nearest = Some(SceneCastHit {
                     point: hit.point,
                     normal: hit.normal,
                     fraction: hit.fraction,
-                    surface_flags,
+                    properties,
                     shape: id,
                     triangle,
                 });
