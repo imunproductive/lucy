@@ -740,10 +740,10 @@ struct Target {
 }
 
 impl Target {
-    fn new(vitals: lucy_script::vitals::SharedVitals, replacement: Option<u32>) -> Self {
+    fn new(vitals: lucy_script::vitals::SharedVitals) -> Self {
         Self {
             vitals,
-            history: TargetHistory::new(replacement),
+            history: TargetHistory::new(None),
         }
     }
 }
@@ -850,7 +850,7 @@ impl Combat {
             targets: scene
                 .bots()
                 .iter()
-                .map(|bot| Target::new(Arc::clone(&bot.vitals), None))
+                .map(|bot| Target::new(Arc::clone(&bot.vitals)))
                 .collect(),
             players: Vec::new(),
             rockets: Vec::new(),
