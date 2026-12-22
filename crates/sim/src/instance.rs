@@ -159,7 +159,9 @@ pub fn fit_names(
         })
         .ok_or(WorldError::ReliableMessageDoesNotFit)?;
     for member in members {
-        member.name = &member.name[..member.name.floor_char_boundary(most)];
+        let ends = member.name.char_indices().map(|(at, c)| at + c.len_utf8());
+        let end = ends.take_while(|&end| end <= most).last().unwrap_or(0);
+        member.name = &member.name[..end];
     }
     Ok(())
 }
