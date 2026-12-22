@@ -174,6 +174,8 @@ impl WorldDelivery {
                     .filter_map(move |slot| self.started.and_then(|_| target(slot.parts()))),
             )
     }
+
+    /// Run `apply` with each retained body in turn as the current one.
     pub(super) fn for_retained(&mut self, mut apply: impl FnMut(&mut Self)) {
         if self.in_body_context || self.retained.is_empty() {
             return;
@@ -192,6 +194,8 @@ impl WorldDelivery {
         self.finish_body_context(previous_context);
     }
 
+    /// Run `apply` with the retained body `entity` as the current one; none
+    /// when he has no such body.
     pub(super) fn on_retained<T>(
         &mut self,
         entity: u32,
@@ -284,16 +288,9 @@ impl WorldDelivery {
     }
 
     pub fn take_possession_changes(&mut self) -> Vec<PossessionChange> {
-        let mut changes = self
-            .body_script
-            .as_mut()
-            .map_or_else(Vec::new, |script| script.runtime.take_possession_changes());
-        for slot in self.retained.values_mut() {
-            if let Some(script) = &mut slot.script {
-                changes.extend(script.runtime.take_possession_changes());
-            }
-        }
-        changes
+        self.scripts_mut()
+            .flat_map(|script| script.runtime.take_possession_changes())
+            .collect()
     }
 
     /// Drop standalone actor delivery bookkeeping without destroying its
