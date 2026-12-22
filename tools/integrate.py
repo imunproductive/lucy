@@ -8,7 +8,8 @@ Every command works on the main checkout (wherever this copy of the script runs 
 its own target folder, `../lucy-wt/target-mainline`: no agent builds there (a foreign build once left a
 stale lucy-wire artifact that broke the DPK tier). `land` merges with `--no-ff`, runs the per-merge
 checks (fmt, clippy, the unit and doc tests, test-game) and pushes main when all pass. A conflict
-aborts the merge; a failed check leaves the merge commit unpushed on main for you to look at.
+aborts the merge; a failed check leaves the merge commit unpushed on main for you to look at, and
+`land` refuses to start again until it is pushed or gone.
 `batch` runs the suites AGENTS.md leaves to the integrator after a batch of merges.
 
 The unit tests run without LUCY_GAME_DIR, as on a machine without the game: a game-install test that
@@ -102,7 +103,9 @@ def checks() -> bool:
 def land(args: argparse.Namespace) -> None:
     if git("status", "--porcelain", "--untracked-files=no").stdout.strip():
         sys.exit("refusing: main has uncommitted changes")
-    git("push", "-q", "origin", "main")
+    git("fetch", "-q", "origin", "main")
+    if unpushed := git("log", "--oneline", "origin/main..main").stdout.strip():
+        sys.exit(f"refusing: main has commits that were never pushed, maybe a merge that failed its checks:\n{unpushed}")
     for branch in args.branches:
         print(f"=== {branch}", flush=True)
         merge = git("merge", "--no-ff", "--no-edit", branch, check=False)

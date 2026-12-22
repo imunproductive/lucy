@@ -192,6 +192,17 @@ impl CorrectionHistory {
         self.corrected
     }
 
+    /// Whether a pose after frame `sent` is still to go to the owner, in a
+    /// packet of its frame or later.
+    fn waits_after(&self, sent: u32) -> bool {
+        self.poses
+            .iter()
+            .rev()
+            .filter_map(|pose| pose.frame)
+            .take_while(|&frame| frame > sent)
+            .any(|frame| self.covers(frame))
+    }
+
     fn snapshot_for(&self, tick: u32) -> Option<(u32, Movement)> {
         self.poses
             .iter()
@@ -220,7 +231,10 @@ impl CorrectionHistory {
     /// Use the correction only if this exact candidate is in the packet under
     /// consideration. Until the first send, a usable pose already caps the ACK
     /// even when the body create or packet budget holds that pose back. A
-    /// closed window caps nothing.
+    /// closed window caps nothing, nor does a sent pose with none after it
+    /// to send: a later correction can only be of a command not yet run, so
+    /// no replay needs the commands run without a pose (a dead body's,
+    /// whose mover stands).
     pub fn command_ack(
         &self,
         tick: u32,
@@ -233,6 +247,9 @@ impl CorrectionHistory {
         }
         // A pose sent in an earlier window says nothing of this one.
         let corrected = self.corrected.filter(|&frame| self.covers(frame));
+        if selected.is_none() && corrected.is_some_and(|sent| !self.waits_after(sent)) {
+            return newest;
+        }
         let replay_from = selected
             .filter(|candidate| candidate.body == self.body)
             .map(Correction::frame)
@@ -440,6 +457,30 @@ mod tests {
         assert_eq!(history.corrected(), None);
     }
 
+    /// Upstream's issue #217 (ORPHEUS 08e5a414): the commands after the last
+    /// sent pose run without one, so the open window never closes. The ack
+    /// follows the commands; a pose recorded later caps it again.
+    #[test]
+    fn a_sent_pose_with_none_after_it_does_not_hold_the_ack() {
+        let mut windowed = CorrectionHistory::windowed(ENTITY, 1);
+        windowed.open(1000, 1015);
+        for mut history in [windowed, CorrectionHistory::new(ENTITY, 1)] {
+            for frame in 1000..=1005 {
+                assert!(history.record(pose(frame)));
+            }
+            let last = history.candidate(1005, true).unwrap();
+            assert_eq!(last.frame(), 1005);
+            assert_eq!(history.command_ack(1005, Some(1008), Some(&last)), 1007);
+            assert!(history.sent(&last));
+            assert!(history.candidate(1060, true).is_none());
+            assert_eq!(history.command_ack(1060, Some(1060), None), 1060);
+            // A pose ahead of the packet: its correction may be the next
+            // frame's, whose replay needs the command after it.
+            assert!(history.record(pose(1008)));
+            assert_eq!(history.command_ack(1005, Some(1008), None), 1007);
+        }
+    }
+
     #[test]
     fn stale_tokens_do_not_commit_or_change_the_ack() {
         let mut old = CorrectionHistory::new(ENTITY, 1);
@@ -452,6 +493,8 @@ mod tests {
             assert!(current.sent(&valid));
             assert!(!current.sent(&stale));
             assert_eq!(current.corrected(), Some(110));
+            // A pose still to go keeps the cap at the one sent.
+            current.record(pose(111));
             assert_eq!(current.command_ack(130, Some(129), Some(&stale)), 112);
         }
     }
