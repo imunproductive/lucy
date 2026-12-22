@@ -12,7 +12,7 @@ scenario, puts the player back at `at` with full health, no cooldowns and full u
 scenario's dummies. The recording starts once they stand there.
 
 Out, per ability in `<out>/<n>-<ability>/`: events.jsonl (the trace), server.log (the server's lines of that time),
-watch.json (health, place and auras of every body and spawned entity, as the client has them, 5-10 times a
+watch.json (health, place and auras of every body and spawned entity, as the client has them, 3-5 times a
 second), the screenshots, and result.json: `began` (the states of the hero's graphs that began on the client and on
 the server), `health`, `spawned`, `moved`, `auras`, the player's feet on both sides, the accepted corrections and
 the graph content the server skipped or assumed. `<out>/survey.json` has them all.
@@ -278,7 +278,7 @@ class Watcher(threading.Thread):
                 self.errors.append(f"{type(error).__name__}: {error}")
                 if len(self.errors) > 50:
                     return
-            self.stop.wait(0.08)
+            self.stop.wait(0.2)
 
     def finish(self):
         self.stop.set()
@@ -418,12 +418,25 @@ def run(lucy, hero, abilities, graphs, out, at=AT, facing=FACING, rust_log=None,
                 except (ProbeError, RuntimeError) as error:
                     result["error"] = f"{type(error).__name__}: {error}"
                     log(f"[survey] {ability['name']}: {result['error']}")
-                    if s.proc.poll() is not None or "closed the connection" in str(error):
+                    if s.match_lost or s.proc.poll() is not None or left_match(_tail(s.state / "play.log", 0)):
+                        log(f"[survey] the match is lost: {len(abilities) - index} scenarios left")
                         break
                 (folder / "result.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
     finally:
         (out / "survey.json").write_text(json.dumps({"hero": hero, "abilities": results}, indent=1), encoding="utf-8")
     return results
+
+
+def left_match(log):
+    """Why the player left the match, by the server's log, or None."""
+    m = re.search(r"\[game\] match [0-9A-F]+: \S+ (left: [^\r\n]*|is sent home[^\r\n]*)", ANSI.sub("", log))
+    return m[1] if m else None
+
+
+def skipped_share(log):
+    """The worst share of server frames skipped in a 10 s window that ends in or after a scenario's log lines."""
+    shares = [int(a) / int(b) for a, b in re.findall(r"falls behind: (\d+) of (\d+) frames skipped", log)]
+    return round(max(shares, default=0.0), 3)
 
 
 def _tail(path, offset):
@@ -479,9 +492,13 @@ def _one(s, ability, graphs, folder, at, log):
         watch = watcher.finish()
     text = _tail(log_file, start)
     (folder / "server.log").write_text(text, encoding="utf-8")
+    why = left_match(text)
+    if why:
+        raise RuntimeError(f"the player left the match: {why}")
     (folder / "watch.json").write_text(json.dumps(watch), encoding="utf-8")
     result = judge(folder, ability, graphs, body, watch, text)
     result["player"] = body
+    result["skipped"] = skipped_share(text)
     log(brief(ability["name"], result))
     return result
 
