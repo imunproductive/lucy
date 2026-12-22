@@ -37,6 +37,7 @@ use lucy_physics::{
 };
 use lucy_script::{
     expr::EntityTransform,
+    vitals::HealedPools,
     vm::{MapHit, MapRays},
     weapons::{ActorRadii, DamageTags, HitDefinition},
 };
@@ -1174,6 +1175,12 @@ impl TargetHistory {
         self.poses.push_back((tick, pose));
     }
 
+    /// A retained body moved discontinuously into its next life. Keep the
+    /// history storage, but never interpolate or hit across that boundary.
+    pub fn discontinue(&mut self, tick: u32) {
+        self.replacement = Some(tick);
+    }
+
     /// The body as a view saw it: its feet and facing between the two
     /// retained poses around the view's time, the posture (height, eye) and
     /// shapes of the nearer one (a bot's shapes are posed each tick,
@@ -1365,6 +1372,8 @@ pub struct Impact {
     /// What the body takes as healing when it is an ally the hit strikes
     /// ([`HitDefinition::ally_heal`]); 0: an ally takes nothing.
     pub heal: f64,
+    /// The pools a heal fills.
+    pub pools: HealedPools,
     /// The direct ModifyHealth force, not an explosion's separately handled push.
     pub knockback: Option<std::sync::Arc<lucy_script::weapons::DirectHitForce>>,
 }
@@ -1451,6 +1460,7 @@ impl HitscanShot {
                 loadout: self.hit.loadout,
                 tags: self.hit.tags,
                 heal: self.hit.ally_heal(),
+                pools: HealedPools::ALL,
                 knockback: self.hit.knockback.clone(),
             }),
             Contact::Map { hit, .. } => ShotContact::Map(hit),
@@ -1586,6 +1596,7 @@ mod tests {
                 loadout: RIFLE.loadout,
                 tags: RIFLE.tags,
                 heal: 0.0,
+                pools: HealedPools::ALL,
                 knockback: None,
             }
         );

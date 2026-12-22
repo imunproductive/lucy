@@ -100,6 +100,7 @@ fn rockets(scene: &PreparedScene, hits: &[u32], ticks: u32) -> Reactions {
                 frame: tick,
                 world_tick: None,
                 heal: false,
+                pools: lucy_script::vitals::HealedPools::ALL,
                 tags: explosion,
                 direction: Some([0.0, 0.0, -1.0]),
                 environment: false,

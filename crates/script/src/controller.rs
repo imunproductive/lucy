@@ -726,10 +726,7 @@ impl ControllerScript {
             .instances
             .values()
             .find(|instance| instance.graph == MULTIKILLS)?;
-        let StateKind::Pulser {
-            pulses,
-            pulsed_ms: Some(pulsed_ms),
-        } = instance.states.get(&MULTIKILL_PULSER)?.kind
+        let StateKind::Pulser { pulses, pulsed_ms } = instance.states.get(&MULTIKILL_PULSER)?.kind
         else {
             return None;
         };

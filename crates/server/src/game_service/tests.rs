@@ -6970,16 +6970,22 @@ fn players_join_a_running_match_in_the_next_slots() {
 /// hit the bot survives sends a frame of its script, its pain line and no
 /// elimination; the next kills it: its hit notice (25001), lost once,
 /// goes again under its sequence, the elimination (25005) names it, its
-/// death script's frames go before its destroy, and its replacement comes
-/// 3 s later with a new script. No card names a bot: the team list and the
-/// Tab board stay the players'.
+/// retained death script counts down 0BA8's saved 3 s and revives the same
+/// body, pools and script stream, without a destroy/create/controller link.
+/// No card names a bot: the team list and Tab board stay the players'.
 #[test]
 #[ignore = "requires the derived 104319 data with its bot graph bundle"]
 fn practice_bots_run_their_scripts_for_a_client() {
-    use lucy_content::{heroes::SOLDIER, parameters::PICK_HERO};
-    use lucy_script::vm::Unknowns;
+    use lucy_content::{heroes::SOLDIER, parameters::PICK_HERO, stats::GMP_STATS};
+    use lucy_script::{
+        bot::{DEAD_FLAG, REBUILD_GRAPH},
+        vm::Unknowns,
+        wire::{FullHead, Value as ScriptValue, read_full_head},
+    };
     use lucy_sim::{
-        body_script::fixture_hitscan_factory, bots::BOT_ENTITY, scene_assets::SceneAssets,
+        body_script::fixture_hitscan_factory,
+        bots::{BOT_CONTROLLER_ENTITY, BOT_ENTITY},
+        scene_assets::SceneAssets,
     };
     use lucy_wire::commands::FIRE;
 
@@ -7001,6 +7007,9 @@ fn practice_bots_run_their_scripts_for_a_client() {
         .find(|bot| !bot.spawn.firing && bot.spawn.team != 0 && bot.spawn.route.is_empty())
         .unwrap();
     target.position = [x - 4.0, y, z];
+    let vitals = Arc::clone(&target.vitals);
+    let initial_pools = vitals.lock().unwrap().component();
+    assert_eq!(vitals.lock().unwrap().total(), 200.0);
     let target = target.entity;
     let factory = fixture_hitscan_factory(100.0);
     scene.owner_body_factory = Some(Arc::new(move |hero, spawn, _| {
@@ -7045,6 +7054,42 @@ fn practice_bots_run_their_scripts_for_a_client() {
                     .is_some_and(|script| (script.first == 0) == full)
         })
     };
+    // Apply the actual observer stream, retaining its bootstrap and chunk
+    // numbering through death and native 0013 revival.
+    let bot_head = |watcher: &Watcher, through: usize| {
+        let graphs = assets.bot_graphs().unwrap();
+        let states_bits = |graph| {
+            graphs
+                .graph(u32::from(graph))
+                .map(|graph| graph.header.states_bits)
+        };
+        let chunks = joined_chunks(
+            watcher.datagrams[..=through]
+                .iter()
+                .flat_map(|(_, records)| records)
+                .filter(|record| record.entity == target)
+                .filter_map(|record| record.script.as_ref()),
+        );
+        let mut head: Option<FullHead> = None;
+        let mut last = 0;
+        for chunk in chunks {
+            let end = chunk.first + chunk.span;
+            if end <= last {
+                continue;
+            }
+            if chunk.first == 0 {
+                assert!(head.is_none(), "the retained bot bootstraps only once");
+                head = Some(read_full_head(&chunk.data, states_bits).unwrap());
+            } else {
+                head.as_mut()
+                    .expect("a bot delta follows its bootstrap")
+                    .apply_delta(&chunk.data, states_bits)
+                    .unwrap();
+            }
+            last = end;
+        }
+        (last, head.expect("the bot's initial script frame"))
+    };
     // The world waits for every bot's script (match.py `_spawn_steps`).
     pump_until(&mut [&mut watcher], &schemas, "the world", |watchers| {
         let watcher = &watchers[0];
@@ -7087,6 +7132,39 @@ fn practice_bots_run_their_scripts_for_a_client() {
                     .is_some()
         },
     );
+    let (initial_last, initial_head) = bot_head(&watcher, watcher.datagrams.len() - 1);
+    assert!(
+        initial_head
+            .instances
+            .iter()
+            .any(|&(_, graph, _, _)| u32::from(graph) == REBUILD_GRAPH),
+        "the unmodified bot body runs 0BA8's countdown and 0013 rebuild"
+    );
+    // Bot slots fit below the next body-id block, as their stand-in
+    // controller slots fit in the equally sized block below BOT_ENTITY.
+    let bot_bodies = BOT_ENTITY..BOT_ENTITY + (BOT_ENTITY - BOT_CONTROLLER_ENTITY);
+    let initial_bodies: HashSet<_> = watcher
+        .datagrams
+        .iter()
+        .flat_map(|(_, records)| records)
+        .filter(|record| record.is_create() && bot_bodies.contains(&record.entity))
+        .map(|record| record.entity)
+        .collect();
+    assert_eq!(initial_bodies, (BOT_ENTITY..BOT_ENTITY + 15).collect());
+    let initial_create = &watcher.datagrams[watcher.created(target).unwrap()]
+        .1
+        .iter()
+        .find(|record| record.entity == target && record.is_create())
+        .unwrap()
+        .components;
+    let filter = |components: &[DecodedComponent]| {
+        components.iter().find(|(index, _)| *index == 26).cloned()
+    };
+    assert_eq!(initial_create.as_deref().and_then(first_pool), Some(200.0));
+    assert_eq!(
+        initial_create.as_deref().and_then(filter),
+        Some((26, vec![Some(DecodedField::Id(0x0101_4041))]))
+    );
     let idle = watcher.tick + 1;
     watcher
         .client
@@ -7123,6 +7201,8 @@ fn practice_bots_run_their_scripts_for_a_client() {
         watcher.pump(&schemas);
     }
     assert_eq!(hits_from(&watcher, fired, 25005), None);
+    assert_eq!(vitals.lock().unwrap().total(), 100.0);
+    assert_eq!(vitals.lock().unwrap().death(), None);
 
     // The second shot kills the bot. The client leaves the datagram with
     // its hit notice out of its ACKs; the next ACK shows it lost, and the
@@ -7205,7 +7285,6 @@ fn practice_bots_run_their_scripts_for_a_client() {
     assert_eq!(voice[&0x7c], entity(owner | 1));
     assert_eq!(voice[&0x88], Value::Unsigned(0x0ee0_0000_0000_0004));
     assert_eq!(voice[&0x90], Value::Unsigned(0x0760_0000_0000_000b));
-    let replacement = BOT_ENTITY + 15;
     pump_until(&mut [&mut watcher], &schemas, "the kill", |watchers| {
         hits_from(watchers[0], killed, 25005).is_some()
     });
@@ -7216,43 +7295,96 @@ fn practice_bots_run_their_scripts_for_a_client() {
         .find(|message| message.id == 25005)
         .unwrap();
     assert_eq!(elimination.fields[&0x84], entity(target));
-    pump_until(
-        &mut [&mut watcher],
-        &schemas,
-        "the replacement",
-        |watchers| watchers[0].created(replacement).is_some(),
-    );
-    // combat.py `BOT_RESPAWN`: 3 s. The killing command runs from the
-    // input buffer as tick T is due, at T's time, before the tick
-    // (`InputQueue`): the kill's notices go in that tick's datagram, T. The
-    // replacement is due at the first tick 3 s after the kill, T + 188
-    // (3000 / 16 = 187.5), and goes in that tick's datagram, T + 188: 188
-    // ticks after the kill's notices. (Before the input buffer the command
-    // ran on arrival, at the time of the tick before: 187.)
-    let created = watcher.created(replacement).unwrap();
-    let respawned = watcher.ticks[created] - kill_sent;
-    assert_eq!(respawned, 188, "replaced after {respawned} ticks");
-    pump_until(
-        &mut [&mut watcher],
-        &schemas,
-        "the replacement's first frame",
-        |watchers| script(watchers[0], 0, replacement, true).is_some(),
-    );
-    // The death script's frames go with the terminal health, before the
-    // destroy; the replacement's first frame after its create.
+    // 0BA8 saves 3 s * mode parameter 27651 (1 here). Its #478e
+    // switch starts the ChaseVar at the end of the death command frame:
+    // floor((T * 16 + 15 + 3000) / 16) = T + 188. Drive every 16 ms
+    // command tick, proving the old 187-tick limit is still dead and the
+    // native revive occurs exactly on tick 188, not at a polled timeout.
+    let revival_tick = kill_sent + 188;
+    assert!(watcher.tick < revival_tick - 1);
+    assert_eq!(vitals.lock().unwrap().total(), 0.0);
+    assert!(vitals.lock().unwrap().death().is_some());
+    for tick in watcher.tick + 1..=revival_tick {
+        command(&mut watcher, 0);
+        watcher.pump(&schemas);
+        assert_eq!(watcher.tick, tick, "one datagram per command tick");
+        let pools = vitals.lock().unwrap();
+        if tick < revival_tick {
+            assert_eq!(pools.total(), 0.0, "still dead at tick {tick}");
+            assert!(pools.death().is_some());
+        } else {
+            assert_eq!(pools.total(), 200.0);
+            assert_eq!(pools.death(), None);
+            assert_eq!(pools.component(), initial_pools, "same permanent pool ids");
+        }
+    }
     let terminal = watcher
-        .find(0, |record| {
-            record.entity == target && record.base_health == Some(0.0)
+        .find(killed, |record| {
+            record.entity == target
+                && record.operation == Some(2)
+                && record.components.as_deref().and_then(first_pool) == Some(0.0)
+                && record.components.as_deref().and_then(filter)
+                    == Some((26, vec![Some(DecodedField::Id(0x0101_4051))]))
         })
-        .unwrap();
+        .expect("terminal health and dead hitscan filter on the retained body");
     let death = script(&watcher, terminal, target, false).unwrap();
-    let destroyed = watcher
-        .find(0, |record| {
-            record.entity == target && record.operation == Some(3)
+    let revived = watcher
+        .find(terminal + 1, |record| {
+            record.entity == target
+                && record.operation == Some(2)
+                && record.components.as_deref().and_then(first_pool) == Some(200.0)
+                && record.components.as_deref().and_then(filter)
+                    == Some((26, vec![Some(DecodedField::Id(0x0101_4041))]))
         })
-        .unwrap();
-    assert!(death <= destroyed && destroyed <= created);
-    assert!(created < script(&watcher, 0, replacement, true).unwrap());
+        .expect("native revival publishes full health and the live hitscan filter");
+    assert!(death < revived);
+    assert_eq!(watcher.ticks[revived], revival_tick);
+    let (dead_last, dead_head) = bot_head(&watcher, revived - 1);
+    assert!(dead_last > initial_last);
+    assert_eq!(
+        dead_head.variables.get(&DEAD_FLAG),
+        Some(&ScriptValue::Bool(true))
+    );
+    let (revived_last, revived_head) = bot_head(&watcher, revived);
+    assert!(revived_last > dead_last, "revival advances the same stream");
+    assert_eq!(
+        revived_head.variables.get(&DEAD_FLAG),
+        Some(&ScriptValue::Bool(false))
+    );
+    for instance in &initial_head.instances {
+        assert!(
+            revived_head.instances.contains(instance),
+            "native 0013 rebuild retains initial instance {instance:?}"
+        );
+    }
+    // The original pool authority above changed from 200 to 100 to 0 and
+    // back to 200; the wire likewise retains every bot identity. Ordinary
+    // revival sends no new bootstrap, create, destroy or controller relink.
+    let final_bodies: HashSet<_> = watcher
+        .datagrams
+        .iter()
+        .flat_map(|(_, records)| records)
+        .filter(|record| record.is_create() && bot_bodies.contains(&record.entity))
+        .map(|record| record.entity)
+        .collect();
+    assert_eq!(final_bodies, initial_bodies);
+    assert!(watcher.datagrams[killed..].iter().all(|(_, records)| {
+        records.iter().all(|record| {
+            !(initial_bodies.contains(&record.entity) && matches!(record.operation, Some(1 | 3)))
+                && !((BOT_CONTROLLER_ENTITY..BOT_ENTITY).contains(&record.entity)
+                    && record.operation.is_some())
+                && !(record.entity == target
+                    && record.script.as_ref().is_some_and(|chunk| chunk.first == 0))
+        })
+    }));
+    assert!(
+        watcher
+            .find(fired, |record| {
+                record.entity == owner && record.updated == Some(GMP_STATS)
+            })
+            .is_some(),
+        "the player's damage and elimination update his board"
+    );
     // No card names a bot.
     assert!(!watcher.datagrams.iter().any(|(messages, _)| {
         messages.iter().any(|message| {

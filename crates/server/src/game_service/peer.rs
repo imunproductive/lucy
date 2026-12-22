@@ -76,7 +76,7 @@ impl Peer {
         self.combat_ui.notices.push_back(notice);
     }
 
-    pub(super) fn flush_combat(&mut self, schemas: &Schemas, now: Duration) {
+    pub(super) fn flush_combat(&mut self, schemas: &Schemas) {
         for _ in 0..self.combat_ui.notices.len() {
             let notice = self
                 .combat_ui
@@ -111,44 +111,7 @@ impl Peer {
                 notice => notice,
             };
             if let Ok(bytes) = notice.encode(schemas) {
-                if let (Ok(ordinal), Some(entity)) = (self.egress.queue_reliable(bytes), entity) {
-                    self.combat_ui.last_notice_by_entity.insert(entity, ordinal);
-                }
-            }
-        }
-        for _ in 0..self.combat_ui.replacements.len() {
-            let (expires, replacement) = self
-                .combat_ui
-                .replacements
-                .pop_front()
-                .expect("pending bot replacement");
-            let entity = replacement.retired;
-            let has_notice = self
-                .combat_ui
-                .notices
-                .iter()
-                .any(|notice| notice.required_identity() == Some(entity));
-            let waiting_for_reliable = self
-                .combat_ui
-                .last_notice_by_entity
-                .get(&entity)
-                .is_some_and(|&ordinal| !self.egress.delivered_through(ordinal));
-            if now < expires
-                && (has_notice
-                    || waiting_for_reliable
-                    || self.world.health_pending(entity)
-                    || self.world.bot_frames_pending(entity))
-            {
-                self.world.hold_bot_destroy(entity);
-                self.combat_ui
-                    .replacements
-                    .push_back((expires, replacement));
-            } else {
-                self.combat_ui
-                    .notices
-                    .retain(|notice| notice.required_identity() != Some(entity));
-                self.combat_ui.last_notice_by_entity.remove(&entity);
-                self.world.replace_bot(replacement);
+                let _ = self.egress.queue_reliable(bytes);
             }
         }
     }

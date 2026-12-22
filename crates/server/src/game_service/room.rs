@@ -53,7 +53,7 @@ use super::{
 };
 use crate::{
     clock::{GameClock, Step, next_tick_after},
-    connection::{GameConnections, Received, SILENCE_TIME, Timeout},
+    connection::{GameConnections, Received, Timeout},
     ingress::{IngressError, MessageKind, Pong},
 };
 
@@ -974,7 +974,7 @@ impl RoomState {
         if simulate && self.fail {
             panic!("a test stops match {:04X}", self.id[0] & 0xFFFF);
         }
-        let mut spawned = Vec::new();
+        let mut revived = Vec::new();
         let mut bot_events = Vec::new();
         let mut bot_voices = Vec::new();
         if simulate {
@@ -1002,9 +1002,13 @@ impl RoomState {
             let room = &mut self.room;
             let next = room.next_dummy();
             if let Some(world) = &mut room.world {
-                // combat.py `update`: the dead bots' death scripts, then
-                // the respawns with new scripts.
+                // The retained 0BA8 script requests revival of the same body.
                 world.scene.advance_bot_deaths(tick);
+                if let Some(combat) = &mut world.combat
+                    && let Ok(updates) = combat.revive_bots(&mut world.scene, tick, now)
+                {
+                    revived = updates;
+                }
                 // The live bots' reactions to their hits, and the voice
                 // lines they call for.
                 world.scene.advance_live_bots(tick);
@@ -1038,13 +1042,6 @@ impl RoomState {
                 dummies = world.scene.take_dummy_changes();
                 scopes = world.scene.take_scope_changes();
                 bot_voices = world.scene.take_bot_voices();
-                if let Some(combat) = &mut world.combat
-                    && let Ok(replacements) = combat.respawn_due(&mut world.scene, tick, now)
-                    && !replacements.is_empty()
-                {
-                    world.scene.prepare_respawned_bots(tick);
-                    spawned = replacements;
-                }
                 bot_events = world.scene.take_bot_events();
             }
             // The mode starts after the placeables' first tick, with
@@ -1098,6 +1095,9 @@ impl RoomState {
             }
             if simulate {
                 if let Some(world) = &room.world {
+                    for update in &revived {
+                        peer.world.queue_health(update.clone());
+                    }
                     peer.world.update_bots(&world.scene, &bot_events, tick);
                     peer.world.update_placed(&world.scene);
                 }
@@ -1114,14 +1114,6 @@ impl RoomState {
                         }
                     }
                 }
-            }
-            if peer.world.world_started() {
-                peer.combat_ui.replacements.extend(
-                    spawned
-                        .iter()
-                        .cloned()
-                        .map(|bot| (now.saturating_add(SILENCE_TIME), bot)),
-                );
             }
             if let Some(world) = room.world.as_ref().filter(|_| simulate) {
                 let hero = peer.world.current_hero();
@@ -1152,7 +1144,7 @@ impl RoomState {
                     if let Some(view) = peer.world.take_spawn_view() {
                         peer.notice(view);
                     }
-                    peer.flush_combat(&self.schemas, now);
+                    peer.flush_combat(&self.schemas);
                 }
                 let movements = match &self.room.world {
                     Some(world) if simulate => peer.world.movement(&world.scene, tick),
