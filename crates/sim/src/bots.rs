@@ -86,7 +86,7 @@ use lucy_physics::{
     mover::{Mover, resting_spring, sample_movement_flags},
 };
 use lucy_script::bot::{BOT_MOVEMENT_SAMPLE, PATROL_GRAPH, Patrol};
-use lucy_script::vm::Motion;
+use lucy_script::vm::{BodyVelocity, Motion};
 use lucy_wire::commands::Command;
 use lucy_wire::entity::{Movement, NO_INPUT, POSITION_UNITS};
 
@@ -1199,6 +1199,17 @@ impl Bot {
             gravity: self.walk.gravity,
             spring: self.walk.spring,
             ..Movement::default()
+        }
+    }
+
+    /// The body's velocity as the graphs read it.
+    pub fn body_velocity(&self) -> BodyVelocity {
+        BodyVelocity {
+            world: self.velocity,
+            stored: self
+                .flight
+                .as_ref()
+                .map_or(self.velocity, |flight| flight.mover.record().velocity),
         }
     }
 

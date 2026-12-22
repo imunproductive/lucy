@@ -2023,7 +2023,7 @@ mod tests {
             ai_control: None,
             feet: [0.0; 3],
             height: 1.8,
-            velocity: Some([0.0; 3]),
+            velocity: Some(crate::vm::BodyVelocity::unparented([0.0; 3])),
             radius: 0.4,
             yaw: 0.0,
             tags: None,

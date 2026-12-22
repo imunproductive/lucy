@@ -5202,7 +5202,10 @@ impl WorldDelivery {
                 let pose = mover.pose();
                 scene.player_target(hero, pose.position, pose.yaw, mover.crouched())
             },
-            velocity: Some(mover.pose().velocity),
+            velocity: Some(lucy_script::vm::BodyVelocity {
+                world: mover.pose().velocity,
+                stored: mover.record().velocity,
+            }),
             dead: self.death.is_some(),
             health: vitals.map(Vitals::health_snapshot),
             tags: scene.body_tags(hero.body),

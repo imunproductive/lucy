@@ -80,6 +80,32 @@ fn player_natives_follow_the_verified_owner_and_override_shapes() {
     assert_eq!(evaluate(&mut runtime, &branch), Ok(Value::Bool(false)));
     runtime.world.mode = lucy_content::maps::TUTORIAL_MODE;
     assert_eq!(evaluate(&mut runtime, &branch), Ok(Value::Bool(true)));
+
+    // The velocity follows the mover on a tick that keeps the last movement
+    // record too; the feet are Cassidy's as his Roll began (F6272,
+    // RollMovement.md), whose height the server took for his speed.
+    let owner = json!({"$":"STU_B5A0CAF0"});
+    let velocity = json!({"$":"STU_309B0570","m_entity":owner});
+    let position = json!({"$":"STU_8CBDD81C","m_entity":owner});
+    let pose = Movement {
+        position: [55.166_992_187_5, 0.584_960_937_5, 18.678_710_937_5],
+        ..Movement::default()
+    };
+    runtime.placed(pose);
+    assert_eq!(
+        evaluate(&mut runtime, &velocity),
+        Ok(Value::Vector([0.0; 3]))
+    );
+    assert_eq!(
+        evaluate(&mut runtime, &position),
+        Ok(Value::Vector(pose.position))
+    );
+    runtime.positioned(pose, [1.0, -2.0, 3.0], None, false);
+    assert_eq!(
+        evaluate(&mut runtime, &velocity),
+        Ok(Value::Vector([1.0, -2.0, 3.0]))
+    );
+    assert_eq!(runtime.world.movement.velocity, [0.0; 3]);
 }
 
 #[test]

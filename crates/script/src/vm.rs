@@ -301,6 +301,28 @@ pub struct TargetTagEffect {
     pub present: bool,
 }
 
+/// A body's velocity (native component 28's movement state). The two differ
+/// only on a moving platform.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BodyVelocity {
+    /// Its velocity in the world, its platform's carry included.
+    pub world: [f64; 3],
+    /// The vector the movement state stores (+0x90), relative to its
+    /// platform; `0x7FF789B73D60` returns it unchanged for the server's
+    /// world-axes movement states (RollMovement.md).
+    pub stored: [f64; 3],
+}
+
+impl BodyVelocity {
+    /// The velocity of a body on no moving platform.
+    pub fn unparented(velocity: [f64; 3]) -> Self {
+        Self {
+            world: velocity,
+            stored: velocity,
+        }
+    }
+}
+
 /// A body a target search (`TrackTargets`) can find, as the match places it
 /// this tick: players' bodies and training bots alike.
 #[derive(Clone, Debug, PartialEq)]
@@ -346,7 +368,7 @@ pub struct TargetCandidate {
     /// `TargetPose::yaw`).
     pub yaw: f64,
     /// Native component28 velocity; None when that component is unavailable.
-    pub velocity: Option<[f64; 3]>,
+    pub velocity: Option<BodyVelocity>,
     /// Its body definition's target tags (`STUTargetTagComponent`), each
     /// once; None: unknown. Assumption: a listed body carries them and no
     /// tag its own graphs add or suppress (only the player's own body
@@ -1012,6 +1034,17 @@ pub trait World {
             .iter()
             .find(|body| body.entity == entity)?
             .velocity
+            .map(|velocity| velocity.world)
+    }
+
+    /// `STU_309B0570`: the velocity a listed body's movement state stores
+    /// ([`BodyVelocity::stored`]). None: unknown, not standing still.
+    fn stored_velocity(&self, site: Site, entity: u32) -> Option<[f64; 3]> {
+        self.target_candidates(site)?
+            .iter()
+            .find(|body| body.entity == entity)?
+            .velocity
+            .map(|velocity| velocity.stored)
     }
 
     /// Where a body's eye is (its feet and eye height) and its yaw and
