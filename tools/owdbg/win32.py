@@ -264,6 +264,9 @@ OpenProcess = _decl(k32, "OpenProcess", wt.HANDLE, wt.DWORD, wt.BOOL, wt.DWORD)
 
 WNDENUMPROC = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
 EnumWindows = _decl(user32, "EnumWindows", wt.BOOL, WNDENUMPROC, wt.LPARAM)
+EnumChildWindows = _decl(user32, "EnumChildWindows", wt.BOOL, wt.HWND, WNDENUMPROC, wt.LPARAM)
+SendMessageTimeoutW = _decl(user32, "SendMessageTimeoutW", ctypes.c_ssize_t, wt.HWND, wt.UINT, ctypes.c_size_t,
+                            wt.LPWSTR, wt.UINT, wt.UINT, ctypes.POINTER(ctypes.c_size_t))
 GetWindowThreadProcessId = _decl(user32, "GetWindowThreadProcessId", wt.DWORD, wt.HWND,
                                  ctypes.POINTER(wt.DWORD))
 IsWindowVisible = _decl(user32, "IsWindowVisible", wt.BOOL, wt.HWND)

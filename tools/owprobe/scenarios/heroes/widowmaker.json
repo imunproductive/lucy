@@ -1,0 +1,64 @@
+{
+ "hero": "Widowmaker",
+ "graphs": [
+  "001B",
+  "0056",
+  "005A",
+  "0067"
+ ],
+ "abilities": [
+  {
+   "name": "Widow's Kiss automatic",
+   "input": "wait 500ms; fire 1s",
+   "seconds": 3,
+   "bots": [
+    "Roadhog; 24,0.1,1; team 2; slot 5"
+   ],
+   "shots": [
+    1.0
+   ]
+  },
+  {
+   "name": "Widow's Kiss scoped",
+   "input": "press fire2; wait 1500ms; fire+fire2 100ms; wait 500ms; release fire2; wait 300ms",
+   "seconds": 3.5,
+   "bots": [
+    "Roadhog; 24,0.1,3; team 2; slot 5"
+   ],
+   "shots": [
+    1.4
+   ]
+  },
+  {
+   "name": "Venom Mine",
+   "input": "look 0 15; wait 500ms; ability2 100ms; wait 4s",
+   "seconds": 6,
+   "bots": [
+    "Roadhog; 24,0.1,-2.5; team 2; slot 5"
+   ],
+   "shots": [
+    1.5,
+    3.0
+   ]
+  },
+  {
+   "name": "Grappling Hook",
+   "input": "look 0 -25; wait 500ms; ability1 100ms; wait 2500ms",
+   "seconds": 4,
+   "shots": [
+    1.2
+   ]
+  },
+  {
+   "name": "Infra-Sight",
+   "input": "wait 500ms; ultimate 100ms; wait 3s",
+   "seconds": 5,
+   "bots": [
+    "Roadhog; 24,0.1,1; team 2; slot 5"
+   ],
+   "shots": [
+    2.0
+   ]
+  }
+ ]
+}
