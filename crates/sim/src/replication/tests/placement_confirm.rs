@@ -21,7 +21,8 @@ const MEI: u64 = 0x02e0_0000_0000_00dd;
 const BAPTISTE: u64 = 0x02e0_0000_0000_0221;
 const ABILITY_2: u32 = 0x10;
 const ULTIMATE: u32 = 0x20;
-const PITCH: i32 = 6000;
+/// The view, yaw and pitch, of a player who has no captured pose.
+const VIEW: (i32, i32) = (0, 6000);
 
 type ExpectedActor = (u64, u16, usize);
 
@@ -30,6 +31,7 @@ struct PlacementPlayer {
     world: WorldDelivery,
     combat: Combat,
     frame: u32,
+    view: (i32, i32),
     card: PlayerCard,
     backlog: Backlog,
     created: Vec<(u32, u64)>,
@@ -38,6 +40,11 @@ struct PlacementPlayer {
 
 impl PlacementPlayer {
     fn spawn(hero: u64) -> Self {
+        Self::spawn_at(hero, None)
+    }
+
+    /// `pose`: the feet and view of a real client's cast, else open floor.
+    fn spawn_at(hero: u64, pose: Option<([f64; 3], (i32, i32))>) -> Self {
         let mut assets = SceneAssets::load(lucy_testkit::runtime_dir())
             .unwrap()
             .with_collision_build(crate::scene_assets::install_collision_build(
@@ -51,6 +58,7 @@ impl PlacementPlayer {
             world: WorldDelivery::new(OWNER).unbuffered(),
             combat,
             frame: FIRST_TICK,
+            view: VIEW,
             card: PlayerCard::default(),
             backlog: Backlog::default(),
             created: Vec::new(),
@@ -80,8 +88,9 @@ impl PlacementPlayer {
             .unwrap();
         player.idle(60);
         let body = player.scene.heroes().get(hero).unwrap().body;
-        let feet = open_floor(&player.scene, body);
-        player.world.mover = Some(player.scene.player_mover_at(body, 0, feet, 0).unwrap());
+        let (feet, view) = pose.unwrap_or_else(|| (open_floor(&player.scene, body), VIEW));
+        player.view = view;
+        player.world.mover = Some(player.scene.player_mover_at(body, 0, feet, view.0).unwrap());
         player.idle(60);
         assert_eq!(player.world.current_hero(), Some(hero));
         player
@@ -102,7 +111,8 @@ impl PlacementPlayer {
             self.frame,
             &[Command {
                 frame: self.frame,
-                pitch: PITCH,
+                yaw: self.view.0,
+                pitch: self.view.1,
                 buttons,
                 ..Command::default()
             }],
@@ -528,4 +538,38 @@ fn mei_ice_wall_confirmation_runs_both_probes_and_creates_five_real_pillars() {
     let mut player = PlacementPlayer::spawn(MEI);
     // 0622 nodes133/136/139/142/145 create 0932, then each plays 0636.
     player.confirm_actors(0x0622, 0, ABILITY_2, &[(0x0400_0000_0000_0932, 0x0636, 5)]);
+}
+
+/// The two casts that made one pillar in the game (PlacementPrompts.md, "Real
+/// Mei resource selected"): the preview's end unlinked the probes' outputs
+/// before the pillars' gates read them. Mei's feet and view and the wall's
+/// point are the captured ones.
+#[test]
+#[ignore = "requires the derived 104319 data and the Practice Range collision"]
+fn mei_ice_wall_creates_five_pillars_at_the_captured_casts() {
+    for (feet, point) in [
+        (
+            [54.565_429_687_5, 1.0, 42.147_460_937_5],
+            [54.565_429_687_5, 38.192_893_981_933_594],
+        ),
+        (
+            [51.299_804_687_5, 1.0, 22.968_75],
+            [51.299_804_687_5, 19.014_095_306_396_484],
+        ),
+    ] {
+        let mut player = PlacementPlayer::spawn_at(MEI, Some((feet, (-32768, 3277))));
+        player.confirm_actors(0x0622, 0, ABILITY_2, &[(0x0400_0000_0000_0932, 0x0636, 5)]);
+        let nearest = player
+            .combat
+            .spawned_mut()
+            .actors()
+            .filter(|actor| actor.creation.definition == 0x0400_0000_0000_0932)
+            .filter_map(|actor| actor.creation.position)
+            .map(|at| (at[0] - point[0]).hypot(at[2] - point[1]))
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            nearest < 0.01,
+            "a pillar {nearest} m from the client's point"
+        );
+    }
 }
