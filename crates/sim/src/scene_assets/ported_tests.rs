@@ -173,6 +173,177 @@ fn sprint_runs_at_one_and_a_half_times_the_run_speed_from_the_next_frame() {
     );
 }
 
+/// Hollywood's arcade cabinet `C000026D` (bit 252, durability 25) stops a
+/// rifle shot, a projectile and a player's body until Soldier: 76's third
+/// shot (magnitude 10, severity 2 each) breaks it; then all three pass.
+#[test]
+#[ignore = "requires the derived 104319 data"]
+fn an_arcade_cabinet_stops_shots_projectiles_and_players_until_it_breaks() {
+    use crate::combat::{Combat, ShotContext, Shooter};
+    use crate::projectile_flight::ProjectileFlight;
+    use lucy_script::weapons::{ActorRadii, DamageTags, HitDefinition, ProjectileBallistics};
+
+    const CABINET: u32 = 0xC000_026D;
+    let runtime = lucy_testkit::runtime_dir();
+    let map = lucy_content::maps::MapCatalog::load(runtime.join("data"))
+        .unwrap()
+        .game_map(
+            0x0800_0000_0000_02AF,
+            crate::match_flow::HYBRID,
+            "Hybrid",
+            false,
+            &[6, 6],
+        )
+        .unwrap();
+    let mut scene = SceneAssets::load(runtime).unwrap().prepare(map).unwrap();
+    let mut combat = Combat::new(&scene);
+    let cabinet = scene
+        .breakables
+        .client_made()
+        .find(|prop| prop.entity == CABINET)
+        .unwrap()
+        .frame
+        .translation
+        .map(f64::from);
+    let feet = [-20.3389, 2.0, 79.9043];
+    let (dx, dz) = (cabinet[0] - feet[0], cabinet[2] - feet[2]);
+    let away = dx.hypot(dz);
+    let direction = [dx / away, 0.0, dz / away];
+    let origin = [feet[0], feet[1] + 1.55, feet[2]];
+    let rifle = HitDefinition {
+        amount: 19.0,
+        physical: PhysicalImpact {
+            magnitude: 10.0,
+            severity: 2,
+        },
+        loadout: None,
+        critical: 2.0,
+        falloff: None,
+        tags: DamageTags::NONE,
+        allies: false,
+        damage: true,
+        filter: None,
+        aura: None,
+        knockback: None,
+    };
+    let context = |tick| ShotContext {
+        quanta: RETAIL_QUANTA,
+        tick,
+        now: Duration::ZERO,
+    };
+    let shooter = Shooter {
+        source: 0xa000_0101,
+        team: 0,
+        bot: false,
+    };
+    // How far along `direction` the shot, a projectile that breaks nothing
+    // and a walking Soldier: 76 get within 6 m.
+    let reaches = |scene: &mut PreparedScene, combat: &mut Combat| {
+        let wall = scene
+            .projectile_wall(origin, direction, 6.0, None, MapShape::Ray)
+            .unwrap();
+        let mut flight = ProjectileFlight::new(
+            ProjectileBallistics {
+                speed: 60.0,
+                lifetime: 0.1,
+                range: None,
+                definition: None,
+                direct: Some(HitDefinition {
+                    physical: PhysicalImpact::NONE,
+                    ..rifle.clone()
+                }),
+                blast: None,
+                actor_radii: ActorRadii::default(),
+                body_continuations: 0,
+                map_radius: 0.0,
+                gravity: 0.0,
+                stick: None,
+                bounce: None,
+                landing: None,
+                unmodelled: Vec::new(),
+                ray_profile: None,
+            },
+            origin,
+            direction,
+            Some(1000),
+        )
+        .unwrap();
+        let end = (1001..1020)
+            .find_map(|tick| {
+                combat
+                    .step_projectile(
+                        scene,
+                        shooter,
+                        None,
+                        &mut flight,
+                        context(tick),
+                        &mut Vec::new(),
+                        |_, _, _| false,
+                    )
+                    .unwrap()
+            })
+            .unwrap();
+        let body = scene.heroes().get(SOLDIER).unwrap().body;
+        let yaw = (dx.atan2(dz) / std::f64::consts::TAU * 65_536.0).round() as i32;
+        let mut mover = Mover::new(
+            *scene.movers.for_body(Some(body)),
+            Arc::clone(scene.contacts.as_ref().unwrap()),
+            feet,
+            yaw,
+            0x08,
+        )
+        .unwrap();
+        for frame in 1000..1060 {
+            let command = Command {
+                frame,
+                forward: 127,
+                yaw,
+                ..Command::default()
+            };
+            mover
+                .step(scene.movement_index(), command, TICK, |_, _| {})
+                .unwrap();
+        }
+        let along = |to: [f64; 3], from: [f64; 3]| {
+            (to[0] - from[0]) * direction[0] + (to[2] - from[2]) * direction[2]
+        };
+        eprintln!("{wall:?} {end:?} {:?}", mover.pose().position);
+        (
+            wall,
+            along(end.point, origin),
+            along(mover.pose().position, feet),
+        )
+    };
+    let alive = |scene: &PreparedScene| scene.map_bits().unwrap().bytes[31];
+    let intact = reaches(&mut scene, &mut combat);
+    let shoot = |scene: &mut PreparedScene, combat: &mut Combat, tick| {
+        combat
+            .bot_hitscan(
+                scene,
+                shooter,
+                origin,
+                direction,
+                100.0,
+                rifle.clone(),
+                ActorRadii::default(),
+                0.0,
+                None,
+                context(tick),
+                None,
+            )
+            .unwrap()
+    };
+    for tick in [2000, 2010] {
+        assert!(shoot(&mut scene, &mut combat, tick).is_none());
+        assert_eq!((alive(&scene).value, alive(&scene).changed), (0xFF, 1));
+    }
+    assert_eq!(reaches(&mut scene, &mut combat), intact);
+    shoot(&mut scene, &mut combat, 2020);
+    assert_eq!((alive(&scene).value, alive(&scene).changed), (0xEF, 2));
+    let broken = reaches(&mut scene, &mut combat);
+    panic!("{cabinet:?} {away} {intact:?} {broken:?}");
+}
+
 /// `tests/test_game_mover.py::SprintTests::test_crouching_waits_for_the_frame_after_sprint_ends`
 #[test]
 #[ignore = "requires a derived 104319 Practice Range pack without bot VM graphs"]

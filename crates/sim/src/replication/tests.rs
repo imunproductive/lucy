@@ -14,6 +14,7 @@ use lucy_script::{
     graph::GraphStore,
     timeline::FRAME_MS,
     vm::{Component, EmptyWorld, MAX_INIT_WORK, Root},
+    weapons::PhysicalImpact,
 };
 use lucy_wire::{
     commands::{FIRE, SUBFRAME},

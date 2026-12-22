@@ -163,6 +163,19 @@ fn prop_shapes(
     Ok((queries, shapes, bindings))
 }
 
+/// The parts of a model in switched group `group` that go when their
+/// breakable zone breaks: entity, node, group and part.
+fn breaking_parts(
+    entity: u32,
+    group: usize,
+    parts: &[map_areas::ModelShape],
+) -> impl Iterator<Item = (u32, u32, usize, u32)> + '_ {
+    (0..)
+        .zip(parts)
+        .filter(|(_, shape)| !shape.outlasts)
+        .map(move |(part, shape)| (entity, shape.node, group, part))
+}
+
 /// The body's mover a bot flies on (a knockback, a velocity action), made
 /// at its feet and facing as of `tick` when it takes off; none without
 /// player collision. The training bots' bodies have a character mover as
@@ -648,7 +661,13 @@ impl SceneAssets {
         // on until their zones break.
         let mut breakables = self.map_breakables.prepare(map.map_guid, identifiers);
         let mut prop_receivers = Vec::new();
+        let mut breaking: Vec<_> = bodies
+            .iter()
+            .enumerate()
+            .flat_map(|(group, body)| breaking_parts(body.entity(), group, body.query_shapes()))
+            .collect();
         for prop in breakables.client_made() {
+            breaking.extend(breaking_parts(prop.entity, body_shapes.len(), prop.parts()));
             let (queries, shapes, bindings) = prop_shapes(prop, body_shapes.len())?;
             model_queries.extend(queries);
             body_shapes.push(shapes);
@@ -656,10 +675,10 @@ impl SceneAssets {
             prop_receivers.push((prop.entity, prop.raycast_receiver));
         }
         let groups = body_shapes.len();
-        let gone: Vec<_> = model_queries
-            .iter()
-            .filter(|part| !breakables.register(part.entity, part.node, part.group, part.part))
-            .map(|part| (part.group, part.part))
+        let gone: Vec<_> = breaking
+            .into_iter()
+            .filter(|&(entity, node, group, part)| !breakables.register(entity, node, group, part))
+            .map(|(_, _, group, part)| (group, part))
             .collect();
         let (ground, contacts, navigation, rays) = std::thread::scope(|scope| {
             let native = scope.spawn(|| {

@@ -1,6 +1,7 @@
 use super::*;
 use crate::{instance::RETAIL_QUANTA, scene_assets::SceneAssets};
 use lucy_content::maps::GameMap;
+use lucy_script::weapons::PhysicalImpact;
 
 const SHOOTER: Shooter = Shooter {
     source: 0xa000_0101,

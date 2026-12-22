@@ -8,7 +8,7 @@ use lucy_wire::{
     link::{ACK, FIN, KIND_CONTROL, KIND_FRAME, Packet, SYN},
     messages::{encode, read_channel, write_channel},
 };
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 const MATCH: MatchId = [5, 8];
 /// The match tests' scene seed (`SceneAssets::with_seed`): the same mode
@@ -750,14 +750,25 @@ impl WorldRecord {
     }
 }
 
-fn world_records(schemas: &Schemas, packet: &Packet) -> Vec<WorldRecord> {
+/// The new alive bytes of the map's breakable props (ch5), by index, and
+/// the reader at the world records.
+fn alive_bytes<'a>(schemas: &Schemas, packet: &'a Packet) -> (Vec<(u8, u8)>, BitReader<'a>) {
     let mut reader = BitReader::new(&packet.payload);
     reader.var_a().unwrap();
     read_channel(&mut reader, schemas).unwrap();
     reader.var_a().unwrap();
-    // The ch3 clock flags (any), then no ping, keep ch4, an empty ch5.
+    // The ch3 clock flags (any), then no ping, keep ch4.
     reader.bits(4).unwrap();
-    assert_eq!(reader.bits(3).unwrap(), 0b010);
+    assert_eq!(reader.bits(2).unwrap(), 0b10);
+    let mut bytes = Vec::new();
+    while reader.bit().unwrap() {
+        bytes.push((reader.bits(8).unwrap() as u8, reader.bits(8).unwrap() as u8));
+    }
+    (bytes, reader)
+}
+
+fn world_records(schemas: &Schemas, packet: &Packet) -> Vec<WorldRecord> {
+    let (_, mut reader) = alive_bytes(schemas, packet);
     let count = reader.bits(7).unwrap();
     (0..count)
         .map(|_| {
@@ -2024,6 +2035,8 @@ struct Watcher {
     datagrams: Vec<(Vec<lucy_wire::messages::Message>, Vec<WorldRecord>)>,
     /// The server tick of each datagram.
     ticks: Vec<u32>,
+    /// The map's alive bytes as the client has them, by index.
+    alive: BTreeMap<u8, u8>,
 }
 
 impl Watcher {
@@ -2044,6 +2057,7 @@ impl Watcher {
             .map(|item| item.message)
             .collect();
         let records = world_records(schemas, packet);
+        self.alive.extend(alive_bytes(schemas, packet).0);
         self.client.window.accept(packet.seq);
         self.client.send(ACK, Vec::new());
         self.datagrams.push((messages, records));
@@ -2206,6 +2220,7 @@ fn two_players_in_one_practice_range_see_each_other() {
                 sequences: HashSet::new(),
                 datagrams: Vec::new(),
                 ticks: Vec::new(),
+                alive: BTreeMap::new(),
             }
         })
         .collect();
@@ -2522,6 +2537,7 @@ fn a_player_kills_another_who_respawns_after_the_practice_range_delay() {
                 sequences: HashSet::new(),
                 datagrams: Vec::new(),
                 ticks: Vec::new(),
+                alive: BTreeMap::new(),
             }
         })
         .collect();
@@ -3011,6 +3027,7 @@ fn walking_out_of_the_spawn_room_clears_the_hero_select_flag() {
         sequences: HashSet::new(),
         datagrams: Vec::new(),
         ticks: Vec::new(),
+        alive: BTreeMap::new(),
     };
     let owner = walker.owner;
     pump_until(&mut [&mut walker], &schemas, "the instance", |watchers| {
@@ -3174,6 +3191,7 @@ fn practice_world<const N: usize>(
                 sequences: HashSet::new(),
                 datagrams: Vec::new(),
                 ticks: Vec::new(),
+                alive: BTreeMap::new(),
             }
         })
         .collect::<Vec<_>>()
@@ -5873,6 +5891,7 @@ fn a_skirmish_match_on_another_map_plays_at_once_and_takes_a_third_player() {
             sequences: HashSet::new(),
             datagrams: Vec::new(),
             ticks: Vec::new(),
+            alive: BTreeMap::new(),
         }
     };
     let instance = |watcher: &Watcher| {
@@ -6178,6 +6197,7 @@ fn slow_an_assault_match_on_anubis_captures_a_and_b_and_sends_the_players_home()
                 sequences: HashSet::new(),
                 datagrams: Vec::new(),
                 ticks: Vec::new(),
+                alive: BTreeMap::new(),
             }
         })
         .collect();
@@ -6434,6 +6454,7 @@ fn slow_a_practice_vs_ai_match_plays_its_ai_heroes_to_the_end() {
         sequences: HashSet::new(),
         datagrams: Vec::new(),
         ticks: Vec::new(),
+        alive: BTreeMap::new(),
     };
     watcher.client.handshake();
     pump_until(&mut [&mut watcher], &schemas, "the instance", |watchers| {
@@ -6729,6 +6750,7 @@ fn slow_a_competitive_assault_on_anubis_swaps_sides_and_spawn_rooms() {
                 sequences: HashSet::new(),
                 datagrams: Vec::new(),
                 ticks: Vec::new(),
+                alive: BTreeMap::new(),
             }
         })
         .collect();
@@ -6914,6 +6936,7 @@ fn practice_bots_run_their_scripts_for_a_client() {
         sequences: HashSet::new(),
         datagrams: Vec::new(),
         ticks: Vec::new(),
+        alive: BTreeMap::new(),
     };
     pump_until(&mut [&mut watcher], &schemas, "the instance", |watchers| {
         watchers[0]
@@ -7188,6 +7211,7 @@ fn the_range_mode_frames_leave_room_for_every_movement_record() {
         sequences: HashSet::new(),
         datagrams: Vec::new(),
         ticks: Vec::new(),
+        alive: BTreeMap::new(),
     };
     pump_until(&mut [&mut watcher], &schemas, "the instance", |watchers| {
         watchers[0]
@@ -7356,6 +7380,7 @@ fn a_firing_practice_bot_shoots_the_player() {
         sequences: HashSet::new(),
         datagrams: Vec::new(),
         ticks: Vec::new(),
+        alive: BTreeMap::new(),
     };
     pump_until(&mut [&mut watcher], &schemas, "the instance", |watchers| {
         watchers[0]

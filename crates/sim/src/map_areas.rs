@@ -574,6 +574,9 @@ enum ModelPose {
 #[derive(Debug)]
 pub(crate) struct ModelShape {
     pub(crate) category: u16,
+    /// It still stands once its breakable zone broke (`lucy_assets`
+    /// `props`).
+    pub(crate) outlasts: bool,
     bone: Option<usize>,
     pub(crate) node: u32,
     pub(crate) node_place: ContactFrame,
@@ -1217,6 +1220,11 @@ impl PlaceableBody {
             .collect()
     }
 
+    /// The model's parts as [`Self::query_parts`] numbers them.
+    pub(crate) fn query_shapes(&self) -> &[ModelShape] {
+        &self.queries
+    }
+
     pub(crate) fn root_pose(&self) -> BodyPose<'_> {
         BodyPose::new(
             self.frame,
@@ -1303,6 +1311,7 @@ impl ModelShape {
     ) -> Result<Self, &'static str> {
         Ok(Self {
             category,
+            outlasts: false,
             bone: None,
             node,
             node_place,
@@ -1591,6 +1600,8 @@ struct RawIdleStart {
 pub(crate) struct RawModelShape {
     category: u16,
     #[serde(default)]
+    outlasts: bool,
+    #[serde(default)]
     bone: Option<usize>,
     /// The model node it hangs on, and that node's place in the model.
     #[serde(default)]
@@ -1611,6 +1622,7 @@ impl RawModelShape {
             });
         Ok(ModelShape {
             bone: self.bone,
+            outlasts: self.outlasts,
             ..ModelShape::from_native(self.category, self.node.unwrap_or(0), place, self.shape)?
         })
     }

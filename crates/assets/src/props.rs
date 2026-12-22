@@ -129,6 +129,10 @@ const PARENT: u32 = 0xFF59_2924;
 const TRANSLATION: u32 = 0x7DC1_550F;
 const ROTATION: u32 = 0xAF9D_3A0C;
 const STATIC: u32 = 0xB4D8_D9BB;
+/// `STU_E62A2EFC`'s motion type once the node's breakable zone broke, as its
+/// `m_E5FB1A8B` before: 0 no body, 1 loose debris (the class's default,
+/// `0x7FF78A284D50`), 2 animated, 3 fixed.
+const BROKEN_MOTION: u32 = 0x4846_2362;
 const SENSOR: u32 = 0x8BE6_9838;
 /// By motion type: the holder class its builder reads, the holder's enum
 /// that makes the part (0: none, default 3), m_B4D8D9BB's default in that
@@ -382,6 +386,9 @@ pub(crate) fn model_look_override(entity: &Entity<'_>) -> Option<u64> {
 /// rotation x y z w), and the shape in model space.
 pub(crate) struct ModelPart {
     pub category: u16,
+    /// Whether it still stands once its breakable zone broke
+    /// ([`Structured::outlasts`]).
+    pub outlasts: bool,
     pub node: Option<u32>,
     pub node_place: Option<([f32; 3], [f32; 4])>,
     pub shape: Shape,
@@ -410,20 +417,7 @@ pub(crate) fn definition_shapes(
         true,
     )
     .map_err(|reason| asset_error(format!("{}: {reason}", guid_name(model))))?;
-    let parts = read
-        .categories
-        .into_iter()
-        .zip(read.nodes)
-        .zip(read.places)
-        .zip(read.shapes)
-        .map(|(((category, node), node_place), shape)| ModelPart {
-            category,
-            node,
-            node_place,
-            shape,
-        })
-        .collect();
-    Ok(Some((model, parts)))
+    Ok(Some((model, read.into_parts())))
 }
 
 /// Every physics query shape of the definition's first model, including
@@ -447,20 +441,7 @@ pub(crate) fn definition_query_shapes(
         true,
     )
     .map_err(|reason| asset_error(format!("{}: {reason}", guid_name(model))))?;
-    let parts = read
-        .categories
-        .into_iter()
-        .zip(read.nodes)
-        .zip(read.places)
-        .zip(read.shapes)
-        .map(|(((category, node), node_place), shape)| ModelPart {
-            category,
-            node,
-            node_place,
-            shape,
-        })
-        .collect();
-    Ok(Some((model, parts)))
+    Ok(Some((model, read.into_parts())))
 }
 
 /// The entity's STUModelComponent models and whether each is a client-only
@@ -746,6 +727,48 @@ impl<'a> Structured<'a> {
         })
     }
 
+    /// Each node's motion type once its breakable zone broke: the highest of
+    /// its physics shapes' ([`BROKEN_MOTION`], node +105,
+    /// `0x7FF78A9CC460`).
+    fn broken_motions(&self, wrappers: &[usize]) -> HashMap<Option<u32>, u8> {
+        let mut out = HashMap::new();
+        for &wrapper in wrappers {
+            if let Some(holder) = self.breakable_holder(wrapper) {
+                let motion = self.byte(&self.fields[holder], BROKEN_MOTION, 1);
+                let node = out.entry(self.node(wrapper)).or_insert(0);
+                *node = motion.max(*node);
+            }
+        }
+        out
+    }
+
+    /// Whether the shape is still static once its zone broke: the zone's
+    /// break (`0x7FF78A9D01B0`) removes the node's shapes and, where the
+    /// game runs the physics (bodyset +5848 bit 0), makes them again only on
+    /// a node of motion 3, with `m_B4D8D9BB`, as category 0x80.
+    fn outlasts(&self, wrapper: usize, broken: &HashMap<Option<u32>, u8>) -> bool {
+        self.breakable_holder(wrapper).is_some_and(|holder| {
+            let fields = &self.fields[holder];
+            broken.get(&self.node(wrapper)) == Some(&3)
+                && self.byte(fields, BROKEN_MOTION, 1) != 0
+                && self.byte(fields, STATIC, 1) != 0
+        })
+    }
+
+    /// The holder of a shape of motion type 2, the bodies that can break.
+    fn breakable_holder(&self, wrapper: usize) -> Option<usize> {
+        (self.byte(&self.fields[wrapper], MOTION, 0) == 2)
+            .then(|| self.reference(wrapper, HOLDER))?
+            .filter(|&holder| self.hashes[holder] == 0xE62A_2EFC)
+    }
+
+    /// The label of the node a shape hangs on, when it names one.
+    fn node(&self, wrapper: usize) -> Option<u32> {
+        self.instance_raw(wrapper, NODE)
+            .filter(|node| node.len() >= 4)
+            .map(|node| u32_at(node, 0).expect("4 bytes"))
+    }
+
     /// The model's nodes: number -> (translation, rotation xyzw, parent).
     fn nodes(&self) -> Result<HashMap<u32, Node>, String> {
         let mut out = HashMap::new();
@@ -918,6 +941,8 @@ struct Model {
     shapes: Vec<Shape>,
     /// Each shape's category ([`Structured::query_category`]).
     categories: Vec<u16>,
+    /// Whether each shape outlasts its zone ([`Structured::outlasts`]).
+    outlasts: Vec<bool>,
     /// The model node each shape hangs on (`m_30F925F4`), when it names one.
     nodes: Vec<Option<u32>>,
     /// That node's place in the model, when the model's node table has it.
@@ -927,6 +952,27 @@ struct Model {
     /// list entry whose motion type isn't 2 has a polytope, capsule or
     /// sphere, or a mesh triangle with a team proxy bit.
     catalogued: bool,
+}
+
+impl Model {
+    fn into_parts(self) -> Vec<ModelPart> {
+        self.categories
+            .into_iter()
+            .zip(self.outlasts)
+            .zip(self.nodes)
+            .zip(self.places)
+            .zip(self.shapes)
+            .map(
+                |((((category, outlasts), node), node_place), shape)| ModelPart {
+                    category,
+                    outlasts,
+                    node,
+                    node_place,
+                    shape,
+                },
+            )
+            .collect()
+    }
 }
 
 /// A6BB550 copies this MDLC table to runtime model+96.
@@ -1074,6 +1120,7 @@ fn read_model_parts(
     let mut model = Model {
         shapes: Vec::new(),
         categories: Vec::new(),
+        outlasts: Vec::new(),
         nodes: Vec::new(),
         places: Vec::new(),
         catalogued: false,
@@ -1101,14 +1148,17 @@ fn read_model_parts(
         properties: HashMap::new(),
         slots: HashMap::new(),
     };
+    let mut wrappers = Vec::new();
     for item in stu.array(0, SHAPES, 8)? {
         let wrapper = i32_at(item, 0)?;
-        let Some(wrapper) = usize::try_from(wrapper)
-            .ok()
-            .filter(|w| *w < stu.hashes.len())
-        else {
-            continue;
-        };
+        wrappers.extend(
+            usize::try_from(wrapper)
+                .ok()
+                .filter(|w| *w < stu.hashes.len()),
+        );
+    }
+    let broken = stu.broken_motions(&wrappers);
+    for wrapper in wrappers {
         let Some(shape) = stu.reference(wrapper, SHAPE) else {
             continue;
         };
@@ -1125,15 +1175,15 @@ fn read_model_parts(
             };
         }
         let Some(shape_category) = stu.query_category(wrapper, holder) else {
+            if stu.outlasts(wrapper, &broken) {
+                eprintln!("SURVEY appears-on-break");
+            }
             continue;
         };
         if static_only && shape_category & 0x1081 == 0 {
             continue;
         }
-        let node = stu
-            .instance_raw(wrapper, NODE)
-            .filter(|node| node.len() >= 4)
-            .map(|node| u32_at(node, 0).expect("4 bytes"));
+        let node = stu.node(wrapper);
         let frame = node.and_then(|node| node_frame(&table, Some(node)));
         let mask = if static_only && !native_flags {
             stu.mask(holder)?
@@ -1226,6 +1276,13 @@ fn read_model_parts(
                 _ => mask & MOVER != 0,
             };
             model.categories.push(shape_category);
+            model.outlasts.push(stu.outlasts(wrapper, &broken));
+            if stu.breakable_holder(wrapper).is_some()
+                && broken.get(&node) == Some(&2)
+                && shape_category != 0x100
+            {
+                eprintln!("SURVEY motion2 {look:016X} node {node:?}");
+            }
             model.nodes.push(node);
             model.places.push(frame);
             model.shapes.push(match frame {

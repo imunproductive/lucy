@@ -968,10 +968,14 @@ fn idle_animation(
 }
 
 /// A model part as the server reads it: its shape ([`shape_json`]), the
-/// category the client files it under, and its node with that node's place.
+/// category the client files it under, whether it outlasts its breakable
+/// zone, and its node with that node's place.
 pub(crate) fn part_json(part: &props::ModelPart) -> Json {
     let mut json = shape_json(&part.shape);
     json["category"] = json!(part.category);
+    if part.outlasts {
+        json["outlasts"] = json!(true);
+    }
     if let Some(node) = part.node {
         json["node"] = json!(node);
     }

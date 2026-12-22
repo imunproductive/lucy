@@ -1303,7 +1303,7 @@ mod tests {
     use lucy_physics::collision::index::{SceneTriangle, TriangleIndex};
     use lucy_script::weapons::{
         ActorRadii, BLAST_SIGHT_PROFILE, Blast, DamageFalloff, DamageTags, HitDefinition,
-        Knockback, Stick,
+        Knockback, PhysicalImpact, Stick,
     };
 
     fn enemies(targets: &[(u32, TargetPose)]) -> Vec<ActorTarget> {
