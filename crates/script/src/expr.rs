@@ -422,6 +422,19 @@ pub trait Context {
         None
     }
 
+    /// Where a thin ray of ray profile `profile` (none: the default one)
+    /// from `start` to `end` first meets the map
+    /// ([`crate::vm::MapRays::cast`]); Some(None) when it meets nothing,
+    /// None when this world has no map.
+    fn map_point(
+        &mut self,
+        _start: [f32; 3],
+        _end: [f32; 3],
+        _profile: Option<u64>,
+    ) -> Option<Option<[f32; 3]>> {
+        None
+    }
+
     /// Whether the match's map supports game mode `mode` (`STU_16753B11`);
     /// None: unknown.
     fn map_supports_mode(&mut self, _mode: u64) -> Option<bool> {
@@ -1692,6 +1705,28 @@ impl<'t> Evaluator<'t> {
             }
             result => result,
         }
+    }
+
+    /// A point operand of `config` as float32 (0x7FF789806DE0): a vector,
+    /// also the first of nested arrays (0x7FF789E75E70), or a valid
+    /// entity's position; `default` for anything else.
+    fn point(
+        &mut self,
+        config: &Json,
+        name: &str,
+        default: [f32; 3],
+        context: &mut impl Context,
+        depth: usize,
+    ) -> Result<[f32; 3], EvalError> {
+        let value = self.config(child(config, name), context, depth)?;
+        let point = match (&value, first_scalar(&value)) {
+            (Value::Entity(entity), _) if valid_entity(*entity) => context
+                .entity_position(*entity)
+                .ok_or_else(|| EvalError::UnsupportedConfig(class(config).unwrap_or("?").into()))?,
+            (_, Some(Value::Vector(parts))) => *parts,
+            _ => return Ok(default),
+        };
+        Ok(point.map(|part| part as f32))
     }
 
     /// The +28 read of [`evaluate_value`]: a config list collects the rows
@@ -3160,6 +3195,140 @@ impl Evaluator<'_> {
                 let yaw = radians("m_7C831A8D")?;
                 let pitch = radians("m_C0EDD7EC")?;
                 Value::Vector(forward(yaw, pitch).map(rounded))
+            }
+            // Rotate a point about a pivot (`Eval_STU_DADD0A1D`
+            // 0x7FF789BE8A20): `m_CFEC5F76` (unset: forward,
+            // 0x7FF78C1517A0) about `m_220789B0` (unset: zero) by
+            // `m_ED584F48` degrees (unset 0, × 0x7FF78B51FC98) around X, Y
+            // or Z (`m_C3681302`), each a point or an entity
+            // ([`Evaluator::point`]); any other axis turns nothing. In
+            // float32, the pivot taken off and added back. `0622` pos150
+            // turns Ice Wall's direction #3192 by -90 degrees about Y.
+            "STU_DADD0A1D"
+                if native_fields(
+                    config,
+                    &["m_CFEC5F76", "m_220789B0", "m_ED584F48", "m_C3681302"],
+                ) =>
+            {
+                const FORWARD: [f32; 3] = [0.0, 0.0, 1.0];
+                let point = self.point(config, "m_CFEC5F76", FORWARD, context, nested)?;
+                let pivot = self.point(config, "m_220789B0", [0.0; 3], context, nested)?;
+                let angle = self.config(child(config, "m_ED584F48"), context, nested)?;
+                let angle = to_float(&angle) as f32 * RADIANS as f32;
+                let mut offset: [f32; 3] = std::array::from_fn(|axis| point[axis] - pivot[axis]);
+                let axes = match child(config, "m_C3681302").as_i64().unwrap_or(0) {
+                    0 => Some((1, 2)),
+                    1 => Some((2, 0)),
+                    2 => Some((0, 1)),
+                    _ => None,
+                };
+                if let Some((a, b)) = axes {
+                    // sinf (0x7FF78B411350) and cosf (0x7FF78B410E50).
+                    let (sin, cos) = (angle.sin(), angle.cos());
+                    (offset[a], offset[b]) = (
+                        offset[a] * cos - offset[b] * sin,
+                        offset[a] * sin + offset[b] * cos,
+                    );
+                }
+                Value::Vector(std::array::from_fn(|axis| {
+                    f64::from(offset[axis] + pivot[axis])
+                }))
+            }
+            // A vector of three numbers (`Eval_STU_A4F22D6B`
+            // 0x7FF78AA866C0): x `m_3DCE8650`, y `m_447C0E2E`, z
+            // `m_25252423`, each read as a float, 0 when unset. Hanzo's
+            // `010C` (rid93) and `00F8` (rid1) make velocities with it.
+            "STU_A4F22D6B"
+                if native_fields(config, &["m_3DCE8650", "m_447C0E2E", "m_25252423"]) =>
+            {
+                let mut part = |name: &str| -> Result<f64, EvalError> {
+                    let value = self.config(child(config, name), context, nested)?;
+                    Ok(rounded(to_float(&value)))
+                };
+                Value::Vector([
+                    part("m_3DCE8650")?,
+                    part("m_447C0E2E")?,
+                    part("m_25252423")?,
+                ])
+            }
+            // Where a value stands in an array (`Eval_STU_9FA47317`
+            // 0x7FF78AA89C80): the index of the first row of `m_814F8EC3`
+            // (nested arrays opened, 0x7FF78AA8F700) equal to `m_153EC56B`
+            // (0x7FF789E738C0), else -1; -1 too without a value to look
+            // for. `0F76`, `1248` and `1932` find their array's smallest
+            // number with it (`STU_17330930`).
+            "STU_9FA47317" if native_fields(config, &["m_153EC56B", "m_814F8EC3"]) => {
+                let wanted = child(config, "m_153EC56B");
+                let mut rows = Vec::new();
+                if !wanted.is_null() {
+                    value_rows(
+                        self.value(child(config, "m_814F8EC3"), context, nested)?,
+                        &mut rows,
+                    )?;
+                }
+                let wanted = self.config(wanted, context, nested)?;
+                let found = rows.iter().position(|row| equal(row, &wanted));
+                Value::Integer(found.map_or(-1, |index| index as i64))
+            }
+            // How far it is from a point to the first thing on the way to
+            // another (`Eval_STU_CB3CA9A2` 0x7FF789BD7B60): from
+            // `m_B4FC39B6` toward `m_FCC616FC` (points or entities, unset
+            // zero, each part held to ±2000), a thin ray of the filter's
+            // ray profile `m_C1903771` (else the default one,
+            // 0x7FF789AFEEB0); a miss gives the whole length
+            // ([`native_length`]). `m_instigator` is whom the filter tests
+            // bodies for. Its three uses (`0233`, the RIP-Tire's camera;
+            // `1B4A`'s Workshop values, one the altitude) name no kind of
+            // entity in their filters, so no body stops the ray; a filter
+            // that names one is left unsupported.
+            "STU_CB3CA9A2"
+                if native_fields(
+                    config,
+                    &["m_B4FC39B6", "m_FCC616FC", "m_instigator", "m_filter"],
+                ) =>
+            {
+                const PROFILE: &str = "m_C1903771";
+                let unsupported = || EvalError::UnsupportedConfig(class.into());
+                let filter = child(config, "m_filter");
+                let no_bodies = filter.as_object().is_some_and(|fields| {
+                    fields.iter().all(|(name, value)| {
+                        matches!(name.as_str(), "$" | PROFILE)
+                            || value.is_null()
+                            || value.as_u64() == Some(0)
+                    })
+                });
+                if !no_bodies {
+                    return Err(unsupported());
+                }
+                let profile = self.config(child(filter, PROFILE), context, nested)?;
+                let profile = match first_scalar(&profile) {
+                    Some(Value::Asset(profile)) if *profile != 0 => Some(*profile),
+                    _ => None,
+                };
+                let within = |point: [f32; 3]| point.map(|part| part.clamp(-2000.0, 2000.0));
+                let start = within(self.point(config, "m_B4FC39B6", [0.0; 3], context, nested)?);
+                let end = within(self.point(config, "m_FCC616FC", [0.0; 3], context, nested)?);
+                let met = context
+                    .map_point(start, end, profile)
+                    .ok_or_else(unsupported)?
+                    .unwrap_or(end);
+                let offset = std::array::from_fn(|axis| met[axis] - start[axis]);
+                Value::Float(f64::from(native_length(offset)))
+            }
+            // The entity an entity's component 70 links under a number
+            // (`Eval_STU_A37A910D` 0x7FF789BDB2B0 → host slot 71
+            // 0x7FF7898AB9D0 → 0x7FF789AD7FA0): `m_152B6961`'s entry with
+            // the number `m_A60150E2` (unset 0) in the networked list
+            // `m_E3798C00`, else no entity, as for one without the
+            // component. The retail server filled the list (its rule isn't
+            // in the client or the graphs); this server gives no entity a
+            // component 70, so there is no link. Torbjörn's (`157F`,
+            // `1590`) and Symmetra's turrets (`1688`) ask their controller,
+            // Mercy's staff (`006B`) an AI's.
+            "STU_A37A910D" if native_fields(config, &["m_152B6961", "m_A60150E2"]) => {
+                self.config(child(config, "m_152B6961"), context, nested)?;
+                self.config(child(config, "m_A60150E2"), context, nested)?;
+                Value::Entity(0)
             }
             // A direction's yaw and pitch in degrees as the first two parts
             // of a vector (Eval 0x7FF789BE29B0, written by 0x7FF789E774D0):

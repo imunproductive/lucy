@@ -131,20 +131,26 @@ fn actor_movement_waits_for_create_ack_and_uses_only_the_latest_live_pose() {
 }
 
 #[test]
-fn bot_health_replaces_stale_packets_and_respawn_keeps_creation_order() {
+fn bot_health_replaces_stale_packets_and_revives_the_existing_identity() {
     use crate::{bots::BOT_ENTITY, egress::PacketDelivery};
     use lucy_script::vitals::health;
     use lucy_wire::entity::Create;
-    let old = BOT_ENTITY;
-    let new = old + 1;
+    let bot = BOT_ENTITY;
     let create = |entity| EntityUpdate {
         entity,
         operation: Some(Operation::Create(Box::new(Create::new(1, vec![])))),
         ..EntityUpdate::default()
     };
     let health_update = |now| EntityUpdate {
-        entity: old,
-        operation: Some(Operation::Update(vec![health(now, 200.0, 0.0, 0.0)])),
+        entity: bot,
+        operation: Some(Operation::Update(vec![
+            health(now, 200.0, 0.0, 0.0),
+            filter_component(crate::scene::body_filter(
+                lucy_script::vm::BodyRole::TrainingBot,
+                0,
+                now == 0.0,
+            )),
+        ])),
         ..EntityUpdate::default()
     };
     let send = |world: &mut WorldDelivery, index: usize| {
@@ -169,18 +175,21 @@ fn bot_health_replaces_stale_packets_and_respawn_keeps_creation_order() {
     };
     let mut world = WorldDelivery::new(OWNER);
     world.started = Some(FIRST_TICK);
-    world.bots.insert(old, BotLifetime::Live);
-    world.push(Record::new(
-        create(old),
-        Delivery::BotCreate { after: None },
-    ));
+    world.bots.insert(bot);
+    world.push(Record::new(create(bot), Delivery::BotCreate));
     world.queue_health(health_update(160.0));
     assert_eq!(world.ready().len(), 1);
-    assert!(!world.identity_ready(old));
+    assert!(!world.identity_ready(bot));
     let spawn = send(&mut world, 0);
     assert!(world.ready().is_empty());
+    // A death and revival before the initial create's ACK supersede the
+    // old health without replacing the create or losing its identity.
+    world.queue_health(health_update(0.0));
+    world.queue_health(health_update(200.0));
+    assert!(world.ready().is_empty());
     resolve(&mut world, spawn, true);
-    assert!(world.identity_ready(old));
+    assert!(world.identity_ready(bot));
+    assert_eq!(world.ready()[0].record.update, health_update(200.0));
 
     let earlier_health = send(&mut world, 0);
     world.queue_health(health_update(0.0));
@@ -190,39 +199,32 @@ fn bot_health_replaces_stale_packets_and_respawn_keeps_creation_order() {
     assert_eq!(ready[0].record.update, health_update(0.0));
     let terminal = send(&mut world, 0);
     resolve(&mut world, Arc::clone(&terminal), false);
-    assert!(world.health_pending(old));
+    assert!(world.health_pending(bot));
     let terminal_retry = send(&mut world, 0);
     assert!(Arc::ptr_eq(&terminal, &terminal_retry));
     resolve(&mut world, terminal_retry, true);
-    assert!(!world.health_pending(old));
+    assert!(!world.health_pending(bot));
 
-    world.replace_bot(BotReplacement {
-        retired: old,
-        created: create(new),
-        link: None,
-    });
-    assert!(!world.identity_ready(old));
+    world.queue_health(health_update(200.0));
+    assert!(world.identity_ready(bot));
     let ready = world.ready();
-    assert_eq!(
-        ready
-            .iter()
-            .map(|item| item.record.update.entity)
-            .collect::<Vec<_>>(),
-        [old, new]
-    );
-    let destroy = send(&mut world, 0); // the datagram only had room for the destroy
-    assert!(world.ready().is_empty());
-    resolve(&mut world, destroy, false);
-    let retry = send(&mut world, 0);
-    resolve(&mut world, retry, true);
-    let replacement = send(&mut world, 0);
-    assert_eq!(replacement.update.entity, new);
-    resolve(&mut world, replacement, true);
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0].record.update, health_update(200.0));
+    let revival = send(&mut world, 0);
+    // A duplicate loss report for the old life's health cannot revive it
+    // in the queue or undo the retained body's create ACK.
     resolve(&mut world, terminal, false);
-    world.queue_health(health_update(120.0));
     assert!(world.ready().is_empty());
-    assert!(!world.identity_ready(old));
-    assert!(world.identity_ready(new));
+    assert!(world.health_pending(bot));
+    resolve(&mut world, Arc::clone(&revival), false);
+    let retry = send(&mut world, 0);
+    assert!(Arc::ptr_eq(&revival, &retry));
+    resolve(&mut world, retry, true);
+    assert!(!world.health_pending(bot));
+    assert!(world.identity_ready(bot));
+    assert_eq!(world.bots, HashSet::from([bot]));
+    assert_eq!(world.created, HashSet::from([bot]));
+    assert!(world.ready().is_empty());
 }
 
 /// A bot can be struck by a client's command, and block his body, only once
@@ -237,7 +239,7 @@ fn a_bot_is_struck_only_by_commands_made_after_its_first_movement_arrived() {
     let mut world = WorldDelivery::new(OWNER);
     world.started = Some(100);
     for entity in [bot, other] {
-        world.bots.insert(entity, BotLifetime::Live);
+        world.bots.insert(entity);
         world.created.insert(entity);
     }
     let moving = |entity| EntityUpdate {
@@ -303,24 +305,27 @@ fn a_bot_is_struck_only_by_commands_made_after_its_first_movement_arrived() {
     assert_eq!(world.blockers, [capsule(1.0), capsule(3.0)]);
     assert_eq!(world.blockers_from, [None, Some(107)]);
 
-    // A replacement starts again. Its first record (datagram 7) is lost;
-    // 8 went while 7 was pending, so the next one counted is 9's.
-    let new = BOT_ENTITY + 15;
-    world.replace_bot(BotReplacement {
-        retired: bot,
-        created: EntityUpdate {
-            entity: new,
+    // Death/revival keeps the acknowledged movement identity. Another
+    // bot's first record (datagram 7) is lost; 8 went while 7 was pending,
+    // so the next one counted is 9's.
+    for health in [0.0, 200.0] {
+        world.queue_health(EntityUpdate {
+            entity: bot,
+            operation: Some(Operation::Update(vec![lucy_script::vitals::health(
+                health, 200.0, 0.0, 0.0,
+            )])),
             ..EntityUpdate::default()
-        },
-        link: None,
-    });
-    assert!(!world.bot_shown(bot, 108));
-    world.created.insert(new);
+        });
+        assert!(world.bot_shown(bot, 108));
+    }
+    let unseen = BOT_ENTITY + 15;
+    world.bots.insert(unseen);
+    world.created.insert(unseen);
     for sequence in [7, 8] {
         world
             .send_frame(
                 100 + sequence,
-                vec![moving(new)],
+                vec![moving(unseen)],
                 false,
                 &mut egress,
                 |_| Ok::<_, ()>(sequence),
@@ -329,41 +334,52 @@ fn a_bot_is_struck_only_by_commands_made_after_its_first_movement_arrived() {
     }
     world.acknowledge_movement(9, 0b01);
     world.queue_commands(108, &frames(108..=109));
-    assert!(!world.bot_shown(new, 110));
+    assert!(!world.bot_shown(unseen, 110));
     world
-        .send_frame(110, vec![moving(new)], false, &mut egress, |_| {
+        .send_frame(110, vec![moving(unseen)], false, &mut egress, |_| {
             Ok::<_, ()>(9)
         })
         .unwrap();
     world.acknowledge_movement(10, 0b1);
     world.queue_commands(110, &frames(110..=110));
-    assert!(!world.bot_shown(new, 110));
-    assert!(world.bot_shown(new, 111));
+    assert!(!world.bot_shown(unseen, 110));
+    assert!(world.bot_shown(unseen, 111));
+    assert!(world.bot_shown(bot, 111));
 }
 
-/// A respawned bot's stand-in controller names the new body (component 44)
-/// only with or after the body's create, and again if lost; the link of a
-/// body that a newer respawn retired goes no more.
+/// The initial controller's component 44 keeps naming the same body through
+/// death/revival, even when its create is lost. No relink or new create is
+/// required once the initial identities arrive.
 #[test]
-fn a_respawned_bots_controller_link_follows_its_new_body() {
+fn a_bots_initial_controller_identity_survives_death_and_revival() {
     use crate::{
         bots::{BOT_CONTROLLER_ENTITY, BOT_ENTITY},
         egress::PacketDelivery,
     };
     use lucy_wire::entity::{Component, ComponentValue, Create};
     let controller = BOT_CONTROLLER_ENTITY;
-    let [old, new, newer] = [BOT_ENTITY, BOT_ENTITY + 15, BOT_ENTITY + 16];
+    let bot = BOT_ENTITY;
     let create = |entity| EntityUpdate {
         entity,
         operation: Some(Operation::Create(Box::new(Create::new(1, vec![])))),
         ..EntityUpdate::default()
     };
-    let link = |body| EntityUpdate {
+    let controller_create = EntityUpdate {
         entity: controller,
-        operation: Some(Operation::Update(vec![Component {
-            index: 44,
-            fields: vec![Some(ComponentValue::Entity(body)); 3],
-        }])),
+        operation: Some(Operation::Create(Box::new(Create::new(
+            1,
+            vec![Component {
+                index: 44,
+                fields: vec![Some(ComponentValue::Entity(bot)); 3],
+            }],
+        )))),
+        ..EntityUpdate::default()
+    };
+    let health = |now| EntityUpdate {
+        entity: bot,
+        operation: Some(Operation::Update(vec![lucy_script::vitals::health(
+            now, 200.0, 0.0, 0.0,
+        )])),
         ..EntityUpdate::default()
     };
     let ready = |world: &WorldDelivery| -> Vec<EntityUpdate> {
@@ -395,41 +411,42 @@ fn a_respawned_bots_controller_link_follows_its_new_body() {
     };
     let mut world = WorldDelivery::new(OWNER);
     world.started = Some(FIRST_TICK);
-    world.bots.insert(old, BotLifetime::Live);
-    world.created.insert(old);
-    world.replace_bot(BotReplacement {
-        retired: old,
-        created: create(new),
-        link: Some(link(new)),
-    });
-    // All three can go in one datagram, the link after the create.
-    assert_eq!(ready(&world).len(), 3);
-    assert_eq!(ready(&world)[2], link(new));
-    // Only the destroy went: the create waits for it, and the link for the
-    // create.
-    let destroy = send(&mut world);
+    world.bots.insert(bot);
+    world.push(Record::new(create(bot), Delivery::BotCreate));
+    world.push(Record::baseline(controller_create.clone()));
+    assert_eq!(ready(&world), [create(bot), controller_create.clone()]);
+    let body_create = send(&mut world);
+    let initial_controller = send(&mut world);
     assert!(ready(&world).is_empty());
-    resolve(&mut world, destroy, true);
-    assert_eq!(ready(&world), [create(new), link(new)]);
-    // The create went alone: the link waits until it arrived.
-    let created = send(&mut world);
-    assert!(ready(&world).is_empty());
-    resolve(&mut world, created, true);
-    assert_eq!(ready(&world), [link(new)]);
-    let first = send(&mut world);
-    resolve(&mut world, first, false);
-    assert_eq!(ready(&world), [link(new)]);
 
-    // The bot died again and came back before the link arrived: only the
-    // newest body's link goes.
-    world.replace_bot(BotReplacement {
-        retired: new,
-        created: create(newer),
-        link: Some(link(newer)),
-    });
-    let updates = ready(&world);
-    assert!(!updates.contains(&link(new)));
-    assert_eq!(updates.last(), Some(&link(newer)));
+    // Health must still wait for the late initial body ACK, but reviving
+    // the body cannot invalidate either in-flight initial create.
+    world.queue_health(health(0.0));
+    world.queue_health(health(200.0));
+    assert!(ready(&world).is_empty());
+    resolve(&mut world, body_create, true);
+    resolve(&mut world, Arc::clone(&initial_controller), false);
+    // Reliable retries retain their original queue slot, before the health
+    // update that waited for the body's create acknowledgement.
+    assert_eq!(ready(&world), [controller_create.clone(), health(200.0)]);
+    let controller_retry = send(&mut world);
+    let revived = send(&mut world);
+    assert!(Arc::ptr_eq(&initial_controller, &controller_retry));
+    resolve(&mut world, revived, true);
+    resolve(&mut world, controller_retry, true);
+    assert!(world.identity_ready(bot));
+    assert!(world.identity_ready(controller));
+    assert_eq!(world.created, HashSet::from([bot, controller]));
+
+    for now in [0.0, 200.0] {
+        world.queue_health(health(now));
+        assert_eq!(ready(&world), [health(now)]);
+        let update = send(&mut world);
+        resolve(&mut world, update, true);
+        assert!(world.identity_ready(bot));
+        assert!(world.identity_ready(controller));
+        assert!(ready(&world).is_empty());
+    }
 }
 
 #[test]
