@@ -119,6 +119,13 @@ fn actor_movement_waits_for_create_ack_and_uses_only_the_latest_live_pose() {
         "a pose change must not repeat the create"
     );
 
+    // An entity without component 28: no record may follow its create.
+    create.movement = None;
+    update(&mut world, &create);
+    assert!(world.actor_movements().next().is_none());
+
+    create.movement = Some(moved);
+    update(&mut world, &create);
     world.update_made(MadeBy::Spawned, &[]);
     assert!(world.actor_movements().next().is_none());
     assert!(world.spawned_movement.is_empty());
