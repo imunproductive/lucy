@@ -14,7 +14,8 @@ scenario's dummies. The recording starts once they stand there.
 `<out>/memory.jsonl` has the PC's and the server's memory, once a second. Out, per ability in `<out>/<n>-<ability>/`: events.jsonl (the trace), server.log (the server's lines of that time),
 watch.json (health, place and auras of every body and spawned entity, as the client has them, 3-5 times a
 second), the screenshots, and result.json: `began` (the states of the hero's graphs that began on the client and on
-the server), `health`, `spawned`, `moved`, `auras`, `control` and `void` (whether the
+the server), `health`, `spawned`, `moved`, `auras`, `shots` (what every hitscan shot met, on
+the client and on the server), `control` and `void` (whether the
 dummies' shots hurt the player before his input: without that nothing is said of a barrier), the player's feet on
 both sides, the accepted corrections and
 the graph content the server skipped or assumed. `<out>/survey.json` has them all.
@@ -44,6 +45,8 @@ HEROES = Path(__file__).parent / "scenarios" / "heroes"
 AT = (24.0, 0.0, -7.0)  # Hanamura: flat and open at y 0.0 from here to z 8, x 22 to 26 (ground.py)
 FACING = (0.0, 0.0, 1.0)
 START = "interact 250ms; "  # the dummies' cue to fire (`survey_script`)
+# Every hitscan volley the client draws, the dummies' included: what its shot met (rax 7 entity, 13 the world).
+SHOT = ("shot-result", 0x7FF789C85F81, {"reads": ["[[r13+0x20]+0xB0]:u32"], "entry": False, "max_hits": 50000})
 CONTROL = 0.6  # how long the dummies fire at the unprotected player before the input (s)
 PLACE_GAP = 0.1  # how far a dummy may stand from its point (m)
 # What a scenario may leave on the player (the dummies are new in each).
@@ -402,6 +405,26 @@ def misplaced(bots, poses, player):
     return out
 
 
+def shots_met(events, log):
+    """What each hitscan shot met, in order: {"client": [[t, met]], "server": [[frame, shooter, met]]}, `met` an
+    entity id, "world" or "none"."""
+    client, ident, t0 = [], None, None
+    with open(events, encoding="utf-8") as f:
+        for line in f:
+            r = json.loads(line)
+            if r.get("kind") == "text" and r["text"].endswith(" shot-result"):
+                ident = int(r["text"].split()[1])
+            elif r.get("kind") == "frame" and t0 is None:
+                t0 = r["t"]
+            elif r.get("kind") == "hit" and ident is not None and r["hook"] == ident:
+                kind, read = r["registers"]["rax"] & 0xFFFFFFFF, (r.get("reads") or [None])[0]
+                met = {7: f"{read:08X}" if isinstance(read, int) else "entity", 13: "world"}.get(kind, f"kind {kind}")
+                client.append([round(r["t"] - (r["t"] if t0 is None else t0), 3), met])
+    server = [[int(frame), shooter, met or "none"] for shooter, frame, met in
+              re.findall(r"shot of (\w+) at frame (\d+): (?:struck (\w+)|\w+)", re.sub(r"\x1b\[[0-9;]*m", "", log))]
+    return {"client": client, "server": server}
+
+
 def run(lucy, hero, abilities, graphs, out, at=AT, facing=FACING, rust_log=None, owner=None, game=None, log=print):
     out = Path(out)
     if not ground.check("Hanamura", [(a["name"], tuple(a.get("at", at)), [parse_bot(b) for b in a.get("bots", ())], hero)
@@ -492,6 +515,7 @@ def _one(s, ability, graphs, folder, at, log):
             timer.start()
     try:
         trace(p, seconds, folder / "events.jsonl", input_text=opening + ability["input"], corrections=True, names=False,
+              hooks=[SHOT] if fire else (),
               scripts=[*ability.get("scripts", ()),
                        *(f"{g}:0" for g in graphs if not any(x.startswith(g) for x in ability.get("scripts", ())))], log=lambda message: None,
               started=started)
@@ -510,6 +534,7 @@ def _one(s, ability, graphs, folder, at, log):
     result["player"] = body
     result["skipped"] = skipped_share(text)
     if fire:
+        result["shots"] = shots_met(folder / "events.jsonl", text)
         early = [sum(pools) for t, pools, _, _ in watch["samples"].get(body, ()) if t <= CONTROL + 0.5]
         result["control"] = round(max(early) - min(early), 1) if early else 0.0
         if not result["control"]:
