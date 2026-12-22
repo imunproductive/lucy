@@ -48,7 +48,7 @@ STATUSES = ("Hacked", "Burning", "Knocked Down", "Asleep", "Frozen", "Stunned")
 ENTITY_WORLD, WORLD_KEY, WORLD_ENTITIES = 0x28, 0x98DE_97B5_0B3B_E1E3, 0x18
 ENTITIES_KEY_GLOBAL, ENTITIES_KEY = 0x7FF7_8BDF_53A8, 0x042B_51EF_9B84_A901
 BUCKETS = 4096
-ENTITY_RESOURCE = 0x30
+ENTITY_RESOURCE, RESOURCE_GUID = 0x30, 0x10  # the entity's definition record, tagged in its low bits; its GUID
 MASK64 = (1 << 64) - 1
 # Component 51's three banks of 16 health records (health, armour, shield), stride 20: word 0 valid, word 1 the
 # maximum, word 2 the current value (refs/reports/Healing.md).
@@ -209,10 +209,10 @@ class Watcher(threading.Thread):
         return out
 
     def _definition(self, address):
-        """The entity's definition (a short id, `04A0`), from the resource its header names."""
+        """The entity's definition (the short id of its 003 GUID, `1B1B` Brigitte's body), or None."""
         resource = self.p.read_u64(address + ENTITY_RESOURCE) & ~0x3F
-        raw = self.p.read(resource - 0x80, 0x180, partial=True)
-        return raw.hex()
+        guid = self.p.read_u64(resource + RESOURCE_GUID) if resource else 0
+        return f"{guid & 0xFFFFFFFF:04X}" if guid >> 48 == 0x0400 else None
 
     def poll(self):
         from . import statescript as ss
