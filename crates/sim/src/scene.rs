@@ -215,7 +215,7 @@ use lucy_script::{
 use lucy_wire::{
     entity::{
         Component, ComponentValue, Create, CreateFrame, EntityUpdate, FRAME_ZERO_BACK,
-        GAME_MODE_ENTITY, Movement, NO_INPUT, Operation, PLAYER_PATH, SkinTheme, WITH_PARTICIPANT,
+        GAME_MODE_ENTITY, Movement, Operation, PLAYER_PATH, SkinTheme, WITH_PARTICIPANT,
         WITH_SCALE, WITH_TRANSFORM, WheelLoadout,
     },
     jam::codec::Fields,
@@ -704,14 +704,7 @@ pub fn placeable_movement(placed: &PlacedScript, place_doors: bool) -> Option<Bo
     let place = placed
         .state_place
         .filter(|_| !placed.mode_door || place_doors)?;
-    Some(Box::new(Movement {
-        position: place.position,
-        yaw: place.yaw,
-        euler_pitch: place.pitch,
-        euler_roll: place.roll,
-        input_frame: Some(NO_INPUT),
-        ..Movement::default()
-    }))
+    Some(Box::new(place.movement()))
 }
 
 /// A body's target tags component (76): the tags its states add, then the

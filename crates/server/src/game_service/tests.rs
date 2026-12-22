@@ -7542,6 +7542,7 @@ mod assault;
 mod collision_ready;
 mod host;
 mod load;
+mod payload;
 mod rooms;
 mod victims;
 mod workshop;

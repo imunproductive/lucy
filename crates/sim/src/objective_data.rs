@@ -1,23 +1,18 @@
-//! Each map's objective data from the install (`game_objectives_174.json`
-//! `maps`, the `lucy-assets` derivation `game_objectives`): its capture
-//! points' areas and times, the time each objective adds, and its payload's
-//! speed factor, waits and track. The match flow builds a map's objectives
-//! from it (`match_flow.rs`, `objectives.rs`).
+//! Each map's capture points from the install (`game_objectives_174.json`
+//! `maps`, the `lucy-assets` derivation `game_objectives`): their areas and
+//! times. The match flow builds Control's and Elimination's points from
+//! them (`match_flow.rs`, `objectives.rs`).
 //!
 //! The file is checked when it loads: data that doesn't fit (a box without
-//! size, a track whose segments have no length) is an error, and so is a map
-//! whose derivation failed once a flow plays on it ([`ObjectiveData::map`]).
+//! size) is an error, and so is a map whose derivation failed once a flow
+//! plays on it ([`ObjectiveData::map`]).
 
 use std::{collections::HashMap, fs, io, path::Path, sync::Arc};
 
 use lucy_content::maps::GameMap;
 use serde::Deserialize;
 
-use crate::{
-    match_flow::Mode,
-    mode_rules_data::FILE,
-    objectives::{CaptureBox, Track},
-};
+use crate::{match_flow::Mode, mode_rules_data::FILE, objectives::CaptureBox};
 
 /// Every map's objective data, by map GUID.
 #[derive(Debug, Default)]
@@ -30,8 +25,6 @@ pub struct ObjectiveData {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MapObjectives {
     pub points: Vec<PointData>,
-    pub objectives: Vec<ObjectiveTimes>,
-    pub payloads: Vec<PayloadData>,
 }
 
 /// A capture point (graph 0E8E): its base capture and decay seconds
@@ -45,62 +38,6 @@ pub struct PointData {
     pub boxes: Vec<CaptureBox>,
 }
 
-/// The seconds an objective (graph 0F4C) adds to the clock when it becomes
-/// the current one (0F4A uids 646-648): with Competitive rules in rounds 1
-/// and 2 (v10552) and later (v10553), without them (v10803).
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
-pub struct ObjectiveTimes {
-    pub placeable: u32,
-    pub objective: u32,
-    pub competitive: f64,
-    pub competitive_extra: f64,
-    pub quick_play: f64,
-}
-
-impl ObjectiveTimes {
-    /// The seconds it adds: `competitive` is ruleset entry 9544
-    /// ("Competitive Rules"), `extra` a round after the first two (v7901
-    /// at least 2).
-    pub fn seconds(&self, competitive: bool, extra: bool) -> f64 {
-        match (competitive, extra) {
-            (true, false) => self.competitive,
-            (true, true) => self.competitive_extra,
-            (false, _) => self.quick_play,
-        }
-    }
-}
-
-/// A payload (graph 1225): its speed factor (v7779), its two waits once
-/// active (v2102, v2118), whether it starts with a run of its own (v1362),
-/// and its track.
-#[derive(Clone, Debug, PartialEq)]
-pub struct PayloadData {
-    pub placeable: u32,
-    pub speed: f64,
-    pub unlock: [f64; 2],
-    pub auto_start: bool,
-    pub track: Track,
-}
-
-/// A waypoint of a payload's track as derived: the cubic's a, b, c to the
-/// next one (d is its position) and the segment's stored length, none on
-/// the last; the barrier flag; the pause and run of its own of graph 121E.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct WaypointData {
-    pub placeable: u32,
-    pub position: [f64; 3],
-    pub curve: Option<[[f64; 3]; 3]>,
-    pub length: Option<f64>,
-    pub barrier: bool,
-    pub event: Option<WaypointEvent>,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
-pub struct WaypointEvent {
-    pub pause: f64,
-    pub auto_next: bool,
-}
-
 #[derive(Deserialize)]
 struct RawFile {
     maps: HashMap<String, RawMap>,
@@ -110,20 +47,7 @@ struct RawFile {
 struct RawMap {
     #[serde(default)]
     points: Vec<PointData>,
-    #[serde(default)]
-    objectives: Vec<ObjectiveTimes>,
-    #[serde(default)]
-    payloads: Vec<RawPayload>,
     error: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct RawPayload {
-    placeable: u32,
-    speed: f64,
-    unlock: [f64; 2],
-    auto_start: bool,
-    track: Vec<WaypointData>,
 }
 
 impl ObjectiveData {
@@ -190,49 +114,13 @@ impl MapObjectives {
                     .map_err(|error| format!("point {}: {error}", point.placeable))?;
             }
         }
-        let payloads = raw
-            .payloads
-            .into_iter()
-            .map(|payload| {
-                if !(payload.speed > 0.0 && payload.unlock.iter().all(|wait| *wait >= 0.0)) {
-                    return Err(format!(
-                        "payload {}: speed {}, waits {:?}",
-                        payload.placeable, payload.speed, payload.unlock
-                    ));
-                }
-                Ok(PayloadData {
-                    placeable: payload.placeable,
-                    speed: payload.speed,
-                    unlock: payload.unlock,
-                    auto_start: payload.auto_start,
-                    track: Track::new(&payload.track)
-                        .map_err(|error| format!("payload {}: {error}", payload.placeable))?,
-                })
-            })
-            .collect::<Result<_, String>>()?;
-        Ok(Self {
-            points: raw.points,
-            objectives: raw.objectives,
-            payloads,
-        })
+        Ok(Self { points: raw.points })
     }
 
     pub fn point(&self, placeable: u32) -> Option<&PointData> {
         self.points
             .iter()
             .find(|point| point.placeable == placeable)
-    }
-
-    pub fn times(&self, placeable: u32) -> Option<&ObjectiveTimes> {
-        self.objectives
-            .iter()
-            .find(|objective| objective.placeable == placeable)
-    }
-
-    pub fn payload(&self, placeable: u32) -> Option<&PayloadData> {
-        self.payloads
-            .iter()
-            .find(|payload| payload.placeable == placeable)
     }
 }
 
@@ -247,7 +135,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        match_flow::{ASSAULT, CONTROL, ELIMINATION, ESCORT, HYBRID, MatchFlow, Timers},
+        match_flow::{ASSAULT, CONTROL, ELIMINATION, HYBRID, MatchFlow, Timers},
         mode_graph_values::ModeGraphValues,
         mode_rules_data::ModeRulesData,
         objectives::Area,
@@ -256,7 +144,6 @@ mod tests {
     const ANUBIS: u64 = 0x0800_0000_0000_005b;
     const KINGS_ROW: u64 = 0x0800_0000_0000_00d4;
     const HANAMURA: u64 = 0x0800_0000_0000_0165;
-    const DORADO: u64 = 0x0800_0000_0000_02c3;
     const NEPAL: u64 = 0x0800_0000_0000_04b7;
     const LIJIANG: u64 = 0x0800_0000_0000_0662;
     const BLACK_FOREST: u64 = 0x0800_0000_0000_070c;
@@ -339,87 +226,28 @@ mod tests {
         }
     }
 
-    /// King's Row's track: its stored length (185.0 m) and its curve
-    /// (191.6 m, 1.0355 times longer: `Payloads.md` §2), from the payload's
-    /// place through the checkpoints' entities.
+    /// The flows of the install's maps find their points: Nepal's Control
+    /// and Black Forest's Elimination. (The sided modes' clocks are
+    /// `0F4A`'s, which the flow follows.)
     #[test]
     #[ignore = "requires the 1.74 game data (LUCY_GAME_DIR)"]
-    fn the_payload_follows_its_track_through_its_checkpoints() {
-        let data = data();
-        let game = data.game_map(KINGS_ROW, HYBRID);
-        let objectives = data.objectives.map(&game).unwrap();
-        let payload = game.objectives_of(ObjectiveKind::Payload).next().unwrap();
-        let track = &objectives.payload(payload.placeable).unwrap().track;
-        assert!((track.length() - 185.02).abs() < 0.01);
-        let distance = |a: [f64; 3], b: [f64; 3]| -> f64 {
-            (0..3)
-                .map(|axis| (a[axis] - b[axis]).powi(2))
-                .sum::<f64>()
-                .sqrt()
-        };
-        let mut arc = 0.0;
-        let mut previous = track.position(0.0);
-        let mut at = 0.0;
-        while at < track.length() {
-            at = (at + 0.05).min(track.length());
-            let point = track.position(at);
-            arc += distance(previous, point);
-            previous = point;
-        }
-        assert!((arc - 191.6).abs() < 0.2, "{arc}");
-        assert!(distance(track.position(0.0), payload.position) < 0.15);
-        for checkpoint in game.objectives_of(ObjectiveKind::Checkpoint) {
-            let waypoint = track
-                .waypoints()
-                .iter()
-                .find(|waypoint| waypoint.placeable == checkpoint.placeable)
-                .unwrap();
-            assert!(distance(track.position(waypoint.distance), checkpoint.position) < 0.01);
-        }
-    }
-
-    /// The flows of the install's maps start with their objectives' times:
-    /// King's Row and Dorado 5:00 without Competitive rules and 4:00 with
-    /// them; Nepal's Control and Black Forest's Elimination find their
-    /// points. (Assault's clock is `0F4A`'s, which the flow follows.)
-    #[test]
-    #[ignore = "requires the 1.74 game data (LUCY_GAME_DIR)"]
-    fn the_install_maps_start_their_flows_with_their_times() {
+    fn the_install_maps_start_their_flows() {
         let data = data();
         let path = lucy_testkit::runtime_dir().join("data");
         let graphs = GraphStore::load_runtime(&path, "game_graphs_174.json.gz").unwrap();
         let values = ModeGraphValues::read(&graphs).unwrap();
-        let rules = ModeRulesData::load(&graphs, &path).unwrap();
-        let flow = |map, mode, competitive| {
+        let rules = ModeRulesData::load(&graphs).unwrap();
+        for (map, mode) in [(NEPAL, CONTROL), (BLACK_FOREST, ELIMINATION)] {
             let game = data.game_map(map, mode);
             let objectives = data.objectives.map(&game).unwrap();
-            let rules = rules.rules(graphs.rulesets(), mode, 0.5).unwrap();
-            let mut flow = MatchFlow::new(
-                &game,
-                competitive,
-                values,
-                rules,
-                objectives,
-                Timers::default(),
-            )
-            .unwrap_or_else(|| panic!("map {map:X} mode {mode:X}"));
+            let rules = rules.rules(graphs.rulesets(), mode).unwrap();
+            let mut flow = MatchFlow::new(&game, values, rules, objectives, Timers::default())
+                .unwrap_or_else(|| panic!("map {map:X} mode {mode:X}"));
             flow.start();
             for _ in 0..80 * 60 {
                 flow.advance(1.0 / 60.0, &[]);
-                if flow.phase() == crate::match_flow::Phase::Round {
-                    break;
-                }
             }
-            flow.clock()
-        };
-        for (map, mode, quick_play, competitive) in [
-            (KINGS_ROW, HYBRID, 300.0, 240.0),
-            (DORADO, ESCORT, 300.0, 240.0),
-        ] {
-            assert!((flow(map, mode, false) - quick_play).abs() < 0.1, "{map:X}");
-            assert!((flow(map, mode, true) - competitive).abs() < 0.1, "{map:X}");
+            assert_eq!(flow.phase(), crate::match_flow::Phase::Round, "{map:X}");
         }
-        flow(NEPAL, CONTROL, false);
-        flow(BLACK_FOREST, ELIMINATION, false);
     }
 }

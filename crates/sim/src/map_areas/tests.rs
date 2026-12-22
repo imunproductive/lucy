@@ -719,22 +719,38 @@ fn collisionless_component_39_visuals_carry_their_create_place() {
     }
 }
 
-/// A rider sees the same grid positions the movement records carry at
-/// its delayed view time; the previous frame also supplies exit velocity.
+/// A rider sees the same grid places the movement records carry at its
+/// delayed view time; the previous frame also supplies exit velocity.
 #[test]
-fn a_track_platform_interpolates_its_sent_positions_at_view_time() {
-    let mut motion = TrackMotion::new([1.0, 2.0, 3.0]);
-    motion.record(1.0, [1.0, 4.0, 3.0]);
-    motion.record(2.0, [1.0, 8.0, 3.0]);
-    assert_eq!(motion.at(-1.0), [1.0, 2.0, 3.0]);
-    assert_eq!(motion.at(0.5), [1.0, 3.0, 3.0]);
-    assert_eq!(motion.at(1.5), [1.0, 6.0, 3.0]);
-    assert_eq!(motion.at(3.0), [1.0, 8.0, 3.0]);
+fn a_track_platform_interpolates_its_sent_places_at_view_time() {
+    let at = |x: f32, y: f32, z: f32| ContactFrame {
+        translation: [x, y, z],
+        ..ContactFrame::IDENTITY
+    };
+    let mut motion = TrackMotion::new(at(1.0, 2.0, 3.0));
+    motion.record(1.0, at(1.0, 4.0, 3.0));
+    motion.record(2.0, at(1.0, 8.0, 3.0));
+    assert_eq!(motion.at(-1.0), at(1.0, 2.0, 3.0));
+    assert_eq!(motion.at(0.5), at(1.0, 3.0, 3.0));
+    assert_eq!(motion.at(1.5), at(1.0, 6.0, 3.0));
+    assert_eq!(motion.at(3.0), at(1.0, 8.0, 3.0));
     for frame in 3..=300 {
-        motion.record(f64::from(frame), [1.0, frame as f32, 3.0]);
+        motion.record(f64::from(frame), at(1.0, frame as f32, 3.0));
     }
-    assert_eq!(motion.positions.len(), TrackMotion::CAPACITY);
-    assert_eq!(motion.at(299.5), [1.0, 299.5, 3.0]);
+    assert_eq!(motion.places.len(), TrackMotion::CAPACITY);
+    assert_eq!(motion.at(299.5), at(1.0, 299.5, 3.0));
+    // A turning payload: halfway between a quarter turn about y and none.
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    let turned = ContactFrame {
+        rotation: [0.0, half, 0.0, half],
+        ..ContactFrame::IDENTITY
+    };
+    let mut motion = TrackMotion::new(ContactFrame::IDENTITY);
+    motion.record(1.0, turned);
+    let [x, y, z, w] = motion.at(0.5).rotation;
+    let eighth = std::f32::consts::FRAC_PI_8;
+    assert_eq!([x, z], [0.0; 2]);
+    assert!((y - eighth.sin()).abs() < 1e-6 && (w - eighth.cos()).abs() < 1e-6);
 }
 
 /// A collision door without a clip still has a movable root. Other
@@ -990,4 +1006,57 @@ fn model_query_parts_share_door_poses_but_publish_actual_affine_node_frames() {
     );
     let hit = cast([15.0, 15.0, 0.0], 0, true).unwrap();
     assert_eq!((hit.distance, hit.point), (13.0, [15.0, 15.0, 13.0]));
+}
+
+/// King's Row's track: its stored length (185.0 m) and its curve
+/// (191.6 m, 1.0355 times longer: `Payloads.md` §2), from the payload's
+/// place through the checkpoints' entities, each with its objective
+/// order (Hybrid's are 1 and 2; point A is 0).
+#[test]
+#[ignore = "requires the 1.74 game data (LUCY_GAME_DIR)"]
+fn the_payload_follows_its_track_through_its_checkpoints() {
+    let runtime = lucy_testkit::runtime_dir();
+    let data = MapAreaData::load(&runtime.join("data")).unwrap();
+    let game = lucy_content::maps::MapCatalog::load(runtime.join("data"))
+        .unwrap()
+        .game_map(
+            0x0800_0000_0000_00d4,
+            crate::match_flow::HYBRID,
+            "Hybrid",
+            false,
+            &[6, 6],
+        )
+        .unwrap();
+    let payload = game.objectives_of(ObjectiveKind::Payload).next().unwrap();
+    let tracks = tracks(&game, &data.placed_scripts(&game, &BTreeSet::new()));
+    assert_eq!(tracks.len(), 1);
+    let track = &tracks[&(0x8000_0000 | payload.placeable)];
+    assert!((track.length() - 185.02).abs() < 0.01);
+    let distance = |a: [f64; 3], b: [f64; 3]| -> f64 {
+        (0..3)
+            .map(|axis| (a[axis] - b[axis]).powi(2))
+            .sum::<f64>()
+            .sqrt()
+    };
+    let mut arc = 0.0;
+    let mut previous = track.position(0.0);
+    let mut at = 0.0;
+    while at < track.length() {
+        at = (at + 0.05).min(track.length());
+        let point = track.position(at);
+        arc += distance(previous, point);
+        previous = point;
+    }
+    assert!((arc - 191.6).abs() < 0.2, "{arc}");
+    assert!(distance(track.position(0.0), payload.position) < 0.15);
+    let mut orders = Vec::new();
+    for checkpoint in game.objectives_of(ObjectiveKind::Checkpoint) {
+        let waypoint = track
+            .checkpoint(i64::from(checkpoint.order))
+            .expect("the checkpoint on the track");
+        assert_eq!(waypoint.entity, 0x8000_0000 | checkpoint.placeable);
+        assert!(distance(track.position(waypoint.distance), checkpoint.position) < 0.01);
+        orders.push(checkpoint.order);
+    }
+    assert_eq!(orders, [1, 2]);
 }

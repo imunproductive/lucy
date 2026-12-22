@@ -76,13 +76,6 @@ pub fn takes_set_match_time(mode: u64) -> bool {
     )
 }
 
-/// The modes with a payload, which the match flow drives outside a
-/// Workshop match: `0F4A` would drive them too, but the payload's `1225`
-/// stops at its start (`STU_C5B280AA` on Gibraltar, more classes behind
-/// it), so the payload could never move; the flow's payload stands in
-/// (docs/dev/loose-ends.md).
-pub const PAYLOAD_ON_FLOW: [u64; 2] = [match_flow::ESCORT, match_flow::HYBRID];
-
 /// Classes or faults by graph, with how often they were met.
 pub type Gaps = BTreeMap<(u32, String), usize>;
 
@@ -185,14 +178,9 @@ impl ModeRunner {
     /// Start the mode graph with the match's `players` now. The start
     /// condition `STU_81A9AB10` (server-only) is the server's own rule:
     /// true once the match's players are in the world, when the room
-    /// starts the mode. Escort and Hybrid stay on the match flow
-    /// ([`PAYLOAD_ON_FLOW`]).
+    /// starts the mode.
     pub fn start(scene: &PreparedScene, frame: u32, players: Vec<ModePlayer>) -> Self {
-        let runner = if PAYLOAD_ON_FLOW.contains(&scene.map().mode_guid) {
-            Self::HandBuilt { gaps: Gaps::new() }
-        } else {
-            Self::start_graph(scene, frame, players)
-        };
+        let runner = Self::start_graph(scene, frame, players);
         Self::finish_start(scene, Some(&runner));
         runner
     }

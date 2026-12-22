@@ -1,21 +1,21 @@
 //! The match flow's timers and thresholds as the install has them
 //! (docs/dev/hardcoded-values.md §1), in place of the copies the Python
 //! server kept (`ow174/game/match.py`):
-//! - the mode graphs' values: hero select and setup (`0F4A`), the time
-//!   banks of the extra rounds (`0F4A`), the Control point's lock, score
-//!   rate and overtime hold (`0EC2`), and the payload's speeds, ranges and
-//!   timers (`1225`);
-//! - the capture area's progress marks (`game_objectives_174.json`);
+//! - the mode graphs' values: hero select (`0F4A`), the Control point's
+//!   lock, score rate and overtime hold (`0EC2`);
 //! - the mode's ruleset defaults (`game_rulesets_174.json`): score to win,
-//!   time limits, Elimination's hero select and tiebreaker, and the speed
-//!   settings.
+//!   time limits, Elimination's hero select and tiebreaker, and the score
+//!   speed setting.
+//!
+//! Assault, Escort and Hybrid play on their own graphs (`0F4A`, `1225`),
+//! which read their values themselves.
 //!
 //! A graph value is found by its graph and node uid; the node's class and
 //! the variable it writes are checked, and its expression is evaluated with
 //! the inputs named here. An expression that reads anything else, or a node
 //! that is gone or changed, fails the load: nothing falls back to a copy.
 
-use std::{fs, io, path::Path};
+use std::io;
 
 use lucy_script::{
     expr::{Context, Variable, evaluate, to_float},
@@ -23,7 +23,6 @@ use lucy_script::{
     rulesets::Rulesets,
     wire::Value,
 };
-use serde::Deserialize;
 use serde_json::Value as Json;
 
 use crate::match_flow::{
@@ -49,72 +48,25 @@ const FLOW_MODES: [u64; 10] = [
     BOUNTY_HUNTER,
 ];
 
-/// The mode graphs of Assault, Escort and Hybrid, and of Control; the
-/// payload's graph.
+/// The mode graphs of Assault, Escort and Hybrid, and of Control.
 const SIDED_GRAPH: u32 = 0x0F4A;
 const CONTROL_GRAPH: u32 = 0x0EC2;
-const PAYLOAD_GRAPH: u32 = 0x1225;
 
 const SET_VAR: &str = "STUStatescriptActionSetVar";
 const STACK: &str = "STUStatescriptStateStack";
-const BRANCH: &str = "STU_3387AB5D";
-/// The payload's move along its path (`m_speed`).
-const PATH_MOVE: &str = "STU_49FE0019";
-const RULESET_VALUE: &str = "STU_3832D36C";
-const TRACK_TARGETS: &str = "STUStatescriptStateTrackTargets";
 
 /// 0F4A: the round count (uid 529 adds 1 to it) and a flag uids 977/978
 /// set, both read by the hero select time (uid 896).
 const ROUNDS: u32 = 7901;
 const ROUND_FLAG: u32 = 13205;
-/// 0F4A: the two teams' time banks, the shift that cuts them to the cap
-/// (uid 1297), the teams raised to the floor and the raise (uid 673), the
-/// teams under the floor (uid 698).
-const BANKS: u32 = 10806;
-const BANK_CUT: u32 = 28932;
-const RAISED: u32 = 12168;
-const BANK_RAISE: u32 = 12143;
-const UNDER_FLOOR: u32 = 12242;
 /// The speed factor the mode graphs set (uid 525 of 0F4A and 0EC2), which
-/// 0EC2's score rate and 1225's rollback multiply by.
+/// 0EC2's score rate multiplies by.
 const SPEED_FACTOR: u32 = 10354;
 /// 0EC2: the owner's score rate in percent a second (uid 511), the
 /// percentage overtime holds (uid 879), the phase (v59) it reads.
 const SCORE_RATE: u32 = 2316;
 const HOLD: u32 = 10367;
 const PHASE: u32 = 59;
-/// 1225: the payload's rollback speed setting, `-0.3 * v9671` (uid 44);
-/// uid 376 sets v9671 to the payload speed setting times v10354.
-const ROLLBACK_FACTOR: u32 = 9671;
-/// 1225 uid 34: the push speed, `v7779 * min(2, 1.5 + 0.25 * (len(v573) -
-/// 1)) * (1 - v9083 + 2 * v9083 * random) * v9671`: the map's speed factor
-/// v7779, the pushers v573, the random spread v9083 (uid 363: 0.1). The
-/// "random" (`STU_B182C5C9`) is the match's value of the mode entity's
-/// component 114 field 9, which the server sends (`scene::mode_create`;
-/// refs `Payloads.md`, "Client tools pass 2 (2026-11-16)").
-const PUSH_MOVE: u32 = 34;
-const MAP_SPEED: u32 = 7779;
-const PUSHERS: u32 = 573;
-const SPREAD: (u32, u32) = (363, 9083);
-
-/// 1225 uid 75: the run of its own, `2.0 * v9671`.
-const AUTO_MOVE: u32 = 75;
-/// 1225 uid 44: the rollback.
-const ROLLBACK_MOVE: u32 = 44;
-/// 1225 uid 185: v2312, the seconds without an attacker in range before the
-/// rollback (wait uid 52).
-const ROLLBACK_AFTER: (u32, u32) = (185, 2312);
-/// 1225 uids 183 and 184: the two ranges (v2272, v2271) its four
-/// TrackTargets (uids 3, 5, 433, 434) find the players in, around the
-/// point their `m_D59188D5` gives.
-const RANGES: [(u32, u32); 2] = [(183, 2272), (184, 2271)];
-const TRACKERS: [u32; 4] = [3, 5, 433, 434];
-/// 1225 uid 204: v3032, how long the contest lasts after the last defender
-/// left (uid 205 holds v3033 while defenders are near, then waits v3032).
-const CONTEST_LINGER: (u32, u32) = (204, 3032);
-/// The payload's entity, as its expressions read it (`STU_B5A0CAF0`): the
-/// trackers' centre is read relative to it at the origin.
-const PAYLOAD_ENTITY: u32 = 1;
 
 /// The ruleset entries (`01C` indexes) the flow reads, with the custom game
 /// setting each one is (their defaults match the settings' documented
@@ -130,14 +82,8 @@ const DEATHMATCH_TIME: u32 = 11299;
 const HERO_SELECT: u32 = 8990;
 const DRAW_AFTER: u32 = 10585;
 const TIEBREAK_AFTER: u32 = 10586;
-/// Control's "Score speed modifier" (0EC2 uid 511 reads it) and the
-/// payload's "Payload speed modifier" (1225 uid 376).
+/// Control's "Score speed modifier" (0EC2 uid 511 reads it).
 const SCORE_SPEED: u32 = 9519;
-const PAYLOAD_SPEED: u32 = 9520;
-
-/// The tolerance a capture's progress reaches a mark with: the marks are
-/// `f32`s (1/3 is 0.33333334), progress is added up in `f64`.
-pub const MARK_TOLERANCE: f64 = 1e-6;
 
 /// The Control point's scoring (rules 57 and 27).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -155,27 +101,11 @@ pub struct ControlScoring {
 pub struct ModeRules {
     /// Hero select before the first round (0F4A uid 896, 30 s).
     pub assemble: f64,
-    /// Hero select before a later round of Assault, Escort and Hybrid (0F4A
-    /// uid 896, 25 s).
-    pub assemble_later: f64,
-    /// Setup (0F4A uid 895 sets the clock v1303 to 45).
-    pub setup: f64,
-    /// The extra rounds' time banks are cut to this (0F4A uid 1297, checked
-    /// against uid 1298: 120 s) ...
-    pub bank_cap: f64,
-    /// ... or raised to this (0F4A uid 673, checked against uid 698: 60 s).
-    pub bank_floor: f64,
     /// The Control point unlocks this far into the round (0EC2 uids 310,
     /// 830 and 831 set the clock to 30).
     pub control_unlock: f64,
     /// Control's scoring; a rate of 0 in the other modes.
     pub control: ControlScoring,
-    /// The marks a capture point's progress never falls below once reached
-    /// (`STUCaptureAreaComponent.m_segments`: 1/3 and 2/3).
-    pub capture_marks: [f64; 2],
-    /// The payload's rules in Escort and Hybrid (1225), its speeds times the
-    /// payload speed setting; none in the other modes.
-    pub payload: Option<PayloadRules>,
     /// The mode's "Score to win": rounds (Control, Elimination) or kills
     /// (Deathmatch, Team Deathmatch); 0 in the other modes.
     pub score_to_win: i64,
@@ -189,142 +119,43 @@ pub struct ModeRules {
 }
 
 /// The values every mode shares, read once when the scene assets load:
-/// the graphs' and the capture area's. [`ModeRulesData::rules`] adds a
-/// mode's ruleset defaults.
+/// the graphs'. [`ModeRulesData::rules`] adds a mode's ruleset defaults.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ModeRulesData {
     assemble: f64,
-    assemble_later: f64,
-    setup: f64,
-    bank_cap: f64,
-    bank_floor: f64,
     control_unlock: f64,
     /// 0EC2 uid 511 at a score speed setting of 1.
     control_rate: f64,
     hold_at: f64,
-    /// 1225's values at a payload speed setting of 1 and 0F4A's v10354.
-    payload: PayloadRules,
-    capture_marks: [f64; 2],
-}
-
-/// The payload as its graph (1225) moves it (refs `Payloads.md` §2-5).
-/// Speeds are in the track's stored-length metres a second.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PayloadRules {
-    /// With 1, 2 and 3 or more pushers at a map speed factor (v7779) of 1
-    /// (uid 34: 1.5, 1.75, 2; the speed is proportional to the factor),
-    /// once [`PayloadRules::at_random`] applied the match's value; before,
-    /// at the value's middle, 0.5.
-    pub push_speeds: [f64; 3],
-    /// How far the match's value moves the push speeds from the middle:
-    /// at a value `x` they are `1 + push_spread * (2x - 1)` times those at
-    /// 0.5 (uid 363: 0.1).
-    pub push_spread: f64,
-    /// Its runs of its own (uid 75: 2).
-    pub auto_speed: f64,
-    /// Rolling back (uid 44: 0.3).
-    pub rollback_speed: f64,
-    /// Seconds without an attacker in range before it rolls back (10).
-    pub rollback_after: f64,
-    /// The push, contest and heal range (7 m) ...
-    pub radius: f64,
-    /// ... around this point above the payload's origin (0, 2, 0).
-    pub centre: [f64; 3],
-    /// Seconds the contest lasts after the last defender left (1).
-    pub contest_linger: f64,
-}
-
-impl PayloadRules {
-    /// The rules at a payload speed setting of `factor`: v9671 scales
-    /// every speed (uid 376).
-    fn at_speed(mut self, factor: f64) -> Self {
-        self.push_speeds = self.push_speeds.map(|speed| speed * factor);
-        self.auto_speed *= factor;
-        self.rollback_speed *= factor;
-        self
-    }
-
-    /// The push speeds at the match's value `random` of
-    /// `STU_B182C5C9`.
-    fn at_random(mut self, random: f64) -> Self {
-        let scale = 1.0 + self.push_spread * (2.0 * random - 1.0);
-        self.push_speeds = self.push_speeds.map(|speed| speed * scale);
-        self
-    }
-}
-
-#[derive(Deserialize)]
-struct Objectives {
-    capture_area: CaptureArea,
-}
-
-#[derive(Deserialize)]
-struct CaptureArea {
-    segments: Vec<f64>,
 }
 
 impl ModeRulesData {
-    /// Read the graphs' values from `graphs` and the capture area's from the
-    /// runtime `data` folder, and check that every flow mode's ruleset
-    /// defaults are there.
-    pub fn load(graphs: &GraphStore, data: &Path) -> io::Result<Self> {
-        let path = data.join(FILE);
-        let objectives = fs::read(&path).map_err(|error| {
-            io::Error::new(error.kind(), format!("{}: {error}", path.display()))
-        })?;
-        let rules = Self::read(graphs, &objectives)?;
+    /// Read the graphs' values from `graphs`, and check that every flow
+    /// mode's ruleset defaults are there.
+    pub fn load(graphs: &GraphStore) -> io::Result<Self> {
+        let rules = Self::read(graphs)?;
         for mode in FLOW_MODES {
-            rules.rules(graphs.rulesets(), mode, 0.5)?;
+            rules.rules(graphs.rulesets(), mode)?;
         }
         Ok(rules)
     }
 
-    /// Read the graphs' values and the capture area's marks (the
-    /// `game_objectives_174.json` bytes).
-    pub fn read(graphs: &GraphStore, objectives: &[u8]) -> io::Result<Self> {
-        let objectives: Objectives = serde_json::from_slice(objectives).map_err(invalid)?;
-        let capture_marks: [f64; 2] =
-            objectives
-                .capture_area
-                .segments
-                .try_into()
-                .map_err(|segments: Vec<f64>| {
-                    invalid(format!(
-                        "{FILE}: the capture area has {} marks, not 2",
-                        segments.len()
-                    ))
-                })?;
-        if !(0.0 < capture_marks[0]
-            && capture_marks[0] < capture_marks[1]
-            && capture_marks[1] < 1.0)
-        {
-            return Err(invalid(format!(
-                "{FILE}: the capture marks {capture_marks:?} don't rise within (0, 1)"
-            )));
-        }
+    /// Read the graphs' values.
+    pub fn read(graphs: &GraphStore) -> io::Result<Self> {
         let reader = Reader(graphs);
-        let (assemble, assemble_later) = reader.assemble()?;
-        let (bank_cap, bank_floor) = reader.banks()?;
         let (control_rate, hold_at) = reader.control_scoring()?;
         Ok(Self {
-            assemble,
-            assemble_later,
-            setup: reader.clock(SIDED_GRAPH, 895)?,
-            bank_cap,
-            bank_floor,
+            assemble: reader.assemble()?,
             control_unlock: reader.control_unlock()?,
             control_rate,
             hold_at,
-            payload: reader.payload()?,
-            capture_marks,
         })
     }
 
     /// The rules of a mode's flow: these values and the mode's ruleset
-    /// defaults, the payload's push speeds at the match's value of
-    /// `STU_B182C5C9` (`mode_random`, in [0, 1)). Fails when the mode's
-    /// schemas lack an entry its flow plays by.
-    pub fn rules(&self, rulesets: &Rulesets, mode: u64, mode_random: f32) -> io::Result<ModeRules> {
+    /// defaults. Fails when the mode's schemas lack an entry its flow plays
+    /// by.
+    pub fn rules(&self, rulesets: &Rulesets, mode: u64) -> io::Result<ModeRules> {
         let number = |key: u32| -> io::Result<f64> {
             match rulesets.default(key, 0, mode) {
                 Some(Value::Integer(value)) => Ok(value as f64),
@@ -344,17 +175,11 @@ impl ModeRulesData {
         };
         let mut rules = ModeRules {
             assemble: self.assemble,
-            assemble_later: self.assemble_later,
-            setup: self.setup,
-            bank_cap: self.bank_cap,
-            bank_floor: self.bank_floor,
             control_unlock: self.control_unlock,
             control: ControlScoring {
                 percent_per_second: 0.0,
                 hold_at: self.hold_at,
             },
-            capture_marks: self.capture_marks,
-            payload: None,
             score_to_win: 0,
             round_time: 0.0,
             hero_select: 0.0,
@@ -379,14 +204,7 @@ impl ModeRulesData {
                 rules.score_to_win = whole(SCORE_TO_WIN)?;
                 rules.round_time = number(TEAM_DEATHMATCH_TIME)? * 60.0;
             }
-            Some(Mode::Escort | Mode::Hybrid) => {
-                rules.payload = Some(
-                    self.payload
-                        .at_speed(number(PAYLOAD_SPEED)?)
-                        .at_random(f64::from(mode_random)),
-                );
-            }
-            Some(Mode::Assault | Mode::Skirmish) | None => {}
+            Some(Mode::Assault | Mode::Escort | Mode::Hybrid | Mode::Skirmish) | None => {}
         }
         Ok(rules)
     }
@@ -433,74 +251,15 @@ impl Reader<'_> {
         Ok(to_float(&value(graph, node, "m_value", &[], &[])?))
     }
 
-    /// Hero select before the first round and before a later one (0F4A
-    /// uid 896: 30 while v7901 is at most 1 or v13205 is set, else 25).
-    fn assemble(&self) -> io::Result<(f64, f64)> {
+    /// Hero select before the first round (0F4A uid 896: 30 while v7901 is
+    /// at most 1 or v13205 is set).
+    fn assemble(&self) -> io::Result<f64> {
         let node = self.writer(SIDED_GRAPH, 896, SET_VAR, CLOCK)?;
-        let at = |round: i64| {
-            let inputs = [
-                (ROUNDS, Value::Integer(round)),
-                (ROUND_FLAG, Value::Bool(false)),
-            ];
-            value(SIDED_GRAPH, node, "m_value", &inputs, &[]).map(|value| to_float(&value))
-        };
-        Ok((at(1)?, at(2)?))
-    }
-
-    /// The time bank's cap and floor. 0F4A uid 1297 cuts both banks by
-    /// `min(bank) - cap`, which is `-cap` at empty banks; uid 1298 cuts
-    /// when both are over the cap. Uid 673 raises them by `floor - bank`
-    /// of a team to raise; uid 698 names the teams under the floor.
-    fn banks(&self) -> io::Result<(f64, f64)> {
-        let banks = |a: f64, b: f64| (BANKS, Value::Array(vec![Value::Float(a), Value::Float(b)]));
-        let cut = self.writer(SIDED_GRAPH, 1297, SET_VAR, BANK_CUT)?;
-        let cap = -to_float(&value(
-            SIDED_GRAPH,
-            cut,
-            "m_value",
-            &[banks(0.0, 0.0)],
-            &[],
-        )?);
-        let over = self.node(SIDED_GRAPH, 1298, BRANCH)?;
-        let over_at = |a, b| value(SIDED_GRAPH, over, "m_condition", &[banks(a, b)], &[]);
-        if over_at(cap + 1.0, cap + 1.0)? != Value::Bool(true)
-            || over_at(cap, cap + 1.0)? != Value::Bool(false)
-        {
-            return Err(invalid(format!(
-                "{SIDED_GRAPH:04X} uid 1298 doesn't cut the banks over {cap} s"
-            )));
-        }
-        let raise = self.writer(SIDED_GRAPH, 673, SET_VAR, BANK_RAISE)?;
-        let raised = (
-            RAISED,
-            Value::Array(vec![Value::Bool(true), Value::Bool(false)]),
-        );
-        let floor = to_float(&value(
-            SIDED_GRAPH,
-            raise,
-            "m_value",
-            &[raised, banks(0.0, 0.0)],
-            &[],
-        )?);
-        let under = self.writer(SIDED_GRAPH, 698, SET_VAR, UNDER_FLOOR)?;
-        let teams = under
-            .field("m_value.m_configVars")
-            .and_then(Json::as_array)
-            .filter(|teams| teams.len() == 2)
-            .ok_or_else(|| invalid(format!("{SIDED_GRAPH:04X} uid 698 lists no two teams")))?;
-        for (team, config) in teams.iter().enumerate() {
-            let under_at = |bank: f64| {
-                let at = || format!("{SIDED_GRAPH:04X} uid 698 team {team}");
-                evaluate_with(at, config, &[banks(bank, bank)], &[])
-            };
-            if under_at(floor - 1.0)? != Value::Bool(true) || under_at(floor)? != Value::Bool(false)
-            {
-                return Err(invalid(format!(
-                    "{SIDED_GRAPH:04X} uid 698 doesn't find team {team} under {floor} s"
-                )));
-            }
-        }
-        Ok((cap, floor))
+        let inputs = [
+            (ROUNDS, Value::Integer(1)),
+            (ROUND_FLAG, Value::Bool(false)),
+        ];
+        value(SIDED_GRAPH, node, "m_value", &inputs, &[]).map(|value| to_float(&value))
     }
 
     /// The Control point's lock: 0EC2's three SetVars of the clock before
@@ -548,182 +307,10 @@ impl Reader<'_> {
         Ok((rate, hold_at))
     }
 
-    /// The payload's rules at a payload speed setting of 1. 1225 uid 376
-    /// sets v9671 to the payload speed setting (ruleset entry 9520) times
-    /// v10354, which 0F4A (the mode graph of the payload modes) sets with
-    /// uid 525; every speed is a multiple of v9671.
-    fn payload(&self) -> io::Result<PayloadRules> {
-        let factor = to_float(&self.speed_factor(SIDED_GRAPH)?);
-        let setter = self.writer(PAYLOAD_GRAPH, 376, STACK, ROLLBACK_FACTOR)?;
-        let reads = |config: &Json| reads_ruleset(config, PAYLOAD_SPEED);
-        if !setter.field("m_value").is_some_and(reads) {
-            return Err(invalid(format!(
-                "{PAYLOAD_GRAPH:04X} uid 376 doesn't read ruleset entry {PAYLOAD_SPEED}"
-            )));
-        }
-        let unit = (ROLLBACK_FACTOR, Value::Float(1.0));
-        let speed = |uid: u32, sign: f64| -> io::Result<f64> {
-            let node = self.node(PAYLOAD_GRAPH, uid, PATH_MOVE)?;
-            let speed = to_float(&value(
-                PAYLOAD_GRAPH,
-                node,
-                "m_speed",
-                std::slice::from_ref(&unit),
-                &[],
-            )?);
-            positive(PAYLOAD_GRAPH, uid, sign * speed)
-        };
-        let spread = self.set(PAYLOAD_GRAPH, SPREAD)?;
-        let push = self.node(PAYLOAD_GRAPH, PUSH_MOVE, PATH_MOVE)?;
-        let push_at = |map: f64, pushers: usize, random: f64| -> io::Result<f64> {
-            let variables = [
-                (MAP_SPEED, Value::Float(map)),
-                (PUSHERS, Value::Array(vec![Value::Null; pushers])),
-                (SPREAD.1, spread.clone()),
-                unit.clone(),
-            ];
-            let mut inputs = Inputs {
-                variables: &variables,
-                mode_random: Some(random),
-                ..Inputs::default()
-            };
-            let at = || format!("{PAYLOAD_GRAPH:04X} uid {PUSH_MOVE}");
-            let config = push
-                .field("m_speed")
-                .ok_or_else(|| invalid(format!("{} has no m_speed", at())))?;
-            let speed = to_float(&inputs.evaluate(at, config)?);
-            positive(PAYLOAD_GRAPH, PUSH_MOVE, speed)
-        };
-        let push_speeds = [
-            push_at(1.0, 1, 0.5)?,
-            push_at(1.0, 2, 0.5)?,
-            push_at(1.0, 3, 0.5)?,
-        ];
-        // More than three push as three; the map factor scales the speed.
-        if !close(push_at(1.0, 4, 0.5)?, push_speeds[2])
-            || !close(push_at(2.0, 1, 0.5)?, 2.0 * push_speeds[0])
-        {
-            return Err(invalid(format!(
-                "{PAYLOAD_GRAPH:04X} uid {PUSH_MOVE}: the push speed is no longer capped at three \
-                 pushers and proportional to v{MAP_SPEED}"
-            )));
-        }
-        // The match's value moves every push speed by the same share, in
-        // proportion to its distance from the middle.
-        let (low, high) = (push_at(1.0, 1, 0.0)?, push_at(1.0, 1, 1.0)?);
-        let push_spread = (high - low) / (2.0 * push_speeds[0]);
-        if !close(low + high, 2.0 * push_speeds[0])
-            || !close(push_at(1.0, 3, 1.0)?, push_speeds[2] * (1.0 + push_spread))
-        {
-            return Err(invalid(format!(
-                "{PAYLOAD_GRAPH:04X} uid {PUSH_MOVE}: the push speed no longer scales with \
-                 STU_B182C5C9 in proportion"
-            )));
-        }
-        let near = to_float(&self.set(PAYLOAD_GRAPH, RANGES[0])?);
-        let far = to_float(&self.set(PAYLOAD_GRAPH, RANGES[1])?);
-        if !close(near, far) || near <= 0.0 {
-            return Err(invalid(format!(
-                "{PAYLOAD_GRAPH:04X}: the payload's ranges are {near} and {far} m"
-            )));
-        }
-        let centre = self.trackers_centre(RANGES.map(|(_, variable)| variable))?;
-        Ok(PayloadRules {
-            push_speeds: push_speeds.map(|speed| speed * factor),
-            push_spread,
-            auto_speed: speed(AUTO_MOVE, 1.0)? * factor,
-            rollback_speed: speed(ROLLBACK_MOVE, -1.0)? * factor,
-            rollback_after: positive(
-                PAYLOAD_GRAPH,
-                ROLLBACK_AFTER.0,
-                to_float(&self.set(PAYLOAD_GRAPH, ROLLBACK_AFTER)?),
-            )?,
-            radius: near,
-            centre,
-            contest_linger: positive(
-                PAYLOAD_GRAPH,
-                CONTEST_LINGER.0,
-                to_float(&self.set(PAYLOAD_GRAPH, CONTEST_LINGER)?),
-            )?,
-        })
-    }
-
-    /// The value a SetVar `(uid, variable)` gives, read without inputs.
-    fn set(&self, graph: u32, (uid, variable): (u32, u32)) -> io::Result<Value> {
-        let node = self.writer(graph, uid, SET_VAR, variable)?;
-        value(graph, node, "m_value", &[], &[])
-    }
-
-    /// The point the payload's trackers find players around, relative to
-    /// the payload: each tracker's range is one of `ranges` and all share
-    /// one centre.
-    fn trackers_centre(&self, ranges: [u32; 2]) -> io::Result<[f64; 3]> {
-        let mut centre = None;
-        for uid in TRACKERS {
-            let tracker = self.node(PAYLOAD_GRAPH, uid, TRACK_TARGETS)?;
-            let range = tracker
-                .field("m_radius.m_identifier")
-                .and_then(Json::as_u64);
-            if !range.is_some_and(|range| ranges.iter().any(|&known| u64::from(known) == range)) {
-                return Err(invalid(format!(
-                    "{PAYLOAD_GRAPH:04X} uid {uid} tracks within {range:?}, not v{} or v{}",
-                    ranges[0], ranges[1]
-                )));
-            }
-            let at = || format!("{PAYLOAD_GRAPH:04X} uid {uid}");
-            let config = tracker
-                .field("m_D59188D5")
-                .ok_or_else(|| invalid(format!("{} has no centre", at())))?;
-            let mut inputs = Inputs {
-                owner: Value::Entity(PAYLOAD_ENTITY),
-                ..Inputs::default()
-            };
-            let Value::Vector(found) = inputs.evaluate(at, config)? else {
-                return Err(invalid(format!("{}'s centre is not a point", at())));
-            };
-            match centre {
-                None => centre = Some(found),
-                Some(centre) if centre == found => {}
-                Some(centre) => {
-                    return Err(invalid(format!(
-                        "{} tracks around {found:?}, another tracker around {centre:?}",
-                        at()
-                    )));
-                }
-            }
-        }
-        Ok(centre.expect("four trackers"))
-    }
-
     /// v10354 as a mode graph's uid 525 sets it.
     fn speed_factor(&self, graph: u32) -> io::Result<Value> {
         let node = self.writer(graph, 525, SET_VAR, SPEED_FACTOR)?;
         value(graph, node, "m_value", &[], &[])
-    }
-}
-
-/// Whether a config holds a GetGameRulesetValue of `key`.
-fn reads_ruleset(config: &Json, key: u32) -> bool {
-    match config {
-        Json::Object(fields) => {
-            let named =
-                fields.get("$").and_then(Json::as_str) == Some(RULESET_VALUE) && names(config, key);
-            named || fields.values().any(|field| reads_ruleset(field, key))
-        }
-        Json::Array(items) => items.iter().any(|item| reads_ruleset(item, key)),
-        _ => false,
-    }
-}
-
-/// Whether a config names the dynamic identifier `key` anywhere.
-fn names(config: &Json, key: u32) -> bool {
-    match config {
-        Json::Object(fields) => {
-            fields.get("m_identifier").and_then(Json::as_u64) == Some(u64::from(key))
-                || fields.values().any(|field| names(field, key))
-        }
-        Json::Array(items) => items.iter().any(|item| names(item, key)),
-        _ => false,
     }
 }
 
@@ -758,29 +345,13 @@ fn evaluate_with(
     inputs.evaluate(at, config)
 }
 
-/// An expression's inputs: variables, ruleset entries, native configs (by
-/// class), the match's mode entity value (`STU_B182C5C9`) and the entity
-/// that runs it (at the origin); the first other thing it reads is kept.
+/// An expression's inputs: variables and ruleset entries; the first other
+/// thing it reads is kept.
+#[derive(Default)]
 struct Inputs<'a> {
     variables: &'a [(u32, Value)],
     rulesets: &'a [(u32, Value)],
-    natives: &'a [(&'a str, Value)],
-    mode_random: Option<f64>,
-    owner: Value,
     unknown: Option<String>,
-}
-
-impl Default for Inputs<'_> {
-    fn default() -> Self {
-        Self {
-            variables: &[],
-            rulesets: &[],
-            natives: &[],
-            mode_random: None,
-            owner: Value::Null,
-            unknown: None,
-        }
-    }
 }
 
 impl Inputs<'_> {
@@ -820,37 +391,6 @@ impl Context for Inputs<'_> {
     fn ruleset(&mut self, id: u32) -> Value {
         self.input(self.rulesets, id, "ruleset entry")
     }
-
-    fn mode_random(&mut self) -> Option<f64> {
-        self.mode_random
-    }
-
-    fn owner(&mut self) -> Value {
-        self.owner.clone()
-    }
-
-    fn native(&mut self, config: &Json) -> Option<Value> {
-        let class = config.get("$").and_then(Json::as_str)?;
-        self.natives
-            .iter()
-            .find(|(native, _)| *native == class)
-            .map(|(_, value)| value.clone())
-    }
-}
-
-fn positive(graph: u32, uid: u32, value: f64) -> io::Result<f64> {
-    if value.is_finite() && value > 0.0 {
-        Ok(value)
-    } else {
-        Err(invalid(format!(
-            "{graph:04X} uid {uid} gives {value}, not a positive number"
-        )))
-    }
-}
-
-/// Equal within the graphs' single precision.
-fn close(a: f64, b: f64) -> bool {
-    (a - b).abs() <= 1e-5 * b.abs().max(1.0)
 }
 
 fn invalid(error: impl std::fmt::Display) -> io::Error {
@@ -859,23 +399,17 @@ fn invalid(error: impl std::fmt::Display) -> io::Error {
 
 /// The rules 1.74's data gives a mode, for the tests that run without the
 /// data; `tests::the_install_gives_the_fixture_rules` pins them to the
-/// data. Expressions compute in `f32`, and the marks are `f32`s.
+/// data. Expressions compute in `f32`.
 #[cfg(test)]
 pub(crate) fn fixture(mode: u64) -> ModeRules {
     let single = |value: f64| f64::from(value as f32);
     let mut rules = ModeRules {
         assemble: 30.0,
-        assemble_later: 25.0,
-        setup: 45.0,
-        bank_cap: 120.0,
-        bank_floor: 60.0,
         control_unlock: 30.0,
         control: ControlScoring {
             percent_per_second: 0.0,
             hold_at: 99.0,
         },
-        capture_marks: [0.33333334, 0.6666667],
-        payload: None,
         score_to_win: 0,
         round_time: 0.0,
         hero_select: 0.0,
@@ -900,27 +434,9 @@ pub(crate) fn fixture(mode: u64) -> ModeRules {
             rules.score_to_win = 30;
             rules.round_time = 600.0;
         }
-        Some(Mode::Escort | Mode::Hybrid) => rules.payload = Some(fixture_payload()),
-        Some(Mode::Assault | Mode::Skirmish) | None => {}
+        Some(Mode::Assault | Mode::Escort | Mode::Hybrid | Mode::Skirmish) | None => {}
     }
     rules
-}
-
-/// The payload's rules 1.74's data gives at a payload speed of 1.
-#[cfg(test)]
-pub(crate) fn fixture_payload() -> PayloadRules {
-    let single = |value: f64| f64::from(value as f32);
-    PayloadRules {
-        push_speeds: [1.5, 1.75, 2.0],
-        // 0.1 (uid 363) through the push expression's f32 arithmetic.
-        push_spread: 0.100_000_063_578_287_77,
-        auto_speed: 2.0,
-        rollback_speed: single(0.3),
-        rollback_after: 10.0,
-        radius: 7.0,
-        centre: [0.0, 2.0, 0.0],
-        contest_linger: 1.0,
-    }
 }
 
 #[cfg(test)]

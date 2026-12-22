@@ -103,61 +103,20 @@ fn sender(pos: u16, uid: u32, capture: Json, decay: Json, delay: f64) -> Json {
 
 /// The nodes this module reads, with the values and the links of 104319.
 fn fixture() -> Nodes {
-    let fall = expression(
-        &[8, 0, 6, 0, 8, 1, 24, 25, 8, 2, 26, 0],
-        vec![var(6976, false), var(7713, true), var(7714, true)],
-        json!([1.0]),
-        Json::Null,
-    );
-    let floor = expression(
-        &[8, 0, 8, 1, 25, 0],
-        vec![var(7713, true), var(6976, false)],
-        Json::Null,
-        Json::Null,
-    );
-    // v10354 times each config: 0F4A uid 856 has two, 0EC2 uid 658 one.
+    // v10354 times the ruleset's capture speed: 0EC2 uid 658.
     let speed = |configs: Json| {
-        let opcodes: &[u8] = if configs.as_array().map_or(0, Vec::len) == 2 {
-            &[8, 0, 14, 0, 25, 14, 1, 25, 0]
-        } else {
-            &[8, 0, 14, 0, 25, 0]
-        };
-        expression(opcodes, vec![var(10354, false)], Json::Null, configs)
+        expression(
+            &[8, 0, 14, 0, 25, 0],
+            vec![var(10354, false)],
+            Json::Null,
+            configs,
+        )
     };
     let ruleset = |key: u32| json!({"$": "STU_3832D36C", "m_value": var(key, true)});
-    let doubled = [1.0, 1.5, 2.0];
     let sided = vec![
         wait(1, 359, float(11.6), 2),
         set_var(2, 529, var(7901, false), int(1), Some(3)),
         set_var(3, 535, var(PHASE, false), int(1), None),
-        set_var(4, 1093, var(6976, false), int(5), None),
-        set_var(5, 1090, var(7712, true), float(15.0), None),
-        set_var(6, 1091, var(7714, true), float(15.0), None),
-        set_var(7, 1092, var(7713, true), float(0.3), None),
-        set_var(8, 1115, var(3393, false), fall, None),
-        node(
-            9,
-            1117,
-            CHASE_VAR,
-            json!({"m_out_Var": var(7717, false), "m_destination": floor}),
-        ),
-        set_var(10, 525, var(10354, false), int(1), None),
-        node(
-            11,
-            856,
-            STACK,
-            json!({
-                "m_out_Var": var(12304, false),
-                "m_value": speed(json!([ruleset(9518), {"$": CAPTURE_SPEED_NATIVE}]))
-            }),
-        ),
-        sender(
-            12,
-            614,
-            rates(CAPTURE_RATES, &doubled),
-            rates(DECAY_RATES, &doubled),
-            5.0,
-        ),
     ];
     let quarter = [0.125, 0.1875, 0.25];
     let control = vec![
@@ -282,47 +241,25 @@ fn assert_rates(actual: CaptureRates, capture: [f64; 3], delay: f64) {
     assert_close(actual.decay_delay, delay);
 }
 
-/// The values 104319 gives: the wait after a round per mode, the fuse,
-/// and the capture rates of Assault and Hybrid, Control and Elimination.
+/// The values 104319 gives: the wait after a round per mode, and the
+/// capture rates of Control and Elimination.
 fn assert_104319(values: &ModeGraphValues) {
     assert_close(values.sided_round_end, 11.6);
     assert_close(values.control_round_end, 10.9);
     assert_close(values.elimination_round_end, 2.3);
-    let Fuse {
-        full,
-        steady,
-        shortening,
-        floor,
-    } = values.fuse;
-    for (actual, expected) in [
-        (full, 5.0),
-        (steady, 15.0),
-        (shortening, 15.0),
-        (floor, 0.3),
-    ] {
-        assert_close(actual, expected);
-    }
-    assert_rates(values.sided_capture, [1.0, 1.5, 2.0], 5.0);
     assert_rates(values.control_capture, [0.125, 0.1875, 0.25], 5.0);
     assert_rates(values.elimination_capture, [1.0 / 3.0; 3], 2.0);
 }
 
 #[test]
-fn reads_the_round_ends_the_fuse_and_the_capture_rates() {
+fn reads_the_round_ends_and_the_capture_rates() {
     let values = ModeGraphValues::read(&store(fixture(), 1.0)).unwrap();
     assert_104319(&values);
-    assert_eq!(values.capture(Mode::Hybrid), values.sided_capture);
-    assert_eq!(values.capture(Mode::Control), values.control_capture);
-    assert_eq!(
-        values.capture(Mode::Elimination),
-        values.elimination_capture
-    );
 }
 
 #[test]
 fn the_rulesets_capture_speed_scales_the_capture_rates() {
     let values = ModeGraphValues::read(&store(fixture(), 2.0)).unwrap();
-    assert_rates(values.sided_capture, [2.0, 3.0, 4.0], 5.0);
     assert_rates(values.control_capture, [0.25, 0.375, 0.5], 5.0);
     assert_rates(values.elimination_capture, [1.0 / 3.0; 3], 2.0);
 }
@@ -345,32 +282,12 @@ fn each_mode_waits_its_own_round_end() {
     }
 }
 
-#[test]
-fn the_fuse_is_full_then_falls_evenly_to_its_floor() {
-    let fuse = Fuse {
-        full: 5.0,
-        steady: 15.0,
-        shortening: 15.0,
-        floor: 0.3,
-    };
-    for (elapsed, seconds) in [
-        (0.0, 5.0),
-        (15.0, 5.0),
-        (20.0, 5.0 - 3.5 / 3.0),
-        (22.5, 3.25),
-        (30.0, 1.5),
-        (60.0, 1.5),
-    ] {
-        assert_close(fuse.seconds(elapsed), seconds);
-    }
-}
-
 /// A changed fixture: what changed, and the graph and node uid it changes.
 type Change = (&'static str, u32, u32, fn(&mut Json));
 
 #[test]
 fn data_that_no_longer_matches_is_an_error() {
-    let cases: [Change; 8] = [
+    let cases: [Change; 6] = [
         ("a wait became a state", CONTROL_GRAPH, 359, |node| {
             node["class"] = json!("STUStatescriptState");
         }),
@@ -385,27 +302,11 @@ fn data_that_no_longer_matches_is_an_error() {
                 node["fields"]["m_out_Var"] = var(60, false);
             },
         ),
-        (
-            "a fuse number writes another variable",
-            SIDED_GRAPH,
-            1092,
-            |node| {
-                node["fields"]["m_out_Var"] = var(7999, true);
-            },
-        ),
-        (
-            "the fuse no longer falls evenly",
-            SIDED_GRAPH,
-            1115,
-            |node| {
-                node["fields"]["m_value"]["m_expression"]["m_D99EF254"] = json!([2.0]);
-            },
-        ),
         ("two rates instead of three", CONTROL_GRAPH, 657, |node| {
             node["fields"]["m_params"][1] = rates(DECAY_RATES, &[0.125, 0.25]);
         }),
-        ("a rate is zero", SIDED_GRAPH, 614, |node| {
-            node["fields"]["m_params"][0] = rates(CAPTURE_RATES, &[0.0, 1.5, 2.0]);
+        ("a rate is zero", CONTROL_GRAPH, 657, |node| {
+            node["fields"]["m_params"][0] = rates(CAPTURE_RATES, &[0.0, 0.1875, 0.25]);
         }),
         ("no decay delay", ELIMINATION_GRAPH, 839, |node| {
             node["fields"]["m_params"]

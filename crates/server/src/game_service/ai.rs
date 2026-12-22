@@ -32,7 +32,7 @@
 
 use std::{io, time::Duration};
 
-use lucy_content::heroes::SOLDIER;
+use lucy_content::{heroes::SOLDIER, maps::ObjectiveKind};
 use lucy_lobby::login::Identity;
 use lucy_script::{
     placed::{DummyChange, NextDummy},
@@ -178,14 +178,34 @@ impl Room {
 /// (the nearest enemy without one); in setup, the defenders to the
 /// objective while the attackers wait behind their doors (rule 3); in
 /// hero select, once a round is over and without a match flow, nowhere.
-fn goal(flow: Option<&MatchFlow>, team: u8) -> Goal {
+/// While the mode graph's objective is a checkpoint, the objective is the
+/// payload heading for it, where its graph `1225` has moved it.
+fn goal(flow: Option<&MatchFlow>, scene: &PreparedScene, team: u8) -> Goal {
     let Some(flow) = flow else {
         return Goal::Hold;
     };
+    let objective = || {
+        let checkpoint = flow
+            .graph_target()
+            .is_some_and(|objective| objective.kind == ObjectiveKind::Checkpoint);
+        let payload = scene
+            .map()
+            .objectives_of(ObjectiveKind::Payload)
+            .next()
+            .filter(|_| checkpoint)
+            .and_then(|payload| {
+                scene
+                    .placed_scripts()
+                    .world()?
+                    .entity(0x8000_0000 | payload.placeable)
+            })
+            .map(|payload| payload.position);
+        payload.or_else(|| flow.objective())
+    };
     match flow.phase() {
-        Phase::Round => flow.objective().map_or(Goal::Hunt, Goal::Objective),
+        Phase::Round => objective().map_or(Goal::Hunt, Goal::Objective),
         Phase::Setup if flow.attackers() != Some(team) => {
-            flow.objective().map_or(Goal::Hold, Goal::Objective)
+            objective().map_or(Goal::Hold, Goal::Objective)
         }
         _ => Goal::Hold,
     }
@@ -315,7 +335,7 @@ impl AiSeat {
             eye: me.map_or(1.5, |me| me.pose.eye),
             health: delivery.health_share().unwrap_or(1.0),
             others: &others,
-            goal: goal(flow, team),
+            goal: goal(flow, scene, team),
             home,
             navigation: scene.navigation(),
             paths,
@@ -505,6 +525,36 @@ impl RoomState {
             self.seats.remove(&connection);
             self.peers.shift_remove(&connection);
         }
+    }
+
+    /// Tests: the match's payload as its graph keeps it, and the mode
+    /// graph's match; none without a payload or a world.
+    #[cfg(test)]
+    pub(super) fn payload_sample(&self) -> Option<super::PayloadSample> {
+        use lucy_script::expr::to_float;
+        let room = &self.room;
+        let scene = &room.world.as_ref()?.scene;
+        let payload = scene.map().objectives_of(ObjectiveKind::Payload).next()?;
+        let world = scene.placed_scripts().world()?;
+        let placed = world.entity(0x8000_0000 | payload.placeable)?;
+        let variables = placed.entity_variables();
+        let value = |id: u32| variables.get(&id).map_or(0.0, to_float);
+        Some(super::PayloadSample {
+            position: placed.position,
+            distance: value(479),
+            best: value(7926),
+            complete: placed.complete(),
+            gaps: world
+                .gaps()
+                .into_keys()
+                .filter(|&(graph, _)| graph == 0x1225)
+                .map(|(_, gap)| gap)
+                .collect(),
+            state: room
+                .mode
+                .as_ref()
+                .and_then(lucy_sim::mode_script::ModeRunner::match_state),
+        })
     }
 
     /// Tests: every player of the match and his body, in slot order.

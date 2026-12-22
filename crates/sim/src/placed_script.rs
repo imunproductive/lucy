@@ -45,6 +45,7 @@ use lucy_script::{
     },
     snapshot::{ProjectedSnapshot, SnapshotEncoder, View},
     stream::{ScriptChunk, Stream, StreamError},
+    track::Tracks,
     vm::{
         AuraChange, GameMessage, HealthChange, MapRays, MessageEnd, ParentWrite, Pickup,
         ScopeChange, ScopeSource, TargetCandidate, Unknowns,
@@ -98,6 +99,9 @@ pub struct PlacedScripts {
     map_rays: Arc<dyn MapRays>,
     /// The areas of the map's rooms and capture points.
     volumes: Arc<dyn EntityVolumes>,
+    /// The map's GUID and the placeables' tracks
+    /// ([`crate::map_areas::tracks`]).
+    map: (u64, Tracks),
     world: Option<MapEntityWorld>,
     /// The rooms that hold the mode's `0724`, with the team it gave each.
     held: BTreeMap<u32, Option<u8>>,
@@ -129,6 +133,7 @@ impl PlacedScripts {
         references: EntityReferences,
         map_rays: Arc<dyn MapRays>,
         volumes: Arc<dyn EntityVolumes>,
+        map: (u64, Tracks),
     ) -> Self {
         Self {
             graphs,
@@ -141,6 +146,7 @@ impl PlacedScripts {
             references,
             map_rays,
             volumes,
+            map,
             world: None,
             held: BTreeMap::new(),
             messages: Vec::new(),
@@ -192,14 +198,9 @@ impl PlacedScripts {
                 // The clients get what the graphs make (`update_placed`).
                 world.make_entities();
                 world.set_next_dummy(self.next_dummy);
-                world.set_tracks(
-                    self.placed
-                        .iter()
-                        .filter_map(|placed| {
-                            Some((placed.entity(), Arc::clone(placed.track.as_ref()?)))
-                        })
-                        .collect(),
-                );
+                let (map, tracks) = &self.map;
+                world.set_map(*map);
+                world.set_tracks(tracks.clone());
                 world.place(
                     self.placed
                         .iter()

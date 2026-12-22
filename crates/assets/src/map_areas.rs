@@ -262,7 +262,10 @@ path: speed (+0x18), mode (+0x1C), offset (+0x20), pause (+0x24), orient (u8 +0x
 the first waypoint m_6545E9B3, each STUWaypointInstanceData's cubic coefficients a, b, c, d from +0x10 \
 while its next waypoint, m_2D9F5A0A at +0x80, has a next) and rotations (each waypoint's, the last's \
 too); when its definition has STU_FBBC6291 and any of STU_E272A026, STU_6235CCE1, STU_496257B5, \
-STUMirroredIdleAnimComponent or STU_66A032BC, platform: STU_FBBC6291 m_2F528438 (1 without it); its \
+STUMirroredIdleAnimComponent or STU_66A032BC, platform: STU_FBBC6291 m_2F528438 (1 without it); when its \
+STUParametricMovementComponentInstanceData names a waypoint of the map (m_destination: a payload, a lift), \
+track: from there along the links each STUWaypointInstanceData's placeable, position, cubic coefficients \
+a, b, c to the next, stored length and barrier flag; its \
 models: each such definition's shapes in model space with the \
 category the client files each under (0x1000 for a state_placed definition's category 1 shapes) \
 (meshes: holder mask, vertices, triangles as corners, wings, \

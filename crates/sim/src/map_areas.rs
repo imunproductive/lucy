@@ -191,7 +191,7 @@ use std::{
     sync::Arc,
 };
 
-use lucy_content::maps::{GameMap, SpawnChoice};
+use lucy_content::maps::{GameMap, ObjectiveKind, SpawnChoice};
 use lucy_physics::{
     collision::{
         cache::{HalfEdge, Hull, Mesh, Placement as CachePlacement, Shape, Triangle, bvh_nodes},
@@ -209,10 +209,11 @@ use lucy_script::{
     expr::EntityTransform,
     graph::{GraphBinding, GraphStore},
     map_tags::{MapTags, TaggedEntity},
-    placed::{EntityReferences, EntityVolumes, PlacedEntity, Placement},
-    track::{Track, TrackPoint},
+    placed::{EntityReferences, EntityVolumes, MapEntityWorld, PlacedEntity, Placement},
+    track::{Track, TrackPoint, Tracks},
     wire::{Value as ScriptValue, Variables},
 };
+use lucy_wire::entity::{Movement, NO_INPUT};
 use serde::Deserialize;
 
 use crate::{
@@ -459,6 +460,61 @@ impl PlacedScript {
             references,
         }
     }
+
+    /// Where the placeable stands now, as its movement state carries it:
+    /// `placed` where its track put it, facing along the track as a payload
+    /// or turned as the map turned it ([`Track::facing`]); else the map's
+    /// place.
+    pub fn state_now(&self, placed: Option<&PlacedEntity>) -> Option<StatePlace> {
+        let place = self.state_place?;
+        let Some(placed) = placed.filter(|placed| placed.track_distance().is_some()) else {
+            return Some(place);
+        };
+        Some(match placed.facing() {
+            Some(facing) => StatePlace::along(placed.position, facing),
+            None => StatePlace {
+                position: grid(placed.position),
+                ..place
+            },
+        })
+    }
+}
+
+/// The tracks of `placed`, a map's server placeables in `map`'s mode, by
+/// entity: what their graphs run on (`lucy_script::track`). A payload's is
+/// its own kind ([`Track::for_payload`]), each checkpoint (a waypoint that
+/// is a `Checkpoint` objective of the mode, `2042`) with its order.
+pub fn tracks(map: &GameMap, placed: &[Arc<PlacedScript>]) -> Tracks {
+    placed
+        .iter()
+        .filter_map(|placed| {
+            let track = placed.track.as_ref()?;
+            let payload = map
+                .objectives_of(ObjectiveKind::Payload)
+                .any(|payload| payload.placeable == placed.placeable);
+            let track = if payload {
+                Arc::new(track.for_payload(|entity| {
+                    map.objectives_of(ObjectiveKind::Checkpoint)
+                        .find(|checkpoint| 0x8000_0000 | checkpoint.placeable == entity)
+                        .map(|checkpoint| i64::from(checkpoint.order))
+                }))
+            } else {
+                Arc::clone(track)
+            };
+            Some((placed.entity(), track))
+        })
+        .collect()
+}
+
+/// A position on the 1/1024 m grid of the movement records.
+fn grid(position: [f64; 3]) -> [f64; 3] {
+    position.map(|axis| (axis * 1024.0).round_ties_even() / 1024.0)
+}
+
+/// An angle in radians as a 16-bit word.
+fn angle_word(angle: f64) -> i32 {
+    let steps = (angle * 32768.0 / std::f64::consts::PI).round() as i64;
+    i32::from(steps as u16 as i16)
 }
 
 /// Where a placeable with component 28 stands: the map's place as the
@@ -488,15 +544,32 @@ impl StatePlace {
             1.0 - 2.0 * (x * x + y * y),
         ];
         let (right_y, up_y) = (2.0 * (x * y + w * z), 1.0 - 2.0 * (x * x + z * z));
-        let word = |angle: f64| {
-            let steps = (angle * 32768.0 / std::f64::consts::PI).round() as i64;
-            i32::from(steps as u16 as i16)
-        };
         Self {
-            position: position.map(|axis| (axis * 1024.0).round_ties_even() / 1024.0),
-            yaw: word(forward[0].atan2(forward[2])),
-            pitch: word((-forward[1]).clamp(-1.0, 1.0).asin()),
-            roll: word(right_y.atan2(up_y)),
+            roll: angle_word(right_y.atan2(up_y)),
+            ..Self::along(position, forward)
+        }
+    }
+
+    /// The place at `position` facing `forward` (a unit vector), level
+    /// across.
+    pub fn along(position: [f64; 3], [x, y, z]: [f64; 3]) -> Self {
+        Self {
+            position: grid(position),
+            yaw: angle_word(x.atan2(z)),
+            pitch: angle_word((-y).clamp(-1.0, 1.0).asin()),
+            roll: 0,
+        }
+    }
+
+    /// The movement state that puts a placeable here.
+    pub fn movement(&self) -> Movement {
+        Movement {
+            position: self.position,
+            yaw: self.yaw,
+            euler_pitch: self.pitch,
+            euler_roll: self.roll,
+            input_frame: Some(NO_INPUT),
+            ..Movement::default()
         }
     }
 
@@ -653,44 +726,68 @@ pub struct MovingBody {
     track: Option<Arc<std::sync::Mutex<TrackMotion>>>,
 }
 
-/// A bounded history of the exact grid positions sent to clients.
+/// A bounded history of the exact places sent to clients
+/// ([`StatePlace::frame`]).
 #[derive(Debug)]
 struct TrackMotion {
-    positions: VecDeque<(f64, [f32; 3])>,
+    places: VecDeque<(f64, ContactFrame)>,
 }
 
 impl TrackMotion {
     const CAPACITY: usize = 256;
 
-    fn new(position: [f32; 3]) -> Self {
-        let mut positions = VecDeque::with_capacity(Self::CAPACITY);
-        positions.push_back((0.0, position));
-        Self { positions }
+    fn new(place: ContactFrame) -> Self {
+        let mut places = VecDeque::with_capacity(Self::CAPACITY);
+        places.push_back((0.0, place));
+        Self { places }
     }
 
-    fn record(&mut self, time: f64, position: [f32; 3]) {
-        if self.positions.back().is_some_and(|&(last, _)| last >= time) {
+    fn record(&mut self, time: f64, place: ContactFrame) {
+        if self.places.back().is_some_and(|&(last, _)| last >= time) {
             return;
         }
-        if self.positions.len() == Self::CAPACITY {
-            self.positions.pop_front();
+        if self.places.len() == Self::CAPACITY {
+            self.places.pop_front();
         }
-        self.positions.push_back((time, position));
+        self.places.push_back((time, place));
     }
 
-    fn at(&self, time: f64) -> [f32; 3] {
-        let &(mut before, mut position) = self.positions.front().expect("initial position");
-        for &(after, next) in self.positions.iter().skip(1) {
+    /// The place at `time`, between two ticks' a share of the way: the
+    /// position along the line, the turn as the normalized blend of the two
+    /// (a tick's turn is a fraction of a degree).
+    fn at(&self, time: f64) -> ContactFrame {
+        let &(mut before, mut place) = self.places.front().expect("the initial place");
+        for &(after, next) in self.places.iter().skip(1) {
             if time <= after {
                 let share = ((time - before) / (after - before)).clamp(0.0, 1.0) as f32;
-                return std::array::from_fn(|axis| {
-                    position[axis] + (next[axis] - position[axis]) * share
-                });
+                return blend(place, next, share);
             }
             before = after;
-            position = next;
+            place = next;
         }
-        position
+        place
+    }
+}
+
+/// `share` of the way from `from` to `to`.
+fn blend(from: ContactFrame, to: ContactFrame, share: f32) -> ContactFrame {
+    let translation = std::array::from_fn(|axis| {
+        from.translation[axis] + (to.translation[axis] - from.translation[axis]) * share
+    });
+    if from.rotation == to.rotation {
+        return ContactFrame {
+            translation,
+            rotation: from.rotation,
+        };
+    }
+    let dot: f32 = (0..4).map(|k| from.rotation[k] * to.rotation[k]).sum();
+    let toward = share.copysign(dot);
+    let turn: [f32; 4] =
+        std::array::from_fn(|k| from.rotation[k] * (1.0 - share) + to.rotation[k] * toward);
+    let length = turn.iter().map(|part| part * part).sum::<f32>().sqrt();
+    ContactFrame {
+        translation,
+        rotation: turn.map(|part| part / length),
     }
 }
 
@@ -704,13 +801,16 @@ impl MovingBody {
 
     fn pose(&self, idle_time: f32, path_time: f64) -> BodyPose<'_> {
         let moves = self.motion.as_ref().map(|motion| motion.moves(idle_time));
-        let (mut translation, rotation) = self
+        let (mut translation, mut rotation) = self
             .path
             .as_ref()
             .and_then(|path| path.place(path_time, self.frame.rotation))
             .unwrap_or((self.frame.translation, self.frame.rotation));
         if let Some(track) = &self.track {
-            translation = track
+            ContactFrame {
+                translation,
+                rotation,
+            } = track
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .at(path_time);
@@ -893,23 +993,27 @@ impl MovingBodies {
         self.bodies.is_empty()
     }
 
-    /// Keep the positions that the next movement packets carry. Paths
-    /// and idle animations keep their existing independent clocks.
-    pub fn record_tracks(&self, world: Option<&lucy_script::placed::MapEntityWorld>, time: f64) {
+    /// Keep where the tracks put `placed`'s placeables, as the next movement
+    /// packets carry them. Paths and idle animations keep their existing
+    /// independent clocks.
+    pub fn record_tracks(
+        &self,
+        placed: &[Arc<PlacedScript>],
+        world: Option<&MapEntityWorld>,
+        time: f64,
+    ) {
         let Some(world) = world else {
             return;
         };
         for (_, body) in &self.bodies {
             if let Some(track) = &body.track
-                && let Some(placed) = world.entity(body.entity)
+                && let Some(placed) = placed.iter().find(|placed| placed.entity() == body.entity)
+                && let Some(place) = placed.state_now(world.entity(body.entity))
             {
-                let position = placed
-                    .position
-                    .map(|axis| ((axis * 1024.0).round_ties_even() / 1024.0) as f32);
                 track
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .record(time, position);
+                    .record(time, place.frame());
             }
         }
     }
@@ -1545,11 +1649,23 @@ struct RawServerPlaceable {
     path: Option<RawPath>,
     /// Native parametric movement, not a client path follower.
     #[serde(default)]
-    track: Option<Vec<crate::objective_data::WaypointData>>,
+    track: Option<Vec<RawWaypoint>>,
     /// The share of its velocity a mover standing on it takes, when it is
     /// a platform ([`PlaceableBody`]).
     #[serde(default)]
     platform: Option<f32>,
+}
+
+/// A waypoint of a track as derived: the cubic's a, b, c to the next one (d
+/// is its position) and the segment's stored length, none on the last; the
+/// barrier flag.
+#[derive(Deserialize)]
+struct RawWaypoint {
+    placeable: u32,
+    position: [f64; 3],
+    curve: Option<[[f64; 3]; 3]>,
+    length: Option<f64>,
+    barrier: bool,
 }
 
 /// A placeable's idle animation start, in 30 fps frames, and rate.

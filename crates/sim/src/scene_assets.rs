@@ -45,7 +45,7 @@ use crate::{
 };
 use lucy_content::{
     heroes::{EyeCatalog, Hero, HeroCatalog, SOLDIER},
-    maps::{GameMap, GameModes, MODES_FILE, SpawnChoice},
+    maps::{GameMap, GameModes, MODES_FILE, ObjectiveKind, SpawnChoice},
     stats::{BoardStats, PlayerStats, StatRules, StatsCatalog, initial_on_fire},
     voice_sets::VoiceCatalog,
 };
@@ -249,7 +249,7 @@ impl Scripts {
         let bot_graphs = bot_graphs.map(Arc::new);
         Ok(Self {
             pools: Arc::new(PoolCatalog::from_graphs(&graphs)?),
-            mode_rules: ModeRulesData::load(&graphs, data)?,
+            mode_rules: ModeRulesData::load(&graphs)?,
             mode_graph_values: ModeGraphValues::read(&graphs)?,
             body_tags: Arc::new(body_tags(&graphs, bot_graphs.as_deref())),
             script_anims: Arc::new(
@@ -704,10 +704,9 @@ impl SceneAssets {
             None => crate::scene::MatchDraws::random(),
         };
         let mode_random = draws.mode_random;
-        let mode_rules =
-            scripts
-                .mode_rules
-                .rules(scripts.graphs.rulesets(), map.mode_guid, mode_random)?;
+        let mode_rules = scripts
+            .mode_rules
+            .rules(scripts.graphs.rulesets(), map.mode_guid)?;
         let objectives = self.objectives.map(&map)?;
         let spawn_rooms = self.map_areas.spawn_rooms(&map);
         let lethal_areas = self.map_areas.lethal_areas(&map, identifiers);
@@ -727,17 +726,22 @@ impl SceneAssets {
             .and_then(|below| map_areas::kill_height(ground.triangles().triangles(), below));
         let safety_net = ground.triangles().lowest() - map_areas::FALL_LIMIT;
         // A mode that plays for objectives needs their data, checked here
-        // rather than when the match begins.
-        if Mode::of(map.mode_guid).is_some_and(Mode::has_objectives)
-            && MatchFlow::new(
-                &map,
-                false,
-                scripts.mode_graph_values,
-                mode_rules,
-                Arc::clone(&objectives),
-                Timers::default(),
-            )
-            .is_none()
+        // rather than when the match begins: the flow's points, and the
+        // payload's track.
+        let tracks = map_areas::tracks(&map, &server_placeables);
+        let trackless = map
+            .objectives_of(ObjectiveKind::Payload)
+            .any(|payload| !tracks.contains_key(&(0x8000_0000 | payload.placeable)));
+        if trackless
+            || Mode::of(map.mode_guid).is_some_and(Mode::has_objectives)
+                && MatchFlow::new(
+                    &map,
+                    scripts.mode_graph_values,
+                    mode_rules,
+                    Arc::clone(&objectives),
+                    Timers::default(),
+                )
+                .is_none()
         {
             return Err(invalid(format!(
                 "{}: the objective data doesn't fit the map's objectives in mode {:016X}",
@@ -759,6 +763,7 @@ impl SceneAssets {
             self.map_areas.entity_references(&map, identifiers),
             map_rays,
             Arc::clone(&volumes),
+            (map.map_guid, tracks),
         );
         let mut scene = PreparedScene {
             respawn: self.respawns.for_mode(map.mode_guid),
@@ -1262,6 +1267,7 @@ impl PreparedScene {
     pub fn advance_placed(&mut self, tick: u32, holds: &[(u32, Option<u8>)]) {
         self.placed_scripts.advance(tick, holds);
         self.moving_bodies.record_tracks(
+            &self.server_placeables,
             self.placed_scripts.world(),
             f64::from(tick) * TICK_PERIOD.as_secs_f64(),
         );
