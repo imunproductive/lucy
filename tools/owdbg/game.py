@@ -18,6 +18,7 @@ from ctypes import wintypes as wt
 from pathlib import Path
 
 from tools import paths
+from tools.gpugame import GpuGameLock
 
 from . import win32 as w
 from .core import Debugger
@@ -138,13 +139,16 @@ class Server:
 
 class _GameLock:
     """One game at a time on this PC: an OS byte lock on GAME_LOCK, shared by every checkout and
-    worktree (the game and the server need fixed ports). Waits up to OWDBG_LOCK_WAIT seconds
-    (default 3600); Windows releases the lock when the process dies."""
+    worktree (the game and the server need fixed ports), then the lock shared with the user's own
+    games (tools/gpugame.py). Waits up to OWDBG_LOCK_WAIT seconds in all (default 3600); Windows
+    releases both locks when the process dies."""
 
     def __init__(self, log):
         self.log, self.fh = log, None
+        self.gpu = GpuGameLock(log)
 
-    def acquire(self):
+    def acquire(self, waiting=None):
+        """`waiting` is called at every poll while another project's game runs."""
         import msvcrt
         import time
         GAME_LOCK.parent.mkdir(parents=True, exist_ok=True)
@@ -155,7 +159,7 @@ class _GameLock:
             try:
                 self.fh.seek(0)
                 msvcrt.locking(self.fh.fileno(), msvcrt.LK_NBLCK, 1)
-                return
+                break
             except OSError:
                 if time.monotonic() > deadline:
                     self.fh.close()
@@ -164,9 +168,15 @@ class _GameLock:
                     self.log(f"[owdbg] waiting for the game lock {GAME_LOCK} (another run is using the game)")
                     told = True
                 time.sleep(5)
+        try:
+            self.gpu.acquire(os.environ.get("LUCY_AGENT") or "lucy", deadline, waiting)
+        except BaseException:
+            self.release()
+            raise
 
     def release(self):
         import msvcrt
+        self.gpu.release()
         if self.fh is not None:
             try:
                 self.fh.seek(0)
