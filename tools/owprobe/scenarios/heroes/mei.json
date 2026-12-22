@@ -1,0 +1,71 @@
+{
+ "hero": "Mei",
+ "graphs": [
+  "05E6",
+  "05FE",
+  "0623",
+  "0622",
+  "0636",
+  "064A"
+ ],
+ "abilities": [
+  {
+   "name": "Endothermic Blaster",
+   "input": "wait 500ms; fire 3s; wait 2s",
+   "seconds": 6.5,
+   "bots": [
+    "Roadhog; 24,0.1,-3; team 2; slot 5"
+   ],
+   "shots": [
+    1.5,
+    3.4
+   ]
+  },
+  {
+   "name": "Icicle",
+   "input": "wait 500ms; fire2 100ms; wait 1500ms; fire2 100ms; wait 1s",
+   "seconds": 4,
+   "bots": [
+    "Roadhog; 24,0.1,1; team 2; slot 5"
+   ],
+   "shots": [
+    1.2
+   ]
+  },
+  {
+   "name": "Cryo-Freeze",
+   "input": "wait 500ms; ability1 100ms; wait 5s",
+   "seconds": 6.5,
+   "bots": [
+    "Roadhog; 24,0.1,1; team 2; slot 5"
+   ],
+   "shots": [
+    2.0
+   ],
+   "cue": [
+    "Damage(Event Player, Null, 150);"
+   ]
+  },
+  {
+   "name": "Blizzard",
+   "input": "look 0 15; wait 500ms; ultimate 100ms; wait 6s",
+   "seconds": 8,
+   "bots": [
+    "Roadhog; 22,0.1,-1; team 2; slot 5"
+   ],
+   "shots": [
+    1.5,
+    4.0
+   ]
+  },
+  {
+   "name": "Ice Wall",
+   "input": "wait 500ms; ability2 100ms; wait 800ms; fire 100ms; wait 6s",
+   "seconds": 8,
+   "shots": [
+    1.2,
+    3.0
+   ]
+  }
+ ]
+}

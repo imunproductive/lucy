@@ -28,6 +28,7 @@ import shutil
 import sys
 import time
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -51,13 +52,14 @@ DEAD = 478  # the body's dead flag #478e (docs/notes/behavior.md, "Death")
 class Bot:
     """A dummy bot: `hero` as the Workshop names it ("Soldier: 76"), standing at `at`, facing `facing` (default
     towards the player). `fire`: he turns to the player and holds Primary Fire (Start Facing, Start Holding
-    Button)."""
+    Button). `hidden`: the map may stand between the player and him (tools.owprobe.ground)."""
     hero: str
     at: tuple
     team: int = 2
     slot: int = 5
     facing: tuple = None
     fire: bool = False
+    hidden: bool = False
 
 
 def vector(v):
@@ -227,9 +229,9 @@ def unsettled(mover, dead, bodies, player_body, at=None, bots=()):
     return problems
 
 
-def _settle(s, at, bots, out, timeout=20.0):
+def settle(s, at, bots, out, timeout=20.0, since=0):
     """Wait until the player (and each bot) is alive and grounded at the scenario point; RuntimeError after
-    `timeout` s, with not-ready.png."""
+    `timeout` s, with not-ready.png. `since`: the byte of the server's log from which on the bots' poses count."""
     from .statescript import entity_vars
     p = s.probe
     end = time.monotonic() + timeout
@@ -237,7 +239,9 @@ def _settle(s, at, bots, out, timeout=20.0):
         last = p.frame().get("last") or {}
         body = last.get("body") or p.info().get("body")
         dead = bool(body) and entity_vars(p, body, {DEAD}).get(DEAD) is True
-        log = (s.state / "play.log").read_text("utf-8", "replace")
+        with open(s.state / "play.log", "rb") as f:
+            f.seek(since)
+            log = f.read().decode("utf-8", "replace")
         problems = unsettled(last.get("mover"), dead, server_bodies(log), f"{body or 0:08X}", at, bots)
         if not problems:
             return
@@ -265,10 +269,13 @@ def _pick(s, hero, out):
     return picked
 
 
-def run(lucy, hero, script, input_text, out, seconds=10.0, at=None, bots=(), hooks=(), scripts=(), reads=(),
-        camera=True, rust_log=None, owner=None, game=None, log=print):
-    """One scenario (see the module's doc); returns the summary, also written to `out`/summary.json. `at` and
-    `bots`: where the script puts the player and the dummy bots, checked before the input (`unsettled`)."""
+@contextmanager
+def open_match(lucy, hero, script, out, at=None, bots=(), rust_log=None, owner=None, game=None, log=print,
+               joined=None):
+    """A session in the Workshop match of `script` (copied to `out`/scenario.workshop) with `hero` picked and
+    everyone standing at his point (`unsettled`): yields (session, the hero's GUID). It holds the agents' game
+    lock until it ends; the server's finished log is then `out`/play.log. `joined(session)` is called once the game
+    runs, before the hero is picked."""
     from .session import Session
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -281,33 +288,50 @@ def run(lucy, hero, script, input_text, out, seconds=10.0, at=None, bots=(), hoo
                       play_args=("--workshop", str(workshop_file)))
     try:
         with session as s:
+            if joined:
+                joined(s)
             picked = _pick(s, hero, out)
-            _settle(s, at, bots, out)
-            body = s.probe.info()["body"]
-            trace(s.probe, seconds, out / "events.jsonl", reads=reads, input_text=input_text, log=log,
-                  scripts=scripts, camera=camera, corrections=True, hooks=hooks)
-            screenshot(s.pid, out / "screenshot.png")
+            settle(s, at, bots, out)
+            yield s, picked
     finally:
         # The state is kept past the session's end for its finished play.log, then removed.
         if session.state is not None:
             if (session.state / "play.log").is_file():
                 shutil.copy2(session.state / "play.log", out / "play.log")
             shutil.rmtree(session.state, ignore_errors=True)
+
+
+def run(lucy, hero, script, input_text, out, seconds=10.0, at=None, bots=(), hooks=(), scripts=(), reads=(),
+        camera=True, rust_log=None, owner=None, game=None, log=print):
+    """One scenario (see the module's doc); returns the summary, also written to `out`/summary.json. `at` and
+    `bots`: where the script puts the player and the dummy bots, checked against the map's geometry before the
+    launch (`ground.check`) and in the match before the input (`unsettled`)."""
+    from . import ground
+    out = Path(out)
+    maps = re.search(r"enabled maps\s*\{\s*([^\n{}]+?)\s*[\n}]", Path(script).read_text("utf-8"))
+    if at is not None and not (maps and ground.check(maps[1], [("this scenario", at, bots, hero)])):
+        log(f"[scenario] no collision cache of {maps and maps[1]}: the points are not checked (tools.owprobe.ground)")
+    with open_match(lucy, hero, script, out, at=at, bots=bots, rust_log=rust_log, owner=owner, game=game,
+                    log=log) as (s, picked):
+        body = s.probe.info()["body"]
+        trace(s.probe, seconds, out / "events.jsonl", reads=reads, input_text=input_text, log=log,
+              scripts=scripts, camera=camera, corrections=True, hooks=hooks)
+        screenshot(s.pid, out / "screenshot.png")
     result = {"hero": f"{picked:016X}", "body": f"{body:08X}", **summarize(out / "events.jsonl", out / "play.log")}
     (out / "summary.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
     return result
 
 
 def parse_bot(text):
-    """'Roadhog; 5.5,1.156,4.9; team 2; slot 5; facing 0,0,-1; fire' -> Bot."""
+    """'Roadhog; 5.5,1.156,4.9; team 2; slot 5; facing 0,0,-1; fire; hidden' -> Bot."""
     fields = [f.strip() for f in text.split(";") if f.strip()]
     if len(fields) < 2:
-        raise argparse.ArgumentTypeError(f"--bot {text!r}: 'HERO; X,Y,Z[; team N][; slot N][; facing X,Y,Z][; fire]'")
+        raise argparse.ArgumentTypeError(f"--bot {text!r}: 'HERO; X,Y,Z[; team N][; slot N][; facing X,Y,Z][; fire][; hidden]'")
     options = {"hero": fields[0], "at": parse_vector(fields[1])}
     for field in fields[2:]:
         key, _, value = field.partition(" ")
-        if key == "fire" and not value:
-            options["fire"] = True
+        if key in ("fire", "hidden") and not value:
+            options[key] = True
         elif key in ("team", "slot"):
             options[key] = int(value)
         elif key == "facing":

@@ -214,12 +214,13 @@ CORRECTION_HOOKS = (
 
 
 def trace(p, seconds, out, every=1, reads=(), input_text=None, log=print, scripts=(), camera=True,
-          corrections=False, names=True, hooks=()):
+          corrections=False, names=True, hooks=(), started=None):
     """Record frame samples (and any hook records) for `seconds` into a JSONL file; with `input_text` the input
     script starts with the trace; `scripts` graphs are recorded each frame (Probe.sampler); `corrections` hooks
     the client's correction points for the trace (`compare`); `hooks` are more (name, address, Probe.hook options)
     for the trace. Each hook's id and name go into the file as a "hook <id> <name>" note. With `names` the file
-    ends with a `names` record (the recorded states' classes and variables' names). Returns (frames, hits)."""
+    ends with a `names` record (the recorded states' classes and variables' names). `started` is called once the hooks
+    are in and the input is sent. Returns (frames, hits)."""
     p.sampler(every=every, reads=list(reads), scripts=list(scripts), camera=camera)
     seq = p.note(f"trace starts ({seconds} s)")
     installed = []
@@ -229,6 +230,8 @@ def trace(p, seconds, out, every=1, reads=(), input_text=None, log=print, script
         p.note(f"hook {hook['id']} {role}")
     if input_text:
         p.input(script.parse(input_text), clear=True)
+    if started:
+        started()
     frames = hits = 0
     recorded = {}
     try:
