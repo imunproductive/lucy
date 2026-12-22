@@ -1741,14 +1741,29 @@ fn flight_rows_preserve_hook_propagation_and_settle_the_default_spring() {
     body.mover.posture.pin_spring(0.5);
     let flight = Behaviour::Flight(Flight { control: 1.0 });
     let requests = [0, 1].map(|node_rid| BehaviourRequest {
-        key: MoveKey { instance: 1, raw_state: node_rid, node_rid, activation: 1 },
+        key: MoveKey {
+            instance: 1,
+            raw_state: node_rid,
+            node_rid,
+            activation: 1,
+        },
         priority: f32::from(node_rid),
         start_frame: Some(1),
+        end_frame: None,
         params: &flight,
     });
-    body.mover.step_pose_requests(body.rays.index(), Command {
-        frame: 1, buttons: JUMP, ..Command::default()
-    }, TICK, requests.into_iter()).unwrap();
+    body.mover
+        .step_pose_requests(
+            body.rays.index(),
+            Command {
+                frame: 1,
+                buttons: JUMP,
+                ..Command::default()
+            },
+            TICK,
+            requests.into_iter(),
+        )
+        .unwrap();
     // B52B70 uses ground acceleration: 35 * 5.5 * .016 = 3.08,
     // rounded once to the native 1/1024 grid. Two active Flight rows
     // must not accelerate twice, nor fall back to ordinary gravity.
@@ -1759,12 +1774,101 @@ fn flight_rows_preserve_hook_propagation_and_settle_the_default_spring() {
     // decodes to .5000152587890625; the native f32 spring recurrence gives
     // .37434858083724976, encoded back to .374298095703125.
     assert_eq!(body.mover.posture.spring_offset().to_bits(), 0x3ebf_a400);
-    assert_eq!(body.mover.posture.spring_speed(), -7.854_492_187_5);
+    // Compared in f64: -8043/1024 exactly.
+    assert_eq!(
+        f64::from(body.mover.posture.spring_speed()),
+        -7.854_492_187_5
+    );
     assert!(body.mover.pose().move_to.is_none());
     assert!(body.mover.pose().nav_path.is_none());
     assert!(body.mover.move_ends().is_empty());
-    body.mover.step_pose_requests(body.rays.index(), stand(2), TICK,
-        std::iter::empty::<BehaviourRequest<'_>>()).unwrap();
+    body.mover
+        .step_pose_requests(
+            body.rays.index(),
+            stand(2),
+            TICK,
+            std::iter::empty::<BehaviourRequest<'_>>(),
+        )
+        .unwrap();
     // Ending the row restores ordinary gravity on the very next pose.
     assert_eq!(body.velocity()[1], 2.799_804_687_5);
+
+    // An earlier kind3 must really acquire and claim slot8 before kind16.
+    // Both leave slot10 unhandled: B4B1D0 settles once, not once inside
+    // Wall's ordinary posture transition and again after Flight's hold.
+    let wall = Behaviour::WallClimb(super::wall_climb::WallClimb {
+        wall_cosine: 0.5,
+        reach: 0.8,
+        outer_reach: 0.8,
+        facing_cosine: 0.0,
+        from_ground: true,
+        profile: super::wall_climb::Profile {
+            identifier: 0x4ea,
+            direction: [0.0, 1.0, 0.0],
+            acceleration: [0.0, 1.0],
+            half_angle: 30.0 * super::wall_climb::RADIANS,
+            start_cosine: 0.5,
+            hold_cosine: 0.5,
+            minimum_up: 4.5,
+            seconds: 1.0,
+            gravity_after: 1.5,
+            slowdown_after: 0.5,
+            slowdown_inverse: 5.0,
+            require_input: true,
+            allow_initial_opposed: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let contacts = ContactWorld::new(vec![
+        StaticShape::new(
+            StaticGeometry::Round {
+                shape: crate::contact::round::RoundShape::Capsule(crate::contact::round::Capsule {
+                    a: [0.0, 0.0, 1.2],
+                    b: [0.0, 20.0, 1.2],
+                    radius: 0.5,
+                }),
+                mask: MOVER,
+            },
+            None,
+            0,
+        )
+        .unwrap(),
+    ])
+    .unwrap();
+    let mut climbing = Mover::new(
+        body.mover.base,
+        Arc::new(contacts),
+        [0.0, 10.0, 0.0],
+        0,
+        MOVER,
+    )
+    .unwrap();
+    climbing.posture.pin_spring(0.5);
+    let wall_request = BehaviourRequest {
+        key: MoveKey {
+            instance: 1,
+            raw_state: 2,
+            node_rid: 2,
+            activation: 1,
+        },
+        priority: -1.0,
+        start_frame: Some(1),
+        end_frame: None,
+        params: &wall,
+    };
+    climbing
+        .step_pose_requests(
+            body.rays.index(),
+            run(1),
+            TICK,
+            [wall_request, requests[0]].into_iter(),
+        )
+        .unwrap();
+    assert_eq!(climbing.pose().wall_climb.unwrap().phase, 3);
+    assert!(!climbing.native.rows[0].posture_claimed);
+    // Identical pre-slot10 feet, stance and pinned spring to the fixture
+    // above: retain the independently derived native f32/grid result.
+    assert_eq!(climbing.posture.spring_offset().to_bits(), 0x3ebf_a400);
+    assert_eq!(f64::from(climbing.posture.spring_speed()), -7.854_492_187_5);
 }

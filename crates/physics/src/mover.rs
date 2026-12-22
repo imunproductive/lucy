@@ -1238,6 +1238,9 @@ mod tests {
             )
             .unwrap();
         let carry = mover.reparent(probe.ground.and(probe.shape), start, dt as f32);
+        let anchor = mover
+            .posture
+            .spring_anchor(mover.pose.position[1], &mover.base);
         mover
             .posture
             .advance(
@@ -1256,6 +1259,13 @@ mod tests {
                 |radius, top| mover.body.try_resize(radius, top),
             )
             .unwrap();
+        mover.posture.settle_spring(
+            anchor,
+            mover.pose.position[1],
+            &mover.base,
+            &settings,
+            dt as f32,
+        );
         let normal = probe.ground.map_or([0.0, 1.0, 0.0], |hit| hit.normal);
         let ground = mover.posture.ground();
         let before = velocity_step(

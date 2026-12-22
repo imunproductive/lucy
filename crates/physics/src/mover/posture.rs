@@ -223,7 +223,8 @@ impl Posture {
         values: &MoverSettings,
         dt: f32,
     ) {
-        self.spring.settle(start, feet, pogo(base, self.crouched()), values, dt);
+        self.spring
+            .settle(start, feet, pogo(base, self.crouched()), values, dt);
     }
 
     /// A frame a `MoveTo` move drives (mover behaviour kind 1, phases 1 and

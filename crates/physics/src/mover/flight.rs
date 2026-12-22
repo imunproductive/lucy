@@ -51,7 +51,12 @@ fn normalize(value: [f32; 3]) -> [f32; 3] {
 
 impl Flight {
     /// Slot11: the incoming handled bit is not a reason to remove this row.
-    pub(super) fn velocity(self, handled: bool, previous: [f32; 3], frame: Frame<'_>) -> Option<[f32; 3]> {
+    pub(super) fn velocity(
+        self,
+        handled: bool,
+        previous: [f32; 3],
+        frame: Frame<'_>,
+    ) -> Option<[f32; 3]> {
         if handled {
             return None;
         }
@@ -69,7 +74,11 @@ impl Flight {
                 direction = [0.0, if frame.jump { 1.0 } else { -1.0 }, 0.0];
                 forward = 1.0;
             } else {
-                let bias = if frame.jump == (forward > 0.0) { self.control } else { -self.control };
+                let bias = if frame.jump == (forward > 0.0) {
+                    self.control
+                } else {
+                    -self.control
+                };
                 direction[1] += bias;
             }
         }
@@ -84,11 +93,16 @@ impl Flight {
         let vertical_speed = dot(previous, up);
         let vertical = scale(up, vertical_speed);
         let across = sub(previous, vertical);
-        let friction_vector = if data.gravity_scale == 0.0 { previous } else { across };
+        let friction_vector = if data.gravity_scale == 0.0 {
+            previous
+        } else {
+            across
+        };
         let (friction_direction, speed) = unit_length(friction_vector);
         let speed = speed.max(0.0);
         let rate = ((speed - data.decel_air_base_speed as f32).max(0.0)
-            * data.decel_air_per_speed as f32) * frame.base_forward
+            * data.decel_air_per_speed as f32)
+            * frame.base_forward
             + data.decel_air_base as f32 * data.run_forward as f32;
         let braking = speed.min(frame.dt * rate);
         let mut velocity = if dot(friction_vector, friction_vector) >= SMALL {
@@ -96,9 +110,15 @@ impl Flight {
         } else {
             previous
         };
-        let terminal = if vertical_speed > 0.0 { data.terminal_velocity_up } else { data.terminal_velocity } as f32;
+        let terminal = if vertical_speed > 0.0 {
+            data.terminal_velocity_up
+        } else {
+            data.terminal_velocity
+        } as f32;
         if terminal > CAP_TINY {
-            let coefficient = -(((10.0 * data.gravity_scale as f32) / (terminal * terminal)) * vertical_speed).abs();
+            let coefficient = -(((10.0 * data.gravity_scale as f32) / (terminal * terminal))
+                * vertical_speed)
+                .abs();
             let mut drag = scale(scale(vertical, coefficient), frame.dt);
             let (_, drag_length) = unit_length(drag);
             let (_, velocity_length) = unit_length(velocity);
@@ -108,21 +128,39 @@ impl Flight {
             velocity = add(velocity, drag);
         }
         if lateral * lateral + forward * forward >= SMALL {
-            let forward_speed = if forward > 0.0 { data.run_forward } else { data.run_backward } as f32;
-            let wish = add(scale(right, lateral * data.run_strafe as f32), scale(ahead, forward * forward_speed));
+            let forward_speed = if forward > 0.0 {
+                data.run_forward
+            } else {
+                data.run_backward
+            } as f32;
+            let wish = add(
+                scale(right, lateral * data.run_strafe as f32),
+                scale(ahead, forward * forward_speed),
+            );
             let (wish_direction, wish_length) = unit_length(wish);
             let cosine = dot(ahead, wish_direction);
-            let directional_speed = data.run_strafe as f32 + cosine.abs()
-                * (if cosine > 0.0 { data.run_forward } else { data.run_backward } as f32 - data.run_strafe as f32);
+            let directional_speed = data.run_strafe as f32
+                + cosine.abs()
+                    * (if cosine > 0.0 {
+                        data.run_forward
+                    } else {
+                        data.run_backward
+                    } as f32
+                        - data.run_strafe as f32);
             let wish_speed = wish_length.min(directional_speed);
             let (_, speed) = unit_length(velocity);
-            let desired = if wish_speed > 0.0 { speed.max(wish_speed) } else { wish_speed };
+            let desired = if wish_speed > 0.0 {
+                speed.max(wish_speed)
+            } else {
+                wish_speed
+            };
             let difference = sub(scale(wish_direction, desired), velocity);
             let squared = dot(difference, difference);
             if squared > SMALL && desired > 0.0 {
                 let difference_length = squared * reciprocal_length(squared);
                 if difference_length > 0.0 {
-                    let acceleration = (data.accel_ground as f32 * data.run_forward as f32) * frame.dt;
+                    let acceleration =
+                        (data.accel_ground as f32 * data.run_forward as f32) * frame.dt;
                     let fraction = (acceleration / difference_length).clamp(0.0, 1.0);
                     let mut next = add(scale(difference, fraction), velocity);
                     if speed > EPSILON && dot(wish_direction, velocity) > 0.0 {
@@ -147,18 +185,46 @@ mod tests {
     fn handled_flight_returns_default_without_touching_velocity() {
         let settings = MoverSettings::default();
         let input = MotionInput::from(&Command::default());
-        assert_eq!(Flight { control: 1.0 }.velocity(true, [1.0, 2.0, 3.0], Frame {
-            input, jump: true, crouch: false, settings: &settings, base_forward: 5.5, dt: 0.016,
-        }), None);
+        assert_eq!(
+            Flight { control: 1.0 }.velocity(
+                true,
+                [1.0, 2.0, 3.0],
+                Frame {
+                    input,
+                    jump: true,
+                    crouch: false,
+                    settings: &settings,
+                    base_forward: 5.5,
+                    dt: 0.016,
+                }
+            ),
+            None
+        );
     }
 
     #[test]
     fn unhandled_flight_suppresses_gravity_and_does_not_count_as_hover() {
-        let settings = MoverSettings { gravity_scale: 0.0, decel_air_base: 0.0,
-            decel_air_per_speed: 0.0, ..MoverSettings::default() };
+        let settings = MoverSettings {
+            gravity_scale: 0.0,
+            decel_air_base: 0.0,
+            decel_air_per_speed: 0.0,
+            ..MoverSettings::default()
+        };
         let input = MotionInput::from(&Command::default());
-        assert_eq!(Flight { control: 1.0 }.velocity(false, [1.0, 2.0, 3.0], Frame {
-            input, jump: false, crouch: false, settings: &settings, base_forward: 5.5, dt: 0.016,
-        }), Some([1.0, 2.0, 3.0]));
+        assert_eq!(
+            Flight { control: 1.0 }.velocity(
+                false,
+                [1.0, 2.0, 3.0],
+                Frame {
+                    input,
+                    jump: false,
+                    crouch: false,
+                    settings: &settings,
+                    base_forward: 5.5,
+                    dt: 0.016,
+                }
+            ),
+            Some([1.0, 2.0, 3.0])
+        );
     }
 }

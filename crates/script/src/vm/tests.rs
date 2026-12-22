@@ -4676,37 +4676,65 @@ fn move_to_preserves_fixed_point_blocks_for_both_authority_modes() {
 }
 
 #[test]
-fn flight_bakes_native_control_once_and_removes_the_request_on_end() {
+fn flight_bakes_native_control_once_and_preserves_its_scheduled_end() {
     for (config, expected) in [
         (Json::Null, 1.0),
-        (json!({"$":"STUConfigVarDynamic","m_identifier":111,"m_60DB8F99":1}), 0.0),
+        (
+            json!({"$":"STUConfigVarDynamic","m_identifier":111,"m_60DB8F99":1}),
+            0.0,
+        ),
         (json!({"$":"STUConfigVarFloat","m_value":0.5}), 0.5),
     ] {
-        let mut component = start(external_state_fixture("STU_C1BA7545", json!({
-            "m_2166C07A":config,
-            "m_priority":{"$":"STUConfigVarInt","m_value":-1},
-        })), 100, &mut EmptyWorld);
+        let mut component = start(
+            external_state_fixture(
+                "STU_C1BA7545",
+                json!({
+                    "m_2166C07A":config,
+                    "m_priority":{"$":"STUConfigVarInt","m_value":-1},
+                }),
+            ),
+            100,
+            &mut EmptyWorld,
+        );
         assert!(component.begin_state(1, 0, &mut EmptyWorld).unwrap());
-        let requests = component.move_requests();
+        let requests = component.take_move_requests(100);
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].priority, -1.0);
-        assert_eq!(requests[0].start_frame, 1);
-        assert_eq!(requests[0].params, lucy_physics::mover::Behaviour::Flight(
-            lucy_physics::mover::flight::Flight { control: expected }
-        ));
-        component.set_entity_variable(111, Value::Float(3.0), &mut EmptyWorld).unwrap();
+        assert_eq!(requests[0].start_frame, 101);
+        assert_eq!(
+            requests[0].params,
+            lucy_physics::mover::Behaviour::Flight(lucy_physics::mover::flight::Flight {
+                control: expected
+            })
+        );
+        component
+            .set_entity_variable(111, Value::Float(3.0), &mut EmptyWorld)
+            .unwrap();
         component.advance_frame(101, &mut EmptyWorld).unwrap();
         // C1BA7545 uses C407D0, not C4CA20's updating block lifecycle.
-        assert_eq!(component.move_requests(), requests);
+        assert_eq!(component.take_move_requests(101), requests);
         assert!(component.end_state(1, 0, true, &mut EmptyWorld).unwrap());
-        assert!(component.move_requests().is_empty());
+        let retired = component.take_move_requests(101);
+        assert_eq!(
+            retired,
+            [MoveRequest {
+                end_frame: Some(102),
+                ..requests[0]
+            }]
+        );
         assert!(component.begin_state(1, 0, &mut EmptyWorld).unwrap());
-        assert_eq!(component.move_requests()[0].activation, 2);
+        let restarted = component.take_move_requests(101);
+        assert_eq!(restarted.len(), 2);
+        assert_eq!(restarted[0].activation, 2);
+        assert_eq!(restarted[0].start_frame, 102);
+        assert_eq!(restarted[1], retired[0]);
         if config.get("$").and_then(Json::as_str) == Some("STUConfigVarDynamic") {
-            assert_eq!(component.move_requests()[0].params,
-                lucy_physics::mover::Behaviour::Flight(
-                    lucy_physics::mover::flight::Flight { control: 3.0 }
-                ));
+            assert_eq!(
+                restarted[0].params,
+                lucy_physics::mover::Behaviour::Flight(lucy_physics::mover::flight::Flight {
+                    control: 3.0
+                })
+            );
         }
     }
 }

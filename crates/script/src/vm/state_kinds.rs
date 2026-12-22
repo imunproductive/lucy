@@ -808,7 +808,11 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             self.evaluate(key.instance, node, config, None)
                 .map_or(1.0, |value| expr::to_float(&value) as f32)
         };
-        self.register_movement(key, node, Behaviour::Flight(lucy_physics::mover::flight::Flight { control }));
+        self.register_movement(
+            key,
+            node,
+            Behaviour::Flight(lucy_physics::mover::flight::Flight { control }),
+        );
     }
 
     /// A number field of a `MoveTo`: `unset` when the node has none, None
