@@ -183,29 +183,47 @@ fn explore_props() {
         .unwrap()
         .with_collision_folder(folder.path())
         .with_collision_build(Arc::new(|map, name| {
-            let install =
-                lucy_assets::Install::open(&lucy_testkit::game_dir(), "enUS").unwrap();
+            let install = lucy_assets::Install::open(&lucy_testkit::game_dir(), "enUS").unwrap();
             Ok(CollisionFiles {
-                movement: lucy_assets::collision_cache(&install, map, name).unwrap().bytes,
+                movement: lucy_assets::collision_cache(&install, map, name)
+                    .unwrap()
+                    .bytes,
                 rays: lucy_assets::ray_cache(&install, map, name).unwrap().bytes,
             })
         }));
     for (map, mode, name) in [
+        (0x0800_0000_0000_0891, crate::match_flow::ASSAULT, "Assault"),
         (0x0800_0000_0000_0165, crate::match_flow::ASSAULT, "Assault"),
-        (0x0800_0000_0000_02AF, crate::match_flow::HYBRID, "Hybrid"),
     ] {
         let map = catalog.game_map(map, mode, name, false, &[6, 6]).unwrap();
         let started = std::time::Instant::now();
-        let mut scene = assets.prepare(map).unwrap();
-        eprintln!("== prepared first {:?}", started.elapsed());
+        drop(assets.prepare(map.clone()).unwrap());
+        let built = started.elapsed();
+        let scene = assets.prepare(map).unwrap();
+        eprintln!(
+            "== prepared first {built:?}, again {:?}",
+            started.elapsed() - built
+        );
         let props: Vec<_> = scene
             .breakables
             .client_made()
-            .map(|prop| (prop.entity, prop.frame.translation.map(f64::from)))
+            .map(|prop| {
+                let stands: Vec<_> = prop.parts().iter().map(|part| part.stands).collect();
+                // The middle of a 2 m rail along its own x.
+                let turn = prop.frame.rotation.map(f64::from);
+                let along = crate::bot_animation::rotate(turn, [1.0, 0.0, 0.0]);
+                let at = prop.frame.translation.map(f64::from);
+                let middle = if stands.contains(&Stands::OnceBroken) {
+                    [at[0] + along[0], at[1], at[2] + along[2]]
+                } else {
+                    at
+                };
+                (prop.entity, middle, stands)
+            })
             .collect();
         let body = scene.heroes().get(SOLDIER).unwrap().body;
         let settings = *scene.movers.for_body(Some(body));
-        for (entity, [x, y, z]) in props {
+        for (entity, [x, y, z], stands) in props {
             for eighth in 0..8 {
                 let (dx, dz) = (f64::from(eighth) * std::f64::consts::FRAC_PI_4).sin_cos();
                 let feet = [x - 3.0 * dx, y + 0.05, z - 3.0 * dz];
@@ -247,25 +265,28 @@ fn explore_props() {
                 if stopped > 3.0 || low < y - 0.3 {
                     continue;
                 }
-                let parts: Vec<_> = scene
-                    .placeable_rays
-                    .parts_of(entity);
-                for &(group, part) in &parts {
-                    scene.placeable_rays.set_model_part_enabled(group, part, false);
-                }
+                let parts: Vec<_> = scene.placeable_rays.parts_of(entity);
+                let set = |broken: bool| {
+                    for (&(group, part), stands) in parts.iter().zip(&stands) {
+                        let on = match stands {
+                            Stands::Always => true,
+                            Stands::UntilBroken => !broken,
+                            Stands::OnceBroken => broken,
+                        };
+                        scene.placeable_rays.set_model_part_enabled(group, part, on);
+                    }
+                };
+                set(true);
                 let (free, side, low) = walk(&scene);
-                for &(group, part) in &parts {
-                    scene.placeable_rays.set_model_part_enabled(group, part, true);
-                }
+                set(false);
                 if free > 5.0 && low > y - 0.3 {
                     eprintln!(
-                        "FOUND {entity:08X} at {x:.3},{y:.3},{z:.3} eighth {eighth} feet {feet:?} \
+                        "FOUND {stands:?} {entity:08X} at {x:.3},{y:.3},{z:.3} eighth {eighth} feet {feet:?} \
                          stopped {stopped:.3} free {free:.3} side {side:.3}"
                     );
                 }
             }
         }
-        let _ = &mut scene;
     }
 }
 
@@ -275,7 +296,7 @@ fn explore_props() {
 #[test]
 #[ignore = "requires the derived 104319 data"]
 fn a_range_prop_stops_shots_projectiles_and_players_until_it_breaks() {
-    use crate::combat::{Combat, ShotContext, Shooter};
+    use crate::combat::{Combat, Shooter, ShotContext};
     use crate::projectile_flight::ProjectileFlight;
     use lucy_script::weapons::{ActorRadii, DamageTags, HitDefinition, ProjectileBallistics};
 
@@ -291,141 +312,141 @@ fn a_range_prop_stops_shots_projectiles_and_players_until_it_breaks() {
         .translation
         .map(f64::from);
     for eighth in 0..8 {
-    let (dx, dz) = (f64::from(eighth) * std::f64::consts::FRAC_PI_4).sin_cos();
-    let direction = [dx, 0.0, dz];
-    let feet = [x - 3.0 * dx, y, z - 3.0 * dz];
-    let origin = [feet[0], feet[1] + 1.55, feet[2]];
-    let rifle = HitDefinition {
-        amount: 19.0,
-        physical: PhysicalImpact {
-            magnitude: 10.0,
-            severity: 2,
-        },
-        loadout: None,
-        critical: 2.0,
-        falloff: None,
-        tags: DamageTags::NONE,
-        allies: false,
-        damage: true,
-        filter: None,
-        aura: None,
-        knockback: None,
-    };
-    let context = |tick| ShotContext {
-        quanta: RETAIL_QUANTA,
-        tick,
-        now: Duration::ZERO,
-    };
-    let shooter = Shooter {
-        source: 0xa000_0101,
-        team: 0,
-        bot: false,
-    };
-    // How far along `direction` the shot, a projectile that breaks nothing
-    // and a walking Soldier: 76 get within 6 m.
-    let reaches = |scene: &mut PreparedScene, combat: &mut Combat| {
-        let wall = scene
-            .projectile_wall(origin, direction, 6.0, None, MapShape::Ray)
-            .unwrap();
-        let mut flight = ProjectileFlight::new(
-            ProjectileBallistics {
-                speed: 60.0,
-                lifetime: 0.1,
-                range: None,
-                definition: None,
-                direct: Some(HitDefinition {
-                    physical: PhysicalImpact::NONE,
-                    ..rifle.clone()
-                }),
-                blast: None,
-                actor_radii: ActorRadii::default(),
-                body_continuations: 0,
-                map_radius: 0.0,
-                gravity: 0.0,
-                stick: None,
-                bounce: None,
-                landing: None,
-                unmodelled: Vec::new(),
-                ray_profile: None,
+        let (dx, dz) = (f64::from(eighth) * std::f64::consts::FRAC_PI_4).sin_cos();
+        let direction = [dx, 0.0, dz];
+        let feet = [x - 3.0 * dx, y, z - 3.0 * dz];
+        let origin = [feet[0], feet[1] + 1.55, feet[2]];
+        let rifle = HitDefinition {
+            amount: 19.0,
+            physical: PhysicalImpact {
+                magnitude: 10.0,
+                severity: 2,
             },
-            origin,
-            direction,
-            Some(1000),
-        )
-        .unwrap();
-        let end = (1001..1020)
-            .find_map(|tick| {
-                combat
-                    .step_projectile(
-                        scene,
-                        shooter,
-                        None,
-                        &mut flight,
-                        context(tick),
-                        &mut Vec::new(),
-                        |_, _, _| false,
-                    )
-                    .unwrap()
-            })
-            .unwrap();
-        let body = scene.heroes().get(SOLDIER).unwrap().body;
-        let yaw = (dx.atan2(dz) / std::f64::consts::TAU * 65_536.0).round() as i32;
-        let mut mover = Mover::new(
-            *scene.movers.for_body(Some(body)),
-            Arc::clone(scene.contacts.as_ref().unwrap()),
-            feet,
-            yaw,
-            0x08,
-        )
-        .unwrap();
-        for frame in 1000..1060 {
-            let command = Command {
-                frame,
-                forward: 127,
-                yaw,
-                ..Command::default()
-            };
-            mover
-                .step(scene.movement_index(), command, TICK, |_, _| {})
-                .unwrap();
-        }
-        let along = |to: [f64; 3], from: [f64; 3]| {
-            (to[0] - from[0]) * direction[0] + (to[2] - from[2]) * direction[2]
+            loadout: None,
+            critical: 2.0,
+            falloff: None,
+            tags: DamageTags::NONE,
+            allies: false,
+            damage: true,
+            filter: None,
+            aura: None,
+            knockback: None,
         };
-        eprintln!("{wall:?} {end:?} {:?}", mover.pose().position);
-        (
-            wall,
-            along(end.point, origin),
-            along(mover.pose().position, feet),
-        )
-    };
-    let alive = |scene: &PreparedScene| scene.map_bits().unwrap().bytes[1];
-    let intact = reaches(&mut scene, &mut combat);
-    let shoot = |scene: &mut PreparedScene, combat: &mut Combat, tick| {
-        combat
-            .bot_hitscan(
-                scene,
-                shooter,
+        let context = |tick| ShotContext {
+            quanta: RETAIL_QUANTA,
+            tick,
+            now: Duration::ZERO,
+        };
+        let shooter = Shooter {
+            source: 0xa000_0101,
+            team: 0,
+            bot: false,
+        };
+        // How far along `direction` the shot, a projectile that breaks nothing
+        // and a walking Soldier: 76 get within 6 m.
+        let reaches = |scene: &mut PreparedScene, combat: &mut Combat| {
+            let wall = scene
+                .projectile_wall(origin, direction, 6.0, None, MapShape::Ray)
+                .unwrap();
+            let mut flight = ProjectileFlight::new(
+                ProjectileBallistics {
+                    speed: 60.0,
+                    lifetime: 0.1,
+                    range: None,
+                    definition: None,
+                    direct: Some(HitDefinition {
+                        physical: PhysicalImpact::NONE,
+                        ..rifle.clone()
+                    }),
+                    blast: None,
+                    actor_radii: ActorRadii::default(),
+                    body_continuations: 0,
+                    map_radius: 0.0,
+                    gravity: 0.0,
+                    stick: None,
+                    bounce: None,
+                    landing: None,
+                    unmodelled: Vec::new(),
+                    ray_profile: None,
+                },
                 origin,
                 direction,
-                100.0,
-                rifle.clone(),
-                ActorRadii::default(),
-                0.0,
-                None,
-                context(tick),
-                None,
+                Some(1000),
             )
-            .unwrap()
-    };
-    eprintln!("== {eighth} {direction:?} {feet:?} {intact:?}");
-    if eighth == 7 {
-        shoot(&mut scene, &mut combat, 2000);
-        shoot(&mut scene, &mut combat, 2010);
-        eprintln!("{:?}", alive(&scene));
-        eprintln!("{:?}", reaches(&mut scene, &mut combat));
-        panic!();
-    }
+            .unwrap();
+            let end = (1001..1020)
+                .find_map(|tick| {
+                    combat
+                        .step_projectile(
+                            scene,
+                            shooter,
+                            None,
+                            &mut flight,
+                            context(tick),
+                            &mut Vec::new(),
+                            |_, _, _| false,
+                        )
+                        .unwrap()
+                })
+                .unwrap();
+            let body = scene.heroes().get(SOLDIER).unwrap().body;
+            let yaw = (dx.atan2(dz) / std::f64::consts::TAU * 65_536.0).round() as i32;
+            let mut mover = Mover::new(
+                *scene.movers.for_body(Some(body)),
+                Arc::clone(scene.contacts.as_ref().unwrap()),
+                feet,
+                yaw,
+                0x08,
+            )
+            .unwrap();
+            for frame in 1000..1060 {
+                let command = Command {
+                    frame,
+                    forward: 127,
+                    yaw,
+                    ..Command::default()
+                };
+                mover
+                    .step(scene.movement_index(), command, TICK, |_, _| {})
+                    .unwrap();
+            }
+            let along = |to: [f64; 3], from: [f64; 3]| {
+                (to[0] - from[0]) * direction[0] + (to[2] - from[2]) * direction[2]
+            };
+            eprintln!("{wall:?} {end:?} {:?}", mover.pose().position);
+            (
+                wall,
+                along(end.point, origin),
+                along(mover.pose().position, feet),
+            )
+        };
+        let alive = |scene: &PreparedScene| scene.map_bits().unwrap().bytes[1];
+        let intact = reaches(&mut scene, &mut combat);
+        let shoot = |scene: &mut PreparedScene, combat: &mut Combat, tick| {
+            combat
+                .bot_hitscan(
+                    scene,
+                    shooter,
+                    origin,
+                    direction,
+                    100.0,
+                    rifle.clone(),
+                    ActorRadii::default(),
+                    0.0,
+                    None,
+                    context(tick),
+                    None,
+                )
+                .unwrap()
+        };
+        eprintln!("== {eighth} {direction:?} {feet:?} {intact:?}");
+        if eighth == 7 {
+            shoot(&mut scene, &mut combat, 2000);
+            shoot(&mut scene, &mut combat, 2010);
+            eprintln!("{:?}", alive(&scene));
+            eprintln!("{:?}", reaches(&mut scene, &mut combat));
+            panic!();
+        }
     }
 }
 

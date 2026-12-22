@@ -2165,6 +2165,82 @@ fn pump_within(
     }
 }
 
+/// Soldier: 76's rifle breaks the Range's prop `C0000053` (bit 15,
+/// durability 15) at the second shot (`0254` authors magnitude 10, severity
+/// 2), and his client gets its byte. A player who joins afterwards gets the
+/// whole map's bytes as they are then.
+#[test]
+#[ignore = "requires the derived 104319 data"]
+fn a_late_joiner_gets_the_props_a_rifle_broke() {
+    use lucy_wire::commands::FIRE;
+
+    let assets = lucy_sim::scene_assets::SceneAssets::load(lucy_testkit::runtime_dir()).unwrap();
+    let map = GameMap {
+        spawns: vec![lucy_content::maps::Spawn {
+            team: None,
+            position: [0.0; 3],
+            yaw: 0.0,
+        }],
+        ..GameMap::practice_range()
+    };
+    let yaw = (map.spawns[0].yaw * 65536.0 / 360.0).round() as i32 as i16;
+    let (mut server, schemas, [mut soldier], _) =
+        practice_world_on(map, [("soldier#1111", 0, "Soldier: 76")], &assets, |_| {});
+    let mut next = soldier.tick + 1;
+    let mut play = |soldier: &mut Watcher, buttons, ticks| {
+        for tick in 0..ticks {
+            let buttons = if tick == 0 { buttons } else { 0 };
+            send_input(soldier, &mut next, yaw, 0, buttons, false);
+            soldier.pump(&schemas);
+        }
+    };
+    play(&mut soldier, 0, 60);
+    let whole: BTreeMap<u8, u8> = (0..soldier.alive.len() as u8).map(|k| (k, 0xFF)).collect();
+    assert!(soldier.alive.len() > 1);
+    assert_eq!(soldier.alive, whole);
+    play(&mut soldier, FIRE, 60);
+    assert_eq!(soldier.alive, whole, "one shot takes 10 of its 15");
+    play(&mut soldier, FIRE, 60);
+    let broken = BTreeMap::from_iter(whole.into_iter().chain([(1, 0x7F)]));
+    assert_eq!(soldier.alive, broken);
+
+    let joiner = WorldPlayer {
+        player: player().pop().unwrap(),
+        card: PlayerCard::default(),
+        hero: 0,
+    };
+    let joined = server.join_match(MATCH, vec![joiner]).unwrap().unwrap();
+    let mut client = Client::new(&server, &joined[0]);
+    client.handshake();
+    let mut late = Watcher {
+        client,
+        owner: player_entity(1),
+        tick: 0,
+        sequences: HashSet::new(),
+        datagrams: Vec::new(),
+        ticks: Vec::new(),
+        alive: BTreeMap::new(),
+    };
+    let both = &mut [&mut soldier, &mut late];
+    pump_until(both, &schemas, "his instance", |watchers| {
+        watchers[1].datagrams.iter().any(|(messages, _)| {
+            messages.iter().any(|message| {
+                message.id == 20300 && message.fields[&0x80] != Value::Struct(Fields::new())
+            })
+        })
+    });
+    // Nothing before his client has the map.
+    assert!(both[1].alive.is_empty());
+    let loaded = encode(&schemas, 21602, &Fields::new()).unwrap();
+    let mut payload = BitWriter::new();
+    write_channel(&mut payload, &[(0, loaded)], &[]).unwrap();
+    both[1].client.send(ACK, payload.into_bytes());
+    pump_until(both, &schemas, "the map's bytes", |watchers| {
+        !watchers[1].alive.is_empty()
+    });
+    assert_eq!(late.alive, broken);
+    server.stop().unwrap();
+}
 /// Two clients in one Practice Range see each other, in the order of
 /// ow174/game/match.py: the other's card and controller entity, his team
 /// list entry once the entity arrived, his body, his possession once the
@@ -3137,13 +3213,23 @@ fn practice_world<const N: usize>(
     assets: &lucy_sim::scene_assets::SceneAssets,
     arrange: impl FnOnce(&mut lucy_sim::scene_assets::PreparedScene),
 ) -> (Lockstep, Arc<Schemas>, [Watcher; N], [[f64; 3]; N]) {
-    use lucy_content::{heroes::SOLDIER, parameters::PICK_HERO};
-
     let map = if players.iter().any(|&(_, team, _)| team != 0) {
         two_team_range()
     } else {
         GameMap::practice_range()
     };
+    practice_world_on(map, players, assets, arrange)
+}
+
+/// [`practice_world`] on `map`, the Practice Range with its own spawns.
+fn practice_world_on<const N: usize>(
+    map: GameMap,
+    players: [(&str, u8, &str); N],
+    assets: &lucy_sim::scene_assets::SceneAssets,
+    arrange: impl FnOnce(&mut lucy_sim::scene_assets::PreparedScene),
+) -> (Lockstep, Arc<Schemas>, [Watcher; N], [[f64; 3]; N]) {
+    use lucy_content::{heroes::SOLDIER, parameters::PICK_HERO};
+
     let mut scene = assets.prepare(map).unwrap();
     arrange(&mut scene);
     let heroes = players.map(|(_, _, name)| assets.heroes().find_hero(name).unwrap().guid);
