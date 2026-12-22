@@ -112,19 +112,35 @@ pub enum EntityRelation {
     MovementParent,
 }
 
-/// The two distinct body relations in native component 44.
+/// A controller's bodies, the three entity fields of component 44.
 ///
-/// `00707E1E` reads +D0 (`AE4A90`); `0AC15F78` reads +D8 (`AE56F0`).
-/// `69DBE90D` enumerates both, current first, without duplicates.
+/// - `current` (+D0): the body its commands move (`0x7FF789B7DF20`);
+///   `00707E1E` reads it (`AE4A90`).
+/// - `view` (+D4): the body its camera, first-person model and hit notices
+///   take (`0x7FF7896FA8D0`, `STU_6B83577D` `0x7FF789843CD0`).
+/// - `primary` (+D8): the body that is the player's own; `0AC15F78` reads
+///   it (`AE56F0`), and only it answers the reverse `DB742151`.
+///
+/// `69DBE90D` enumerates current and primary, without duplicates.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct BodyPossession {
     current: Option<u32>,
+    view: Option<u32>,
     primary: Option<u32>,
 }
 
 impl BodyPossession {
+    /// The player sees through the body he controls.
     pub const fn new(current: Option<u32>, primary: Option<u32>) -> Self {
-        Self { current, primary }
+        Self {
+            current,
+            view: current,
+            primary,
+        }
+    }
+
+    pub const fn with_view(self, view: Option<u32>) -> Self {
+        Self { view, ..self }
     }
 
     pub const fn same(body: Option<u32>) -> Self {
@@ -133,6 +149,10 @@ impl BodyPossession {
 
     pub const fn current(self) -> Option<u32> {
         self.current
+    }
+
+    pub const fn view(self) -> Option<u32> {
+        self.view
     }
 
     pub const fn primary(self) -> Option<u32> {
@@ -2782,7 +2802,9 @@ impl Evaluator<'_> {
             // pose, the pose's position (0x7FF789B471D0); else component
             // 1's translation placed in its parent's frame. No entity or an
             // invalid one fails, null here. Mostly the owner (32 of 37).
-            "STU_8CBDD81C" if native_shape(config, class, Some("m_entity")) => {
+            // `STU_0BA27A07` (0x7FF789BF62F0 → 0x7FF789C32D50) reads the
+            // component 1 translation alone, where the entity stands too.
+            "STU_8CBDD81C" | "STU_0BA27A07" if native_shape(config, class, Some("m_entity")) => {
                 match to_entity(&self.config(child(config, "m_entity"), context, nested)?) {
                     Some(entity) if valid_entity(entity) => Value::Vector(
                         context
@@ -3087,7 +3109,10 @@ impl Evaluator<'_> {
             // ground, C8C4C20D its heading in degrees, atan2(x, z) of the
             // ground direction (`BodyWorld.native` in leafall903/ORPHEUS,
             // commit c239a84). A world's own answer comes first.
-            "STU_2200A66D" | "STU_021D01CD" | "STU_C8C4C20D"
+            // `STU_2EDEE064` (0x7FF789BF1710 → 0x7FF789C30320) is the aim of
+            // component 28's movement state (0x7FF789B6E040), and an entity
+            // without one its model's forward axis.
+            "STU_2200A66D" | "STU_2EDEE064" | "STU_021D01CD" | "STU_C8C4C20D"
                 if native_shape(config, class, Some("m_entity")) =>
             {
                 if let Some(value) = context.native(config) {
@@ -3097,7 +3122,7 @@ impl Evaluator<'_> {
                 let entity = to_entity(&self.config(child(config, "m_entity"), context, nested)?)
                     .filter(|&entity| valid_entity(entity))
                     .ok_or_else(unsupported)?;
-                let facing = if class == "STU_2200A66D" {
+                let facing = if matches!(class, "STU_2200A66D" | "STU_2EDEE064") {
                     aim(context.entity_facing(entity).ok_or_else(unsupported)?)
                 } else {
                     aim([context.entity_yaw(entity).ok_or_else(unsupported)?, 0])

@@ -480,7 +480,7 @@ fn entity_world_position_reads_the_entity_or_its_anchor() {
     let mut world = World::default();
     world.positions.insert(OTHER, [1.0, 2.0, 3.0]);
     // `Eval_STU_8CBDD81C` reads the same position, with no anchor.
-    for class in ["STU_8CBDD81C", "STU_309B0570"] {
+    for class in ["STU_8CBDD81C", "STU_0BA27A07", "STU_309B0570"] {
         let position = query(class, "m_entity", var(1));
         for (value, expected) in [
             (Value::Entity(OTHER), Ok(Value::Vector([1.0, 2.0, 3.0]))),
@@ -521,6 +521,7 @@ fn facing_natives_read_the_body_yaw_and_pitch() {
         panic!("the aim is a vector");
     };
     assert!((aim[0] - half).abs() < 1e-6 && (aim[1] + half).abs() < 1e-6 && aim[2].abs() < 1e-6);
+    assert_eq!(read("STU_2EDEE064", &mut world), Value::Vector(aim));
     let Value::Vector(flat) = read("STU_021D01CD", &mut world) else {
         panic!("the ground direction is a vector");
     };

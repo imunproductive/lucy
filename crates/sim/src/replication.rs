@@ -74,9 +74,9 @@ use lucy_script::{
     vm::{
         AssistLink, AuraChange, BodyEffects, BodyMove, BodyRole, DAMAGE_DEALT, DAMAGE_TAKEN,
         EnvironmentCredit, GameMessage, HEALING_DEALT, HEALING_TAKEN, Knockback, MessageEnd,
-        Motion, MoveRequest, ParentWrite, Pickup, PlayRequest, RaisedCriteria, Revision, Scaled,
-        ScopeChange, ScopeSource, Snapshot, TargetCandidate, TrackedStat, VoiceRequest,
-        combat_scale,
+        ModelAttachment, Motion, MoveRequest, ParentWrite, Pickup, PlayRequest, RaisedCriteria,
+        Revision, Scaled, ScopeChange, ScopeSource, Snapshot, TargetCandidate, TrackedStat,
+        VoiceRequest, combat_scale,
     },
     weapons::DamageTags,
     wire::{Value as ScriptValue, Variables},
@@ -613,6 +613,11 @@ pub trait OwnerBodyRuntime: Send {
         None
     }
 
+    /// What the body's states hang it on (`STU_72DDE005`).
+    fn attachment(&self) -> Option<ModelAttachment> {
+        None
+    }
+
     /// What a health change of `kind` with `tags` on the body, with
     /// `other` its attacker or healer, becomes (`BodyEffects::scale`): the
     /// modifiers its states hold. A runtime that can't test a party filter
@@ -1090,6 +1095,67 @@ impl BodyScript {
             }
         }
         Ok(hits)
+    }
+
+    /// One posed command of a living body: its graphs' held moves steer its
+    /// mover and learn their ends, then the script takes the command and
+    /// starts the motions it made.
+    #[allow(clippy::type_complexity)]
+    fn pose(
+        &mut self,
+        mover: &mut Mover,
+        rays: &lucy_physics::collision::index::TriangleIndex,
+        command: Command,
+        dt: f64,
+        rewind: Option<&TargetRewind<'_>>,
+    ) -> Result<io::Result<Vec<PosedShot>>, lucy_physics::contact::hull::HullContactError> {
+        // B4B1D0 visits every active row per hook, in native priority
+        // order. A prior handled result is input to later handlers,
+        // not permission to drop their graph states.
+        let requests = self.runtime.take_move_requests(command.frame);
+        mover.step_pose_requests(
+            rays,
+            command,
+            dt,
+            requests
+                .iter()
+                .map(|request| lucy_physics::mover::BehaviourRequest {
+                    key: MoveKey {
+                        instance: request.instance,
+                        raw_state: request.raw_state,
+                        node_rid: request.node_rid,
+                        activation: request.activation,
+                    },
+                    priority: request.priority,
+                    start_frame: Some(request.start_frame),
+                    end_frame: request.end_frame,
+                    params: &request.params,
+                }),
+        )?;
+        let ended = mover.move_ends().iter().try_for_each(|(key, end)| {
+            let request = requests
+                .iter()
+                .find(|request| {
+                    request.instance == key.instance
+                        && request.raw_state == key.raw_state
+                        && request.node_rid == key.node_rid
+                        && request.activation == key.activation
+                })
+                .expect("a native completion belongs to a held state");
+            // Retired rows may still produce native hook results.
+            // They must not finish a new activation in the same slot.
+            if request.end_frame.is_some() {
+                return Ok(());
+            }
+            self.runtime
+                .finish_move(*request, *end == MoveEnd::Arrived, command.frame)
+        });
+        let advanced =
+            ended.and_then(|()| self.advance(mover, command, BodyStep::Posed, rewind, false));
+        if advanced.is_ok() {
+            start_motions(mover, self.runtime.take_motions(), dt);
+        }
+        Ok(advanced)
     }
 
     /// Fly every physical index along its authored layout. A leased index
@@ -3659,9 +3725,7 @@ impl WorldDelivery {
             Delivery::ProjectileFrame {
                 id, token, serial, ..
             } => self
-                .body_script
-                .as_ref()
-                .filter(|script| script.id == id)
+                .script_for(id)
                 .and_then(|script| script.projectiles.as_ref())
                 .is_some_and(|owner| owner.frame_current(token, entity, serial)),
             Delivery::Other(other) => self.others.current(other, entity),
@@ -3744,10 +3808,14 @@ impl WorldDelivery {
                             retry.push(record);
                         }
                     }
-                    (arrived, Delivery::ProjectileFrame { token, last, .. }) => {
+                    (
+                        arrived,
+                        Delivery::ProjectileFrame {
+                            id, token, last, ..
+                        },
+                    ) => {
                         if arrived {
-                            self.body_script
-                                .as_mut()
+                            self.script_for_mut(id)
                                 .and_then(|script| script.projectiles.as_mut())
                                 .expect("current projectile frame tracker")
                                 .frame_arrived(token, record.update.entity, last);
@@ -4775,7 +4843,7 @@ impl WorldDelivery {
     /// The room published this tick's actor births
     /// ([`crate::combat::deliver_projectiles`]); later commands may run.
     pub(crate) fn release_projectile_outputs(&mut self) {
-        if let Some(script) = &mut self.body_script {
+        for script in self.scripts_mut() {
             script.output_birth = false;
         }
     }
@@ -6646,11 +6714,31 @@ impl WorldDelivery {
     /// room waits for [`crate::combat::deliver_projectiles`]. An
     /// explosion's push on his own body ([`FlightEnd::knockback`]) goes to
     /// his mover for its next posed frame, and the owner corrections carry
-    /// it to his client.
+    /// it to his client. A body another one is controlled instead of still
+    /// flies what it fired.
     pub fn advance_projectiles(
         &mut self,
         tick: u32,
         mut step: impl FnMut(
+            u32,
+            Option<(ProjectileActorKey, u32)>,
+            &mut ProjectileFlight,
+            &mut dyn OwnerBodyRuntime,
+        ) -> io::Result<Option<FlightEnd>>,
+    ) -> io::Result<()> {
+        let mut result = self.advance_body_projectiles(tick, &mut step);
+        self.for_retained(|world| {
+            if result.is_ok() {
+                result = world.advance_body_projectiles(tick, &mut step);
+            }
+        });
+        result
+    }
+
+    fn advance_body_projectiles(
+        &mut self,
+        tick: u32,
+        step: &mut impl FnMut(
             u32,
             Option<(ProjectileActorKey, u32)>,
             &mut ProjectileFlight,
@@ -6796,9 +6884,11 @@ impl WorldDelivery {
     /// The projectiles the player fired since the last call, for the other
     /// clients (projectiles.py `fired`: `_show_others`).
     pub fn take_fired(&mut self) -> Vec<FiredProjectile> {
-        self.body_script
-            .as_mut()
-            .map_or_else(Vec::new, |script| std::mem::take(&mut script.fired))
+        let mut fired = Vec::new();
+        for script in self.scripts_mut() {
+            fired.append(&mut script.fired);
+        }
+        fired
     }
 
     /// projectiles.py `_show_others` for this client: another player's
@@ -6810,9 +6900,8 @@ impl WorldDelivery {
             return;
         }
         let own = self
-            .body_script
-            .as_ref()
-            .filter(|script| fired.token.is_server() && script.id == fired.body);
+            .script_for(fired.body)
+            .filter(|_| fired.token.is_server());
         if let Some(script) = own {
             let has_base = script.stream.base().is_some();
             for (update, delivery) in self.server_copies.show(fired, has_base, tick) {
@@ -6832,7 +6921,7 @@ impl WorldDelivery {
     /// Bind the room-assigned native ids before actor admission or fanout.
     /// Leased ids already name f/index and are never selected from ACKs.
     pub(crate) fn set_projectile_entities(&mut self, (body, token): ShotKey, entities: &[u32]) {
-        if let Some(script) = self.body_script.as_mut().filter(|script| script.id == body) {
+        if let Some(script) = self.script_for_mut(body) {
             for physical in script
                 .flights
                 .iter_mut()
@@ -6849,7 +6938,7 @@ impl WorldDelivery {
         &self,
         tick: u32,
     ) -> impl Iterator<Item = ProjectileActorFlight> + '_ {
-        self.body_script.iter().flat_map(move |script| {
+        self.scripts().flat_map(move |script| {
             let completed = if script.completed_at == Some(tick) {
                 script.completed_flights.len()
             } else {
@@ -6873,10 +6962,7 @@ impl WorldDelivery {
         &self,
         key: ProjectileActorKey,
     ) -> Option<lucy_script::vm::ShotEvent> {
-        let script = self
-            .body_script
-            .as_ref()
-            .filter(|script| script.id == key.shot.0)?;
+        let script = self.script_for(key.shot.0)?;
         script
             .projectiles
             .as_ref()
@@ -6902,8 +6988,8 @@ impl WorldDelivery {
             })
     }
 
-    /// Birth feedback for the exact current source. Possessed/retired-body
-    /// routing is intentionally left to the possession backend.
+    /// Birth feedback for the exact body that fired: the controlled one, or
+    /// one of the player's others (the mech the pilot just left).
     pub fn publish_projectile_output(
         &mut self,
         key: ProjectileActorKey,
@@ -6915,11 +7001,7 @@ impl WorldDelivery {
         let Some(shot) = self.projectile_shot(key) else {
             return Ok(false);
         };
-        let Some(script) = self
-            .body_script
-            .as_mut()
-            .filter(|script| script.id == key.shot.0)
-        else {
+        let Some(script) = self.script_for_mut(key.shot.0) else {
             return Ok(false);
         };
         script.runtime.publish_projectile_output(shot, entity)
@@ -6928,11 +7010,7 @@ impl WorldDelivery {
     /// Explicit graph removal cancels only a still-active physical index.
     /// An already completed flight keeps its first terminal outcome.
     pub(crate) fn end_projectile_flight(&mut self, key: ProjectileActorKey) -> io::Result<bool> {
-        let Some(script) = self
-            .body_script
-            .as_mut()
-            .filter(|script| script.id == key.shot.0)
-        else {
+        let Some(script) = self.script_for_mut(key.shot.0) else {
             return Ok(false);
         };
         let Some(index) = script.flights.iter().position(|physical| {
@@ -6943,12 +7021,13 @@ impl WorldDelivery {
         script.flights.remove(index);
         let id = script.id;
         let mut deliveries = Vec::new();
-        if !key.token().is_server() {
-            if let Some(owner) = &mut script.projectiles {
-                owner.cancel(key.token(), key.index(), &mut deliveries);
-                self.projectile_events
-                    .extend(owner.take_events().into_iter().map(|event| (id, event)));
-            }
+        if !key.token().is_server()
+            && let Some(owner) = &mut script.projectiles
+        {
+            owner.cancel(key.token(), key.index(), &mut deliveries);
+            let events = owner.take_events();
+            self.projectile_events
+                .extend(events.into_iter().map(|event| (id, event)));
         }
         self.queue_projectiles(id, deliveries)?;
         Ok(true)
@@ -6956,11 +7035,7 @@ impl WorldDelivery {
 
     /// A projectile graph changes only its own index's native speed scale.
     pub(crate) fn set_projectile_flight_speed(&mut self, key: ProjectileActorKey, scale: f64) {
-        if let Some(script) = self
-            .body_script
-            .as_mut()
-            .filter(|script| script.id == key.shot.0)
-        {
+        if let Some(script) = self.script_for_mut(key.shot.0) {
             for physical in script.flights.iter_mut().filter(|physical| {
                 physical.token == Some(key.token()) && physical.index == key.index()
             }) {
@@ -6985,12 +7060,10 @@ impl WorldDelivery {
 
     /// The player's Biotic Fields that still run.
     pub(crate) fn live_fields(&self) -> Vec<ShotKey> {
-        self.body_script
-            .as_ref()
-            .and_then(|script| Some((script.id, script.projectiles.as_ref()?)))
-            .map_or_else(Vec::new, |(id, projectiles)| {
-                projectiles.fields().map(|token| (id, token)).collect()
-            })
+        self.scripts()
+            .filter_map(|script| Some((script.id, script.projectiles.as_ref()?)))
+            .flat_map(|(id, projectiles)| projectiles.fields().map(move |token| (id, token)))
+            .collect()
     }
 
     /// `_ObservedProjectile.finish` for this client's copy of another
@@ -7022,14 +7095,11 @@ impl WorldDelivery {
     /// The same physical actor's frame fans out to its canonical copy and
     /// that index's owner lease aliases, never to sibling projectiles.
     pub(crate) fn set_projectile_frame(&mut self, key: ProjectileActorKey, frame: &PlacedFrame) {
-        if let Some(script) = self
-            .body_script
-            .as_mut()
-            .filter(|script| script.id == key.shot.0)
+        if let Some(owner) = self
+            .script_for_mut(key.shot.0)
+            .and_then(|script| script.projectiles.as_mut())
         {
-            if let Some(owner) = &mut script.projectiles {
-                owner.set_frame(key.token(), key.index(), frame);
-            }
+            owner.set_frame(key.token(), key.index(), frame);
         }
         self.others.set_projectile_frame(key, frame);
         self.server_copies.set_frame(key, frame);
@@ -7044,21 +7114,22 @@ impl WorldDelivery {
         for (update, delivery) in self.bot_views.advance_rockets(tick) {
             self.push(Record::new(update, Delivery::BotSeen(delivery)));
         }
-        let source = self
-            .body_script
-            .as_ref()
-            .map(|script| (script.id, script.stream.base().map(|(_, base)| base)));
+        let (current, retained) = (self.body_script.as_ref(), &self.retained);
+        let source = |id| {
+            script_among(current, retained, id)
+                .map(|script| script.stream.base().map(|(_, base)| base))
+        };
         for (update, delivery) in self.server_copies.advance(tick, source) {
             self.push(Record::new(update, Delivery::ServerSeen(delivery)));
         }
-        let owner_frames = self.body_script.as_mut().and_then(|script| {
-            let id = script.id;
-            script
-                .projectiles
-                .as_mut()
-                .map(|owner| (id, owner.take_frames()))
-        });
-        if let Some((id, frames)) = owner_frames {
+        let owner_frames: Vec<_> = self
+            .scripts_mut()
+            .filter_map(|script| {
+                let id = script.id;
+                Some((id, script.projectiles.as_mut()?.take_frames()))
+            })
+            .collect();
+        for (id, frames) in owner_frames {
             match frames {
                 Ok(frames) => {
                     for (update, token, _, last, serial) in frames {
@@ -7356,56 +7427,12 @@ impl WorldDelivery {
                 knocks.posed(mover.landed(), mover.jumped());
                 return Ok(());
             };
-            // B4B1D0 visits every active row per hook, in native priority
-            // order. A prior handled result is input to later handlers,
-            // not permission to drop their graph states.
-            let requests = script.runtime.take_move_requests(command.frame);
-            mover.step_pose_requests(
-                rays,
-                command,
-                dt,
-                requests
-                    .iter()
-                    .map(|request| lucy_physics::mover::BehaviourRequest {
-                        key: MoveKey {
-                            instance: request.instance,
-                            raw_state: request.raw_state,
-                            node_rid: request.node_rid,
-                            activation: request.activation,
-                        },
-                        priority: request.priority,
-                        start_frame: Some(request.start_frame),
-                        end_frame: request.end_frame,
-                        params: &request.params,
-                    }),
-            )?;
+            let advanced = script.pose(mover, rays, command, dt, rewind)?;
             knocks.posed(mover.landed(), mover.jumped());
-            let ended = mover.move_ends().iter().try_for_each(|(key, end)| {
-                let request = requests
-                    .iter()
-                    .find(|request| {
-                        request.instance == key.instance
-                            && request.raw_state == key.raw_state
-                            && request.node_rid == key.node_rid
-                            && request.activation == key.activation
-                    })
-                    .expect("a native completion belongs to a held state");
-                // Retired rows may still produce native hook results.
-                // They must not finish a new activation in the same slot.
-                if request.end_frame.is_some() {
-                    return Ok(());
-                }
-                script
-                    .runtime
-                    .finish_move(*request, *end == MoveEnd::Arrived, command.frame)
-            });
-            let advanced =
-                ended.and_then(|()| script.advance(mover, command, BodyStep::Posed, rewind, false));
             match advanced {
                 Ok(hits) => {
                     shots.extend(hits);
                     paused.set(script.output_birth);
-                    start_motions(mover, script.runtime.take_motions(), dt);
                     let capsule = mover.capsule();
                     if peers.iter().any(|&peer| touching(capsule, peer)) {
                         script.external_motion(command.frame);
@@ -7611,7 +7638,7 @@ impl WorldDelivery {
         self.shield.0 = false;
         self.cancel_body_script();
         self.body_script = script;
-        self.sync_possession_bodies(lucy_script::expr::BodyPossession::same(Some(entity)));
+        self.possess_own(entity);
         if let Some(tags) = tags {
             self.tag_revision += 1;
             self.body_tags = Some((id, self.tag_revision, tags));
@@ -7836,6 +7863,7 @@ impl WorldDelivery {
     pub fn movement(&self, scene: &PreparedScene, tick: u32) -> Vec<EntityUpdate> {
         let mut records = self.others.movements().to_vec();
         records.extend(self.actor_movements());
+        records.extend(self.retained_movements(scene, tick));
         if self
             .started
             .is_some_and(|started| tick.saturating_sub(started) >= BOT_RECORD_DELAY)
@@ -7942,7 +7970,7 @@ fn parameter_value(value: ParameterValue) -> ScriptValue {
 }
 
 mod possession;
-use possession::{Possessions, StoredBody};
+use possession::{Possessions, StoredBody, script_among};
 mod parts;
 #[cfg(test)]
 mod tests;

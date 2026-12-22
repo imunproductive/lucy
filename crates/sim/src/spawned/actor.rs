@@ -10,8 +10,8 @@ use lucy_script::{
     player::PlayerWorld,
     snapshot::{ProjectedSnapshot, SnapshotEncoder, View},
     vm::{
-        BodyRole, Component, EntityCreation, GameMessage, InitFault, MAX_INIT_WORK, MapRays, Site,
-        TargetCandidate, World, player_entity_variables, player_roots,
+        BodyRole, Component, DOWNED, EntityCreation, GameMessage, InitFault, MAX_INIT_WORK,
+        MapRays, Site, TargetCandidate, World, player_entity_variables, player_roots,
     },
     wire::Value,
 };
@@ -28,7 +28,8 @@ use crate::{
 
 #[path = "attachment.rs"]
 mod attachment;
-use attachment::{Attachment, Pose, Selected, native_frame};
+pub(crate) use attachment::{Attachment, native_frame};
+use attachment::{Pose, Selected};
 
 /// A native actor, not a second implementation of its ability graph.
 /// Its creation metadata remains available to possession and attachment
@@ -461,6 +462,9 @@ impl Actor {
                 Value::Bool(world.vitals.death().is_some()),
                 world,
             )?;
+            if let Some(downed) = world.effects.downed(&world.vitals) {
+                component.set_entity_variable(DOWNED, Value::Bool(downed), world)?;
+            }
             component.run_now(world)
         })?;
         self.world.vitals.clear_changed();

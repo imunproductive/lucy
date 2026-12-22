@@ -10,7 +10,7 @@ use lucy_wire::entity::{Movement, MovementParent};
 use crate::{map_areas::StatePlace, path_follower::from_axes};
 
 #[derive(Default)]
-pub(super) struct Attachment {
+pub(crate) struct Attachment {
     active: Option<ModelAttachment>,
     posed_at: Option<u64>,
 }
@@ -52,7 +52,7 @@ impl Attachment {
 
     /// `previous` is the old relationship posed now, before reparenting.
     /// Native B4ADA0 rebases position, but never rewrites stored orientation.
-    pub fn solve(
+    pub(super) fn solve(
         &mut self,
         mut movement: Movement,
         position: [f64; 3],
@@ -151,7 +151,7 @@ impl Pose {
     }
 }
 
-pub(super) fn native_frame(frame: EntityTransform, node: u32) -> AttachmentFrame {
+pub(crate) fn native_frame(frame: EntityTransform, node: u32) -> AttachmentFrame {
     AttachmentFrame::new(
         frame.rows.map(|row| row.map(|v| v as f32)),
         frame.translation.map(|v| v as f32),

@@ -3308,7 +3308,7 @@ fn dva_spawn_possesses_the_graph_created_mech_without_destroying_her_pilot() {
         !dva.datagrams
             .iter()
             .flat_map(|(_, records)| records)
-            .any(|record| { record.entity == pilot && record.operation == Some(1) }),
+            .any(|record| { record.entity == pilot && record.operation == Some(3) }),
         "a possession hold must not retire the healthy pilot"
     );
     let body = &server.bodies(MATCH).unwrap()[0];
@@ -3316,6 +3316,163 @@ fn dva_spawn_possesses_the_graph_created_mech_without_destroying_her_pilot() {
     assert_eq!(
         body.hero,
         Some(assets.heroes().find_hero("D.Va").unwrap().guid)
+    );
+    server.stop().unwrap();
+}
+
+/// The body the newest component 44 of the watcher's controller gives him:
+/// the one he controls, the one he sees through and his own.
+fn possessed_bodies(watcher: &Watcher) -> Option<[u32; 3]> {
+    watcher
+        .datagrams
+        .iter()
+        .flat_map(|(_, records)| records)
+        .rev()
+        .filter(|record| record.entity == watcher.owner)
+        .filter_map(|record| record.components.as_ref())
+        .flatten()
+        .find_map(|(index, fields)| {
+            let [
+                Some(DecodedField::Entity(current)),
+                Some(DecodedField::Entity(view)),
+                Some(DecodedField::Entity(primary)),
+            ] = fields.as_slice()
+            else {
+                return None;
+            };
+            (*index == 44).then_some([*current, *view, *primary])
+        })
+}
+
+/// D.Va in her mech walks off, self-destructs and calls a new one, all by
+/// her graphs: she comes out where the mech stands, not where it was made
+/// (`026A` st45 hangs her on it); her old mech goes 3.3 s later (`0B2F`
+/// st6 and st4), and its blast fills Call Mech; the next one is another
+/// `0407` that she controls 0.2 + 1.75 s after the press (st6, st43). Her
+/// own body lives through it all and stays her primary one.
+#[test]
+#[ignore = "requires an Overwatch 1.74 install"]
+fn dva_leaves_her_mech_where_it_stands_and_calls_a_new_one() {
+    use lucy_script::vm::Unknowns;
+    use lucy_sim::scene_assets::SceneAssets;
+
+    const ULTIMATE: u32 = 0x20;
+    const CHARGE: &str = r#"
+rule("Charge")
+{
+	event
+	{
+		Ongoing - Each Player;
+		All;
+		All;
+	}
+
+	conditions
+	{
+		Has Spawned(Event Player) == True;
+	}
+
+	actions
+	{
+		Wait(3.000, Ignore Condition);
+		Set Ultimate Charge(Event Player, 100);
+	}
+}
+"#;
+    let runtime = lucy_testkit::runtime_dir();
+    let catalog = Arc::new(lucy_workshop::Catalog::load(&runtime.join("data")).unwrap());
+    let logic = Arc::new(lucy_workshop::parse(CHARGE, &catalog).unwrap().logic);
+    let mut assets = SceneAssets::load(runtime).unwrap();
+    assets.set_player_unknowns(Unknowns::Tolerate);
+    assets.set_bot_unknowns(Unknowns::Tolerate);
+    let (mut server, schemas, [mut dva], [spawn]) =
+        practice_world([("Dva#1111", 0, "D.Va")], &assets, |_| {});
+    assert!(server.attach_workshop(MATCH, logic, catalog).unwrap());
+    let pilot = dva.owner | 1;
+    let facing = GameMap::practice_range().spawn_point(0, 0).unwrap().1;
+    let yaw = (facing * 65536.0 / 360.0).round() as i32 as i16;
+    let mut next = dva.tick + 1;
+    // Sends her input for `seconds`, or until `done`.
+    let mut play = |dva: &mut Watcher,
+                    server: &Lockstep,
+                    seconds: f64,
+                    buttons: u32,
+                    forward: bool,
+                    done: &dyn Fn(&Watcher) -> bool| {
+        let end = server.now() + Duration::from_secs_f64(seconds);
+        while server.now() < end {
+            if done(dva) {
+                return true;
+            }
+            send_input(dva, &mut next, yaw, 0, buttons, forward);
+            dva.pump(&schemas);
+        }
+        false
+    };
+    let feet = |server: &Lockstep| server.bodies(MATCH).unwrap()[0].position.unwrap();
+    let in_mech = |dva: &Watcher| possessed_bodies(dva).is_some_and(|[body, ..]| body != pilot);
+    assert!(play(&mut dva, &server, 5.0, 0, false, &in_mech), "no mech");
+    let mech = possessed_bodies(&dva).unwrap()[0];
+    assert_eq!(possessed_bodies(&dva), Some([mech, mech, pilot]));
+    play(&mut dva, &server, 1.0, 0, true, &|_| false);
+    play(&mut dva, &server, 3.0, 0, false, &|_| false);
+    let stood = feet(&server);
+    assert!(
+        (stood[0] - spawn[0]).hypot(stood[2] - spawn[2]) > 3.0,
+        "the mech walked from {spawn:?} to {stood:?}"
+    );
+
+    // Self-Destruct.
+    let out = |dva: &Watcher| possessed_bodies(dva) == Some([pilot; 3]);
+    let pressed = server.now();
+    assert!(
+        play(&mut dva, &server, 1.0, ULTIMATE, false, &out),
+        "she stayed in the mech"
+    );
+    let left = feet(&server);
+    let away = (left[0] - stood[0]).hypot(left[2] - stood[2]);
+    assert!(away < 0.05, "she left at {left:?}, the mech at {stood:?}");
+    let gone = |dva: &Watcher| {
+        dva.find(0, |record| {
+            record.entity == mech && record.operation == Some(3)
+        })
+        .is_some()
+    };
+    assert!(
+        play(&mut dva, &server, 5.0, 0, false, &gone),
+        "the mech stayed"
+    );
+    let fuse = (server.now() - pressed).as_secs_f64();
+    assert!((3.3..3.7).contains(&fuse), "it went after {fuse} s");
+
+    // Call Mech.
+    play(&mut dva, &server, 0.5, 0, false, &|_| false);
+    let pressed = server.now();
+    play(&mut dva, &server, 0.1, ULTIMATE, false, &|_| false);
+    assert!(
+        play(&mut dva, &server, 4.0, 0, false, &in_mech),
+        "no new mech"
+    );
+    let boarding = (server.now() - pressed).as_secs_f64();
+    assert!(
+        (1.95..2.35).contains(&boarding),
+        "she boarded after {boarding} s"
+    );
+    let called = possessed_bodies(&dva).unwrap();
+    assert_eq!(called, [called[0], called[0], pilot]);
+    assert_ne!(called[0], mech, "the new mech is another entity");
+    assert!(
+        dva.find(0, |record| {
+            record.entity == called[0] && record.is_create() && record.definition == Some(0x0407)
+        })
+        .is_some()
+    );
+    assert!(
+        dva.find(0, |record| {
+            record.entity == pilot && record.operation == Some(3)
+        })
+        .is_none(),
+        "her own body lives on"
     );
     server.stop().unwrap();
 }

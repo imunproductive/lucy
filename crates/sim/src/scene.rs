@@ -333,7 +333,7 @@ pub fn bot_controller_link(bot: &Bot, slot: usize) -> io::Result<EntityUpdate> {
 fn possession_link(bodies: BodyPossession) -> Component {
     fields(
         44,
-        [bodies.current(), bodies.current(), bodies.primary()]
+        [bodies.current(), bodies.view(), bodies.primary()]
             .into_iter()
             .map(|body| Some(ComponentValue::Entity(body.unwrap_or(0))))
             .collect(),

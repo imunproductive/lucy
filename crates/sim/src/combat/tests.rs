@@ -777,7 +777,6 @@ fn target_searches_see_the_players_then_the_bots() {
         owner: SHOOTER.owner.unwrap(),
         possession,
         published_hero: Some(Some(lucy_content::heroes::SOLDIER)),
-        body: SHOOTER.source,
         velocity: None,
         team: 1,
         filter: crate::scene::body_filter(lucy_script::vm::BodyRole::Hero, 0x100_0000, true),
@@ -801,7 +800,6 @@ fn target_searches_see_the_players_then_the_bots() {
             entity: CURRENT,
             possession,
             published_hero: Some(Some(lucy_content::heroes::SOLDIER)),
-            entity: SHOOTER.source,
             velocity: None,
             team: Some(1),
             dead: true,
@@ -888,6 +886,7 @@ fn target_searches_see_the_players_then_the_bots() {
         loadout: None,
         tags: DamageTags::NONE,
         heal: 0.0,
+        knockback: None,
     };
     let context = ShotContext {
         quanta: RETAIL_QUANTA,
@@ -1852,6 +1851,8 @@ fn direct_hit_pellets_preserve_damage_and_tags_but_queue_one_enemy_force() {
     };
     let target = |team, dead| PlayerTarget {
         published_hero: None,
+        owner: body & !0xff,
+        possession: BodyPossession::same(Some(body)),
         body,
         movement_parent: None,
         team,

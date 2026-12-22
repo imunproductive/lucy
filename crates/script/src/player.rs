@@ -33,7 +33,7 @@ use crate::{
         EntityCreation, EnvironmentCredit, GameMessage, HealthChange, Knockback, MapRays,
         MessageEnd, ParentWrite, Pickup, PlayRequest, PossessionChange, RaisedCriteria,
         ScopeChange, SeenBodies, SeenBody, Site, TargetCandidate, TargetTagEffect, TrackedStat,
-        Unknowns, VoiceRequest, World,
+        UnkillableFloor, Unknowns, VoiceRequest, World,
     },
     wheel::{Cosmetic, Cosmetics},
     wire::{Value, Variables},
@@ -593,8 +593,8 @@ impl World for PlayerWorld {
         self.is_player_site(site) && self.effects.set_status(site, status)
     }
 
-    fn set_unkillable(&mut self, site: Site, fraction: Option<Option<f64>>) -> bool {
-        self.is_player_site(site) && self.effects.set_unkillable(site, fraction)
+    fn set_unkillable(&mut self, site: Site, floor: Option<UnkillableFloor>) -> bool {
+        self.is_player_site(site) && self.effects.set_unkillable(site, floor)
     }
 
     fn set_invincible(&mut self, site: Site, target: Option<u32>) -> bool {

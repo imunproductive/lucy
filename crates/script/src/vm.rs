@@ -74,8 +74,8 @@ pub use scopes::{ParentWrite, ScopeChange, ScopeHit, ScopeLink, ScopeSource};
 use serde_json::Value as Json;
 pub use statuses::{
     ASSIST_DEFENSIVE, ASSIST_OFFENSIVE, AssistLink, BodyEffects, CombatMod, DAMAGE_DEALT,
-    DAMAGE_TAKEN, HEALING_DEALT, HEALING_TAKEN, MODIFIED, PHASED_OUT, PartyFilter, REDUCTION_CAP,
-    Scaled, UNTOUCHABLE, combat_scale,
+    DAMAGE_TAKEN, DOWNED, HEALING_DEALT, HEALING_TAKEN, MODIFIED, PHASED_OUT, PartyFilter,
+    REDUCTION_CAP, Scaled, UNTOUCHABLE, UnkillableFloor, combat_scale,
 };
 pub(crate) use targets::DEAD as DEAD_FILTER_BIT;
 pub use timers::{AnimationEvent, AnimationRequest};
@@ -296,13 +296,25 @@ pub struct Site {
     pub node: Option<u16>,
 }
 
-/// A graph-held controller possession (`STU_5AFB02C7`). `Some(body)`
-/// pushes the named body; `None` releases this site's hold.
+/// What a graph asks of a controller's bodies
+/// ([`crate::expr::BodyPossession`]) while a state of it runs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PossessionRequest {
+    /// `STU_5AFB02C7`: the controller controls the body.
+    Control(u32),
+    /// `STU_CA861E44`: the controller sees through the body; with
+    /// `primary` it is the player's own body too.
+    View { body: u32, primary: bool },
+    /// The state ended: its hold is released.
+    Release,
+}
+
+/// A state's hold on a controller's bodies, from its begin to its end.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PossessionChange {
     pub site: Site,
     pub controller: u32,
-    pub body: Option<u32>,
+    pub request: PossessionRequest,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1113,10 +1125,8 @@ pub trait World {
         self.entity_yaw(site, entity).map(|_| [0.0, 1.0, 0.0])
     }
 
-    /// `STU_5AFB02C7` is server-only. [INFERENCE] It holds a controller's
-    /// possession from the state's begin to its end, which gives back the
-    /// body possessed before (D.Va `026A`, RIP-Tire `0232`, Echo's
-    /// Duplicate `19EB`).
+    /// `STU_5AFB02C7` and `STU_CA861E44` (server-only, `vm/possession.rs`)
+    /// hold a controller's body relations from the state's begin to its end.
     fn set_possession(&mut self, _change: PossessionChange) -> bool {
         false
     }
@@ -1479,9 +1489,8 @@ pub trait World {
     }
 
     /// An Unkillable state (`STU_61FE0F01`, `vm/statuses.rs`) began with
-    /// its floor's fraction of the maximum (Some, itself None when unset)
-    /// or ended (None). False: this world keeps none.
-    fn set_unkillable(&mut self, _site: Site, _fraction: Option<Option<f64>>) -> bool {
+    /// its floor (Some) or ended (None). False: this world keeps none.
+    fn set_unkillable(&mut self, _site: Site, _floor: Option<UnkillableFloor>) -> bool {
         false
     }
 
@@ -1917,6 +1926,8 @@ pub enum StateKind {
     /// HeroSelect (`STU_0E913A0B`, `vm/hero_select.rs`): it keeps the
     /// controller's hero limits while it runs.
     HeroSelect,
+    /// `STU_5AFB02C7` and `STU_CA861E44` (`vm/possession.rs`), with the
+    /// controller each named at its begin.
     Possession {
         controller: Option<u32>,
     },

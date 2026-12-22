@@ -7635,8 +7635,8 @@ impl World for Aurad {
         self.effects.set_status(site, status)
     }
 
-    fn set_unkillable(&mut self, site: Site, fraction: Option<Option<f64>>) -> bool {
-        self.effects.set_unkillable(site, fraction)
+    fn set_unkillable(&mut self, site: Site, floor: Option<UnkillableFloor>) -> bool {
+        self.effects.set_unkillable(site, floor)
     }
 
     fn set_invincible(&mut self, site: Site, target: Option<u32>) -> bool {
@@ -7715,6 +7715,7 @@ fn an_aura_runs_its_graph_on_the_body_until_its_instance_ends() {
                 "STU_61FE0F01",
                 Some(4),
                 json!({"m_target":{"$":"STU_B5A0CAF0"},
+                    "m_9E6692C4":{"$":"STUConfigVarBool","m_value":1},
                     "m_9516110B":{"$":"STUConfigVarFloat","m_value":0.1}}),
             ),
             node(
@@ -7786,6 +7787,16 @@ fn an_aura_runs_its_graph_on_the_body_until_its_instance_ends() {
     assert_eq!(healing(&world.effects), 0.0);
     // The config's float is the authored f32 0.1.
     assert_eq!(world.effects.unkillable(), Some(f64::from(0.1_f32)));
+    // `m_9E6692C4`: down at the floor of 20, not above it.
+    let mut vitals = crate::vitals::Vitals::new(200.0, 0.0, 0.0);
+    assert_eq!(world.effects.downed(&vitals), Some(false));
+    let hit = crate::vitals::Death {
+        time: 0.0,
+        frame: 0,
+        killer: ENEMY,
+    };
+    vitals.damage_with_floor(500.0, hit, world.effects.unkillable());
+    assert_eq!(world.effects.downed(&vitals), Some(true));
     assert!(world.effects.invincible(SEARCHER) && world.effects.invincible(ENEMY));
     assert_eq!(
         world.effects.invincible_targets().collect::<Vec<_>>(),
@@ -7800,6 +7811,7 @@ fn an_aura_runs_its_graph_on_the_body_until_its_instance_ends() {
     assert!(!world.effects.invulnerable());
     assert_eq!(healing(&world.effects), 1.0);
     assert_eq!(world.effects.unkillable(), None);
+    assert_eq!(world.effects.downed(&vitals), None);
     assert_eq!(world.effects.invincible_targets().count(), 0);
     assert!(component.snapshot().unwrap().initialization_complete());
 }
@@ -9011,23 +9023,20 @@ fn a_computed_target_eye_reads_the_explicit_point_through_the_vm() {
     assert_eq!(world.entity_eye_position(site, SEARCHER), None);
 }
 
-/// D.Va's `026A` st7, RIP-Tire's `0232` st23 and Duplicate's `19EB` st3
-/// name the controller and the created body #38.
+/// D.Va's `026A` st11 and st7, RIP-Tire's `0232` st24 and st23 and
+/// Duplicate's `19EB` st1 and st3 name the controller and the created body
+/// #38: the view target, and inside it the control. Echo's alone makes the
+/// copy the player's primary body.
 #[test]
 fn form_graph_possession_holds_and_releases_the_same_controller() {
     const CONTROLLER: u32 = 0xa000_0100;
     const BODY: u32 = 0xa000_0101;
     const CREATED: u32 = 0xa000_0102;
-    for (index, controller) in [
-        (
-            0x026a,
-            json!({"$":"STU_DB742151","m_entity":{"$":"STU_B5A0CAF0"}}),
-        ),
-        (
-            0x0232,
-            json!({"$":"STU_DB742151","m_entity":{"$":"STU_B5A0CAF0"}}),
-        ),
-        (0x19eb, var(9737, true)),
+    let possessor = json!({"$":"STU_DB742151","m_entity":{"$":"STU_B5A0CAF0"}});
+    for (index, controller, primary) in [
+        (0x026a, possessor.clone(), false),
+        (0x0232, possessor, false),
+        (0x19eb, var(9737, true), true),
     ] {
         let graphs = Arc::new(store(vec![graph(
             index,
@@ -9035,17 +9044,28 @@ fn form_graph_possession_holds_and_releases_the_same_controller() {
                 entry(&[(1, "m_beginPlug")]),
                 node(
                     1,
-                    "STU_5AFB02C7",
+                    "STU_CA861E44",
                     Some(0),
+                    json!({
+                        "m_F3E612FD":controller.clone(),
+                        "m_C98661CF":var(38, true),
+                        "m_ABB82E7C":i32::from(primary),
+                        "m_subgraphPlug":plug(&[(2, "m_beginPlug")], &[1]),
+                    }),
+                ),
+                node(
+                    2,
+                    "STU_5AFB02C7",
+                    Some(1),
                     json!({
                         "m_F3E612FD":controller,
                         "m_50D63347":var(38, true),
                     }),
                 ),
-                on_message(2, 1, 1, ABORT_PLUG),
+                on_message(3, 1, 1, ABORT_PLUG),
             ],
-            json!([1]),
-            json!([0, 2]),
+            json!([1, 2]),
+            json!([0, 3]),
         )]));
         let mut world = PlayerWorld::new(Arc::clone(&graphs), CONTROLLER, BODY, 0, 0, 0);
         let mut component = Component::start(
@@ -9061,19 +9081,28 @@ fn form_graph_possession_holds_and_releases_the_same_controller() {
             MAX_INIT_WORK,
         )
         .unwrap();
-        let site = Site {
-            entity: BODY,
-            instance: 1,
-            graph: index,
-            node: Some(1),
+        let change = |node, request| PossessionChange {
+            site: Site {
+                entity: BODY,
+                instance: 1,
+                graph: index,
+                node: Some(node),
+            },
+            controller: CONTROLLER,
+            request,
         };
         assert_eq!(
             world.take_possession_changes(),
-            [PossessionChange {
-                site,
-                controller: CONTROLLER,
-                body: Some(CREATED),
-            }],
+            [
+                change(
+                    1,
+                    PossessionRequest::View {
+                        body: CREATED,
+                        primary,
+                    }
+                ),
+                change(2, PossessionRequest::Control(CREATED)),
+            ],
             "{index:X}"
         );
         component.advance_frame(101, &mut world).unwrap();
@@ -9090,12 +9119,11 @@ fn form_graph_possession_holds_and_releases_the_same_controller() {
         message(&mut component, 1, &mut world);
         assert_eq!(
             world.take_possession_changes(),
-            [PossessionChange {
-                site,
-                controller: CONTROLLER,
-                body: None,
-            }],
-            "{index:X}"
+            [
+                change(2, PossessionRequest::Release),
+                change(1, PossessionRequest::Release),
+            ],
+            "{index:X}: the inner hold first"
         );
         let snapshot = component.snapshot().unwrap();
         assert!(

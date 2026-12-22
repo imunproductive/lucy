@@ -396,6 +396,11 @@ impl Vitals {
         (fraction * self.scoped_amount(HealthScope::Normal, None, true)).max(1.0)
     }
 
+    /// Whether damage took the pools as low as that floor lets it.
+    pub fn at_floor(&self, fraction: f64) -> bool {
+        self.total() <= self.floor(fraction)
+    }
+
     pub fn damage(&mut self, amount: f64, source: Death) -> Damage {
         let mut damage = self.take(amount, f64::INFINITY);
         if damage.dealt > 0.0 && self.amount(Some(PoolKind::Health), false) <= DEATH_EPSILON {

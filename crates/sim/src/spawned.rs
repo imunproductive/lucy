@@ -26,6 +26,7 @@ use crate::{
 
 mod actor;
 pub use actor::Actor;
+pub(crate) use actor::{Attachment, native_frame};
 
 /// One physical projectile's canonical identity and immutable birth
 /// provenance, independent of which viewer has ACKed its create.

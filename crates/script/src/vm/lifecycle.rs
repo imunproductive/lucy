@@ -41,7 +41,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 let change = super::PossessionChange {
                     site: self.site(id, node),
                     controller,
-                    body: None,
+                    request: super::PossessionRequest::Release,
                 };
                 if !self.world.set_possession(change) {
                     self.report(

@@ -39,10 +39,10 @@ use lucy_script::{
     timeline::FRAME_MS,
     vitals::Vitals,
     vm::{
-        AssistLink, AuraChange, BodyEffects, Component, GameMessage, Knockback, MAX_INIT_WORK,
-        MapRays, MessageEnd, Motion, MoveRequest, ParentWrite, Pickup, PlayRequest, RaisedCriteria,
-        Root, Scaled, ScopeChange, ScopeSource, ShotEvent, Site, Snapshot, StateKind,
-        TargetCandidate, TrackedStat, Unknowns, VoiceRequest, World,
+        AssistLink, AuraChange, BodyEffects, Component, DOWNED, GameMessage, Knockback,
+        MAX_INIT_WORK, MapRays, MessageEnd, Motion, MoveRequest, ParentWrite, Pickup, PlayRequest,
+        RaisedCriteria, Root, Scaled, ScopeChange, ScopeSource, ShotEvent, Site, Snapshot,
+        StateKind, TargetCandidate, TrackedStat, Unknowns, VoiceRequest, World,
     },
     weapons::{
         ActorRadii, DamageTags, ExpiryVolley, HitDefinition, ProjectileBallistics,
@@ -962,6 +962,11 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                 .map_err(unsupported)?;
         }
         self.component.set_owner_dead(dead);
+        if let Some(downed) = self.world.effects.downed(&self.world.vitals) {
+            self.component
+                .set_entity_variable(DOWNED, Value::Bool(downed), &mut self.world)
+                .map_err(unsupported)?;
+        }
         self.component
             .health_changed(&mut self.world)
             .map_err(unsupported)
@@ -1101,6 +1106,10 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
 
     fn effects(&self) -> Option<&BodyEffects> {
         Some(&self.world.effects)
+    }
+
+    fn attachment(&self) -> Option<lucy_script::vm::ModelAttachment> {
+        self.component.native_attachment().copied()
     }
 
     /// Its graphs' modifiers, their party filters tested on `other` by the

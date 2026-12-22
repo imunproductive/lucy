@@ -2032,9 +2032,6 @@ mod tests {
 
     fn body(hero: &Hero, suffix: u32, generation: u64) -> RemoteBody<'_> {
         RemoteBody {
-            filter: crate::scene::BODY_KINDS
-                | crate::scene::team_bit(1).unwrap()
-                | lucy_script::vm::body_category_bits(lucy_script::vm::BodyRole::Hero),
             id: BodyId {
                 entity: OTHER | suffix,
                 generation,
@@ -2042,7 +2039,11 @@ mod tests {
             definition: hero.body,
             hero_resource: Some(hero.guid),
             hero,
-            filter: crate::scene::body_filter(lucy_script::vm::BodyRole::Hero, 0x80_0000, false),
+            filter: crate::scene::body_filter(
+                lucy_script::vm::BodyRole::Hero,
+                crate::scene::team_bit(1).unwrap(),
+                false,
+            ),
             gravity: 1.75,
             skin: SkinTheme::default(),
             pose: Movement::default(),

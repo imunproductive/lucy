@@ -21,8 +21,8 @@ use crate::{
     vm::{
         AiMoveRequest, AuraChange, BodyEffects, BodyMove, CombatMod, Component, HealthChange,
         InitFault, Knockback, MAX_INIT_WORK, MapRays, Motion, PlayRequest, RaisedCriteria, Scaled,
-        SeenBodies, ShotEvent, Site, Snapshot, TargetCandidate, TargetTagEffect, Unknowns, World,
-        body_roots,
+        SeenBodies, ShotEvent, Site, Snapshot, TargetCandidate, TargetTagEffect, UnkillableFloor,
+        Unknowns, World, body_roots,
     },
     weapons::DamageTags,
     wire::{Value, Variables},
@@ -423,8 +423,8 @@ impl World for BotWorld {
         self.effects.set_status(site, status)
     }
 
-    fn set_unkillable(&mut self, site: Site, fraction: Option<Option<f64>>) -> bool {
-        self.effects.set_unkillable(site, fraction)
+    fn set_unkillable(&mut self, site: Site, floor: Option<UnkillableFloor>) -> bool {
+        self.effects.set_unkillable(site, floor)
     }
 
     fn set_invincible(&mut self, site: Site, target: Option<u32>) -> bool {

@@ -316,6 +316,43 @@ impl Mover {
         scale(carry, dt)
     }
 
+    /// Hang on another entity's `node` where its `frame` is now, `offset`
+    /// from it (native action 8, `0x7FF789B584C0`): the body takes no step
+    /// of its own, its stored velocity is zero and its feet snap to the
+    /// parent's grid. The next step taken lets go, the parent being no
+    /// platform of the world.
+    pub fn attach(
+        &mut self,
+        [entity, node]: [u32; 2],
+        frame: &AttachmentFrame,
+        offset: Vec3,
+        yaw: Option<i32>,
+        tick: u32,
+    ) {
+        let local = AttachmentFrame::snap(offset);
+        let feet = frame.place(local);
+        let lift = self.lift();
+        self.body.teleport([feet[0], feet[1] + lift, feet[2]]);
+        self.pose.position = feet.map(f64::from);
+        self.pose.velocity = [0.0; 3];
+        self.pose.frame = Some(tick);
+        if let Some(yaw) = yaw {
+            self.pose.yaw = yaw;
+        }
+        self.riding = Some(Riding {
+            platform: Platform {
+                entity,
+                node,
+                node_place: ContactFrame::IDENTITY,
+                factor: 0.0,
+            },
+            local,
+            velocity: [0.0; 3],
+            carry: [0.0; 3],
+        });
+        self.record_history();
+    }
+
     /// Leave the platform outside the tick's probe (a behaviour or an
     /// authored motion taking over: the client's reparent to none from
     /// them): the feet where the platform has them now, its velocity added.

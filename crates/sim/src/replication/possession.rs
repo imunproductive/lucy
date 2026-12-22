@@ -2,7 +2,11 @@
 //! The pilot/tire-caster/copy-caster keeps its exact VM while another body
 //! is controlled. No hero's ability or transition is reproduced here.
 use super::*;
-use lucy_script::vm::{PossessionChange, Site};
+use crate::spawned::{Attachment, native_frame};
+use lucy_script::{
+    expr::{BodyPossession, EntityTransform},
+    vm::{PossessionChange, PossessionRequest, Site},
+};
 
 #[derive(Clone, Copy)]
 struct Hold {
@@ -11,23 +15,46 @@ struct Hold {
     previous: u32,
 }
 
+/// A `STU_CA861E44` hold: the body the player sees through.
+#[derive(Clone, Copy)]
+struct ViewHold {
+    site: Site,
+    body: u32,
+    primary: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Possessions {
+    /// The control holds (`STU_5AFB02C7`), the newest last.
     holds: Vec<Hold>,
-    bodies: lucy_script::expr::BodyPossession,
+    views: Vec<ViewHold>,
+    /// The body his hero's spawn made, his primary one unless a view hold
+    /// names another.
+    own: Option<u32>,
+    bodies: BodyPossession,
 }
 
 impl Possessions {
-    fn hold(&mut self, change: PossessionChange, current: u32, body: u32) -> bool {
-        if self.holds.iter().any(|hold| hold.site == change.site) {
+    fn hold(&mut self, site: Site, current: u32, body: u32) -> bool {
+        if self.holds.iter().any(|hold| hold.site == site) {
             return false;
         }
         self.holds.push(Hold {
-            site: change.site,
+            site,
             body,
             previous: current,
         });
         true
+    }
+
+    /// The controller's body relations while he controls `current`. A view
+    /// hold counts once its body is his (`owned`): Duplicate's opens in the
+    /// frame that makes the copy, before the control that gives it to him.
+    fn relations(&self, current: Option<u32>, owned: impl Fn(u32) -> bool) -> BodyPossession {
+        let mut held = self.views.iter().rev().filter(|view| owned(view.body));
+        let view = held.clone().next().map(|view| view.body);
+        let primary = held.find(|view| view.primary).map(|view| view.body);
+        BodyPossession::new(current, primary.or(self.own)).with_view(view.or(current))
     }
 
     fn release(&mut self, site: Site) -> Option<u32> {
@@ -87,8 +114,27 @@ impl StoredBody {
 }
 
 impl WorldDelivery {
-    pub fn possession_bodies(&self) -> lucy_script::expr::BodyPossession {
+    pub fn possession_bodies(&self) -> BodyPossession {
         self.possessions.bodies
+    }
+
+    /// The hero's spawn made `body`: he controls it and it is his own.
+    pub(super) fn possess_own(&mut self, body: u32) {
+        self.possessions.own = Some(body);
+        self.sync_possession_bodies(BodyPossession::same(Some(body)));
+    }
+
+    /// His body relations as his holds have them now, given to his scripts;
+    /// whether they changed.
+    fn refresh_possession(&mut self) -> bool {
+        let bodies = self
+            .possessions
+            .relations(self.current_body(), |body| self.owns_body(body));
+        if bodies == self.possessions.bodies {
+            return false;
+        }
+        self.sync_possession_bodies(bodies);
+        true
     }
 
     pub fn belongs_to_player(&self, entity: u32) -> bool {
@@ -163,16 +209,24 @@ impl WorldDelivery {
     }
 
     pub(super) fn script_for(&self, id: BodyId) -> Option<&BodyScript> {
-        self.body_script
-            .as_ref()
-            .filter(|script| script.id == id)
-            .or_else(|| {
-                self.retained
-                    .get(&id.entity)?
-                    .script
-                    .as_ref()
-                    .filter(|script| script.id == id)
-            })
+        script_among(self.body_script.as_ref(), &self.retained, id)
+    }
+
+    /// The running scripts of the player's bodies, the controlled one first.
+    pub(super) fn scripts(&self) -> impl Iterator<Item = &BodyScript> {
+        self.body_script.iter().chain(
+            self.retained
+                .values()
+                .filter_map(|slot| slot.script.as_ref()),
+        )
+    }
+
+    pub(super) fn scripts_mut(&mut self) -> impl Iterator<Item = &mut BodyScript> {
+        self.body_script.iter_mut().chain(
+            self.retained
+                .values_mut()
+                .filter_map(|slot| slot.script.as_mut()),
+        )
     }
 
     pub(super) fn script_for_mut(&mut self, id: BodyId) -> Option<&mut BodyScript> {
@@ -251,8 +305,32 @@ impl WorldDelivery {
         let current = self
             .body
             .ok_or_else(|| invalid("possession has no current body"))?;
+        let requested = match change.request {
+            PossessionRequest::Control(body) => Some(body),
+            PossessionRequest::View { body, primary } => {
+                let views = &mut self.possessions.views;
+                if views.iter().all(|view| view.site != change.site) {
+                    views.push(ViewHold {
+                        site: change.site,
+                        body,
+                        primary,
+                    });
+                }
+                self.view_changed()?;
+                return Ok(None);
+            }
+            PossessionRequest::Release => {
+                let views = &mut self.possessions.views;
+                if let Some(index) = views.iter().position(|view| view.site == change.site) {
+                    views.remove(index);
+                    self.view_changed()?;
+                    return Ok(None);
+                }
+                None
+            }
+        };
         let mut adopted = None;
-        let target = if let Some(entity) = change.body {
+        let target = if let Some(entity) = requested {
             if self
                 .possessions
                 .holds
@@ -345,7 +423,8 @@ impl WorldDelivery {
                 self.adopt_spawned_entity(self.owner, entity, generation);
                 adopted = Some((entity, generation));
             }
-            self.possessions.hold(change, current.id.entity, entity);
+            self.possessions
+                .hold(change.site, current.id.entity, entity);
             entity
         } else {
             let Some(previous) = self.possessions.release(change.site) else {
@@ -362,23 +441,39 @@ impl WorldDelivery {
             previous.swap(self);
             next.swap(self);
             self.retained.insert(current.id.entity, previous);
+            // His client starts predicting it from the records it had.
+            if let Some(script) = &mut self.body_script {
+                script.open_records(script.frame);
+            }
         }
+        self.refresh_possession();
+        self.bound = None;
+        self.spawn_view = None;
+        if adopted.is_some() {
+            self.queue_adopted_body(scene)?;
+        }
+        self.publish_possession()?;
+        Ok(adopted)
+    }
+
+    /// A view hold came or went: his client learns of it when it changed
+    /// his relations.
+    fn view_changed(&mut self) -> io::Result<()> {
+        if self.refresh_possession() {
+            self.publish_possession()?;
+        }
+        Ok(())
+    }
+
+    /// Gives his controller's script and his client his body relations.
+    fn publish_possession(&mut self) -> io::Result<()> {
         let body = self
             .body
             .ok_or_else(|| invalid("possession target has no body"))?;
-        let bodies = lucy_script::expr::BodyPossession::new(
-            Some(body.id.entity),
-            self.possession_bodies().primary(),
-        );
-        self.sync_possession_bodies(bodies);
-        self.bound = None;
-        self.spawn_view = None;
+        let bodies = self.possession_bodies();
         let selected = self.selected_hero().unwrap_or(body.hero);
         if let Some(controller) = &mut self.controller_script {
             controller.possessed(bodies, selected).map_err(invalid)?;
-        }
-        if adopted.is_some() {
-            self.queue_adopted_body(scene)?;
         }
         self.push(Record::new(
             EntityUpdate {
@@ -397,7 +492,7 @@ impl WorldDelivery {
             Delivery::Possession(body.id),
         ));
         self.remove_stale();
-        Ok(adopted)
+        Ok(())
     }
 
     fn queue_adopted_body(&mut self, scene: &PreparedScene) -> io::Result<()> {
@@ -451,6 +546,47 @@ impl WorldDelivery {
         self.push(Record::new(create, Delivery::CreateBody(body.id)));
         Ok(())
     }
+}
+
+/// The script of exactly the body `id` (an entity and its lifetime) among
+/// the controlled body's and the retained ones'.
+pub(super) fn script_among<'a>(
+    current: Option<&'a BodyScript>,
+    retained: &'a BTreeMap<u32, StoredBody>,
+    id: BodyId,
+) -> Option<&'a BodyScript> {
+    current
+        .filter(|script| script.id == id)
+        .or_else(|| retained.get(&id.entity)?.script.as_ref())
+        .filter(|script| script.id == id)
+}
+
+/// Put a body where its attachment hangs it: on the root of another body
+/// of its player at `parent`, facing the way the graph authored from it.
+fn hang(
+    mover: &mut Mover,
+    attachment: &ModelAttachment,
+    parent: Option<&Movement>,
+    frame: u32,
+) -> io::Result<()> {
+    Attachment::validate(attachment)?;
+    let parent = parent
+        .filter(|_| attachment.bone == 0 && attachment.hardpoint.is_none())
+        .ok_or_else(|| invalid("a body's attachment to anything but its player's body"))?;
+    let root = native_frame(
+        EntityTransform::from_position_yaw(parent.position, parent.yaw),
+        0,
+    );
+    mover.attach(
+        [attachment.parent, 0],
+        &root,
+        attachment.offset.map(|axis| axis as f32),
+        attachment
+            .angle
+            .map(|angle| root.authored_facing(angle as f32).0),
+        frame,
+    );
+    Ok(())
 }
 
 pub(super) struct BodyParts<'a> {
@@ -624,7 +760,7 @@ impl<'a> BodyParts<'a> {
 }
 
 impl WorldDelivery {
-    pub(super) fn sync_possession_bodies(&mut self, bodies: lucy_script::expr::BodyPossession) {
+    fn sync_possession_bodies(&mut self, bodies: BodyPossession) {
         self.possessions.bodies = bodies;
         if let Some(script) = &mut self.body_script
             && let Err(error) = script.runtime.set_possession_bodies(bodies)
@@ -640,33 +776,115 @@ impl WorldDelivery {
         });
     }
 
-    /// Retained bodies still run their clocks and graph messages, but
-    /// never consume the controller's input a second time.
-    pub fn advance_retained(&mut self, tick: u32) {
+    /// The bodies he doesn't control live on with no input, a frame for
+    /// each of the controlled one's: they fall, keep the way their graphs
+    /// gave them (the mech Self-Destruct threw) and make their graphs'
+    /// moves, but never take his commands a second time. One its graph
+    /// hangs on another of his bodies (`STU_72DDE005`: the pilot in the
+    /// mech) goes with it.
+    pub fn advance_retained(&mut self, scene: &PreparedScene, tick: u32, quanta: u32) {
+        if self.retained.is_empty() {
+            return;
+        }
         let frame = self.body_script.as_ref().map_or_else(
             || self.input.processed.unwrap_or(tick),
             |script| script.frame,
         );
+        // Where each of his bodies stands, the ones posed this call last.
+        let mut placed: Vec<_> = self
+            .mover
+            .iter()
+            .zip(self.body)
+            .chain(
+                self.retained
+                    .values()
+                    .filter_map(|slot| slot.mover.as_ref().zip(slot.body)),
+            )
+            .map(|(mover, body)| (body.id.entity, mover.pose()))
+            .collect();
         self.for_retained(|world| {
-            let result = match (&mut world.body_script, &mut world.mover) {
-                (Some(script), Some(mover)) if script.frame < frame => script
-                    .advance(
-                        mover,
-                        Command {
-                            frame,
-                            ..Command::default()
-                        },
-                        BodyStep::UnposedTimer,
-                        None,
-                        world.death.is_some(),
-                    )
-                    .map(drop),
-                _ => Ok(()),
-            };
-            if let Err(error) = result {
+            if let Err(error) = world.advance_uncontrolled(scene, frame, quanta, &placed) {
                 world.drop_failed_script(&error.to_string());
             }
+            if let (Some(mover), Some(body)) = (&world.mover, world.body)
+                && let Some(entry) = placed
+                    .iter_mut()
+                    .find(|(entity, _)| *entity == body.id.entity)
+            {
+                entry.1 = mover.pose();
+            }
         });
+    }
+
+    /// The borrowed body's frames up to `frame` with no input
+    /// ([`Self::advance_retained`]).
+    fn advance_uncontrolled(
+        &mut self,
+        scene: &PreparedScene,
+        frame: u32,
+        quanta: u32,
+        placed: &[(u32, Movement)],
+    ) -> io::Result<()> {
+        let (Some(script), Some(mover)) = (&mut self.body_script, &mut self.mover) else {
+            return Ok(());
+        };
+        let dt = f64::from(quanta) / 1_000_000.0;
+        // A volley whose actor the room has yet to publish holds this
+        // body's clock as it holds the controlled body's.
+        while script.frame < frame && !script.output_birth {
+            let pose = mover.pose();
+            let command = Command {
+                frame: script.frame + 1,
+                yaw: pose.yaw,
+                pitch: pose.pitch,
+                ..Command::default()
+            };
+            if self.death.is_some() {
+                let command = Command { frame, ..command };
+                script.advance(mover, command, BodyStep::UnposedTimer, None, true)?;
+                break;
+            }
+            if let Some(attachment) = script.runtime.attachment() {
+                let parent = placed
+                    .iter()
+                    .find(|(entity, _)| *entity == attachment.parent)
+                    .map(|(_, pose)| pose);
+                hang(mover, &attachment, parent, command.frame)?;
+                let hits = script.advance(mover, command, BodyStep::Posed, None, false)?;
+                self.shots.extend(hits);
+                continue;
+            }
+            scene.pose_moving_for(&command, quanta);
+            mover.set_peers(&self.blockers);
+            let hits = script
+                .pose(mover, scene.movement_index(), command, dt, None)
+                .map_err(invalid)??;
+            self.shots.extend(hits);
+        }
+        Ok(())
+    }
+
+    /// His uncontrolled bodies as his own client sees them move: it
+    /// predicts only the one he controls, the others as another player's.
+    pub(super) fn retained_movements<'a>(
+        &'a self,
+        scene: &'a PreparedScene,
+        tick: u32,
+    ) -> impl Iterator<Item = EntityUpdate> + 'a {
+        self.retained.values().filter_map(move |slot| {
+            let (body, mover) = (slot.body?, slot.mover.as_ref()?);
+            self.created
+                .contains(&body.id.entity)
+                .then(|| EntityUpdate {
+                    entity: body.id.entity,
+                    movement: Some(crate::body::remote_movement(
+                        mover.record(),
+                        tick,
+                        scene.mover(body.definition).gravity_scale,
+                    )),
+                    ..EntityUpdate::default()
+                })
+        })
     }
 
     pub(super) fn retire_retained(&mut self) {
@@ -710,7 +928,7 @@ impl WorldDelivery {
                 PossessionChange {
                     site,
                     controller: self.owner,
-                    body: None,
+                    request: PossessionRequest::Release,
                 },
                 None,
             )?;
@@ -741,6 +959,8 @@ impl WorldDelivery {
                 }
             }
         }
+        self.possessions.views.retain(|view| view.body != entity);
+        self.view_changed()?;
         Ok(true)
     }
 }
@@ -749,16 +969,12 @@ impl WorldDelivery {
 mod tests {
     use super::*;
 
-    fn change(graph: u32, instance: u16, body: Option<u32>) -> PossessionChange {
-        PossessionChange {
-            site: Site {
-                entity: 0xa000_0101,
-                instance,
-                graph,
-                node: Some(1),
-            },
-            controller: 0xa000_0100,
-            body,
+    fn site(graph: u32, instance: u16) -> Site {
+        Site {
+            entity: 0xa000_0101,
+            instance,
+            graph,
+            node: Some(1),
         }
     }
 
@@ -766,24 +982,66 @@ mod tests {
     fn all_form_graphs_use_the_same_push_pop_policy() {
         for graph in [0x026a, 0x0232, 0x19eb] {
             let mut stack = Possessions::default();
-            let request = change(graph, 1, Some(0x9000_0001));
-            assert!(stack.hold(request, 0xa000_0101, 0x9000_0001));
-            assert!(!stack.hold(request, 0xa000_0101, 0x9000_0001));
-            assert_eq!(stack.release(request.site), Some(0xa000_0101));
-            assert_eq!(stack.release(request.site), None);
+            let site = site(graph, 1);
+            assert!(stack.hold(site, 0xa000_0101, 0x9000_0001));
+            assert!(!stack.hold(site, 0xa000_0101, 0x9000_0001));
+            assert_eq!(stack.release(site), Some(0xa000_0101));
+            assert_eq!(stack.release(site), None);
         }
     }
 
     #[test]
     fn releasing_a_lower_hold_does_not_steal_a_newer_possession() {
         let mut stack = Possessions::default();
-        let lower = change(0x026a, 1, Some(2));
-        let upper = change(0x19eb, 2, Some(3));
+        let (lower, upper) = (site(0x026a, 1), site(0x19eb, 2));
         stack.hold(lower, 1, 2);
         stack.hold(upper, 2, 3);
-        assert_eq!(stack.release(lower.site), None);
-        assert_eq!(stack.release(upper.site), Some(1));
+        assert_eq!(stack.release(lower), None);
+        assert_eq!(stack.release(upper), Some(1));
         assert!(stack.holds.is_empty());
+    }
+
+    /// Component 44's three bodies through Duplicate and in D.Va's mech:
+    /// the copy is his primary body too and stays his view after its
+    /// control ended; the pilot stays primary under the mech.
+    #[test]
+    fn a_view_hold_names_the_view_and_the_flagged_ones_the_primary_body() {
+        const OWN: u32 = 0xa000_0101;
+        const FORM: u32 = 0x9000_0001;
+        let mut stack = Possessions {
+            own: Some(OWN),
+            ..Possessions::default()
+        };
+        let view = |instance, body, primary| ViewHold {
+            site: site(0x19eb, instance),
+            body,
+            primary,
+        };
+        stack.views = vec![view(1, OWN, true), view(2, FORM, true)];
+        assert_eq!(
+            stack.relations(Some(OWN), |body| body == OWN),
+            BodyPossession::same(Some(OWN)),
+            "the copy is not his yet"
+        );
+        assert_eq!(
+            stack.relations(Some(FORM), |_| true),
+            BodyPossession::same(Some(FORM))
+        );
+        assert_eq!(
+            stack.relations(Some(OWN), |_| true),
+            BodyPossession::new(Some(OWN), Some(FORM)).with_view(Some(FORM)),
+            "its control ended first"
+        );
+        stack.views = vec![view(1, FORM, false)];
+        assert_eq!(
+            stack.relations(Some(FORM), |_| true),
+            BodyPossession::new(Some(FORM), Some(OWN))
+        );
+        stack.views.clear();
+        assert_eq!(
+            stack.relations(Some(OWN), |_| true),
+            BodyPossession::same(Some(OWN))
+        );
     }
 }
 

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use lucy_script::{
     player::EntityChange,
-    vm::{PlayRequest, PossessionChange, ScopeChange},
+    vm::{PlayRequest, PossessionChange, PossessionRequest, ScopeChange},
 };
 use lucy_sim::{
     combat::{Combat, PlayerEvent},
@@ -32,11 +32,13 @@ impl RoomState {
         let mut peers = room_peers(&mut self.peers, &self.seats, room.players.len());
         let mut possessions = Vec::new();
         let mut destroyed = Vec::new();
+        let (scene, players) = (&world.scene, &room.players);
         let changes = peers
             .iter_mut()
-            .flatten()
-            .flat_map(|peer| {
-                peer.world.advance_retained(tick);
+            .zip(players)
+            .filter_map(|(peer, player)| Some((peer.as_mut()?, player.quanta())))
+            .flat_map(|(peer, quanta)| {
+                peer.world.advance_retained(scene, tick, quanta);
                 possessions.extend(peer.world.take_possession_changes());
                 peer.world.take_entity_changes()
             })
@@ -67,9 +69,11 @@ impl RoomState {
                     tracing::error!(?change, "native possession has no owning player");
                     continue;
                 };
-                let needs_actor = change
-                    .body
-                    .filter(|&entity| !self.peers[&connection].world.owns_body(entity));
+                let needs_actor = match change.request {
+                    PossessionRequest::Control(body) => Some(body),
+                    PossessionRequest::View { .. } | PossessionRequest::Release => None,
+                }
+                .filter(|&entity| !self.peers[&connection].world.owns_body(entity));
                 let actor = needs_actor.and_then(|entity| {
                     self.room
                         .world
