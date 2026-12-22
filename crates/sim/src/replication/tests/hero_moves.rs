@@ -808,6 +808,64 @@ fn widowmakers_ledge_pull_walks_her_onto_the_ledge_where_her_client_did() {
     );
 }
 
+/// Jump cancels Widowmaker's pull (`005A` st3, a LogicalButton 11 from
+/// 0.02 s into it) and she flies on with its velocity: the state leaves
+/// `m_AE1CEDB5` unset, so the behaviour's end (slot 5 `0x7FF789B539B0`)
+/// takes nothing off, and the frames after it are ordinary ones in the
+/// air: gravity (17.52 m/s²), and her body's air friction on the
+/// horizontal speed above 5.5 m/s (0.35 a second for each m/s of it, times
+/// her 5.5 m/s run: `decel_air_*`). Upstream's server dropped her there
+/// until ORPHEUS 373230ad.
+#[test]
+#[ignore = "requires the derived 104319 data and the Practice Range collision"]
+fn a_jump_that_cancels_widowmakers_pull_keeps_its_velocity() {
+    const WIDOWMAKER: u64 = 0x02e0_0000_0000_000a;
+    const HOOK: u32 = 0x08;
+    let mut widow = Player::spawn(WIDOWMAKER);
+    let look = |buttons| Command {
+        yaw: 16_384,
+        pitch: -3641,
+        buttons,
+        ..Command::default()
+    };
+    let pulling = |widow: &Player| widow.graph_state(0x005a, 1);
+    widow.step(look(HOOK));
+    let begun = (0..60).any(|_| {
+        widow.step(look(0));
+        pulling(&widow)
+    });
+    assert!(begun, "the hook met the wall");
+    for _ in 0..8 {
+        widow.step(look(0));
+    }
+    assert!(pulling(&widow) && !widow.grounded());
+    // The jump's own frame is still the pull's; its state ends there.
+    widow.step(look(JUMP));
+    let pulled = widow.velocity();
+    assert!(!pulling(&widow));
+    assert!((pulled[0].hypot(pulled[1]).hypot(pulled[2]) - 20.0).abs() < 0.01);
+    let mut before = pulled;
+    for frame in 1..=3 {
+        widow.step(look(0));
+        let after = widow.velocity();
+        let speed = before[0].hypot(before[2]);
+        let kept = 1.0 - (speed - 5.5) * 0.35 * 5.5 * 0.016 / speed;
+        let expected = [
+            before[0] * kept,
+            before[1] - 17.52 * 0.016,
+            before[2] * kept,
+        ];
+        for axis in 0..3 {
+            // Velocities are on a grid of 1/512 m/s.
+            assert!(
+                (after[axis] - expected[axis]).abs() < 1.0 / 512.0,
+                "frame {frame}: {before:?} to {after:?}, expected {expected:?}"
+            );
+        }
+        before = after;
+    }
+}
+
 /// Pharah's Jump Jet (graph `0027` node 1, `STU_FF3471E9`): the vertical
 /// velocity set to 0 and `(sin yaw, 2, cos yaw) * 10` added for one pose
 /// lift her off the ground well above a jump's 1 m, forward along her yaw;
