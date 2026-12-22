@@ -342,15 +342,7 @@ fn a_broken_rail_leaves_a_kerb() {
     let assets = SceneAssets::load(&runtime)
         .unwrap()
         .with_collision_folder(folder.path())
-        .with_collision_build(Arc::new(|map, name| {
-            let install = lucy_assets::Install::open(&lucy_testkit::game_dir(), "enUS").unwrap();
-            Ok(CollisionFiles {
-                movement: lucy_assets::collision_cache(&install, map, name)
-                    .unwrap()
-                    .bytes,
-                rays: lucy_assets::ray_cache(&install, map, name).unwrap().bytes,
-            })
-        }));
+        .with_collision_build(install_collision_build(lucy_testkit::game_dir()));
     let map = MapCatalog::load(runtime.join("data"))
         .unwrap()
         .game_map(

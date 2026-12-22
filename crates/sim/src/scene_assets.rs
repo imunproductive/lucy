@@ -197,7 +197,7 @@ fn bot_mover<'a>(
 }
 
 /// The floor a walking bot finds, as a mover does: the higher of the map's
-/// and the placed models'.
+/// and the placed models', the map's of equal ones.
 fn ground_height<'a>(
     ground: &'a TriangleIndex,
     placed: Option<&'a ContactWorld>,
@@ -208,8 +208,9 @@ fn ground_height<'a>(
         let placed = placed
             .and_then(|world| world.ground(x, z, top, bottom, category))
             .map(|(hit, _)| hit);
-        map.into_iter()
-            .chain(placed)
+        placed
+            .into_iter()
+            .chain(map)
             .max_by(|a, b| a.y.total_cmp(&b.y))
             .filter(|hit| hit.surface & NOT_GROUND == 0)
             .map(|hit| hit.y)
