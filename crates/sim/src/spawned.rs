@@ -971,6 +971,7 @@ mod tests {
                 0,
                 42,
                 0.0,
+                Unknowns::Refuse,
                 None,
                 &Arc::from([]),
                 0,

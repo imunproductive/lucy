@@ -1010,6 +1010,7 @@ fn target_searches_see_the_players_then_the_bots() {
         loadout: None,
         tags: DamageTags::NONE,
         heal: 0.0,
+        pools: HealedPools::ALL,
         knockback: None,
     };
     let context = ShotContext {

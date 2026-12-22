@@ -2746,7 +2746,7 @@ impl WorldDelivery {
     /// His living body's health as a share of its most.
     pub fn health_share(&self) -> Option<f64> {
         let [total, most] = self.health_totals()?;
-        (most > 0.0).then(|| total / most)
+        (most > 0.0).then_some(total / most)
     }
 
     /// His living body's health and its most.
