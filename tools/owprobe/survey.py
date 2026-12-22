@@ -40,6 +40,7 @@ from .screenshot import screenshot
 HEROES = Path(__file__).parent / "scenarios" / "heroes"
 AT = (24.0, 0.0, -7.0)  # Hanamura: flat and open at y 0.0 from here to z 8, x 22 to 26 (ground.py)
 FACING = (0.0, 0.0, 1.0)
+START = "interact 100ms; "  # the dummies' cue to fire (`survey_script`)
 PLACE_GAP = 0.1  # how far a dummy may stand from its point (m)
 # What a scenario may leave on the player (the dummies are new in each).
 STATUSES = ("Hacked", "Burning", "Knocked Down", "Asleep", "Frozen", "Stunned")
@@ -90,17 +91,28 @@ def survey_script(abilities, at=AT, facing=FACING, map="Hanamura", mode="Assault
                     else f"Direction Towards({vector(bot.at)}, Position Of(Event Player))")
             lines.append(f"Create Dummy Bot(Hero({bot.hero}), Team {bot.team}, {bot.slot}, {vector(bot.at)}, {look});")
         lines.append("Wait(0.5, Ignore Condition);")
+        before = bots
+        lines += ability.get("actions", ())
+        lines += ["Wait(0.5, Ignore Condition);", f"Set Global Variable(B, {index + 0.5});"]
+        text += _rule(f"{index} {ability['name']}", index, lines)
+        # The dummies fire from the start of the recording, not while the runner waits for everyone to stand: a
+        # second press of Interact opens the input. It must be over before the next scenario's rule can run.
+        lines = ["Set Global Variable(B, 0);"]
         for bot in bots:
             if bot.fire:
                 who = f"Players In Slot({bot.slot}, Team {bot.team})"
                 lines.append(f"Start Facing({who}, Direction Towards(Eye Position({who}), Eye Position(Event Player)), "
                              "360, To World, Direction And Turn Rate);")
                 lines.append(f"Start Holding Button({who}, Button(Primary Fire));")
-        before = bots
-        lines += ability.get("actions", ())
         lines += ["Wait(0.5, Ignore Condition);", f"Set Global Variable(B, {index + 1});"]
-        body = "\n".join(f"\t\t{line}" for line in lines)
-        text += f"""rule("{index} {ability['name']}")
+        text += _rule(f"{index} fire", index + 0.5, lines)
+    return text
+
+
+def _rule(title, step, lines):
+    """One rule: `lines` run once when the player presses Interact while global B is `step`."""
+    body = "\n".join(f"\t\t{line}" for line in lines)
+    return f"""rule("{title}")
 {{
 	event
 	{{
@@ -112,7 +124,7 @@ def survey_script(abilities, at=AT, facing=FACING, map="Hanamura", mode="Assault
 	{{
 		Is Dummy Bot(Event Player) == False;
 		Is Button Held(Event Player, Button(Interact)) == True;
-		Global Variable(B) == {index};
+		Global Variable(B) == {step};
 	}}
 	actions
 	{{
@@ -120,8 +132,6 @@ def survey_script(abilities, at=AT, facing=FACING, map="Hanamura", mode="Assault
 	}}
 }}
 """
-    return text
-
 
 class Watcher(threading.Thread):
     """Polls the client's entity table on its own probe connection: which entities come and go, and the health,
@@ -264,7 +274,8 @@ class Watcher(threading.Thread):
 
     def finish(self):
         self.stop.set()
-        self.join(10)
+        if self.ident:
+            self.join(10)
         self.p.close()
         return {"entities": {f"{i:08X}": e for i, e in self.entities.items()},
                 "samples": {f"{i:08X}" if isinstance(i, int) else i: s for i, s in self.samples.items()},
@@ -433,17 +444,23 @@ def _one(s, ability, graphs, folder, at, log):
     seconds = ability.get("seconds", 5)
     watcher = Watcher(s.port)
     watcher.poll()
-    watcher.start()
     shots = [threading.Timer(t, _shot, (s.pid, folder / f"{t:04.1f}s.png")) for t in ability.get("shots", (seconds / 2,))]
-    for timer in shots:
-        timer.start()
+
+    def started():
+        # Every time in the results counts from the input's start.
+        watcher.t0 = time.monotonic()
+        watcher.start()
+        for timer in shots:
+            timer.start()
     try:
-        trace(p, seconds, folder / "events.jsonl", input_text=ability["input"], corrections=True, names=False,
+        trace(p, seconds, folder / "events.jsonl", input_text=START + ability["input"], corrections=True, names=False,
               scripts=[*ability.get("scripts", ()),
-                       *(f"{g}:0" for g in graphs if not any(x.startswith(g) for x in ability.get("scripts", ())))], log=lambda message: None)
+                       *(f"{g}:0" for g in graphs if not any(x.startswith(g) for x in ability.get("scripts", ())))], log=lambda message: None,
+              started=started)
     finally:
         for timer in shots:
-            timer.join(5)
+            if timer.ident:
+                timer.join(5)
         watch = watcher.finish()
     text = _tail(log_file, start)
     (folder / "server.log").write_text(text, encoding="utf-8")
