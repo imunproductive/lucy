@@ -804,10 +804,13 @@ fn placeable_shapes(
         return Ok(!found.is_null());
     }
     let queried = props::definition_query_shapes(install, definition, u16::MAX, look)?;
-    let Some((model, query_parts)) = queried else {
+    let Some((model, mut query_parts)) = queried else {
         models.shapes.insert(key, Json::Null);
         return Ok(false);
     };
+    // Not modelled for the placeables the server makes: their mover shapes
+    // are the static model's.
+    query_parts.retain(|part| part.stands != props::Stands::OnceBroken);
     let physical = props::definition_shapes(install, definition, props::MOVER, look)?;
     let parts = physical.map_or_else(Vec::new, |(_, parts)| parts);
     if parts.is_empty() && query_parts.is_empty() {
@@ -968,13 +971,15 @@ fn idle_animation(
 }
 
 /// A model part as the server reads it: its shape ([`shape_json`]), the
-/// category the client files it under, whether it outlasts its breakable
-/// zone, and its node with that node's place.
+/// category the client files it under, when it stands (left out: until its
+/// breakable zone breaks), and its node with that node's place.
 pub(crate) fn part_json(part: &props::ModelPart) -> Json {
     let mut json = shape_json(&part.shape);
     json["category"] = json!(part.category);
-    if part.outlasts {
-        json["outlasts"] = json!(true);
+    match part.stands {
+        props::Stands::UntilBroken => {}
+        props::Stands::Always => json["stands"] = json!("always"),
+        props::Stands::OnceBroken => json["stands"] = json!("once_broken"),
     }
     if let Some(node) = part.node {
         json["node"] = json!(node);

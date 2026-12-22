@@ -574,13 +574,22 @@ enum ModelPose {
 #[derive(Debug)]
 pub(crate) struct ModelShape {
     pub(crate) category: u16,
-    /// It still stands once its breakable zone broke (`lucy_assets`
-    /// `props`).
-    pub(crate) outlasts: bool,
+    pub(crate) stands: Stands,
     bone: Option<usize>,
     pub(crate) node: u32,
     pub(crate) node_place: ContactFrame,
     geometry: ModelGeometry,
+}
+
+/// When a shape stands, by the breakable zone of its node (`lucy_assets`
+/// `props`).
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Stands {
+    #[default]
+    UntilBroken,
+    Always,
+    OnceBroken,
 }
 
 /// A model shape's geometry; a mesh shared by every placement of the model.
@@ -1311,7 +1320,7 @@ impl ModelShape {
     ) -> Result<Self, &'static str> {
         Ok(Self {
             category,
-            outlasts: false,
+            stands: Stands::default(),
             bone: None,
             node,
             node_place,
@@ -1600,7 +1609,7 @@ struct RawIdleStart {
 pub(crate) struct RawModelShape {
     category: u16,
     #[serde(default)]
-    outlasts: bool,
+    stands: Stands,
     #[serde(default)]
     bone: Option<usize>,
     /// The model node it hangs on, and that node's place in the model.
@@ -1622,7 +1631,7 @@ impl RawModelShape {
             });
         Ok(ModelShape {
             bone: self.bone,
-            outlasts: self.outlasts,
+            stands: self.stands,
             ..ModelShape::from_native(self.category, self.node.unwrap_or(0), place, self.shape)?
         })
     }

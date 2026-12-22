@@ -30,8 +30,8 @@ use crate::{
     hitscan::{
         MapContact, ModelQueryPart, PlaceableRays, RAY_PROFILES_FILE, RayProfiles, SceneRays,
     },
-    map_areas::{self, DamageArea, MapAreaData, PlacedScript, SpawnRoom},
-    map_breakables::{MapBreakableState, MapBreakables, Prop},
+    map_areas::{self, DamageArea, MapAreaData, PlacedScript, SpawnRoom, Stands},
+    map_breakables::{MapBreakableState, MapBreakables, Prop, ZonePart},
     match_flow::{MatchFlow, Mode, Timers},
     messages::Bots,
     mode_graph_values::ModeGraphValues,
@@ -163,17 +163,20 @@ fn prop_shapes(
     Ok((queries, shapes, bindings))
 }
 
-/// The parts of a model in switched group `group` that go when their
-/// breakable zone breaks: entity, node, group and part.
+/// The parts of a model in switched group `group` that its breakable zones
+/// change, with the model's entity and each part's node.
 fn breaking_parts(
     entity: u32,
     group: usize,
     parts: &[map_areas::ModelShape],
-) -> impl Iterator<Item = (u32, u32, usize, u32)> + '_ {
+) -> impl Iterator<Item = (u32, u32, ZonePart)> + '_ {
     (0..)
         .zip(parts)
-        .filter(|(_, shape)| !shape.outlasts)
-        .map(move |(part, shape)| (entity, shape.node, group, part))
+        .filter(|(_, shape)| shape.stands != Stands::Always)
+        .map(move |(part, shape)| {
+            let on = shape.stands == Stands::OnceBroken;
+            (entity, shape.node, ZonePart { group, part, on })
+        })
 }
 
 /// The body's mover a bot flies on (a knockback, a velocity action), made
@@ -675,10 +678,9 @@ impl SceneAssets {
             prop_receivers.push((prop.entity, prop.raycast_receiver));
         }
         let groups = body_shapes.len();
-        let gone: Vec<_> = breaking
+        let breaking: Vec<_> = breaking
             .into_iter()
-            .filter(|&(entity, node, group, part)| !breakables.register(entity, node, group, part))
-            .map(|(_, _, group, part)| (group, part))
+            .map(|(entity, node, part)| breakables.register(entity, node, part))
             .collect();
         let (ground, contacts, navigation, rays) = std::thread::scope(|scope| {
             let native = scope.spawn(|| {
@@ -728,8 +730,8 @@ impl SceneAssets {
         for group in bodies.len()..groups {
             contacts.switch(group, true);
         }
-        for (group, part) in gone {
-            placeable_rays.set_model_part_enabled(group, part, false);
+        for ZonePart { group, part, on } in breaking {
+            placeable_rays.set_model_part_enabled(group, part, on);
         }
         for (group, body) in bodies.iter().enumerate() {
             let first = contacts.group_shapes(group).start;
@@ -1405,12 +1407,11 @@ impl PreparedScene {
         }
     }
 
-    /// A shot or projectile hit `node` of the placed model `entity`: the
-    /// shapes of a prop it breaks go, for the movers and the next shots.
+    /// A shot or projectile hit `node` of the placed model `entity`: what it
+    /// breaks changes its shapes, for the movers and the next shots.
     pub(crate) fn map_impact(&mut self, entity: u32, node: u32, impact: PhysicalImpact) {
-        for (group, part) in self.breakables.impact(entity, node, impact) {
-            self.placeable_rays
-                .set_model_part_enabled(group, part, false);
+        for ZonePart { group, part, on } in self.breakables.impact(entity, node, impact) {
+            self.placeable_rays.set_model_part_enabled(group, part, on);
         }
     }
 

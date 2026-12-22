@@ -380,15 +380,21 @@ pub(crate) fn model_look_override(entity: &Entity<'_>) -> Option<u64> {
     })
 }
 
+/// When a shape stands, by the breakable zone of its node.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Stands {
+    UntilBroken,
+    Always,
+    OnceBroken,
+}
+
 /// One static physics shape of a server placeable's model: the category
 /// the client files it under ([`Structured::query_category`]), the model
 /// node it hangs on and that node's place in the model (translation,
 /// rotation x y z w), and the shape in model space.
 pub(crate) struct ModelPart {
     pub category: u16,
-    /// Whether it still stands once its breakable zone broke
-    /// ([`Structured::outlasts`]).
-    pub outlasts: bool,
+    pub stands: Stands,
     pub node: Option<u32>,
     pub node_place: Option<([f32; 3], [f32; 4])>,
     pub shape: Shape,
@@ -421,7 +427,8 @@ pub(crate) fn definition_shapes(
 }
 
 /// Every physics query shape of the definition's first model, including
-/// dynamic props (0x100), sensors (0x800) and client-only breakables.
+/// dynamic props (0x100), sensors (0x800), client-only breakables and what
+/// a broken zone puts in its place ([`Stands::OnceBroken`]).
 /// Mover/cache callers keep using `definition_shapes`' static-only rule.
 pub(crate) fn definition_query_shapes(
     install: &Install,
@@ -742,11 +749,11 @@ impl<'a> Structured<'a> {
         out
     }
 
-    /// Whether the shape is still static once its zone broke: the zone's
-    /// break (`0x7FF78A9D01B0`) removes the node's shapes and, where the
-    /// game runs the physics (bodyset +5848 bit 0), makes them again only on
-    /// a node of motion 3, with `m_B4D8D9BB`, as category 0x80.
-    fn outlasts(&self, wrapper: usize, broken: &HashMap<Option<u32>, u8>) -> bool {
+    /// Whether the shape is static once its zone broke: the zone's break
+    /// (`0x7FF78A9D01B0`) removes the node's shapes and, where the game runs
+    /// the physics (bodyset +5848 bit 0), makes them again only on a node of
+    /// motion 3, with `m_B4D8D9BB`, as category 0x80.
+    fn stands_broken(&self, wrapper: usize, broken: &HashMap<Option<u32>, u8>) -> bool {
         self.breakable_holder(wrapper).is_some_and(|holder| {
             let fields = &self.fields[holder];
             broken.get(&self.node(wrapper)) == Some(&3)
@@ -941,8 +948,7 @@ struct Model {
     shapes: Vec<Shape>,
     /// Each shape's category ([`Structured::query_category`]).
     categories: Vec<u16>,
-    /// Whether each shape outlasts its zone ([`Structured::outlasts`]).
-    outlasts: Vec<bool>,
+    stands: Vec<Stands>,
     /// The model node each shape hangs on (`m_30F925F4`), when it names one.
     nodes: Vec<Option<u32>>,
     /// That node's place in the model, when the model's node table has it.
@@ -958,14 +964,14 @@ impl Model {
     fn into_parts(self) -> Vec<ModelPart> {
         self.categories
             .into_iter()
-            .zip(self.outlasts)
+            .zip(self.stands)
             .zip(self.nodes)
             .zip(self.places)
             .zip(self.shapes)
             .map(
-                |((((category, outlasts), node), node_place), shape)| ModelPart {
+                |((((category, stands), node), node_place), shape)| ModelPart {
                     category,
-                    outlasts,
+                    stands,
                     node,
                     node_place,
                     shape,
@@ -1120,7 +1126,7 @@ fn read_model_parts(
     let mut model = Model {
         shapes: Vec::new(),
         categories: Vec::new(),
-        outlasts: Vec::new(),
+        stands: Vec::new(),
         nodes: Vec::new(),
         places: Vec::new(),
         catalogued: false,
@@ -1174,11 +1180,12 @@ fn read_model_parts(
                 _ => false,
             };
         }
-        let Some(shape_category) = stu.query_category(wrapper, holder) else {
-            if stu.outlasts(wrapper, &broken) {
-                eprintln!("SURVEY appears-on-break");
-            }
-            continue;
+        let stands_broken = stu.stands_broken(wrapper, &broken);
+        let (shape_category, stands) = match stu.query_category(wrapper, holder) {
+            Some(category) if stands_broken => (category, Stands::Always),
+            Some(category) => (category, Stands::UntilBroken),
+            None if stands_broken && !static_only => (0x80, Stands::OnceBroken),
+            None => continue,
         };
         if static_only && shape_category & 0x1081 == 0 {
             continue;
@@ -1276,13 +1283,7 @@ fn read_model_parts(
                 _ => mask & MOVER != 0,
             };
             model.categories.push(shape_category);
-            model.outlasts.push(stu.outlasts(wrapper, &broken));
-            if stu.breakable_holder(wrapper).is_some()
-                && broken.get(&node) == Some(&2)
-                && shape_category != 0x100
-            {
-                eprintln!("SURVEY motion2 {look:016X} node {node:?}");
-            }
+            model.stands.push(stands);
             model.nodes.push(node);
             model.places.push(frame);
             model.shapes.push(match frame {

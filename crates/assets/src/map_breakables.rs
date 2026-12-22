@@ -380,7 +380,10 @@ mod tests {
             assert_eq!(model["zones"][0]["health"], health);
             assert_eq!(model["zones"][0]["threshold"], threshold);
             assert_eq!(model["zones"].as_array().unwrap().len(), 1);
-            assert!(!model["parts"].as_array().unwrap().is_empty());
+            // Both stay solid once broken (`m_48462362` 3).
+            let parts = model["parts"].as_array().unwrap();
+            assert!(!parts.is_empty());
+            assert!(parts.iter().all(|part| part["stands"] == "always"));
         }
     }
 }

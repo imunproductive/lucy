@@ -277,8 +277,17 @@ pub(crate) struct MapBreakableState {
 struct ZoneState {
     durability: i16,
     stands: bool,
-    /// Its shapes among the scene's model queries: group and part.
-    parts: Vec<(usize, u32)>,
+    /// What its break changes.
+    parts: Vec<ZonePart>,
+}
+
+/// One of the scene's model query parts, and whether it is on now or, in a
+/// zone's list, once the zone broke.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ZonePart {
+    pub(crate) group: usize,
+    pub(crate) part: u32,
+    pub(crate) on: bool,
 }
 
 impl MapBreakableState {
@@ -296,15 +305,19 @@ impl MapBreakableState {
         Some((prop, zone))
     }
 
-    /// Give the zone of an entity's node one of the scene's query parts,
-    /// which goes when the zone breaks; whether the part stands now.
-    pub(crate) fn register(&mut self, entity: u32, node: u32, group: usize, part: u32) -> bool {
+    /// Give the zone of an entity's node a part that its break changes; the
+    /// part as it is now.
+    pub(crate) fn register(&mut self, entity: u32, node: u32, broken: ZonePart) -> ZonePart {
+        let whole = ZonePart {
+            on: !broken.on,
+            ..broken
+        };
         let Some((prop, zone)) = self.zone_of(entity, node) else {
-            return true;
+            return whole;
         };
         let zone = &mut self.zones[prop][zone];
-        zone.parts.push((group, part));
-        zone.stands
+        zone.parts.push(broken);
+        if zone.stands { whole } else { broken }
     }
 
     /// The map's alive bits, for every client from its join on.
@@ -316,8 +329,8 @@ impl MapBreakableState {
         })
     }
 
-    /// A direct hit on an entity's node: damage its zone and return the
-    /// parts of every zone that broke.
+    /// A direct hit on an entity's node: damage its zone and return what
+    /// every zone it broke changes.
     ///
     /// `0x7FF78A9CBF70`: a severity below the zone's changes nothing, nor
     /// does one on a broken or invulnerable zone. The magnitude, truncated
@@ -329,10 +342,10 @@ impl MapBreakableState {
         entity: u32,
         node: u32,
         impact: PhysicalImpact,
-    ) -> Vec<(usize, u32)> {
-        let mut gone = Vec::new();
+    ) -> Vec<ZonePart> {
+        let mut changed = Vec::new();
         let Some((prop, zone)) = self.zone_of(entity, node) else {
-            return gone;
+            return changed;
         };
         let placed = &self.props[prop];
         let authored = &placed.model.zones[zone];
@@ -344,12 +357,12 @@ impl MapBreakableState {
             || state.durability == 0
             || impact.severity < i32::from(authored.threshold)
         {
-            return gone;
+            return changed;
         }
         let amount = truncated(impact.magnitude) as i16;
         if state.durability > amount {
             state.durability = state.durability.wrapping_sub(amount);
-            return gone;
+            return changed;
         }
         // The zone, then the child zones that break with their parent
         // (`0x7FF78A9CC110`); a broken or invulnerable one stops there.
@@ -362,7 +375,7 @@ impl MapBreakableState {
             }
             state.durability = 0;
             state.stands = false;
-            gone.append(&mut state.parts);
+            changed.append(&mut state.parts);
             let bit = placed.bit_base + zone;
             self.revision += 1;
             self.bytes[bit / 8].value &= !(1 << (bit % 8));
@@ -374,10 +387,10 @@ impl MapBreakableState {
         }
         tracing::debug!(
             target: "lucy::hits",
-            "map prop {entity:08X} node {node} broke: {} shapes gone",
-            gone.len()
+            "map prop {entity:08X} node {node} broke: {} shapes changed",
+            changed.len()
         );
-        gone
+        changed
     }
 }
 
@@ -436,6 +449,15 @@ mod tests {
         })
     }
 
+    /// A part that goes with its zone, or `appears` in its place.
+    fn part(part: u32, appears: bool) -> ZonePart {
+        ZonePart {
+            group: 4,
+            part,
+            on: appears,
+        }
+    }
+
     fn prepared(file: &Value) -> MapBreakableState {
         MapBreakables::read(&serde_json::to_vec(file).unwrap())
             .unwrap()
@@ -459,7 +481,8 @@ mod tests {
     #[test]
     fn a_zone_takes_impacts_of_its_severity_until_it_breaks() {
         let mut state = prepared(&fixture());
-        assert!(state.register(ENTITY, 21, 4, 7));
+        assert_eq!(state.register(ENTITY, 21, part(7, false)), part(7, true));
+        assert_eq!(state.register(ENTITY, 21, part(8, true)), part(8, false));
         assert!(state.impact(ENTITY, 21, hit(24.9, 2)).is_empty());
         assert_eq!(durability(&state), [200, 25, 10, 1]);
         assert!(state.impact(ENTITY, 21, hit(24.9, 3)).is_empty());
@@ -470,7 +493,10 @@ mod tests {
         }
         assert_eq!(state.alive().unwrap().revision, 1);
         // It breaks with its child 3: bits 12 and 14.
-        assert_eq!(state.impact(ENTITY, 21, hit(1.0, 3)), [(4, 7)]);
+        assert_eq!(
+            state.impact(ENTITY, 21, hit(1.0, 3)),
+            [part(7, false), part(8, true)]
+        );
         assert_eq!(durability(&state), [200, 0, 10, 0]);
         assert_eq!(
             bytes(&state),
@@ -484,12 +510,12 @@ mod tests {
     #[test]
     fn a_parent_takes_the_children_that_break_with_it_and_no_invulnerable_zone() {
         let mut state = prepared(&fixture());
-        for (node, part) in [(10, 0), (21, 1), (30, 2), (40, 3)] {
-            assert!(state.register(ENTITY, node, 0, part));
+        for (node, number) in [(10, 0), (21, 1), (30, 2), (40, 3)] {
+            state.register(ENTITY, node, part(number, false));
         }
         let mut gone = state.impact(ENTITY, 11, hit(200.0, 11));
-        gone.sort_unstable();
-        assert_eq!(gone, [(0, 0), (0, 1), (0, 3)]);
+        gone.sort_unstable_by_key(|gone| gone.part);
+        assert_eq!(gone, [0, 1, 3].map(|number| part(number, false)));
         assert_eq!(durability(&state), [0, 0, 10, 0]);
         assert_eq!(bytes(&state)[1].0, 0b1010_0111);
         // Zone 1 invulnerable: it stays, and its child with it.
@@ -556,8 +582,14 @@ mod tests {
         let mut state = prepared(&file);
         assert_eq!(bytes(&state)[..2], [(0xFF, 1), (0b1000_0111, 1)]);
         assert_eq!(durability(&state), [0, 25, 0, 0]);
-        assert!(!state.register(ENTITY, 10, 0, 0));
-        assert!(state.register(ENTITY, 21, 0, 1), "invulnerable: it stays");
-        assert!(state.register(ENTITY, 99, 0, 2), "on no zone");
+        // Node 10's zone is gone, node 21's invulnerable, node 99 on none.
+        for (node, whole) in [(10, false), (21, true), (99, true)] {
+            for appears in [false, true] {
+                assert_eq!(
+                    state.register(ENTITY, node, part(0, appears)),
+                    part(0, appears != whole)
+                );
+            }
+        }
     }
 }

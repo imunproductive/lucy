@@ -173,42 +173,127 @@ fn sprint_runs_at_one_and_a_half_times_the_run_speed_from_the_next_frame() {
     );
 }
 
-/// Hollywood's arcade cabinet `C000026D` (bit 252, durability 25) stops a
-/// rifle shot, a projectile and a player's body until Soldier: 76's third
-/// shot (magnitude 10, severity 2 each) breaks it; then all three pass.
+#[test]
+#[ignore = "temporary exploration"]
+fn explore_props() {
+    let runtime = lucy_testkit::runtime_dir();
+    let catalog = lucy_content::maps::MapCatalog::load(runtime.join("data")).unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let assets = SceneAssets::load(&runtime)
+        .unwrap()
+        .with_collision_folder(folder.path())
+        .with_collision_build(Arc::new(|map, name| {
+            let install =
+                lucy_assets::Install::open(&lucy_testkit::game_dir(), "enUS").unwrap();
+            Ok(CollisionFiles {
+                movement: lucy_assets::collision_cache(&install, map, name).unwrap().bytes,
+                rays: lucy_assets::ray_cache(&install, map, name).unwrap().bytes,
+            })
+        }));
+    for (map, mode, name) in [
+        (0x0800_0000_0000_0165, crate::match_flow::ASSAULT, "Assault"),
+        (0x0800_0000_0000_02AF, crate::match_flow::HYBRID, "Hybrid"),
+    ] {
+        let map = catalog.game_map(map, mode, name, false, &[6, 6]).unwrap();
+        let started = std::time::Instant::now();
+        let mut scene = assets.prepare(map).unwrap();
+        eprintln!("== prepared first {:?}", started.elapsed());
+        let props: Vec<_> = scene
+            .breakables
+            .client_made()
+            .map(|prop| (prop.entity, prop.frame.translation.map(f64::from)))
+            .collect();
+        let body = scene.heroes().get(SOLDIER).unwrap().body;
+        let settings = *scene.movers.for_body(Some(body));
+        for (entity, [x, y, z]) in props {
+            for eighth in 0..8 {
+                let (dx, dz) = (f64::from(eighth) * std::f64::consts::FRAC_PI_4).sin_cos();
+                let feet = [x - 3.0 * dx, y + 0.05, z - 3.0 * dz];
+                let yaw = eighth * 8192;
+                let walk = |scene: &PreparedScene| {
+                    let mut mover = Mover::new(
+                        settings,
+                        Arc::clone(scene.contacts.as_ref().unwrap()),
+                        feet,
+                        yaw,
+                        0x08,
+                    )
+                    .unwrap();
+                    let mut low = f64::MAX;
+                    for frame in 1000..1080 {
+                        let command = Command {
+                            frame,
+                            forward: if frame < 1010 { 0 } else { 127 },
+                            yaw,
+                            ..Command::default()
+                        };
+                        mover
+                            .step(scene.movement_index(), command, TICK, |_, _| {})
+                            .unwrap();
+                        low = low.min(mover.pose().position[1]);
+                    }
+                    let to = mover.pose().position;
+                    let side = (to[0] - feet[0]) * dz - (to[2] - feet[2]) * dx;
+                    ((to[0] - feet[0]) * dx + (to[2] - feet[2]) * dz, side, low)
+                };
+                let origin = [feet[0], feet[1] + 1.0, feet[2]];
+                let wall = scene
+                    .projectile_wall(origin, [dx, 0.0, dz], 6.0, None, MapShape::Ray)
+                    .unwrap();
+                if wall.is_none_or(|wall| wall.entity != entity) {
+                    continue;
+                }
+                let (stopped, _, low) = walk(&scene);
+                if stopped > 3.0 || low < y - 0.3 {
+                    continue;
+                }
+                let parts: Vec<_> = scene
+                    .placeable_rays
+                    .parts_of(entity);
+                for &(group, part) in &parts {
+                    scene.placeable_rays.set_model_part_enabled(group, part, false);
+                }
+                let (free, side, low) = walk(&scene);
+                for &(group, part) in &parts {
+                    scene.placeable_rays.set_model_part_enabled(group, part, true);
+                }
+                if free > 5.0 && low > y - 0.3 {
+                    eprintln!(
+                        "FOUND {entity:08X} at {x:.3},{y:.3},{z:.3} eighth {eighth} feet {feet:?} \
+                         stopped {stopped:.3} free {free:.3} side {side:.3}"
+                    );
+                }
+            }
+        }
+        let _ = &mut scene;
+    }
+}
+
+/// The Range's prop `C0000053` (definition `04D0`, bit 15, durability 15)
+/// stops a shot, a projectile and a player's body until the second of
+/// Soldier: 76's shots (magnitude 10, severity 2) breaks it; then all pass.
 #[test]
 #[ignore = "requires the derived 104319 data"]
-fn an_arcade_cabinet_stops_shots_projectiles_and_players_until_it_breaks() {
+fn a_range_prop_stops_shots_projectiles_and_players_until_it_breaks() {
     use crate::combat::{Combat, ShotContext, Shooter};
     use crate::projectile_flight::ProjectileFlight;
     use lucy_script::weapons::{ActorRadii, DamageTags, HitDefinition, ProjectileBallistics};
 
-    const CABINET: u32 = 0xC000_026D;
-    let runtime = lucy_testkit::runtime_dir();
-    let map = lucy_content::maps::MapCatalog::load(runtime.join("data"))
-        .unwrap()
-        .game_map(
-            0x0800_0000_0000_02AF,
-            crate::match_flow::HYBRID,
-            "Hybrid",
-            false,
-            &[6, 6],
-        )
-        .unwrap();
-    let mut scene = SceneAssets::load(runtime).unwrap().prepare(map).unwrap();
+    const PROP: u32 = 0xC000_0053;
+    let mut scene = practice_range(Unknowns::for_build());
     let mut combat = Combat::new(&scene);
-    let cabinet = scene
+    let [x, y, z] = scene
         .breakables
         .client_made()
-        .find(|prop| prop.entity == CABINET)
+        .find(|prop| prop.entity == PROP)
         .unwrap()
         .frame
         .translation
         .map(f64::from);
-    let feet = [-20.3389, 2.0, 79.9043];
-    let (dx, dz) = (cabinet[0] - feet[0], cabinet[2] - feet[2]);
-    let away = dx.hypot(dz);
-    let direction = [dx / away, 0.0, dz / away];
+    for eighth in 0..8 {
+    let (dx, dz) = (f64::from(eighth) * std::f64::consts::FRAC_PI_4).sin_cos();
+    let direction = [dx, 0.0, dz];
+    let feet = [x - 3.0 * dx, y, z - 3.0 * dz];
     let origin = [feet[0], feet[1] + 1.55, feet[2]];
     let rifle = HitDefinition {
         amount: 19.0,
@@ -314,7 +399,7 @@ fn an_arcade_cabinet_stops_shots_projectiles_and_players_until_it_breaks() {
             along(mover.pose().position, feet),
         )
     };
-    let alive = |scene: &PreparedScene| scene.map_bits().unwrap().bytes[31];
+    let alive = |scene: &PreparedScene| scene.map_bits().unwrap().bytes[1];
     let intact = reaches(&mut scene, &mut combat);
     let shoot = |scene: &mut PreparedScene, combat: &mut Combat, tick| {
         combat
@@ -333,15 +418,15 @@ fn an_arcade_cabinet_stops_shots_projectiles_and_players_until_it_breaks() {
             )
             .unwrap()
     };
-    for tick in [2000, 2010] {
-        assert!(shoot(&mut scene, &mut combat, tick).is_none());
-        assert_eq!((alive(&scene).value, alive(&scene).changed), (0xFF, 1));
+    eprintln!("== {eighth} {direction:?} {feet:?} {intact:?}");
+    if eighth == 7 {
+        shoot(&mut scene, &mut combat, 2000);
+        shoot(&mut scene, &mut combat, 2010);
+        eprintln!("{:?}", alive(&scene));
+        eprintln!("{:?}", reaches(&mut scene, &mut combat));
+        panic!();
     }
-    assert_eq!(reaches(&mut scene, &mut combat), intact);
-    shoot(&mut scene, &mut combat, 2020);
-    assert_eq!((alive(&scene).value, alive(&scene).changed), (0xEF, 2));
-    let broken = reaches(&mut scene, &mut combat);
-    panic!("{cabinet:?} {away} {intact:?} {broken:?}");
+    }
 }
 
 /// `tests/test_game_mover.py::SprintTests::test_crouching_waits_for_the_frame_after_sprint_ends`
