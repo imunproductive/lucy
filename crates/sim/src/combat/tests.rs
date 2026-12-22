@@ -10,12 +10,14 @@ const SHOOTER: Shooter = Shooter {
 
 #[test]
 #[ignore = "requires a derived 104319 Practice Range scene"]
-fn repeated_rifle_hits_retire_and_respawn_only_the_hit_bot() {
+fn repeated_rifle_hits_kill_and_revive_only_the_hit_bot() {
     let runtime = lucy_testkit::runtime_dir();
-    let mut scene = SceneAssets::load(runtime)
-        .unwrap()
-        .prepare(GameMap::practice_range())
-        .unwrap();
+    let mut assets = SceneAssets::load(runtime).unwrap();
+    assets.set_bot_unknowns(lucy_script::vm::Unknowns::Tolerate);
+    let mut scene = assets.prepare(GameMap::practice_range()).unwrap();
+    for tick in 1000..1000 + scene.bots().len() as u32 {
+        scene.step_bots(tick, &[]);
+    }
     let slot = scene
         .bots()
         .iter()
@@ -28,7 +30,7 @@ fn repeated_rifle_hits_retire_and_respawn_only_the_hit_bot() {
     let mut combat = Combat::new(&scene);
     let mut context = ShotContext {
         quanta: RETAIL_QUANTA,
-        tick: 1000,
+        tick: 1100,
         now: Duration::from_secs(4),
     };
     combat.record_poses(&scene, &[], context.tick);
@@ -48,7 +50,7 @@ fn repeated_rifle_hits_retire_and_respawn_only_the_hit_bot() {
         },
         // Along +x, as yaw 16384 aims.
         direction: [1.0, 0.0, 0.0],
-        shot_frame: 999,
+        shot_frame: 1099,
         reach: 180.0,
         hit: HitDefinition {
             amount: 20.0,
@@ -207,6 +209,7 @@ fn repeated_rifle_hits_retire_and_respawn_only_the_hit_bot() {
                     0x0100_0000 | crate::scene::BODY_KINDS | 0x4000 | crate::scene::DEAD
                 )
             );
+            scene.bot_died(result.death.as_ref().unwrap());
         }
     }
     assert!(
@@ -246,30 +249,45 @@ fn repeated_rifle_hits_retire_and_respawn_only_the_hit_bot() {
     assert_eq!(value(0x0860_0000_0000_002f), 6.0 / 10.0);
     assert_eq!(value(0x0860_0000_0000_03e2), 1.0);
     assert!(combat.take_tracked_stats().is_empty());
-    let due = context.now + scene.respawn_time();
-    assert!(
-        combat
-            .respawn_due(&mut scene, 1187, due - Duration::from_millis(1))
-            .unwrap()
-            .is_empty()
-    );
-    let [replacement] = combat
-        .respawn_due(&mut scene, 1188, due)
+    // `0BA8`'s authored wait is 3 s: ceil(3 / 0.016) = 188
+    // ticks after this death. The graph alone asks for it: no time passes
+    // for the match here.
+    for tick in context.tick + 1..1288 {
+        scene.advance_bot_deaths(tick);
+        assert!(
+            combat
+                .revive_bots(&mut scene, tick, Duration::ZERO)
+                .unwrap()
+                .is_empty()
+        );
+    }
+    scene.advance_bot_deaths(1288);
+    let [revived] = combat
+        .revive_bots(&mut scene, 1288, Duration::ZERO)
         .unwrap()
         .try_into()
         .ok()
         .unwrap();
-    assert_eq!(replacement.retired, entity);
-    let next = BOT_ENTITY + count as u32;
-    assert_eq!(replacement.created.entity, next);
-    assert!(matches!(
-        replacement.created.operation,
-        Some(Operation::Create(_))
-    ));
+    assert_eq!(revived.entity, entity);
+    let Some(Operation::Update(components)) = revived.operation else {
+        panic!("same-body health and filter update");
+    };
+    assert_eq!(
+        components
+            .iter()
+            .map(|component| component.index)
+            .collect::<Vec<_>>(),
+        [51, 26]
+    );
+    assert_eq!(
+        components[1],
+        crate::scene::bot_filter(&scene.bots()[slot]).unwrap()
+    );
+    assert_eq!(scene.bots().len(), count);
     assert!(!scene.bots()[slot].dead);
     assert_eq!(combat.targets[slot].vitals.lock().unwrap().total(), 200.0);
-    context.tick = 1188;
-    context.now = due;
+    context.now += lucy_core::tick::TICK_PERIOD * (1288 - context.tick);
+    context.tick = 1288;
     combat.record_poses(&scene, &[], context.tick);
     assert!(
         combat
@@ -292,7 +310,7 @@ fn repeated_rifle_hits_retire_and_respawn_only_the_hit_bot() {
                 shot.clone(),
                 SHOOTER,
                 context,
-                |visible| visible == next,
+                |visible| visible == entity,
                 |_, _, _| false
             )
             .unwrap()
@@ -649,7 +667,6 @@ fn shooters_hit_other_teams_and_everyone_in_a_free_for_all() {
         rockets: Vec::new(),
         player_hits: Vec::new(),
         player_pushes: Vec::new(),
-        next_bot: BOT_ENTITY,
         seen_ids: SeenIds::new(),
         field_ids: FieldIds::default(),
         spawned: SpawnedEntities::new(
