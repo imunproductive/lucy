@@ -1,0 +1,45 @@
+"""The session's watch for a player who is out of the match."""
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from tools.owprobe.session import MatchWatch, Session
+
+FOUND = b"INFO lobby{account=Researcher}: [MM] Match found: Hanamura, game server 127.0.0.1:3730, connection 1\n"
+LEFT = b"INFO [game] match E281: Researcher left: his game closed its link\n"
+
+
+class MatchWatchTest(unittest.TestCase):
+    def test_a_leave_counts_after_the_limit_unless_a_new_match_follows(self):
+        watch = MatchWatch("Researcher", 30.0)
+        self.assertIsNone(watch.feed(FOUND + LEFT[:40], 0.0))
+        self.assertIsNone(watch.feed(LEFT[40:], 10.0))  # the line is complete now: out since 10 s
+        self.assertIsNone(watch.feed(b"", 39.9))
+        self.assertEqual(watch.feed(b"", 40.0), "left: his game closed its link")
+        self.assertIsNone(watch.feed(FOUND, 41.0))
+        self.assertIsNone(watch.feed(b"", 100.0))
+
+    def test_another_players_leave_does_not_count(self):
+        watch = MatchWatch("Researcher", 0.0)
+        self.assertIsNone(watch.feed(LEFT.replace(b"Researcher", b"Someone"), 0.0))
+
+
+class SessionWatchTest(unittest.TestCase):
+    def test_the_session_ends_its_game_and_reports_why(self):
+        with tempfile.TemporaryDirectory() as folder:
+            game = subprocess.Popen(["ping", "-n", "60", "127.0.0.1"], stdout=subprocess.DEVNULL)
+            session = Session(menu_limit=0.0, log=lambda _: None, keep_state=True, team_lock=False)
+            session.state, session.pid = Path(folder), game.pid
+            (session.state / "play.log").write_bytes(FOUND + LEFT)
+            try:
+                session._watch_match()
+                self.assertIsNotNone(game.wait(5))
+                with self.assertRaisesRegex(RuntimeError, "out of the match: left: his game closed its link"):
+                    session.__exit__(None, None, None)
+            finally:
+                game.kill()
+
+
+if __name__ == "__main__":
+    unittest.main()

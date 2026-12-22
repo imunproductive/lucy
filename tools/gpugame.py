@@ -2,7 +2,8 @@
 
 Two games at once used up the PC's memory and VRAM and took the agents' harness down (2026-12-22). Every
 launcher holds byte 0 of `~/.gpu-game.lock` from before the launch until its game has exited (Windows drops the
-lock when the holder dies), and then checks that no other project's game runs, for games started by hand.
+lock when the holder dies), and then checks that no other project's game runs, for games started by hand, and
+that MIN_FREE GB of memory are left: running out crashed the harness again the same day.
 `~/.gpu-game.json` says who holds it, for messages only. The other games are listed in `~/.gpu-games.json`, not
 here: `{"game.exe": ""}`, or `{"game.exe": "part of its path"}` for a name that other programs use too.
 
@@ -22,6 +23,8 @@ from pathlib import Path
 LOCK = Path(os.environ.get("GPU_GAME_LOCK", Path.home() / ".gpu-game.lock"))
 INFO = LOCK.with_suffix(".json")
 POLL = 5.0
+# The game commits up to 3.5 GB and its server about 1 GB; the rest is for what other programs start meanwhile.
+MIN_FREE = float(os.environ.get("GPU_GAME_MIN_FREE", 10))
 
 GAMES = Path(os.environ.get("GPU_GAMES", Path.home() / ".gpu-games.json"))
 
@@ -38,6 +41,18 @@ def is_other_game(path: str, games: dict[str, str] | None = None) -> bool:
     path = path.lower()
     part = (_listed_games() if games is None else games).get(path.replace("/", "\\").rsplit("\\", 1)[-1])
     return part is not None and part in path
+
+
+def free_memory() -> float:
+    """The memory (RAM and page file) that programs can still commit, in GB: at 0 every allocation fails."""
+    class Status(ctypes.Structure):
+        _fields_ = [("length", wintypes.DWORD), ("load", wintypes.DWORD)] + [
+            (name, ctypes.c_ulonglong) for name in ("ram", "ram_free", "commit", "commit_free", "virtual",
+                                                    "virtual_free", "extended_free")]
+    status = Status(length=ctypes.sizeof(Status))
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+        raise ctypes.WinError()
+    return status.commit_free / 2**30
 
 
 def _process_paths() -> list[tuple[int, str]]:
@@ -87,13 +102,16 @@ class GpuGameLock:
         return True
 
     def acquire(self, owner: str, deadline: float, waiting=None) -> None:
-        """Take the lock once no other game runs, or raise at `deadline` (`time.monotonic()`). The lock is free
+        """Take the lock once no other game runs and there is memory for one, or raise at `deadline`
+        (`time.monotonic()`). The lock is free
         between polls, so a wait for a game started by hand doesn't block that project's launcher.
         `waiting` is called at every poll."""
         told = None
         while True:
             if self._try_lock():
                 busy = ", ".join(other_games())
+                if not busy and free_memory() < MIN_FREE:
+                    busy = f"less than {MIN_FREE:g} GB of memory free"
                 if not busy:
                     INFO.write_text(json.dumps({"owner": owner, "pid": os.getpid(), "game": "Overwatch",
                                                 "since": time.strftime("%Y-%m-%d %H:%M:%S")}), "utf-8")
@@ -102,9 +120,9 @@ class GpuGameLock:
             else:
                 busy = f"the holder of {LOCK}: {holder()}"
             if time.monotonic() > deadline:
-                raise RuntimeError(f"another game is running, not starting Overwatch beside it: {busy}")
+                raise RuntimeError(f"not starting Overwatch: {busy}")
             if busy != told:
-                self.log(f"[gpugame] waiting for another game to exit: {busy}")
+                self.log(f"[gpugame] waiting to start Overwatch: {busy}")
                 told = busy
             if waiting:
                 waiting()
@@ -135,6 +153,7 @@ def main() -> None:
     else:
         print(f"lock: held, {holder()}")
     print("other games:", ", ".join(other_games()) or "none")
+    print(f"memory free: {free_memory():.1f} GB (a game needs {MIN_FREE:g})")
 
 
 if __name__ == "__main__":
