@@ -26,13 +26,24 @@
 //! Practice Range board has none (the user, 2026-11-13), the kill feed
 //! names the bots without it (`refs/reports/KillFeed.md`), and fifteen bot
 //! records pushed the Range's 20300 past a datagram.
+//!
+//! The roster goes whole in one datagram. The client's socket read takes
+//! 1264 bytes (0x7FF789312160), and the one stream it joins from pieces
+//! (datagram kind 15, 0x7FF7896B5310) is the replay data 25010 announces
+//! (0x7FF7896B7510 -> 0x7FF789A6D970), so a message that doesn't fit can't
+//! be split: [`fit_names`] shortens the names instead. The client draws a
+//! player's name from his component 29, not from here
+//! (`refs/reports/KillFeed.md`).
 
 use lucy_content::maps::GameMap;
-use lucy_wire::jam::codec::{
-    Fields,
-    Value::{Array, String, Struct, Unsigned},
+use lucy_wire::{
+    entity::{MAX_PAYLOAD, WorldError, frame},
+    jam::codec::{
+        Fields, Schemas,
+        Value::{Array, String, Struct, Unsigned},
+    },
+    messages::{Message, encode},
 };
-use lucy_wire::messages::Message;
 
 pub const RETAIL_QUANTA: u32 = 16_000;
 pub const TOURNAMENT_QUANTA: u32 = 7_000;
@@ -123,6 +134,42 @@ impl Instance<'_> {
     }
 }
 
+/// Cut the longest names of the roster (the others keep theirs) until its
+/// 20300, the longer of its messages, fits a datagram: twelve names of 24
+/// Cyrillic letters make 1468 bytes of the [`MAX_PAYLOAD`] 1230. An error
+/// when it doesn't fit without names either (more than 21 players).
+pub fn fit_names(
+    map: &GameMap,
+    members: &mut [Member<'_>],
+    schemas: &Schemas,
+) -> Result<(), WorldError> {
+    let load = Instance { map, members }.load(u32::MAX, RETAIL_QUANTA);
+    let length = datagram_len(schemas, &load)?;
+    if length <= MAX_PAYLOAD {
+        return Ok(());
+    }
+    let names = || members.iter().filter(|member| !member.gone);
+    let bytes: usize = names().map(|member| member.name.len()).sum();
+    let longest = names().map(|member| member.name.len()).max().unwrap_or(0);
+    let most = (0..=longest)
+        .rev()
+        .find(|&most| {
+            let cut: usize = names().map(|member| member.name.len().min(most)).sum();
+            length - bytes + cut <= MAX_PAYLOAD
+        })
+        .ok_or(WorldError::ReliableMessageDoesNotFit)?;
+    for member in members {
+        member.name = &member.name[..member.name.floor_char_boundary(most)];
+    }
+    Ok(())
+}
+
+/// The payload of a datagram with this message alone, at its longest.
+fn datagram_len(schemas: &Schemas, message: &Message) -> Result<usize, WorldError> {
+    let encoded = encode(schemas, message.id, &message.fields)?;
+    Ok(frame(u32::MAX, u32::MAX, 0, &[(0, encoded)], &[], &[])?.len())
+}
+
 pub fn ownership(viewer: u32) -> Message {
     Message {
         id: 20302,
@@ -193,10 +240,78 @@ mod tests {
         );
     }
 
+    /// A 20300 is 448 bytes and 37 a player besides his name; 1230 fit.
+    #[test]
+    #[ignore = "requires the game data derived from a 1.74 install (just test-game <install>)"]
+    fn a_roster_too_long_for_a_datagram_cuts_only_its_longest_names() {
+        let schemas = Schemas::game(&lucy_testkit::runtime_dir()).unwrap();
+        let map = GameMap {
+            team_sizes: vec![6, 6],
+            ..GameMap::practice_range()
+        };
+        let fit = |names: &[&'static str]| {
+            let mut members: Vec<_> = names
+                .iter()
+                .zip(0..)
+                .map(|(name, slot)| Member {
+                    entity: 0xa000_0100 + (slot << 8),
+                    name,
+                    team: (slot % 2) as u8,
+                    gone: false,
+                    ranked: false,
+                })
+                .collect();
+            fit_names(&map, &mut members, &schemas)?;
+            let instance = Instance {
+                map: &map,
+                members: &members,
+            };
+            let length = |message| datagram_len(&schemas, &message).unwrap();
+            let lengths = [
+                length(instance.load(members[0].entity, RETAIL_QUANTA)),
+                length(instance.update(members[0].entity)),
+            ];
+            let names: Vec<_> = members.iter().map(|member| member.name).collect();
+            Ok::<_, WorldError>((lengths, names))
+        };
+        // An account name has at most 24 characters and 58 bytes.
+        let latin = "abcdefghijklmnopqrstuvwx";
+        let cyrillic = "абвгдежзиклмнопрстуфхцчш";
+        let chinese = "一二三四五六七八九十百千万上中下左右前x";
+        assert_eq!((cyrillic.len(), chinese.len()), (48, 58));
+        // 448 + 12 × (37 + 24): whole.
+        assert_eq!(fit(&[latin; 12]).unwrap(), ([1180, 1105], vec![latin; 12]));
+        // 338 bytes are left for twelve names: 28 each, 14 letters.
+        assert_eq!(
+            fit(&[cyrillic; 12]).unwrap(),
+            ([1228, 1153], vec!["абвгдежзиклмно"; 12])
+        );
+        // Six players against six AI heroes, whose 48 bytes stay: 290 are
+        // left, 48 each, 16 characters.
+        let ai = [
+            "Soldier: 76",
+            "Torbjörn",
+            "Zenyatta",
+            "Roadhog",
+            "Bastion",
+            "Lúcio",
+        ];
+        let mut names = vec![chinese; 6];
+        names.extend(ai);
+        let mut cut = vec!["一二三四五六七八九十百千万上中下"; 6];
+        cut.extend(ai);
+        assert_eq!(fit(&names).unwrap(), ([1228, 1153], cut));
+        // Without names 21 players fit (1225), 22 don't.
+        assert_eq!(fit(&[latin; 21]).unwrap().0, [1225, 1150]);
+        assert!(matches!(
+            fit(&[latin; 22]),
+            Err(WorldError::ReliableMessageDoesNotFit)
+        ));
+    }
+
     #[test]
     #[ignore = "requires the game data derived from a 1.74 install (just test-game <install>)"]
     fn map_load_and_roster_updates_match_python_for_teams_and_free_for_all() {
-        use lucy_wire::{jam::codec::Schemas, messages::encode};
         use sha2::{Digest, Sha256};
 
         let schemas = Schemas::game(&lucy_testkit::runtime_dir()).unwrap();
