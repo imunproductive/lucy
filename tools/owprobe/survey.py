@@ -47,6 +47,12 @@ FACING = (0.0, 0.0, 1.0)
 START = "interact 250ms; "  # the dummies' cue to fire (`survey_script`)
 # Every hitscan volley the client draws, the dummies' included: what its shot met (rax 7 entity, 13 the world).
 SHOT = ("shot-result", 0x7FF789C85F81, {"reads": ["[[r13+0x20]+0xB0]:u32"], "entry": False, "max_hits": 50000})
+# Why the client leaves a match: its one abort routine (ecx the code, rdx the reason as text), the function that
+# sends "Leaving the game", and the snapshot applier, whose return 0 is good (IdaAnswers).
+ABORT = ("abort", 0x7FF789A74AF0, {"reads": ["ecx", *(f"[rdx+{8 * i}]:u64" for i in range(12))], "stack": 8})
+LEAVE = ("leave", 0x7FF7896831A0, {"stack": 8})
+SNAPSHOT = ("snapshot", 0x7FF78969DD60, {"ret": True, "max_hits": 50000})
+SNAPSHOT_GOOD = (0, 0x40137)
 CONTROL = 0.6  # how long the dummies fire at the unprotected player before the input (s)
 PLACE_GAP = 0.1  # how far a dummy may stand from its point (m)
 # What a scenario may leave on the player (the dummies are new in each).
@@ -405,6 +411,27 @@ def misplaced(bots, poses, player):
     return out
 
 
+def client_reason(events):
+    """Why the client left, from the ABORT, LEAVE and SNAPSHOT hooks: the code, the text and the callers."""
+    names, out = {}, []
+    with open(events, encoding="utf-8") as f:
+        for line in f:
+            r = json.loads(line)
+            if r.get("kind") == "text" and r["text"].startswith("hook "):
+                _, ident, name = r["text"].split(maxsplit=2)
+                names[int(ident)] = name
+            name, at = names.get(r.get("hook")), round(r.get("t", 0), 3)
+            if name == "abort" and r["kind"] == "hit":
+                raw = b"".join(v.to_bytes(8, "little") for v in r["reads"][1:] if isinstance(v, int))
+                out.append(f"abort {r['reads'][0]} {raw.split(bytes(1))[0].decode('utf-8', 'replace')!r} at {at}, "
+                           f"callers {r['stack']}")
+            elif name == "leave" and r["kind"] == "hit":
+                out.append(f"leave at {at}, callers {r['stack']}")
+            elif name == "snapshot" and r["kind"] == "return" and r["rax"] & 0xFFFFFFFF not in SNAPSHOT_GOOD:
+                out.append(f"snapshot returned {r['rax'] & 0xFFFFFFFF:#x} at {at}")
+    return "; ".join(out[:8]) or "no abort, leave or failed snapshot seen in the client"
+
+
 def shots_met(events, log):
     """What each hitscan shot met, in order: {"client": [[t, met]], "server": [[frame, shooter, met]]}, `met` an
     entity id, "world" or "none"."""
@@ -515,7 +542,7 @@ def _one(s, ability, graphs, folder, at, log):
             timer.start()
     try:
         trace(p, seconds, folder / "events.jsonl", input_text=opening + ability["input"], corrections=True, names=False,
-              hooks=[SHOT] if fire else (),
+              hooks=[ABORT, LEAVE, SNAPSHOT, *([SHOT] if fire else [])],
               scripts=[*ability.get("scripts", ()),
                        *(f"{g}:0" for g in graphs if not any(x.startswith(g) for x in ability.get("scripts", ())))], log=lambda message: None,
               started=started)
@@ -528,7 +555,7 @@ def _one(s, ability, graphs, folder, at, log):
     (folder / "server.log").write_text(text, encoding="utf-8")
     why = left_match(text)
     if why:
-        raise RuntimeError(f"the player left the match: {why}")
+        raise RuntimeError(f"the player left the match: {why}; {client_reason(folder / 'events.jsonl')}")
     (folder / "watch.json").write_text(json.dumps(watch), encoding="utf-8")
     result = judge(folder, ability, graphs, body, watch, text)
     result["player"] = body
