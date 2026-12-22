@@ -309,11 +309,7 @@ fn first_node<'a>(set: &'a Asset, data: Option<&'a Object>) -> Option<&'a Object
 
 /// Follow pass-through nodes without allocating a visited set. A path
 /// longer than the node table must repeat a node; cycles remain unknown.
-fn follow_passes<'a>(
-    set: &'a Asset,
-    data: &'a Object,
-    mut node: &'a Object,
-) -> Option<&'a Object> {
+fn follow_passes<'a>(set: &'a Asset, data: &'a Object, mut node: &'a Object) -> Option<&'a Object> {
     let nodes = items(data, NODES);
     for _ in 0..nodes.len() {
         if node.class != PASS {
