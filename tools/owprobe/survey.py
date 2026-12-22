@@ -66,11 +66,13 @@ def survey_script(abilities, at=AT, facing=FACING, map="Hanamura", mode="Assault
     """The Workshop file: the scenario module's start rule (the player at `at`), then one rule per ability that
     runs once when the player presses Interact after the one before it."""
     text = workshop(map, mode, at=at, facing=facing, ult=100, actions=("Set Global Variable(B, 1);",))
+    before = []
     for index, ability in enumerate(abilities, 1):
         bots = [parse_bot(b) for b in ability.get("bots", ())]
         place, face = ability.get("at", at), ability.get("facing", facing)
-        # Destroy All Dummy Bots needs its frame before the slots are taken again.
-        lines = ["Set Global Variable(B, 0);", "Destroy All Dummy Bots;", "Wait(0.3, Ignore Condition);",
+        # Slot by slot: Destroy All Dummy Bots left them all (2026-12-22).
+        lines = ["Set Global Variable(B, 0);",
+                 *(f"Destroy Dummy Bot(Team {bot.team}, {bot.slot});" for bot in before), "Wait(0.3, Ignore Condition);",
                  f"Teleport(Event Player, {vector(place)});", f"Set Facing(Event Player, {vector(face)}, To World);",
                  *(f"Clear Status(Event Player, {status});" for status in STATUSES),
                  "Skip If(Is Alive(Event Player), 1);", "Resurrect(Event Player);",
@@ -89,6 +91,7 @@ def survey_script(abilities, at=AT, facing=FACING, map="Hanamura", mode="Assault
                 lines.append(f"Start Facing({who}, Direction Towards(Eye Position({who}), Eye Position(Event Player)), "
                              "360, To World, Direction And Turn Rate);")
                 lines.append(f"Start Holding Button({who}, Button(Primary Fire));")
+        before = bots
         lines += ability.get("actions", ())
         lines += ["Wait(0.5, Ignore Condition);", f"Set Global Variable(B, {index + 1});"]
         body = "\n".join(f"\t\t{line}" for line in lines)
@@ -192,8 +195,8 @@ class Watcher(threading.Thread):
 
     def _definition(self, address):
         """The entity's definition GUID (type 003: 0x0400…): the first in its header."""
-        raw = self.p.read(address, 0x200)
-        for at in range(0, 0x200, 8):
+        raw = self.p.read(address, 0x200, partial=True)
+        for at in range(0, len(raw) - 7, 8):
             value = struct.unpack_from("<Q", raw, at)[0]
             if value >> 48 == 0x0400:
                 return f"{value & 0xFFFFFFFF:04X}"
@@ -204,17 +207,18 @@ class Watcher(threading.Thread):
         now = round(time.monotonic() - self.t0, 3)
         came, gone = self.scan()
         for ident in gone:
-            for kind in (4, 51, 47):
-                self._parts.pop((ident, kind), None)
-            if ident in self.entities:
-                self.entities[ident]["gone"] = now
-        for ident, address in came.items():
-            for kind in (4, 51, 47):
-                self._parts.pop((ident, kind), None)
-            # The map's own placeables (C…): only those that come later.
-            if ident >> 28 == 0xC and self._first:
+            if ident not in self.entities:
                 continue
-            self.entities[ident] = {"definition": self._definition(address), "came": 0.0 if self._first else now,
+            for kind in (4, 51, 47):
+                self._parts.pop((ident, kind), None)
+            self.entities[ident]["gone"] = now
+        for ident, address in came.items():
+            # The server's entities only: the map's own are C…, the client's effects count up from 1.
+            if ident >> 28 not in (8, 9, 0xA):
+                continue
+            for kind in (4, 51, 47):
+                self._parts.pop((ident, kind), None)
+            self.entities[ident] = {"raw": self.p.read(address, 0x200, partial=True).hex(), "definition": self._definition(address), "came": 0.0 if self._first else now,
                                     "place": self._place(ident), "new": not self._first}
         self._first = False
         turn = len(self.samples["t"])
