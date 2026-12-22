@@ -11,7 +11,7 @@ holds one rule per ability. The runner presses Interact to run the next one: it 
 scenario, puts the player back at `at` with full health, no cooldowns and full ultimate charge, and makes this
 scenario's dummies. The recording starts once they stand there.
 
-Out, per ability in `<out>/<n>-<ability>/`: events.jsonl (the trace), server.log (the server's lines of that time),
+`<out>/memory.jsonl` has the PC's and the server's memory, once a second. Out, per ability in `<out>/<n>-<ability>/`: events.jsonl (the trace), server.log (the server's lines of that time),
 watch.json (health, place and auras of every body and spawned entity, as the client has them, 3-5 times a
 second), the screenshots, and result.json: `began` (the states of the hero's graphs that began on the client and on
 the server), `health`, `spawned`, `moved`, `auras`, `control` and `void` (whether the
@@ -37,6 +37,7 @@ from .__main__ import trace
 from .client import Probe, ProbeError
 from .compare import ANSI, POSE, _floats, _names
 from .scenario import AIRBORNE, open_match, parse_bot, server_bodies, settle, summarize, vector, workshop
+from .memlog import MemoryLog
 from .screenshot import screenshot
 
 HEROES = Path(__file__).parent / "scenarios" / "heroes"
@@ -412,7 +413,8 @@ def run(lucy, hero, abilities, graphs, out, at=AT, facing=FACING, rust_log=None,
     results = []
     began = time.monotonic()
     try:
-        with open_match(lucy, hero, script, out, at=at, rust_log=rust_log, owner=owner, game=game, log=log) as (s, _):
+        with MemoryLog(out / "memory.jsonl"), \
+                open_match(lucy, hero, script, out, at=at, rust_log=rust_log, owner=owner, game=game, log=log) as (s, _):
             log(f"[survey] {hero} ready after {time.monotonic() - began:.0f} s")
             for index, ability in enumerate(abilities, 1):
                 folder = out / f"{index:02}-{slug(ability['name'])}"
@@ -573,7 +575,7 @@ def main(argv=None):
     ap.add_argument("--hero", required=True)
     ap.add_argument("--only", nargs="*", help="only these abilities (names)")
     ap.add_argument("--out", required=True)
-    ap.add_argument("--rust-log", help="more server log filters")
+    ap.add_argument("--rust-log", default="lucy::hits=debug", help="more server log filters (default %(default)s)")
     ap.add_argument("--owner", help="the game lock owner (default LUCY_AGENT, else 'survey')")
     args = ap.parse_args(argv)
     data = load(args.hero)
