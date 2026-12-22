@@ -19,6 +19,7 @@ the graph content the server skipped or assumed. `<out>/survey.json` has them al
 """
 import argparse
 import json
+import math
 import re
 import shutil
 import struct
@@ -29,15 +30,18 @@ import unicodedata
 from collections import defaultdict
 from pathlib import Path
 
+from tools import paths
+
 from .__main__ import trace
 from .client import Probe, ProbeError
 from .compare import ANSI, POSE, _floats, _names
-from .scenario import open_match, parse_bot, settle, summarize, vector, workshop
+from .scenario import AIRBORNE, open_match, parse_bot, server_bodies, settle, summarize, vector, workshop
 from .screenshot import screenshot
 
 HEROES = Path(__file__).parent / "scenarios" / "heroes"
-AT = (5.5, 0.0, -3.078)  # Hanamura's walkway before point A: flat at y 0.0
+AT = (24.0, 0.0, -7.0)  # Hanamura: flat and open at y 0.0 from here to z 8, x 22 to 26 (tools.owprobe.ground)
 FACING = (0.0, 0.0, 1.0)
+PLACE_GAP = 0.1  # how far a dummy may stand from its point (m)
 # What a scenario may leave on the player (the dummies are new in each).
 STATUSES = ("Hacked", "Burning", "Knocked Down", "Asleep", "Frozen", "Stunned")
 
@@ -45,11 +49,13 @@ STATUSES = ("Hacked", "Burning", "Knocked Down", "Asleep", "Frozen", "Stunned")
 ENTITY_WORLD, WORLD_KEY, WORLD_ENTITIES = 0x28, 0x98DE_97B5_0B3B_E1E3, 0x18
 ENTITIES_KEY_GLOBAL, ENTITIES_KEY = 0x7FF7_8BDF_53A8, 0x042B_51EF_9B84_A901
 BUCKETS = 4096
+ENTITY_RESOURCE = 0x30
 MASK64 = (1 << 64) - 1
 # Component 51's three banks of 16 health records (health, armour, shield), stride 20: word 0 valid, word 1 the
 # maximum, word 2 the current value (refs/reports/Healing.md).
 HEALTH_BANKS, HEALTH_RECORDS, HEALTH_STRIDE = (216, 536, 856), 16, 20
 COMP4_POSITION = 0x160
+MODEL_ROOT = 0x7FF7_89B7_1FD0  # (out matrix, entity, node): a model node's world matrix, its translation at +0x30
 
 
 def plain(text):
@@ -135,6 +141,8 @@ class Watcher(threading.Thread):
         self._ids = {}
         self._parts = {}
         self._first = True
+        self._matrix = None
+        self.entities_at = {}
 
     def _table(self):
         entity = self.p.eval("ent")[0]
@@ -172,9 +180,17 @@ class Watcher(threading.Thread):
             self._parts[key] = found["component"] if found else 0
         return self._parts[key]
 
-    def _place(self, ident):
+    def _place(self, ident, model=True):
+        """Where the client has it: a body's component 4 (1 m above the feet), else its model's root as the client
+        draws it (`0x7FF789B71FD0`; `model` False leaves out that call on the game's thread)."""
         at = self._part(ident, 4)
-        return [round(v, 3) for v in self.p.read_f32(at + COMP4_POSITION, 3)] if at else None
+        place = self.p.read_f32(at + COMP4_POSITION, 3) if at else (0.0, 0.0, 0.0)
+        if model and not any(place) and self._part(ident, 1):
+            if self._matrix is None:
+                self._matrix = self.p.alloc(256)
+            self.p.call(MODEL_ROOT, self._matrix, self.entities_at[ident], 0)
+            place = self.p.read_f32(self._matrix + 0x30, 3)
+        return [round(v, 3) for v in place] if any(place) else None
 
     def _health(self, ident):
         at = self._part(ident, 51)
@@ -194,13 +210,10 @@ class Watcher(threading.Thread):
         return out
 
     def _definition(self, address):
-        """The entity's definition GUID (type 003: 0x0400…): the first in its header."""
-        raw = self.p.read(address, 0x200, partial=True)
-        for at in range(0, len(raw) - 7, 8):
-            value = struct.unpack_from("<Q", raw, at)[0]
-            if value >> 48 == 0x0400:
-                return f"{value & 0xFFFFFFFF:04X}"
-        return None
+        """The entity's definition (a short id, `04A0`), from the resource its header names."""
+        resource = self.p.read_u64(address + ENTITY_RESOURCE) & ~0x3F
+        raw = self.p.read(resource - 0x80, 0x180, partial=True)
+        return raw.hex()
 
     def poll(self):
         from . import statescript as ss
@@ -209,25 +222,27 @@ class Watcher(threading.Thread):
         for ident in gone:
             if ident not in self.entities:
                 continue
-            for kind in (4, 51, 47):
-                self._parts.pop((ident, kind), None)
             self.entities[ident]["gone"] = now
         for ident, address in came.items():
             # The server's entities only: the map's own are C…, the client's effects count up from 1.
             if ident >> 28 not in (8, 9, 0xA):
                 continue
-            for kind in (4, 51, 47):
+            for kind in (1, 4, 51, 47):
                 self._parts.pop((ident, kind), None)
-            self.entities[ident] = {"raw": self.p.read(address, 0x200, partial=True).hex(), "definition": self._definition(address), "came": 0.0 if self._first else now,
-                                    "place": self._place(ident), "new": not self._first}
+            self.entities_at[ident] = address
+            self.entities[ident] = {"definition": self._definition(address), "came": 0.0 if self._first else now,
+                                    "place": None if self._first and ident >> 24 == 0x80 else self._place(ident),
+                                    "new": not self._first}
         self._first = False
         turn = len(self.samples["t"])
         self.samples["t"].append(now)
         for ident, entity in self.entities.items():
             if "gone" in entity:
                 continue
+            if ident >> 24 == 0x80 and not entity["new"]:
+                continue  # the map's server-run placeables
             health = self._health(ident)
-            place = self._place(ident)
+            place = self._place(ident, model=turn % 5 == 0)
             if place:
                 entity["last"] = place
             if health and any(m for _, m in health):
@@ -350,8 +365,39 @@ def judge(folder, ability, graphs, body, watch, log):
     return result
 
 
+def check_ground(abilities, at, hero):
+    """RuntimeError when a scenario puts the player or a dummy into the map's geometry, off the floor or out of the
+    player's sight, naming the slot and the point: checked in the map's collision cache, before the game starts."""
+    from .ground import Ground, scenario_problems
+    from .session import AGENT_SEED
+    folders = [f.parent for f in [*AGENT_SEED.glob("*/cache/*/collision/0165.col"),
+                                  *paths.LUCY_STATE.glob("cache/*/collision/0165.col")]]
+    if not folders:
+        raise RuntimeError(f"no collision cache of Hanamura under {AGENT_SEED} or {paths.LUCY_STATE}: the dummies' "
+                           "points can't be checked")
+    ground = Ground(folders[0], at)
+    found = [f"{ability['name']}: {problem}" for ability in abilities
+             for problem in scenario_problems(ground, tuple(ability.get("at", at)),
+                                              [parse_bot(b) for b in ability.get("bots", ())], hero)]
+    if found:
+        raise RuntimeError("bad scenario points:\n  " + "\n  ".join(found))
+
+
+def misplaced(bots, poses, player):
+    """The dummies that don't stand at their points: no grounded server body within PLACE_GAP of one."""
+    out = []
+    for bot in bots:
+        near = min((math.hypot(p["position"][0] - bot.at[0], p["position"][2] - bot.at[2]), abs(p["position"][1] - bot.at[1]))
+                   for body, p in poses.items() if body != player and not p["flags"] & AIRBORNE)
+        if near[0] > PLACE_GAP or near[1] > 0.3:
+            out.append(f"{bot.hero} (team {bot.team}, slot {bot.slot}) stands {near[0]:.2f} m beside and {near[1]:.2f} m "
+                       f"above or below {list(bot.at)}")
+    return out
+
+
 def run(lucy, hero, abilities, graphs, out, at=AT, facing=FACING, rust_log=None, owner=None, game=None, log=print):
     out = Path(out)
+    check_ground(abilities, at, hero)
     out.mkdir(parents=True, exist_ok=True)
     script = out / "scenario.workshop"
     script.write_text(survey_script(abilities, at, facing), encoding="utf-8")
@@ -394,8 +440,12 @@ def _one(s, ability, graphs, folder, at, log):
     time.sleep(1.0)
     since = log_file.stat().st_size
     time.sleep(0.6)
-    settle(s, tuple(ability.get("at", at)), [parse_bot(b) for b in ability.get("bots", ())], folder, since=since)
+    bots = [parse_bot(b) for b in ability.get("bots", ())]
+    settle(s, tuple(ability.get("at", at)), bots, folder, since=since)
     body = f"{p.info()['body']:08X}"
+    wrong = misplaced(bots, server_bodies(_tail(log_file, since)), body)
+    if wrong:
+        raise RuntimeError("; ".join(wrong))
     start = log_file.stat().st_size
     seconds = ability.get("seconds", 5)
     watcher = Watcher(s.port)

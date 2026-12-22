@@ -52,13 +52,14 @@ DEAD = 478  # the body's dead flag #478e (docs/notes/behavior.md, "Death")
 class Bot:
     """A dummy bot: `hero` as the Workshop names it ("Soldier: 76"), standing at `at`, facing `facing` (default
     towards the player). `fire`: he turns to the player and holds Primary Fire (Start Facing, Start Holding
-    Button)."""
+    Button). `hidden`: the map may stand between the player and him (tools.owprobe.ground)."""
     hero: str
     at: tuple
     team: int = 2
     slot: int = 5
     facing: tuple = None
     fire: bool = False
+    hidden: bool = False
 
 
 def vector(v):
@@ -309,15 +310,15 @@ def run(lucy, hero, script, input_text, out, seconds=10.0, at=None, bots=(), hoo
 
 
 def parse_bot(text):
-    """'Roadhog; 5.5,1.156,4.9; team 2; slot 5; facing 0,0,-1; fire' -> Bot."""
+    """'Roadhog; 5.5,1.156,4.9; team 2; slot 5; facing 0,0,-1; fire; hidden' -> Bot."""
     fields = [f.strip() for f in text.split(";") if f.strip()]
     if len(fields) < 2:
-        raise argparse.ArgumentTypeError(f"--bot {text!r}: 'HERO; X,Y,Z[; team N][; slot N][; facing X,Y,Z][; fire]'")
+        raise argparse.ArgumentTypeError(f"--bot {text!r}: 'HERO; X,Y,Z[; team N][; slot N][; facing X,Y,Z][; fire][; hidden]'")
     options = {"hero": fields[0], "at": parse_vector(fields[1])}
     for field in fields[2:]:
         key, _, value = field.partition(" ")
-        if key == "fire" and not value:
-            options["fire"] = True
+        if key in ("fire", "hidden") and not value:
+            options[key] = True
         elif key in ("team", "slot"):
             options[key] = int(value)
         elif key == "facing":

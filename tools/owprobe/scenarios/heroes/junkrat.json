@@ -14,7 +14,7 @@
    "input": "wait 500ms; fire 1500ms; wait 1s",
    "seconds": 4,
    "bots": [
-    "Roadhog; 5.5,0.2,2.922; team 2; slot 5"
+    "Roadhog; 24,0.1,-1; team 2; slot 5"
    ],
    "shots": [
     1.2
@@ -33,7 +33,7 @@
    "input": "wait 500ms; ability1 100ms; wait 1s; fire2 100ms; wait 1500ms",
    "seconds": 4.5,
    "bots": [
-    "Roadhog; 5.5,0.2,1.922; team 2; slot 5"
+    "Roadhog; 24,0.1,-2; team 2; slot 5"
    ],
    "shots": [
     1.3
@@ -53,7 +53,7 @@
    "input": "wait 500ms; ability2 100ms; wait 4s",
    "seconds": 6,
    "bots": [
-    "Roadhog; 5.5,0.2,1.422; team 2; slot 5"
+    "Roadhog; 24,0.1,-2.5; team 2; slot 5"
    ],
    "shots": [
     1.5,
@@ -65,7 +65,7 @@
    "input": "wait 500ms; ultimate 100ms; wait 1500ms; walk 700ms; fire 100ms; wait 2s",
    "seconds": 7,
    "bots": [
-    "Roadhog; 5.5,0.2,6.922; team 2; slot 5"
+    "Roadhog; 24,0.1,3; team 2; slot 5"
    ],
    "shots": [
     1.8,
@@ -78,7 +78,7 @@
    "input": "wait 3s",
    "seconds": 4,
    "bots": [
-    "Roadhog; 5.5,0.2,-1.478; team 2; slot 5"
+    "Roadhog; 24,0.1,-5.4; team 2; slot 5"
    ],
    "actions": [
     "Kill(Event Player, Null);"

@@ -12,7 +12,7 @@
    "input": "wait 500ms; fire 1500ms",
    "seconds": 3,
    "bots": [
-    "Roadhog; 5.5,0.2,2.922; team 2; slot 5"
+    "Roadhog; 24,0.1,-1; team 2; slot 5"
    ],
    "shots": [
     1.2
@@ -23,7 +23,7 @@
    "input": "wait 500ms; fire2 100ms; wait 1500ms",
    "seconds": 3,
    "bots": [
-    "Roadhog; 5.5,0.2,3.922; team 2; slot 5"
+    "Roadhog; 24,0.1,0; team 2; slot 5"
    ],
    "shots": [
     0.9
@@ -34,7 +34,7 @@
    "input": "wait 300ms; ability1 100ms; wait 2500ms",
    "seconds": 4,
    "bots": [
-    "Soldier: 76; 5.5,0.2,5.922; team 2; slot 5; fire"
+    "Soldier: 76; 24,0.1,2; team 2; slot 5; fire"
    ],
    "shots": [
     1.0
@@ -45,7 +45,7 @@
    "input": "wait 500ms; ability2 100ms; wait 2500ms",
    "seconds": 4,
    "bots": [
-    "Roadhog; 5.5,0.2,2.922; team 1; slot 1"
+    "Roadhog; 24,0.1,-1; team 1; slot 1"
    ],
    "shots": [
     1.0
@@ -56,8 +56,8 @@
    "input": "wait 500ms; ultimate 100ms; wait 5s",
    "seconds": 7,
    "bots": [
-    "Roadhog; 5.5,0.2,3.922; team 2; slot 5",
-    "Zenyatta; 8.7,0.2,3.922; team 2; slot 4"
+    "Roadhog; 24,0.1,0; team 2; slot 5",
+    "Zenyatta; 26,0.1,0; team 2; slot 4"
    ],
    "shots": [
     2.0

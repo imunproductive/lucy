@@ -12,7 +12,7 @@
    "input": "wait 500ms; fire 1500ms",
    "seconds": 3,
    "bots": [
-    "Roadhog; 5.5,0.2,4.922; team 2; slot 5"
+    "Roadhog; 24,0.1,1; team 2; slot 5"
    ],
    "shots": [
     1.2
@@ -23,7 +23,7 @@
    "input": "wait 500ms; fire 1500ms",
    "seconds": 3,
    "bots": [
-    "Roadhog; 5.5,0.2,4.922; team 1; slot 1"
+    "Roadhog; 24,0.1,1; team 1; slot 1"
    ],
    "actions": [
     "Damage(Players In Slot(1, Team 1), Null, 300);"
@@ -37,7 +37,7 @@
    "input": "press fire2; wait 800ms; press fire; wait 1200ms; release fire; release fire2; wait 300ms",
    "seconds": 3.5,
    "bots": [
-    "Roadhog; 5.5,0.2,4.922; team 2; slot 5"
+    "Roadhog; 24,0.1,1; team 2; slot 5"
    ],
    "shots": [
     1.4
@@ -48,7 +48,7 @@
    "input": "wait 500ms; ability1 100ms; wait 3s",
    "seconds": 5,
    "bots": [
-    "Soldier: 76; 5.5,0.2,4.922; team 2; slot 5; fire"
+    "Soldier: 76; 24,0.1,1; team 2; slot 5; fire"
    ],
    "shots": [
     2.0
@@ -59,8 +59,8 @@
    "input": "wait 500ms; ability2 100ms; wait 2500ms",
    "seconds": 4.5,
    "bots": [
-    "Roadhog; 4.5,0.2,2.922; team 1; slot 1",
-    "Roadhog; 6.5,0.2,2.922; team 2; slot 5"
+    "Roadhog; 23,0.1,-1; team 1; slot 1",
+    "Roadhog; 25,0.1,-1; team 2; slot 5"
    ],
    "actions": [
     "Damage(Players In Slot(1, Team 1), Null, 300);",
@@ -75,7 +75,7 @@
    "input": "wait 500ms; ultimate 100ms; wait 2s",
    "seconds": 4,
    "bots": [
-    "Roadhog; 5.5,0.2,4.922; team 1; slot 1"
+    "Roadhog; 24,0.1,1; team 1; slot 1"
    ],
    "actions": [
     "Damage(Players In Slot(1, Team 1), Null, 300);"

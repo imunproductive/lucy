@@ -14,7 +14,7 @@
    "input": "wait 500ms; fire 2s; wait 500ms",
    "seconds": 4,
    "bots": [
-    "Roadhog; 5.5,0.2,2.922; team 1; slot 1"
+    "Roadhog; 24,0.1,-1; team 1; slot 1"
    ],
    "actions": [
     "Damage(Players In Slot(1, Team 1), Null, 300);"
@@ -28,7 +28,7 @@
    "input": "wait 500ms; fire2 2s; wait 500ms",
    "seconds": 4,
    "bots": [
-    "Roadhog; 5.5,0.2,2.922; team 1; slot 1"
+    "Roadhog; 24,0.1,-1; team 1; slot 1"
    ],
    "shots": [
     1.5
@@ -39,7 +39,7 @@
    "input": "wait 200ms; key 16; wait 1s; fire 1s; wait 300ms; key 15; wait 500ms",
    "seconds": 4.5,
    "bots": [
-    "Roadhog; 5.5,0.2,4.922; team 2; slot 5"
+    "Roadhog; 24,0.1,1; team 2; slot 5"
    ],
    "shots": [
     1.8
@@ -50,7 +50,7 @@
    "input": "wait 500ms; ability1 1500ms; wait 1s",
    "seconds": 4,
    "bots": [
-    "Roadhog; 5.5,0.2,8.922; team 1; slot 1"
+    "Roadhog; 24,0.1,5; team 1; slot 1"
    ],
    "shots": [
     1.0
@@ -69,7 +69,7 @@
    "input": "wait 500ms; ability2 2500ms; wait 2s",
    "seconds": 6,
    "bots": [
-    "Roadhog; 5.5,0.2,-0.078; team 1; slot 1"
+    "Roadhog; 24,0.1,-4; team 1; slot 1"
    ],
    "actions": [
     "Kill(Players In Slot(1, Team 1), Null);",
@@ -85,8 +85,8 @@
    "input": "wait 500ms; ultimate 100ms; wait 500ms; press fire; walk+jump 1s; wait 2s; release fire; wait 1s",
    "seconds": 6.5,
    "bots": [
-    "Roadhog; 5.5,0.2,4.922; team 1; slot 1",
-    "Zenyatta; 8.5,0.2,4.922; team 1; slot 2"
+    "Roadhog; 24,0.1,1; team 1; slot 1",
+    "Zenyatta; 26,0.1,1; team 1; slot 2"
    ],
    "actions": [
     "Damage(Players In Slot(1, Team 1), Null, 300);",

@@ -13,7 +13,7 @@
    "input": "wait 500ms; fire 1500ms; wait 1s",
    "seconds": 4,
    "bots": [
-    "Roadhog; 5.5,0.2,1.922; team 1; slot 1"
+    "Roadhog; 24,0.1,-2; team 1; slot 1"
    ],
    "actions": [
     "Damage(Players In Slot(1, Team 1), Null, 300);"
@@ -27,7 +27,7 @@
    "input": "wait 500ms; fire2 2s; wait 500ms",
    "seconds": 4,
    "bots": [
-    "Roadhog; 5.5,0.2,4.922; team 2; slot 5"
+    "Roadhog; 24,0.1,1; team 2; slot 5"
    ],
    "actions": [
     "Damage(Event Player, Null, 100);"
@@ -49,7 +49,7 @@
    "input": "wait 500ms; ability2 100ms; wait 500ms; fire 100ms; wait 4s",
    "seconds": 6,
    "bots": [
-    "Roadhog; 5.5,0.2,1.922; team 1; slot 1"
+    "Roadhog; 24,0.1,-2; team 1; slot 1"
    ],
    "actions": [
     "Damage(Players In Slot(1, Team 1), Null, 300);"
@@ -63,7 +63,7 @@
    "input": "wait 500ms; ability2 100ms; wait 500ms; fire2 100ms; wait 4s",
    "seconds": 6,
    "bots": [
-    "Roadhog; 5.5,0.2,1.922; team 2; slot 5"
+    "Roadhog; 24,0.1,-2; team 2; slot 5"
    ],
    "shots": [
     1.8
@@ -74,8 +74,8 @@
    "input": "wait 500ms; ultimate 100ms; wait 5s",
    "seconds": 7,
    "bots": [
-    "Roadhog; 5.5,0.2,1.922; team 1; slot 1",
-    "Roadhog; 5.5,0.2,6.922; team 2; slot 5"
+    "Roadhog; 24,0.1,-2; team 1; slot 1",
+    "Roadhog; 24,0.1,3; team 2; slot 5"
    ],
    "actions": [
     "Damage(Players In Slot(1, Team 1), Null, 300);",
