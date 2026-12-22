@@ -164,20 +164,17 @@
 //! data) with state 3 (remote 1), which begins on game message `0845`
 //! when its entry condition `#10768 == (attacking team != #1777)` holds;
 //! before the message, and when the condition fails, state 2 (remote 0)
-//! runs, which sets `STU_33A46033`'s `m_7E42F868` for everyone, as st3
-//! does for the other team. So `m_7E42F868` set means off: two walls of
-//! one doorway, one per team, can't both stop their team for the whole
-//! match, or no one would leave that spawn room. The server's mover takes
-//! a wall while its placed script runs state 3 and is complete, so that
-//! the clients get the same state in its frames ([`team_wall_on`];
-//! `lucy_physics` `ContactWorld::switch`); the wall's mask leaves the
-//! other team out. Assumption: `m_7E42F868`'s flags (component 1, scene
-//! node `0x8000` and `0x200000000000`, refs `OwnerPrediction.md` §12.4)
-//! take the model's physics out with its drawing; not read in the client.
-//! The mode graphs send `0845` (`0F4A` st60, `0D76` st19); the Rust match
-//! flow that stands in for them (Escort, Hybrid and the other modes)
-//! doesn't, so there every wall stays off, on the server as on the
-//! clients. Under `0F4A` (Assault) the walls take it, and st5 reads the
+//! runs. State 2 sets `STU_33A46033`'s `m_D82DB14B`, which takes the
+//! model's physics shapes out on every client; state 3 leaves it unset, so
+//! the wall stands on every client and its mask decides whom it stops
+//! (`0x7FF7898093C0` -> `0x7FF789BB8570`; `m_7E42F868` only sets drawing
+//! flags of component 1). The server's mover takes a wall while its placed
+//! script runs state 3 and is complete, so that the clients get the same
+//! state in its frames ([`team_wall_on`]; `lucy_physics`
+//! `ContactWorld::switch`). The mode graphs send `0845` (`0F4A` st60,
+//! `0D76` st19); the Rust match flow that stands in for the modes left on
+//! it doesn't, so there every wall stays off, on the server as on the
+//! clients. Under `0F4A` the walls take it, and st5 reads the
 //! attacking team from the mode graph's #10795e
 //! (`MapEntityWorld::set_mode_variables`; before that the placed scripts
 //! read the mode entity's ruleset values only, the attacking team null,
@@ -1016,6 +1013,22 @@ impl MovingBodies {
                     .record(time, place.frame());
             }
         }
+    }
+
+    /// Tests: the placeable `entity` stands at `place` at `time`.
+    #[cfg(test)]
+    pub(crate) fn record_place(&self, entity: u32, time: f64, place: StatePlace) {
+        let (_, body) = self
+            .bodies
+            .iter()
+            .find(|(_, body)| body.entity == entity)
+            .expect("a moving body");
+        body.track
+            .as_ref()
+            .expect("a body on a track")
+            .lock()
+            .unwrap()
+            .record(time, place.frame());
     }
 
     /// Each body's group and its moving shapes' indexes and frames at the

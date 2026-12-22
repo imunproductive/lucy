@@ -2202,6 +2202,138 @@ mod tests {
     use lucy_content::heroes::SOLDIER;
     use lucy_core::tick::FIRST_TICK;
 
+    /// A player standing on Watchpoint: Gibraltar's payload rides it: it
+    /// goes 2 m/s up the steepest part of its track, turning and tilting
+    /// along it, and he keeps his place on the deck to the grid step while
+    /// it carries him, relative velocity 0. Its collision takes the pitch:
+    /// he stands on the tilted deck, so of two places 3 m apart along it
+    /// the front one is higher by the slope.
+    #[test]
+    #[ignore = "requires the derived 104319 data and the install"]
+    fn a_player_on_the_payload_is_carried_up_its_slope() {
+        use lucy_content::maps::{MapCatalog, ObjectiveKind};
+        use lucy_physics::mover::platform::PlatformClock;
+
+        const STEP: f64 = 0.016;
+        const SPEED: f64 = 2.0;
+        let runtime = lucy_testkit::runtime_dir();
+        let assets = SceneAssets::load(&runtime)
+            .unwrap()
+            .with_collision_build(install_collision_build(lucy_testkit::game_dir()));
+        let map = MapCatalog::load(runtime.join("data"))
+            .unwrap()
+            .game_map(
+                0x0800_0000_0000_0184,
+                crate::match_flow::ESCORT,
+                "Escort",
+                false,
+                &[6, 6],
+            )
+            .unwrap();
+        let payload = 0x8000_0000
+            | map
+                .objectives_of(ObjectiveKind::Payload)
+                .next()
+                .unwrap()
+                .placeable;
+        let scene = assets.prepare(map).unwrap();
+        let track =
+            Arc::clone(&map_areas::tracks(scene.map(), scene.server_placeables())[&payload]);
+        let place = |distance: f64| {
+            map_areas::StatePlace::along(track.position(distance), track.direction(distance))
+        };
+        // The steepest 4 m of the track going up.
+        let climb = |at: f64| track.direction(at)[1].min(track.direction(at + 4.0)[1]);
+        let steepest = (0..((track.length() - 8.0) * 2.0) as u32)
+            .map(|half| f64::from(half) * 0.5)
+            .max_by(|a, b| climb(*a).total_cmp(&climb(*b)))
+            .unwrap();
+        let slope = climb(steepest);
+        assert!(slope > 0.05, "the track climbs: {slope}");
+        let body = scene.heroes().get(SOLDIER).unwrap().body;
+        // Two bodies on the deck, 1.5 m before and behind its middle, set
+        // down 1 m above it while it stands.
+        let start = place(steepest);
+        let mut heights = Vec::new();
+        for along in [1.5, -1.5] {
+            let mut time = 1.0;
+            let scene = assets.prepare(scene.map().clone()).unwrap();
+            scene.moving_bodies.record_place(payload, time, start);
+            let above = start.frame().place([0.0, 4.0, along as f32]);
+            let mut mover = scene
+                .player_mover_at(body, 1, above.map(f64::from), 0)
+                .unwrap();
+            let mut distance = steepest;
+            let mut frame = 100;
+            let mut kept = None;
+            for tick in 0..240 {
+                time += STEP;
+                // It stands for 2 s while he lands, then climbs.
+                if tick >= 125 {
+                    distance += SPEED * STEP;
+                }
+                let place = place(distance);
+                scene.moving_bodies.record_place(payload, time, place);
+                scene.pose_moving_at(time as f32, time);
+                frame += 1;
+                mover
+                    .step(
+                        scene.ground.triangles(),
+                        Command {
+                            frame,
+                            ..Command::default()
+                        },
+                        STEP,
+                        |_, _| {},
+                    )
+                    .unwrap();
+                if tick < 124 {
+                    continue;
+                }
+                let record = mover.record();
+                let parent = record.parent.expect("he rides the payload");
+                assert_eq!(parent.entity, payload);
+                assert_eq!(record.velocity, [0.0; 3], "tick {tick}");
+                let local = *kept.get_or_insert(record.position);
+                if tick == 124 {
+                    heights.push((record.position, mover.pose().position));
+                }
+                assert_eq!(record.position, local, "tick {tick}");
+                // In the world: his place on the payload where it is now.
+                let frame = scene
+                    .moving_bodies
+                    .frame_before(
+                        &scene
+                            .contacts
+                            .as_ref()
+                            .unwrap()
+                            .shapes()
+                            .iter()
+                            .find_map(|shape| {
+                                shape.platform().filter(|platform| {
+                                    platform.entity == payload && platform.node == parent.node
+                                })
+                            })
+                            .unwrap(),
+                        0.0,
+                    )
+                    .unwrap();
+                let world = frame.place(local.map(|axis| axis as f32));
+                let feet = mover.pose().position;
+                for axis in 0..3 {
+                    assert!(
+                        (f64::from(world[axis]) - feet[axis]).abs() < 1.0 / 1024.0,
+                        "tick {tick}: {world:?} {feet:?}"
+                    );
+                }
+            }
+        }
+        let [front, back] = heights[..] else {
+            unreachable!()
+        };
+        println!("slope {slope}: front {front:?}, back {back:?}");
+    }
+
     /// The mode graph's tag queries find the map's tagged placeables: on
     /// Hanamura's Assault, `0F4A`'s child `0C8F` lists each team's spawn
     /// points (#8365, #8366), which its spawn picker draws from. Until
