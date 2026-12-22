@@ -20,14 +20,14 @@
 //! base clip replaces the locomotion's base and its layers add to it, timed
 //! from the state's start, stretched to the state's play-over duration
 //! (`m_86701C3E`) when it has one, and held at its end. The latest started
-//! state wins. The one `Anim` state the bots' scripts enter on today's
-//! server is `0E8C`'s knockback (st7, alias `0174`), which a splash hit
-//! (tag `078D`) starts and which ends 0.25 s later, once the bot's
-//! movement sample says it is on the ground (`lucy_script::bot`); the
-//! hit flinch (st3) is client-only, `0BA8`'s needs the reset message
-//! `0013`, which only the firing behaviour gets, and `0BA3`'s reload names
-//! alias `0004`, which the bots' set doesn't bind. The `007F` push sits
-//! behind `0BA8`'s variable 7143, which nothing writes.
+//! state wins. The bots' scripts enter two on today's server: `0BA8`'s
+//! assembly (alias `0451`, 2.5 s), which a revival starts, and `0E8C`'s
+//! knockback (st7, alias `0174`), which a splash hit (tag `078D`) starts
+//! and which ends 0.25 s later, once the bot's movement sample says it is
+//! on the ground (`lucy_script::bot`). The hit flinch (st3) is client-only,
+//! and `0BA3`'s reload names alias `0004`, which the bots' set doesn't
+//! bind. The `007F` push sits behind `0BA8`'s variable 7143, which nothing
+//! writes.
 //!
 //! **Clips.** A branch's base clips play in order, those marked `once`
 //! one after the other and then the first that isn't, looping; a branch
@@ -852,11 +852,6 @@ impl BotAnimation {
             set_off: None,
             shapes,
         }
-    }
-
-    /// The same body made again (a respawn): its clocks start over.
-    pub fn fresh(&self) -> Self {
-        Self::new(Arc::clone(&self.body), Arc::clone(&self.fixed))
     }
 
     /// Pose the body at `tick`: `walking` its route, with the script's
