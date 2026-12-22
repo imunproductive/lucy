@@ -41,8 +41,7 @@ use lucy_stu::{Asset, Value};
 use serde_json::{Map, Value as Json, json};
 
 use crate::{
-    Install, Output, Result,
-    asset_error,
+    Install, Output, Result, asset_error,
     game_maps::{
         self, GraphVars, Placed, TARGET_AREA, TARGET_TAG_DATA, chunk_index, graph_vars, instance,
         map_chunks, read_map,
@@ -103,29 +102,16 @@ pub(crate) fn derive(install: &Install, out: &Path) -> Result<Vec<Output>> {
     )])
 }
 
-/// The marks of the entity's capture area component, in order.
-fn capture_segments(asset: &Asset) -> Result<Vec<Json>, String> {
-    let component =
-        component(asset, "STUCaptureAreaComponent").ok_or("no STUCaptureAreaComponent")?;
-    let Some(Value::Array(segments)) = component.get("m_segments") else {
-        return Err("the capture area has no m_segments".into());
-    };
-    if segments.is_empty() {
-        return Err("the capture area has no segments".into());
-    }
-    segments
-        .iter()
-        .map(|segment| {
-            let segment = asset
-                .resolve(segment)
-                .filter(|segment| segment.class_name() == Some("STUCaptureAreaSegment"))
-                .ok_or("a segment is not an STUCaptureAreaSegment")?;
-            match segment.get("m_4A9567C6") {
-                Some(&Value::Float(mark)) => Ok(float(mark)),
-                _ => Err("a segment has no float m_4A9567C6".into()),
-            }
-        })
-        .collect()
+/// The capture point graph's public schema defaults.
+fn point_defaults(install: &Install) -> Result<HashMap<u64, f32>> {
+    let guid = install
+        .guids(GRAPH)
+        .into_iter()
+        .find(|&guid| name_index(guid) == POINT_GRAPH)
+        .ok_or_else(|| asset_error(format!("the install has no graph {POINT_GRAPH:04X}")))?;
+    let asset = install.stu(guid)?;
+    schema_defaults(&asset)
+        .map_err(|reason| asset_error(format!("graph {POINT_GRAPH:04X}: {reason}")))
 }
 
 /// A capture point graph variable's value on a placeable: its override,

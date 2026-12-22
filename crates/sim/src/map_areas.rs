@@ -1206,11 +1206,9 @@ impl PlaceableBody {
             nodes: Arc::clone(&self.nodes),
             motion,
             path: self.path.clone(),
-            track: self.track.then(|| {
-                Arc::new(std::sync::Mutex::new(TrackMotion::new(
-                    self.frame.translation,
-                )))
-            }),
+            track: self
+                .track
+                .then(|| Arc::new(std::sync::Mutex::new(TrackMotion::new(self.frame)))),
             parts,
         })
     }

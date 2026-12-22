@@ -753,6 +753,35 @@ fn a_track_platform_interpolates_its_sent_places_at_view_time() {
     assert!((y - eighth.sin()).abs() < 1e-6 && (w - eighth.cos()).abs() < 1e-6);
 }
 
+/// A payload on its track goes as a bot's record with no input: on the
+/// grid, facing along the track (yaw 0 along +z, a quarter turn along +x),
+/// its nose up the slope (a negative pitch), the record's frame the
+/// packet's.
+#[test]
+fn a_placeable_on_its_track_stands_where_its_movement_record_puts_it() {
+    let slope = std::f64::consts::FRAC_1_SQRT_2;
+    let place = StatePlace::along([1.0, 2.0001, 3.0], [slope, slope, 0.0]);
+    let movement = place.movement();
+    assert_eq!(movement.position, [1.0, 2.0, 3.0]);
+    assert_eq!(
+        (movement.yaw, movement.euler_pitch, movement.euler_roll),
+        (16384, -8192, 0)
+    );
+    assert_eq!(movement.input_frame, Some(NO_INPUT));
+    assert_eq!(movement.frame, None);
+    assert_eq!(StatePlace::along([0.0; 3], [0.0, 0.0, -1.0]).yaw, -32768);
+    // Its frame turns the model's forward (+z) along the track.
+    let [x, y, z, w] = place.frame().rotation.map(f64::from);
+    let forward = [
+        2.0 * (x * z + w * y),
+        2.0 * (y * z - w * x),
+        1.0 - 2.0 * (x * x + y * y),
+    ];
+    for (found, expected) in forward.into_iter().zip([slope, slope, 0.0]) {
+        assert!((found - expected).abs() < 1e-4, "{forward:?}");
+    }
+}
+
 /// A collision door without a clip still has a movable root. Other
 /// component-39 models and models without collision keep their placement.
 #[test]

@@ -652,8 +652,7 @@ fn server_placeables(
         }
         if state_placed {
             entry.insert("state_placed".into(), json!(true));
-            if !posed && let Some(track) = crate::objectives::placed_track(placed, base, entities)?
-            {
+            if let Some(track) = crate::objectives::placed_track(placed, base, entities)? {
                 entry.insert("track".into(), track);
             }
         }

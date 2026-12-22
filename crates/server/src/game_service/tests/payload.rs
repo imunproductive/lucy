@@ -139,7 +139,7 @@ fn run_payload_maps(survey: Survey) {
                     if (!rounds && tick > FIRST_TICK + 3) || in_round > 60 {
                         break;
                     }
-                    mode.set_map_variables(&scene.placed_scripts().entity_variables());
+                    mode.set_map_variables(&scene.placed_scripts().entity_variables().into());
                     let mut messages = mode.advance(tick, &Variables::new(), Vec::new());
                     scene.advance_placed(tick, &[]);
                     let (placed, mut ends) = scene.take_placed_messages();
@@ -256,7 +256,7 @@ fn slow_a_practice_vs_ai_escort_match_pushes_the_payload_to_the_end() {
             .expect("the payload")
             .placeable;
 
-    let schemas = Arc::new(Schemas::game());
+    let schemas = Arc::new(Schemas::game(&runtime).unwrap());
     let mut server = Lockstep::new(Arc::clone(&schemas)).unwrap();
     server
         .set_match_timers(lucy_sim::match_flow::Timers { scale: SCALE })

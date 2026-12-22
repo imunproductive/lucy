@@ -1337,13 +1337,7 @@ impl Room {
                 mode_guid: lucy_sim::match_flow::SKIRMISH,
                 ..self.map.clone()
             };
-            MatchFlow::new(
-                &map,
-                graph_values,
-                rules,
-                Arc::clone(&objectives),
-                timers,
-            )
+            MatchFlow::new(&map, graph_values, rules, Arc::clone(&objectives), timers)
         };
         let Some(mut flow) = MatchFlow::new(
             &self.map,

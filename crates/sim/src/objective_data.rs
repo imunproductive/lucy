@@ -135,14 +135,13 @@ mod tests {
 
     use super::*;
     use crate::{
-        match_flow::{ASSAULT, CONTROL, ELIMINATION, HYBRID, MatchFlow, Timers},
+        match_flow::{ASSAULT, CONTROL, ELIMINATION, MatchFlow, Timers},
         mode_graph_values::ModeGraphValues,
         mode_rules_data::ModeRulesData,
         objectives::Area,
     };
 
     const ANUBIS: u64 = 0x0800_0000_0000_005b;
-    const KINGS_ROW: u64 = 0x0800_0000_0000_00d4;
     const HANAMURA: u64 = 0x0800_0000_0000_0165;
     const NEPAL: u64 = 0x0800_0000_0000_04b7;
     const LIJIANG: u64 = 0x0800_0000_0000_0662;
