@@ -75,16 +75,14 @@
   },
   {
    "name": "Total Mayhem",
-   "input": "wait 3s",
-   "seconds": 4,
+   "input": "wait 5s",
+   "seconds": 6,
    "bots": [
-    "Roadhog; 24,0.1,-5.4; team 2; slot 5"
+    "Roadhog; 22.6,0.1,-5.4; team 2; slot 5",
+    "Soldier: 76; 24,0.1,-2; team 2; slot 4; fire"
    ],
    "shots": [
-    1.0
-   ],
-   "cue": [
-    "Kill(Event Player, Null);"
+    2.5
    ]
   }
  ]

@@ -56,7 +56,7 @@
    "seconds": 8,
    "bots": [
     "Roadhog; 24,0.1,3; team 2; slot 5",
-    "Zenyatta; 26.5,0.1,2; team 2; slot 4",
+    "Zenyatta; 22,0.1,2; team 2; slot 4",
     "Roadhog; 21.5,0.1,-1; team 1; slot 1"
    ],
    "shots": [

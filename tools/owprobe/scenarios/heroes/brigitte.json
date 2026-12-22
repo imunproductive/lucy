@@ -37,7 +37,7 @@
    "input": "press fire2; wait 2500ms; release fire2; wait 1s",
    "seconds": 4.5,
    "bots": [
-    "Soldier: 76; 27,0.1,2; team 2; slot 5; fire"
+    "Soldier: 76; 24,0.1,2; team 2; slot 5; fire"
    ],
    "shots": [
     1.5
@@ -48,8 +48,7 @@
    "input": "press fire2; wait 6500ms; release fire2; wait 1s",
    "seconds": 8,
    "bots": [
-    "Soldier: 76; 27,0.1,2; team 2; slot 5; fire",
-    "Soldier: 76; 22.5,0.1,2; team 2; slot 4; fire"
+    "Soldier: 76; 24,0.1,2; team 2; slot 5; fire"
    ],
    "shots": [
     1.5,

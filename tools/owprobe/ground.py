@@ -8,7 +8,12 @@ For the player and each dummy: a floor within FLOOR_GAP of the requested height,
 body takes above step height, and (dummies) a clear line from the player's eye to the chest, unless the bot says
 `hidden`. The formats are crates/assets/src/collision.rs `pack` (written) and crates/physics/src/collision/cache.rs
 (read): `<map>.col` is what bodies move against, `<map>.rays.col` what shots meet. Both are the map without its
-doors and other server-run placeables.
+doors and other server-run placeables, whose place in the match changes: their models' bounds as the map places
+them (`game_map_areas_174.json`), KEEP_OFF larger on every side, are refused whole.
+
+One line from eye to chest is not enough: a dummy behind the edge of a gate's leaf passed it with half his body and
+his gun covered (2026-12-22, Hanamura (27, 0.1, 2)). So the player must see all of BODY, and a dummy that fires must
+have a clear line from both sides of his gun (MUZZLES) to the player's middle and head.
 """
 import argparse
 import json
@@ -25,6 +30,10 @@ PLAYER_BITS = 0x18  # the categories of the two teams' bodies in a surface's mas
 FLOOR_GAP = 0.3
 STEP = 0.5  # what a body steps over (m): lower edges don't count as overlap
 EYE, CHEST = 1.6, 1.1
+SIDE = 0.45  # how far a body and a gun reach to the sides of the middle (m)
+BODY = [(side, up) for up in (0.4, CHEST, 1.6) for side in (-SIDE, 0.0, SIDE)]
+MUZZLES = [(side, 1.4) for side in (-SIDE, SIDE)]
+KEEP_OFF = 0.75
 # Radius and height of the room to keep free (m). Roadhog's and the other tanks' collision is wider.
 SIZES = {"Roadhog": (0.75, 2.1), "Reinhardt": (0.75, 2.2)}
 SIZE = (0.5, 1.8)
@@ -141,6 +150,33 @@ def hits(tris, start, end):
     return np.sort(k[ok])
 
 
+def crosses(box, start, end):
+    """Whether the segment start -> end meets the box (low, high)."""
+    start, ray = np.asarray(start, "f8"), np.asarray(end, "f8") - np.asarray(start, "f8")
+    with np.errstate(all="ignore"):
+        near, far = (box[0] - start) / ray, (box[1] - start) / ray
+    inside = (start >= box[0]) & (start <= box[1])
+    near, far = (np.where(ray == 0, np.where(inside, sign * np.inf, np.inf * -sign), v)
+                 for sign, v in ((-1, np.fmin(near, far)), (1, np.fmax(near, far))))
+    return max(near.max(), 0.0) <= min(far.min(), 1.0)
+
+
+@lru_cache(maxsize=4)
+def placeables(folder, map):
+    """[(placeable, definition, (low, high))] of the map's server-run placeables with a solid model, KEEP_OFF
+    larger than the model where the map places it."""
+    areas = json.loads((Path(folder).parent / "data" / "game_map_areas_174.json").read_text("utf-8"))
+    out = []
+    for one in areas["maps"].get(f"0x08000000{map:08X}", {}).get("server_placeables", ()):
+        shapes = areas["models"].get(one["definition"]) or []
+        points = [v for shape in shapes for v in shape.get("vertices", ())]
+        if points:
+            world = _turned(np.array(points, "f8") * one.get("scale", 1.0), one["rotation"]) + one["position"]
+            out.append((one["placeable"], one["definition"][-4:],
+                        (world.min(0) - KEEP_OFF, world.max(0) + KEEP_OFF)))
+    return out
+
+
 def distance(tris, point):
     """The least distance from a point to the triangles (inf without any)."""
     if not len(tris):
@@ -162,6 +198,11 @@ def distance(tris, point):
     return float(np.where(inside, np.abs(height), edges).min()) if len(a) else float("inf")
 
 
+@lru_cache(maxsize=8)
+def ground_at(folder, around, map):
+    return Ground(folder, around, map)
+
+
 class Ground:
     """A map's solid geometry within REACH of a point."""
 
@@ -173,6 +214,7 @@ class Ground:
         self.solid = tris[masks & PLAYER_BITS != 0]
         tris, masks = triangles(str(Path(folder) / f"{map:04X}.rays.col"), low, high)
         self.shots = tris[masks != 0]
+        self.placed = placeables(str(folder), map)
 
     @staticmethod
     def _near(tris, low, high):
@@ -185,9 +227,19 @@ class Ground:
         found = hits(near, (x, y + 1, z), (x, y - 10, z))
         return y + 1 - 11 * found[0] if len(found) else None
 
-    def problems(self, who, point, eye=None, size=SIZE):
-        """What is wrong with a body standing at a point, [] when nothing: `eye` the player's eye, for the line to
-        its chest."""
+    def blocked(self, start, end):
+        """What the segment meets, as text: the map, or a placeable's bounds; None when it is clear."""
+        low, high = np.minimum(start, end), np.maximum(start, end)
+        found = hits(self._near(self.shots, low, high), start, end)
+        if len(found):
+            at = np.asarray(start) + found[0] * (np.asarray(end) - start)
+            return f"the map at {[round(float(v), 2) for v in at]}"
+        return next((f"placeable {number} ({definition})" for number, definition, box in self.placed
+                     if crosses(box, start, end)), None)
+
+    def problems(self, who, point, player=None, size=SIZE, fires=False):
+        """What is wrong with a body standing at a point, [] when nothing. `player`: the player's feet, who must see
+        the body and, when it `fires`, be in its line of fire."""
         out = []
         floor = self.floor(point)
         if floor is None or abs(point[1] - floor) > FLOOR_GAP:
@@ -201,14 +253,22 @@ class Ground:
         room = min(distance(near, feet + (0, level, 0)) for level in levels)
         if room < radius:
             out.append(f"{who} at {list(point)}: solid geometry {room:.2f} m from its middle (it needs {radius})")
-        if eye is not None:
-            chest = feet + (0, CHEST, 0)
-            low, high = np.minimum(eye, chest), np.maximum(eye, chest)
-            blocked = hits(self._near(self.shots, low, high), eye, chest)
-            if len(blocked):
-                at = np.asarray(eye) + blocked[0] * (chest - eye)
-                out.append(f"{who} at {list(point)}: the line from the player's eye meets the map at "
-                           f"{[round(float(v), 2) for v in at]}")
+        inside = next((f"{number} ({definition})" for number, definition, box in self.placed
+                       if crosses(box, feet + (0, 0.1, 0), feet + (0, height, 0))), None)
+        if inside:
+            out.append(f"{who} at {list(point)}: too close to placeable {inside}")
+        if player is not None:
+            player = np.asarray(player, "f8")
+            ahead = feet - player
+            side = np.array([ahead[2], 0.0, -ahead[0]]) / max(np.hypot(ahead[0], ahead[2]), 1e-6)
+            lines = [("the player's view of it", player + (0, EYE, 0), feet + x * side + (0, y, 0)) for x, y in BODY]
+            if fires:
+                lines += [("its line of fire", feet + x * side + (0, y, 0), player + (0, up, 0))
+                          for x, y in MUZZLES for up in (CHEST, EYE)]
+            for what in dict.fromkeys(name for name, _, _ in lines):
+                met = [m for m in (self.blocked(a, b) for name, a, b in lines if name == what) if m]
+                if met:
+                    out.append(f"{who} at {list(point)}: {what} meets {met[0]} ({len(met)} lines)")
         return out
 
 
@@ -240,7 +300,7 @@ def check(name, scenarios):
     if not found:
         return False
     problems = [f"{title}: {problem}" for title, at, bots, hero in scenarios
-                for problem in scenario_problems(Ground(found[0], tuple(at), found[1]), at, bots, hero)]
+                for problem in scenario_problems(ground_at(str(found[0]), tuple(at), found[1]), at, bots, hero)]
     if problems:
         raise RuntimeError("bad scenario points:\n  " + "\n  ".join(problems))
     return True
@@ -249,10 +309,9 @@ def check(name, scenarios):
 def scenario_problems(ground, at, bots, hero=None):
     """The problems of one scenario: the player at `at` and its `bots` (tools.owprobe.scenario.Bot)."""
     out = ground.problems("the player", at, size=SIZES.get(hero, SIZE))
-    eye = np.array(at, "f8") + (0, EYE, 0)
     for bot in bots:
-        out += ground.problems(f"{bot.hero} (team {bot.team}, slot {bot.slot})", bot.at, None if bot.hidden else eye,
-                               SIZES.get(bot.hero, SIZE))
+        out += ground.problems(f"{bot.hero} (team {bot.team}, slot {bot.slot})", bot.at, None if bot.hidden else at,
+                               SIZES.get(bot.hero, SIZE), bot.fire)
     points = [("the player", at, SIZES.get(hero, SIZE)[0]),
               *((f"{b.hero} (team {b.team}, slot {b.slot})", b.at, SIZES.get(b.hero, SIZE)[0]) for b in bots)]
     for index, (one, a, r) in enumerate(points):
@@ -282,7 +341,7 @@ def main(argv=None):
         data = json.loads(Path(path).read_text("utf-8"))
         for ability in data["abilities"]:
             at = tuple(ability.get("at", data.get("at", AT)))
-            problems = scenario_problems(Ground(found[0], at, found[1]), at,
+            problems = scenario_problems(ground_at(str(found[0]), tuple(at), found[1]), at,
                                          [parse_bot(b) for b in ability.get("bots", ())], data["hero"])
             bad += bool(problems)
             for problem in problems:

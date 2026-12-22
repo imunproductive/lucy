@@ -27,7 +27,7 @@
    "input": "wait 300ms; ability1 100ms; walk 1s; wait 2500ms",
    "seconds": 5,
    "bots": [
-    "Soldier: 76; 27,0.1,2; team 2; slot 5; fire"
+    "Soldier: 76; 22,0.1,2; team 2; slot 5; fire"
    ],
    "shots": [
     1.2

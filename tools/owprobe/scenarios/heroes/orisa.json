@@ -25,7 +25,7 @@
    "input": "wait 500ms; ability1 100ms; wait 4500ms",
    "seconds": 6,
    "bots": [
-    "Soldier: 76; 27,0.1,2; team 2; slot 5; fire"
+    "Soldier: 76; 22,0.1,2; team 2; slot 5; fire"
    ],
    "shots": [
     2.0
@@ -36,7 +36,7 @@
    "input": "wait 500ms; fire2 100ms; wait 350ms; fire2 100ms; wait 2s",
    "seconds": 4,
    "bots": [
-    "Roadhog; 26.5,0.1,2; team 2; slot 5"
+    "Roadhog; 22,0.1,2; team 2; slot 5"
    ],
    "shots": [
     1.0,

@@ -14,7 +14,9 @@ scenario's dummies. The recording starts once they stand there.
 Out, per ability in `<out>/<n>-<ability>/`: events.jsonl (the trace), server.log (the server's lines of that time),
 watch.json (health, place and auras of every body and spawned entity, as the client has them, 3-5 times a
 second), the screenshots, and result.json: `began` (the states of the hero's graphs that began on the client and on
-the server), `health`, `spawned`, `moved`, `auras`, the player's feet on both sides, the accepted corrections and
+the server), `health`, `spawned`, `moved`, `auras`, `control` and `void` (whether the
+dummies' shots hurt the player before his input: without that nothing is said of a barrier), the player's feet on
+both sides, the accepted corrections and
 the graph content the server skipped or assumed. `<out>/survey.json` has them all.
 """
 import argparse
@@ -41,6 +43,7 @@ HEROES = Path(__file__).parent / "scenarios" / "heroes"
 AT = (24.0, 0.0, -7.0)  # Hanamura: flat and open at y 0.0 from here to z 8, x 22 to 26 (ground.py)
 FACING = (0.0, 0.0, 1.0)
 START = "interact 250ms; "  # the dummies' cue to fire (`survey_script`)
+CONTROL = 0.6  # how long the dummies fire at the unprotected player before the input (s)
 PLACE_GAP = 0.1  # how far a dummy may stand from its point (m)
 # What a scenario may leave on the player (the dummies are new in each).
 STATUSES = ("Hacked", "Burning", "Knocked Down", "Asleep", "Frozen", "Stunned")
@@ -111,6 +114,9 @@ def survey_script(abilities, at=AT, facing=FACING, map="Hanamura", mode="Assault
                 lines.append(f"Start Facing({who}, Direction Towards(Eye Position({who}), Eye Position(Event Player)), "
                              "360, To World, Direction And Turn Rate);")
                 lines.append(f"Start Holding Button({who}, Button(Primary Fire));")
+        if any(bot.fire for bot in bots):
+            # The control: the shots must hurt him before he does anything (`control`).
+            lines += [f"Wait({CONTROL:g}, Ignore Condition);", "Heal(Event Player, Null, 1000);"]
         lines += ability.get("cue", ())
         lines += ["Wait(0.5, Ignore Condition);", f"Set Global Variable(B, {index + 1});"]
         text += _rule(f"{index} cue", index + 0.5, lines)
@@ -469,7 +475,9 @@ def _one(s, ability, graphs, folder, at, log):
     if wrong:
         raise RuntimeError("; ".join(wrong))
     start = log_file.stat().st_size
-    seconds = ability.get("seconds", 5)
+    fire = any(bot.fire for bot in bots)
+    opening = (START if cued(ability) else "") + (f"wait {CONTROL * 1000:.0f}ms; " if fire else "")
+    seconds = ability.get("seconds", 5) + (CONTROL if fire else 0)
     watcher = Watcher(s.port)
     watcher.poll()
     shots = [threading.Timer(t, _shot, (s.pid, folder / f"{t:04.1f}s.png")) for t in ability.get("shots", (seconds / 2,))]
@@ -481,7 +489,7 @@ def _one(s, ability, graphs, folder, at, log):
         for timer in shots:
             timer.start()
     try:
-        trace(p, seconds, folder / "events.jsonl", input_text=(START if cued(ability) else "") + ability["input"], corrections=True, names=False,
+        trace(p, seconds, folder / "events.jsonl", input_text=opening + ability["input"], corrections=True, names=False,
               scripts=[*ability.get("scripts", ()),
                        *(f"{g}:0" for g in graphs if not any(x.startswith(g) for x in ability.get("scripts", ())))], log=lambda message: None,
               started=started)
@@ -499,6 +507,11 @@ def _one(s, ability, graphs, folder, at, log):
     result = judge(folder, ability, graphs, body, watch, text)
     result["player"] = body
     result["skipped"] = skipped_share(text)
+    if fire:
+        early = [sum(pools) for t, pools, _, _ in watch["samples"].get(body, ()) if t <= CONTROL + 0.5]
+        result["control"] = round(max(early) - min(early), 1) if early else 0.0
+        if not result["control"]:
+            result["void"] = "the dummies' shots never hurt the unprotected player"
     log(brief(ability["name"], result))
     return result
 
@@ -513,7 +526,7 @@ def _shot(pid, path):
 def brief(name, r):
     """One ability's result in a few lines."""
     lines = [f"== {name}: {r['frames']} frames, lost {r['lost']}, corrections {r['accepted_corrections']}/"
-             f"{r['correction_returns']}"]
+             f"{r['correction_returns']}" + (f", VOID: {r['void']}" if "void" in r else "")]
     if r["position"]:
         first, last, far = r["position"]["first"], r["position"]["last"], r["position"]["max"]
         lines.append(f"   feet: {[round(v, 2) for v in first['client']]} -> client {[round(v, 2) for v in last['client']]}"

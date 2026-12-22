@@ -39,11 +39,11 @@
    "bots": [
     "Soldier: 76; 24,0.1,1; team 2; slot 5; fire"
    ],
-   "actions": [
-    "Damage(Event Player, Null, 150);"
-   ],
    "shots": [
     2.0
+   ],
+   "cue": [
+    "Damage(Event Player, Null, 150);"
    ]
   },
   {
