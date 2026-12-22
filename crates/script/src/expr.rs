@@ -3305,7 +3305,7 @@ impl Evaluator<'_> {
                     Some(Value::Asset(profile)) if *profile != 0 => Some(*profile),
                     _ => None,
                 };
-                let within = |point: [f32; 3]| point.map(|part| part.min(2000.0).max(-2000.0));
+                let within = |point: [f32; 3]| point.map(|part| part.clamp(-2000.0, 2000.0));
                 let start = within(self.point(config, "m_B4FC39B6", [0.0; 3], context, nested)?);
                 let end = within(self.point(config, "m_FCC616FC", [0.0; 3], context, nested)?);
                 let met = context
