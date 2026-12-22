@@ -2,7 +2,7 @@
 //! C3D280 fills one float at block+24, default1. B58A00 claims posture
 //! regardless of an earlier handler. B52B70 instead returns false when
 //! already handled; otherwise B5A4B0 builds a pitched control frame,
-//! B416A0 applies air friction/drag, and ground acceleration steers in 3D.
+//! B416A0 applies air friction/drag, and air acceleration (+47C) steers in 3D.
 //! It returns true, suppressing ordinary steering AND gravity. No flag or
 //! nested prediction record belongs to this behavior; its begin/end are empty.
 
@@ -159,8 +159,7 @@ impl Flight {
             if squared > SMALL && desired > 0.0 {
                 let difference_length = squared * reciprocal_length(squared);
                 if difference_length > 0.0 {
-                    let acceleration =
-                        (data.accel_ground as f32 * data.run_forward as f32) * frame.dt;
+                    let acceleration = (data.accel_air as f32 * data.run_forward as f32) * frame.dt;
                     let fraction = (acceleration / difference_length).clamp(0.0, 1.0);
                     let mut next = add(scale(difference, fraction), velocity);
                     if speed > EPSILON && dot(wish_direction, velocity) > 0.0 {
@@ -225,6 +224,78 @@ mod tests {
                 }
             ),
             Some([1.0, 2.0, 3.0])
+        );
+    }
+
+    /// Four frames of Mercy's flight at yaw 3329, on the pose's 1/1024 grid.
+    fn fly(settings: MoverSettings, mut velocity: [f32; 3], forward: i8) -> [[f32; 3]; 4] {
+        let input = MotionInput::from(&Command {
+            yaw: 3329,
+            forward,
+            ..Command::default()
+        });
+        [(); 4].map(|()| {
+            velocity = Flight { control: 1.0 }
+                .velocity(
+                    false,
+                    velocity,
+                    Frame {
+                        input,
+                        jump: forward == 0,
+                        crouch: false,
+                        settings: &settings,
+                        base_forward: 5.5,
+                        dt: 0.016,
+                    },
+                )
+                .unwrap()
+                .map(|axis| (axis * 1024.0).round_ties_even() / 1024.0);
+            velocity
+        })
+    }
+
+    /// Mercy's client under Valkyrie (`10DA` st15: air acceleration 8,
+    /// speeds times 1.636) in the game check of 2026-12-22: forward held
+    /// from rest (frames 5520 to 5523), and jump held out of Guardian Angel
+    /// (5451 to 5454), where `006E` st37 adds 1.4444 to the speed scale and
+    /// takes a fifth of the acceleration, and nothing brakes her.
+    #[test]
+    fn valkyrie_flies_as_mercys_client_did() {
+        let mover = |scale: f32, accel_air, decel_air_base, decel_air_per_speed| {
+            let speed = f64::from(5.5_f32 * scale);
+            MoverSettings {
+                run_forward: speed,
+                run_backward: speed,
+                run_strafe: speed,
+                accel_air,
+                decel_air_base,
+                decel_air_base_speed: speed,
+                decel_air_per_speed,
+                gravity_scale: 0.0,
+                ..MoverSettings::default()
+            }
+        };
+        assert_eq!(
+            fly(
+                mover(1.636 + 1.4444, 1.6, 0.0, 0.0),
+                [6.856_445_3, 7.130_859_4, 20.795_898],
+                0
+            ),
+            [
+                [6.821_289, 7.467_773_4, 20.689_453],
+                [6.784_179_7, 7.804_687_5, 20.577_148],
+                [6.745_117, 8.141_602, 20.458_984],
+                [6.704_101_6, 8.477_539, 20.334_961],
+            ]
+        );
+        assert_eq!(
+            fly(mover(1.636, 8.0, 3.0, 0.35), [0.0; 3], 127),
+            [
+                [0.361_328_125, 0.0, 1.093_75],
+                [0.586_914_06, 0.0, 1.777_343_8],
+                [0.812_5, 0.0, 2.460_937_5],
+                [1.038_085_9, 0.0, 3.144_531_2],
+            ]
         );
     }
 }
