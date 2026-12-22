@@ -534,32 +534,35 @@ fn a_dead_body_starts_and_keeps_only_the_abilities_that_allow_it() {
         )
     };
     let press = |at: u32| move |frame: u32| if frame == at { 0x008 } else { 0 };
-    for (keeps, starts) in [(false, false), (true, false), (false, true)] {
-        let case = format!("keeps {keeps}, starts {starts}");
-        let mut component = ability(keeps, starts);
+    for keeps in [false, true] {
+        let mut component = ability(keeps, false);
         drive(&mut component, 1..=2, press(1));
-        assert!(running(&component), "{case}");
+        assert!(running(&component), "keeps {keeps}");
         component.set_owner_dead(true);
         drive(&mut component, 3..=4, |_| 0);
-        assert_eq!(running(&component), keeps, "{case}");
+        assert_eq!(running(&component), keeps);
         // The stop's own plug ran.
-        assert_eq!(marked(&component, 63).is_some(), !keeps, "{case}");
-        // Its stop button still ends one that goes on.
-        drive(
-            &mut component,
-            5..=6,
-            |frame| if frame == 5 { 0x010 } else { 0 },
-        );
-        assert!(!running(&component), "{case}");
-        drive(&mut component, 7..=7, press(7));
-        assert_eq!(running(&component), starts, "{case}");
-        drive(&mut component, 8..=9, |_| 0);
-        assert!(!running(&component), "{case}: started while dead, not kept");
+        assert_eq!(marked(&component, 63).is_some(), !keeps);
+        // Its stop button still ends one that goes on, and no press starts
+        // it again.
+        let stop = |frame| if frame == 5 { 0x010 } else { 0 };
+        drive(&mut component, 5..=6, stop);
+        assert!(!running(&component), "keeps {keeps}");
+        drive(&mut component, 7..=8, press(7));
+        assert!(!running(&component), "keeps {keeps}");
         component.set_owner_dead(false);
-        drive(&mut component, 10..=11, |_| 0);
-        assert!(!running(&component), "{case}");
-        drive(&mut component, 12..=13, press(12));
-        assert!(running(&component), "{case}");
+        drive(&mut component, 9..=10, |_| 0);
+        assert!(!running(&component), "keeps {keeps}");
+        drive(&mut component, 11..=12, press(11));
+        assert!(running(&component), "keeps {keeps}");
+    }
+    // One that may start while dead does, and stops at its next check.
+    for starts in [false, true] {
+        let mut component = ability(false, starts);
+        component.set_owner_dead(true);
+        drive(&mut component, 1..=2, press(1));
+        assert_eq!(marked(&component, 63).is_some(), starts);
+        assert!(!running(&component), "starts {starts}");
     }
 }
 

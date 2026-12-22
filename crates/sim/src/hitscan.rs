@@ -3155,6 +3155,7 @@ mod tests {
                             map: 0x40,
                             body: 0x1081,
                             hit_shapes: false,
+                            deny: 0,
                         },
                     ),
                     (
@@ -3163,6 +3164,7 @@ mod tests {
                             map: 0x40,
                             body: 0x81,
                             hit_shapes: false,
+                            deny: 0,
                         },
                     ),
                 ]),

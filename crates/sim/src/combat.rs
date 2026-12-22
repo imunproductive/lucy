@@ -2878,6 +2878,13 @@ pub fn apply_player_hits(
             .as_deref_mut()
             .and_then(|world| world.apply_damage(scene, &hit, tick, now))
         else {
+            tracing::debug!(
+                target: "lucy::hits",
+                "{:08X} took nothing of {:.3} from {:08X}",
+                hit.body,
+                hit.amount,
+                hit.shooter.source
+            );
             continue;
         };
         let shooter = (!hit.shooter.bot)
