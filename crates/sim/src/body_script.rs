@@ -538,8 +538,8 @@ impl PlayerBodyRuntime {
             return;
         };
         let (movement, terrain) = pose_movement(mover, frame);
-        let categories = crate::model_pose::body::CATEGORY_VARIABLES
-            .map(|id| self.component.entity_asset(id));
+        let categories =
+            crate::model_pose::body::CATEGORY_VARIABLES.map(|id| self.component.entity_asset(id));
         pose.tick(crate::model_pose::body::PoseTick {
             frame,
             movement,
@@ -565,6 +565,7 @@ impl PlayerBodyRuntime {
                 events = events.len(),
                 node140 = ?shield.map(|frame| (frame.rows, frame.translation)),
                 node44 = ?arm.map(|frame| (frame.rows, frame.translation)),
+                node28 = ?pose.frames().frame(root, Some(28), None).map(|frame| frame.translation),
                 categories = ?categories,
                 cells = ?cells,
                 rows = ?pose.request_rows(),

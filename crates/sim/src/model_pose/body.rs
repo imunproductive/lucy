@@ -541,9 +541,21 @@ impl BodyPose {
         &self.published
     }
 
-    /// The selected request rows of the last update.
+    /// The compiled set this body evaluates.
+    pub fn set(&self) -> &Set {
+        &self.pose.set
+    }
+
+    /// The selected request rows of the last update, with the client render
+    /// path's held request ([`RequestBank::render_inputs`]).
     pub fn request_rows(&self) -> &RequestInputs {
         &self.rows
+    }
+
+    /// The native `ACB8F0` rows of the last update, without the render
+    /// path's held request: what the client's compiled hit test evaluates.
+    pub fn native_request_rows(&self) -> &RequestInputs {
+        self.requests.inputs()
     }
 
     /// The parameter cells of the last publication, by compiled declaration.
