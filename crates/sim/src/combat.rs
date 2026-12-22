@@ -1834,6 +1834,7 @@ impl Combat {
         let geometry = Arc::clone(scene.spawn_geometry());
         let body_mask = scene.ray_body_mask(ray_profile);
         let hit_shapes = scene.ray_meets_bodies(ray_profile);
+        let deny = scene.ray_deny_mask(ray_profile);
         let shooter_party = self.actor_source_party(scene, shooter.source);
         let mut actor_failure = None;
         let step = {
@@ -1855,6 +1856,7 @@ impl Combat {
                     &request,
                     body_mask,
                     hit_shapes,
+                    deny,
                     free_for_all,
                     Some(shooter_party),
                     |entity| actors::body_party(players, bots, entity),

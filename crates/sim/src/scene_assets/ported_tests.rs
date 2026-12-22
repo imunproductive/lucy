@@ -521,7 +521,7 @@ fn query_only_native_parts_follow_original_groups_and_model_lifecycle() {
     std::fs::write(
         &profiles_path,
         br#"{"profiles": {
-        "0x0000000000000001": {"map": 64, "body": 0, "hit_shapes": false}
+        "0x0000000000000001": {"map": 64, "body": 0, "hit_shapes": false, "deny": 0}
     }}"#,
     )
     .unwrap();

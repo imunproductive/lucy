@@ -491,6 +491,78 @@ fn an_early_press_starts_the_ability_only_within_its_window() {
     assert!(running(&component));
 }
 
+/// A dead body starts and keeps no ability (the client's start check
+/// 0x7FF789BB8D20 and keep check 0x7FF789BB87E0): a running one stops as it
+/// always does, and the body can use it again once it lives. `m_E9420655`
+/// lets a running one go on, `m_C558D07B` lets one start.
+#[test]
+fn a_dead_body_starts_and_keeps_only_the_abilities_that_allow_it() {
+    let ability = |keeps: bool, starts: bool| {
+        let mut fixture = graph(
+            42,
+            vec![
+                entry(&[(1, "m_beginPlug")]),
+                node(
+                    1,
+                    "STUStatescriptStateAbility",
+                    Some(0),
+                    json!({
+                        "m_A5F1A77B":35,
+                        "m_8CBD15DA":36,
+                        "m_E9420655":{"$":"STUConfigVarBool","m_value":i32::from(keeps)},
+                        "m_C558D07B":{"$":"STUConfigVarBool","m_value":i32::from(starts)},
+                        "m_6EEEC0AA":plug(&[(2,"m_inPlug")], &[]),
+                    }),
+                ),
+                node(
+                    2,
+                    "STUStatescriptActionSetVar",
+                    None,
+                    json!({"m_out_Var":var(63, true), "m_value":true}),
+                ),
+            ],
+            json!([1]),
+            json!([0]),
+        );
+        fixture["fields"]["m_680A2CB2"] = json!([0]);
+        start(Arc::new(store(vec![fixture])), 0, &mut EmptyWorld)
+    };
+    let running = |component: &Component| {
+        matches!(
+            component.snapshot().unwrap().instances[&1].states[&0].kind,
+            StateKind::Ability { flags } if flags & ABILITY_RUNNING != 0
+        )
+    };
+    let press = |at: u32| move |frame: u32| if frame == at { 0x008 } else { 0 };
+    for (keeps, starts) in [(false, false), (true, false), (false, true)] {
+        let case = format!("keeps {keeps}, starts {starts}");
+        let mut component = ability(keeps, starts);
+        drive(&mut component, 1..=2, press(1));
+        assert!(running(&component), "{case}");
+        component.set_owner_dead(true);
+        drive(&mut component, 3..=4, |_| 0);
+        assert_eq!(running(&component), keeps, "{case}");
+        // The stop's own plug ran.
+        assert_eq!(marked(&component, 63).is_some(), !keeps, "{case}");
+        // Its stop button still ends one that goes on.
+        drive(
+            &mut component,
+            5..=6,
+            |frame| if frame == 5 { 0x010 } else { 0 },
+        );
+        assert!(!running(&component), "{case}");
+        drive(&mut component, 7..=7, press(7));
+        assert_eq!(running(&component), starts, "{case}");
+        drive(&mut component, 8..=9, |_| 0);
+        assert!(!running(&component), "{case}: started while dead, not kept");
+        component.set_owner_dead(false);
+        drive(&mut component, 10..=11, |_| 0);
+        assert!(!running(&component), "{case}");
+        drive(&mut component, 12..=13, press(12));
+        assert!(running(&component), "{case}");
+    }
+}
+
 /// Two abilities that push themselves on the entity's ability stack #33 at
 /// the same priority (`0C4…0001`, not above equal ones), as all of
 /// Doomfist's do: one on button 35 (command bit 0x008) that button 29

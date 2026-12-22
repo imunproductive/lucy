@@ -71,6 +71,10 @@ pub const DEFAULT_BODY_MASK: u16 = 0x1081;
 /// bodies' hit shapes ([`RayProfiles::meets_bodies`]).
 pub const DEFAULT_MEETS_BODIES: bool = true;
 
+/// Profile `0001`'s deny mask: a dead entity and one with a status
+/// ([`crate::scene::DEAD`], [`crate::scene::SHIELDED`]).
+pub const DEFAULT_DENY_MASK: u64 = crate::scene::DEAD | crate::scene::SHIELDED;
+
 /// What a ray of each ray profile (`097`, `STU_8EFC337B`) meets
 /// (`lucy_assets` `ray_profiles`):
 /// - the map: a map triangle or prop shape stops a shot or projectile of
@@ -96,6 +100,7 @@ struct RayProfile {
     map: u16,
     body: u16,
     hit_shapes: bool,
+    deny: u64,
 }
 
 #[derive(Deserialize)]
@@ -153,6 +158,16 @@ impl RayProfiles {
     pub fn meets_bodies(&self, profile: Option<u64>) -> bool {
         self.profile(profile)
             .map_or(DEFAULT_MEETS_BODIES, |profile| profile.hit_shapes)
+    }
+
+    /// The filter word bits (component 26) of the entities a ray of the
+    /// profile passes (`m_5CE47069`; the client's entity walk
+    /// `0x7FF789B83200`). Seventeen profiles have none and meet every
+    /// entity. Not modelled: the client also admits an entity that the query
+    /// itself lists.
+    pub fn deny_mask(&self, profile: Option<u64>) -> u64 {
+        self.profile(profile)
+            .map_or(DEFAULT_DENY_MASK, |profile| profile.deny)
     }
 }
 

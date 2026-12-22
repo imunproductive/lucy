@@ -23,12 +23,28 @@ use lucy_wire::entity::{
 use crate::{
     map_areas::StatePlace,
     placed_script::PlacedFrame,
-    scene::{filter_component, team_bit},
+    scene::{DEAD, SHIELDED, filter_component, team_bit},
 };
 
 #[path = "attachment.rs"]
 mod attachment;
 use attachment::{Attachment, Pose, Selected, native_frame};
+
+/// An actor's filter word: its kind and team bits, and the dead and
+/// status bits its pools and its graphs give it now. A type 0 status of its
+/// graphs (Brigitte's lowered barrier `0EE4` rid33) is taken as 0x4, the
+/// one bit the ray profiles deny (inference: the client only applies the
+/// word the server sends).
+fn filter_word(world: &PlayerWorld) -> u64 {
+    let mut word = world.body_filter;
+    if world.vitals.death().is_some() {
+        word |= DEAD;
+    }
+    if world.effects.phased_out() {
+        word |= SHIELDED;
+    }
+    word
+}
 
 /// A native actor, not a second implementation of its ability graph.
 /// Its creation metadata remains available to possession and attachment
@@ -184,7 +200,7 @@ impl Actor {
         let component = started.map_err(io::Error::other)?;
         let health = world.vitals.maximum() > 0.0;
         let mut components = Vec::with_capacity(1 + usize::from(pet) + usize::from(health));
-        components.push(filter_component(team_bit));
+        components.push(filter_component(filter_word(&world)));
         if pet {
             components.push(WireComponent {
                 index: 72,
@@ -287,6 +303,12 @@ impl Actor {
         self.component
             .model_query_enabled(&mut self.world)
             .map_err(io::Error::other)
+    }
+
+    /// Its filter word (component 26), for the clients' ray queries and
+    /// the server's own.
+    pub(crate) fn filter_word(&self) -> u64 {
+        filter_word(&self.world)
     }
 
     /// Combat and replication share this exact component1 pose.
@@ -420,13 +442,45 @@ impl Actor {
         Ok(())
     }
 
+    /// The update that brings its pools and its filter word to the clients,
+    /// when either changed. It carries both: a newer update replaces one
+    /// that has not arrived (`WorldDelivery::queue_health`).
     pub(super) fn refresh_health(
         &mut self,
         candidates: &mut Vec<TargetCandidate>,
     ) -> io::Result<Option<lucy_wire::entity::EntityUpdate>> {
-        if !self.world.vitals.has_changed() {
+        if self.world.vitals.has_changed() {
+            self.publish_health(candidates)?;
+        } else if self.sent_component(26) == Some(&filter_component(self.filter_word())) {
             return Ok(None);
         }
+        let mut components = Vec::with_capacity(2);
+        components.extend(self.sent_component(51).cloned());
+        let filter = filter_component(self.filter_word());
+        *self
+            .create
+            .components
+            .iter_mut()
+            .find(|component| component.index == 26)
+            .expect("actor create always includes its filter") = filter.clone();
+        components.push(filter);
+        Ok(Some(lucy_wire::entity::EntityUpdate {
+            entity: self.entity,
+            operation: Some(lucy_wire::entity::Operation::Update(components)),
+            ..lucy_wire::entity::EntityUpdate::default()
+        }))
+    }
+
+    /// A component as its create has it now.
+    fn sent_component(&self, index: u8) -> Option<&WireComponent> {
+        self.create
+            .components
+            .iter()
+            .find(|component| component.index == index)
+    }
+
+    /// Changed pools reach its graphs, then its create.
+    fn publish_health(&mut self, candidates: &mut Vec<TargetCandidate>) -> io::Result<()> {
         self.run(candidates, |component, world| {
             for (id, value) in [
                 (253, world.vitals.total()),
@@ -445,38 +499,11 @@ impl Actor {
         self.world.vitals.clear_changed();
         let health = self.world.vitals.cumulative_component();
         if let Some(component) = self.create.components.iter_mut().find(|c| c.index == 51) {
-            *component = health.clone();
+            *component = health;
         } else {
-            self.create.components.push(health.clone());
+            self.create.components.push(health);
         }
-        let mut components = vec![health];
-        let flags = lucy_script::vm::World::entity_filter_flags(
-            &self.world,
-            Site {
-                entity: self.entity,
-                instance: 0,
-                graph: 0,
-                node: None,
-            },
-            self.entity,
-        )
-        .ok_or_else(|| io::Error::other("actor's own filter word is unavailable"))?;
-        let cached_filter = self
-            .create
-            .components
-            .iter_mut()
-            .find(|component| component.index == 26)
-            .expect("actor create always includes its filter");
-        if cached_filter.fields.first() != Some(&Some(ComponentValue::Id(flags))) {
-            let filter = filter_component(flags);
-            *cached_filter = filter.clone();
-            components.push(filter);
-        }
-        Ok(Some(lucy_wire::entity::EntityUpdate {
-            entity: self.entity,
-            operation: Some(lucy_wire::entity::Operation::Update(components)),
-            ..lucy_wire::entity::EntityUpdate::default()
-        }))
+        Ok(())
     }
 
     pub(super) fn project(&mut self, encoder: &SnapshotEncoder<'_>) -> io::Result<()> {
