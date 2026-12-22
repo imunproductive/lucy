@@ -498,15 +498,9 @@ impl Actor {
         {
             return Ok(());
         }
-        let bits = encoder.full(&projected).map_err(io::Error::other)?;
         let serial = self.frame.as_ref().map_or(1, |(_, frame)| frame.serial + 1);
-        self.frame = Some((
-            projected,
-            PlacedFrame {
-                serial,
-                bits: Arc::new(bits),
-            },
-        ));
+        let frame = PlacedFrame::new(encoder, &projected, serial).map_err(io::Error::other)?;
+        self.frame = Some((projected, frame));
         Ok(())
     }
 
