@@ -50,7 +50,7 @@ AT = (24.0, 0.0, -7.0)  # Hanamura: flat and open at y 0.0 from here to z 8, x 2
 FACING = (0.0, 0.0, 1.0)
 START = "interact 250ms; "  # the dummies' cue to fire (`survey_script`)
 # Every hitscan volley the client draws, the dummies' included: what its shot met (rax 7 entity, 13 the world).
-SHOT = ("shot-result", 0x7FF789C85F81, {"reads": ["[[r13+0x20]+0xB0]:u32"], "entry": False, "max_hits": 50000})
+SHOT = ("shot-result", 0x7FF789C85F81, {"reads": ["[[r13+0x20]+0xB0]:u32", "[r13]:f32x3"], "entry": False, "max_hits": 50000})
 # Why the client leaves a match: its one abort routine (ecx the code, rdx the reason as text), the text the
 # create path writes just before it (rcx, with a severity in edx), the function that sends "Leaving the game", and
 # the snapshot applier, whose return 0 is good (IdaAnswers).
@@ -607,7 +607,7 @@ def _one(s, ability, graphs, folder, at, log):
             timer.start()
     try:
         trace(p, seconds, folder / "events.jsonl", input_text=opening + ability["input"], corrections=True, names=False,
-              hooks=[ABORT, REASON, LEAVE, SNAPSHOT, *([SHOT] if fire else [])],
+              hooks=[ABORT, REASON, LEAVE, SNAPSHOT, SHOT],
               scripts=[*ability.get("scripts", ()),
                        *(f"{g}:0" for g in graphs if not any(x.startswith(g) for x in ability.get("scripts", ())))], log=lambda message: None,
               started=started)
@@ -625,8 +625,8 @@ def _one(s, ability, graphs, folder, at, log):
     result = judge(folder, ability, graphs, body, watch, text)
     result["player"] = body
     result["skipped"] = skipped_share(text)
+    result["shots"] = shots_met(folder / "events.jsonl", text)
     if fire:
-        result["shots"] = shots_met(folder / "events.jsonl", text)
         early = [sum(pools) for t, pools, _, _ in watch["samples"].get(body, ()) if t <= CONTROL + 0.5]
         result["control"] = round(max(early) - min(early), 1) if early else 0.0
         if not result["control"]:
