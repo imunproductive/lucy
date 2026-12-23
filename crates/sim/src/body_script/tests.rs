@@ -1110,7 +1110,10 @@ fn a_spawning_canister_flies_its_arc_and_names_its_field() {
     let [PosedShot::Projectile(canister)] = shots.as_slice() else {
         panic!("expected the canister");
     };
-    assert_eq!(canister.spawn, Some(FIELD_ENTITY));
+    assert_eq!(
+        canister.spawn.as_ref().map(|spawn| spawn.definition),
+        Some(FIELD_ENTITY)
+    );
     assert!(canister.leased);
     assert_eq!(canister.feet, spawn.pose.position);
     assert_eq!(canister.volleys, 1);
