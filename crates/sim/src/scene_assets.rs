@@ -2331,7 +2331,6 @@ mod tests {
                 .player_mover_at(body, 1, above.map(f64::from), 0)
                 .unwrap();
             let mut distance = steepest;
-            let mut frame = 100;
             let mut kept = None;
             for tick in 0..240 {
                 time += STEP;
@@ -2342,12 +2341,11 @@ mod tests {
                 let place = place(distance);
                 scene.moving_bodies.record_place(payload, time, place);
                 scene.pose_moving_at(time as f32, time);
-                frame += 1;
                 mover
                     .step(
                         scene.ground.triangles(),
                         Command {
-                            frame,
+                            frame: 101 + tick,
                             ..Command::default()
                         },
                         STEP,
