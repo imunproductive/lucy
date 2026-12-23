@@ -175,10 +175,13 @@ struct Stuck {
 #[derive(Debug, Default, PartialEq)]
 pub struct FlightStep {
     pub impacts: Vec<Impact>,
-    /// Accepted physical contacts only: expiry/explosion alone emits none.
+    /// Accepted physical contacts only: an end by range or lifetime has none.
     pub contacts: Vec<FlightContact>,
     /// Direct-hit auras, independent of the contact's health amount.
     pub direct_auras: Vec<(u32, u64)>,
+    /// Its physical end, however it came (the client's common end, slot +176
+    /// of its projectile manager): a contact, its range or lifetime, or the
+    /// end of an attachment.
     pub end: Option<FlightEnd>,
 }
 
@@ -192,13 +195,19 @@ pub struct FlightContact {
     pub disposition: ContactDisposition,
 }
 
-/// An accepted physical contact bound to its existing canonical actor.
-/// Geometry itself remains identity-free; expiry does not create this record.
+/// What happened to a flight, bound to its existing canonical actor.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct ProjectileActorContact {
+pub(crate) struct ProjectileActorEvent {
     pub key: crate::projectiles::ProjectileActorKey,
     pub entity: u32,
-    pub contact: FlightContact,
+    pub event: FlightEvent,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum FlightEvent {
+    Contact(FlightContact),
+    /// Its physical end ([`FlightStep::end`]), at its exact end point.
+    End(Vec3),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
