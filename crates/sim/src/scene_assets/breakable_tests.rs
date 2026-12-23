@@ -286,20 +286,17 @@ fn a_prop_that_goes_lets_shots_projectiles_and_players_pass() {
     assert_eq!(through, range.open_run(20));
 }
 
-/// The Range's console `C0000099` (definition `04AB`, bit 31, durability
-/// 25): its screen goes at the third shot, its stand stays, and stops shots
-/// and players as before.
+/// The Range's console `C00001CF` (definition `0572`, bit 88, durability
+/// 25): its screen goes at the third shot, and what flies over the stand
+/// meets the wall behind; the stand stays, and stops shots and players as
+/// before.
 #[test]
 #[ignore = "requires the derived 104319 data"]
 fn a_console_loses_its_screen_and_keeps_its_stand() {
-    const CONSOLE: u32 = 0xC000_0099;
-    // 2 m in front of it, on its floor.
-    let feet = [
-        44.312_064_591_513_14,
-        1.030_954_737_663_269,
-        29.651_440_562_845_03,
-    ];
-    let mut range = Range::new(practice_range(), feet, 1992);
+    const CONSOLE: u32 = 0xC000_01CF;
+    // 2 m behind it, on its floor.
+    let feet = [44.897, 1.02, 33.553];
+    let mut range = Range::new(practice_range(), feet, -14_392);
     eprintln!(
         "CONSOLE {:?} {} {:?} {} {:?}",
         range.ray(1.5),
@@ -310,11 +307,16 @@ fn a_console_loses_its_screen_and_keeps_its_stand() {
     );
     for shots in 0..4 {
         let whole = shots < 3;
-        assert_eq!(range.alive(31), whole);
-        assert_eq!(range.ray(1.5), whole.then_some((1496, CONSOLE, 139)));
-        assert_eq!(range.projectile(1.5), if whole { 1491 } else { FREE });
-        assert_eq!(range.ray(0.5), Some((1833, CONSOLE, 1)));
-        assert_eq!(range.projectile(0.5), 1828);
+        assert_eq!(range.alive(88), whole);
+        let (over, stopped) = if whole {
+            ((2367, CONSOLE, 139), 2362)
+        } else {
+            ((2661, 0, 0), 2656)
+        };
+        assert_eq!(range.ray(1.5), Some(over));
+        assert_eq!(range.projectile(1.5), stopped);
+        assert_eq!(range.ray(0.5), Some((2075, CONSOLE, 2)));
+        assert_eq!(range.projectile(0.5), 2070);
         eprintln!("CONSOLE walk {shots} {:?}", range.walk());
         range.shoot(1.5);
     }

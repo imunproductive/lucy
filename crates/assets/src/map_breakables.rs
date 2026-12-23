@@ -361,10 +361,13 @@ mod tests {
         let placed = catalog
             .map(&install, &map_chunks(&install, &chunks, 0x2AF))
             .unwrap();
-        // The hydrant stays solid once broken; the cabinet loses its screen.
+        // The hydrant loses only its loose body's hull (category 0x100),
+        // which stops neither shots nor players: its mesh and a sphere of
+        // 1 cm stay. The cabinet loses its screen.
         let stays = json!("always");
+        let hydrant = vec![stays.clone(), Json::Null, stays.clone()];
         for (placeable, definition, client, bit, health, threshold, stands) in [
-            (1073, 0x12C6, 803, 319, 200, 11, vec![stays.clone()]),
+            (1073, 0x12C6, 803, 319, 200, 11, hydrant),
             (891, 0x1CE6, 0x26D, 252, 25, 0, vec![Json::Null, stays]),
         ] {
             let prop = placed
