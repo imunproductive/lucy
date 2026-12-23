@@ -1166,6 +1166,10 @@ impl World for PlayerWorld {
             .find_map(|(source, velocity)| (*source == parent).then_some(*velocity))
     }
 
+    fn hero_body(&self, _site: Site, hero: u64) -> Option<u64> {
+        self.graphs.hero_body(hero)
+    }
+
     /// This hero body's component 123 and its controller's selected hero
     /// (component 75). A bundle's template hero is not evidence that an
     /// arbitrary entity has either component: foreign bodies/NPCs stay unknown.
@@ -2148,6 +2152,8 @@ mod tests {
         assert_eq!(world.entity_hero(site, BODY), Some(Some(HERO)));
         assert_eq!(world.entity_hero(site, 0xa000_0102), None);
         assert_eq!(world.entity_hero(site, 0xa000_0104), None);
+        assert_eq!(world.hero_body(site, HERO), Some(DEFINITION));
+        assert_eq!(world.hero_body(site, HERO + 1), None);
         // Another body's hero is the one its create published, or none.
         for published in [Some(Some(HERO + 1)), Some(None)] {
             let mut bodies = world.targets.clone().unwrap();

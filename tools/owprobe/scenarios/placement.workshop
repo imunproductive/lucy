@@ -41,5 +41,6 @@ rule("Scenario")
 		Wait(2, Ignore Condition);
 		Teleport(Event Player, Vector(5.5, 0, -3.078));
 		Set Facing(Event Player, Vector(0, 0, 1), To World);
+		Set Ultimate Charge(Event Player, 100);
 	}
 }

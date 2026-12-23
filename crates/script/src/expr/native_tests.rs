@@ -710,6 +710,22 @@ fn entity_space_config_inverts_scale_and_rotation_without_translating_directions
     );
 }
 
+/// `STU_43CF7A79` (0x7FF78AA95C30, the resource evaluator): the entity
+/// definition it names, and nothing of another kind.
+#[test]
+fn an_entity_definition_literal_is_its_guid() {
+    let mut world = World::default();
+    let literal = |guid: &str| json!({"$":"STU_43CF7A79","m_entityDef":guid,"m_resourceKey":null,"m_EE729DCB":0});
+    assert_eq!(
+        evaluate(&literal("0x0400000000002593"), &mut world),
+        Ok(Value::Asset(0x0400_0000_0000_2593))
+    );
+    assert_eq!(
+        evaluate(&literal("0x02E0000000000221"), &mut world),
+        Err(EvalError::UnsupportedConfig("STU_43CF7A79".into()))
+    );
+}
+
 /// `STU_C5148EFE` (0x7FF789BFB190): a point of an entity's frame in the
 /// world; without an entity the identity (0x7FF789C26C80), so unchanged.
 #[test]
