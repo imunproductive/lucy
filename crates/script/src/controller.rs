@@ -400,8 +400,9 @@ impl World for ControllerWorld {
         (entity == self.entity && tag == RESPAWN_CAMERA_SKIP).then_some(false)
     }
 
-    /// Component 44's primary reverse relation remains on the primary
-    /// body, while current-possession belongs only to its current body.
+    /// The controller and its bodies ([`EntityRelation::possession`]). A
+    /// controller has no owner (component 72); a human controller has no AI
+    /// control entity.
     fn related_entity(
         &mut self,
         _site: Site,
@@ -409,31 +410,11 @@ impl World for ControllerWorld {
         entity: u32,
     ) -> Option<u32> {
         match relation {
-            EntityRelation::PossessedBody if entity == self.entity => {
-                Some(self.bodies.primary().unwrap_or(0))
-            }
-            EntityRelation::CurrentBody if entity == self.entity => {
-                Some(self.bodies.current().unwrap_or(0))
-            }
-            // It has component 44, so it is its own, with or without a body
-            // (`0x7FF789AE7F10`).
-            EntityRelation::Controller if entity == self.entity => Some(self.entity),
-            EntityRelation::Controller if self.has_body(entity) => {
-                Some(if self.bodies.primary() == Some(entity) {
-                    self.entity
-                } else {
-                    0
-                })
-            }
-            EntityRelation::CurrentPossessor if self.has_body(entity) => {
-                Some(if self.bodies.current() == Some(entity) {
-                    self.entity
-                } else {
-                    0
-                })
-            }
             EntityRelation::Owner if entity == self.entity => Some(0),
             EntityRelation::AiControlEntity if entity == self.entity => Some(0),
+            _ if entity == self.entity || self.has_body(entity) => {
+                relation.possession(entity, Some(self.entity), self.bodies)
+            }
             _ => None,
         }
     }

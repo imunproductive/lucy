@@ -144,7 +144,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 self.machine.grapples.remove(&key);
                 self.unlink_outputs(key, depth + 1)?;
             }
-            StateKind::Ray | StateKind::Placement { .. } => {
+            StateKind::Ray | StateKind::Placement { .. } | StateKind::PlacementProbe { .. } => {
                 self.unlink_outputs(key, depth + 1)?;
             }
             StateKind::AiMove => {
@@ -320,7 +320,13 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                         || (state.kind == StateKind::ApplyAura && !state.tracked.is_empty())
                         || (state.kind == StateKind::Scope && !state.scopes.is_empty())
                         || (state.active
-                            && matches!(state.kind, StateKind::GrappleCast | StateKind::Ray)))
+                            && matches!(
+                                state.kind,
+                                StateKind::GrappleCast
+                                    | StateKind::Ray
+                                    | StateKind::Placement { .. }
+                                    | StateKind::PlacementProbe { .. }
+                            )))
                     .then_some((raw, state.kind))
                 })
                 .collect();
@@ -346,7 +352,13 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                     self.end_auras(key);
                 } else if kind == StateKind::Scope {
                     self.end_scopes(key)?;
-                } else if matches!(kind, StateKind::GrappleCast | StateKind::Ray) {
+                } else if matches!(
+                    kind,
+                    StateKind::GrappleCast
+                        | StateKind::Ray
+                        | StateKind::Placement { .. }
+                        | StateKind::PlacementProbe { .. }
+                ) {
                     self.unlink_outputs(key, 0)?;
                 } else if matches!(kind, StateKind::Ability { .. }) {
                     self.unlink_ability_stack(key, 0)?;

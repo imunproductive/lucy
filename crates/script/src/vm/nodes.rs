@@ -319,7 +319,22 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                         continue;
                     }
                     if target.class == "STU_43DB06B1" && input == "m_6647ED22" {
-                        self.freeze_placement(key);
+                        self.confirm_placement(key, target, depth + 1)?;
+                        taken = true;
+                        continue;
+                    }
+                    if target.class == "STU_4C96470A"
+                        && !landing::is_landing(target)
+                        && input == "m_6647ED22"
+                    {
+                        self.confirm_placement_prompt(key, target, depth + 1)?;
+                        taken = true;
+                        continue;
+                    }
+                    if matches!(target.class.as_str(), "STU_6C7C71D8" | "STU_41484EE1")
+                        && input == "m_C721B06C"
+                    {
+                        self.input_placement_probe(key, target, depth + 1)?;
                         taken = true;
                         continue;
                     }
@@ -1370,7 +1385,9 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             interception::CLASS => StateKind::Interception,
             "STU_FBFF5DE7" => StateKind::WallCheck,
             "STU_96F571ED" => StateKind::AreaResidency,
-            "STU_4C96470A" => StateKind::Landing,
+            "STU_4C96470A" if landing::is_landing(node) => StateKind::Landing,
+            "STU_4C96470A" => StateKind::PlacementPrompt { frozen: 0 },
+            "STU_6C7C71D8" | "STU_41484EE1" => StateKind::PlacementProbe { values: [0; 4] },
             "STU_43DB06B1" => StateKind::Placement {
                 frozen: 0,
                 result: placement::PlacementResult::default(),
@@ -1620,6 +1637,8 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             StateKind::WallCheck => self.begin_wall_check(key, node)?,
             StateKind::AreaResidency => self.begin_area_residency(key, node)?,
             StateKind::Landing => self.begin_landing(key, node)?,
+            StateKind::PlacementPrompt { .. } => self.begin_placement_prompt(key),
+            StateKind::PlacementProbe { .. } => self.begin_placement_probe(key, node, depth)?,
             StateKind::Placement { .. } => self.begin_placement(key, node, depth)?,
             StateKind::ViewLimits { .. } => self.refresh_view_limits(key),
             StateKind::Shockwave => self.begin_shockwave(key, node)?,

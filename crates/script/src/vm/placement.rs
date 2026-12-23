@@ -28,6 +28,11 @@ pub struct PlacementHit {
     pub entity: u32,
     /// Native scene-hit flags, not the triangle's material id.
     pub surface: u32,
+    /// Original primitive hit fraction; never reconstructed from its point.
+    pub fraction: f32,
+    /// The contact world's proxy or the model part it met, for the ground
+    /// query around it.
+    pub shape: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -124,14 +129,36 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
         self.update_placement(key, node)
     }
 
-    pub(super) fn freeze_placement(&mut self, key: StateKey) {
-        if let Some(State {
-            kind: StateKind::Placement { frozen, .. },
+    /// `m_6647ED22`: the client's handler `0x7FF7897F9990` only sets the
+    /// confirmation byte, which stops the measuring; it doesn't measure
+    /// again. Success or rejection is the server's to answer, by the
+    /// retained result. [INFERENCE] once per begin, on the byte's 0 to 1
+    /// edge, like the placement prompt.
+    pub(super) fn confirm_placement(
+        &mut self,
+        key: StateKey,
+        node: &Node,
+        depth: usize,
+    ) -> Result<(), InitFault> {
+        let Some(State {
+            active: true,
+            kind: StateKind::Placement { frozen, result },
             ..
         }) = self.state_mut(key)
-        {
-            *frozen = 1;
+        else {
+            return Ok(());
+        };
+        if *frozen != 0 {
+            return Ok(());
         }
+        *frozen = 1;
+        let plug = if result.valid {
+            "m_F6955E81"
+        } else {
+            "m_425337C6"
+        };
+        self.follow(key.instance, node, plug, Some(key), depth)?;
+        Ok(())
     }
 
     pub(super) fn update_placement(&mut self, key: StateKey, node: &Node) -> Result<(), InitFault> {
@@ -209,7 +236,7 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
     }
 
     #[allow(clippy::too_many_arguments)] // Native cast inputs plus the VM graph site.
-    fn placement_cast(
+    pub(super) fn placement_cast(
         &mut self,
         id: u16,
         node: &Node,
@@ -247,7 +274,13 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
         }
     }
 
-    fn placement_admits(&mut self, id: u16, node: &Node, name: &str, entity: u32) -> Option<bool> {
+    pub(super) fn placement_admits(
+        &mut self,
+        id: u16,
+        node: &Node,
+        name: &str,
+        entity: u32,
+    ) -> Option<bool> {
         let config = field(&node.fields, name);
         let filter = targets::BodyFilter::read(
             config,

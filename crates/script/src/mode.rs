@@ -324,12 +324,8 @@ impl World for ModeWorld {
         self.graphs.ruleset_value(id, 0, self.mode, self.ruleset)
     }
 
-    /// Component 44's +D0 and +D8 are distinct body relations. Its reverse
-    /// primary lookup (`DB742151`) and current-possession lookup
-    /// (`F7262B36`) must not give a retained body the other's relation.
-    /// `DB742151` of an entity with component 44 is that entity, before any
-    /// reverse lookup (`0x7FF789AE7F10`): a controller is its own, with or
-    /// without a body. The Workshop's
+    /// The players' controllers and bodies relate as a player's world
+    /// answers for his own ([`EntityRelation::possession`]). The Workshop's
     /// Respawn `1383` sends `06B6` to `STU_0AC15F78` of each player, a dead
     /// body included. Others: unknown.
     fn related_entity(
@@ -339,29 +335,7 @@ impl World for ModeWorld {
         entity: u32,
     ) -> Option<u32> {
         let player = self.player_of(entity)?;
-        let current = player.bodies.current();
-        let primary = player.bodies.primary();
-        if entity == player.controller {
-            return match relation {
-                EntityRelation::CurrentBody => Some(current.unwrap_or(0)),
-                EntityRelation::PossessedBody => Some(primary.unwrap_or(0)),
-                EntityRelation::Controller => Some(player.controller),
-                _ => None,
-            };
-        }
-        match relation {
-            EntityRelation::Controller => Some(if primary == Some(entity) {
-                player.controller
-            } else {
-                0
-            }),
-            EntityRelation::CurrentPossessor => Some(if current == Some(entity) {
-                player.controller
-            } else {
-                0
-            }),
-            _ => None,
-        }
+        relation.possession(entity, Some(player.controller), player.bodies)
     }
 
     /// The players' bodies in the players' order; a player without one

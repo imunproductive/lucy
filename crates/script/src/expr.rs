@@ -87,14 +87,15 @@ pub enum EntityRelation {
     Owner,
     /// `STU_F7262B36`: the entity that currently possesses the body.
     CurrentPossessor,
-    /// `STU_0AC15F78`: the controller's primary body (component 44 +D8).
-    /// This remains D.Va's pilot while the mech is controlled.
+    /// `STU_0AC15F78`: the controller's primary body (component 44 +D8;
+    /// [`Self::possession`]). This remains D.Va's pilot while the mech is
+    /// controlled.
     PossessedBody,
     /// `STU_00707E1E`: the controller's current body (component 44 +D0).
     CurrentBody,
-    /// `STU_DB742151`: the entity itself if it has component 44 (it
-    /// possesses a body: a controller), else its possessor from the
-    /// client's reverse table of component 44 (`0x7FF789CB7F10`).
+    /// `STU_DB742151`: the entity itself if it has component 44 (a
+    /// controller), else its possessor from the client's reverse table of
+    /// component 44 (`0x7FF789CB7F10`; [`Self::possession`]).
     Controller,
     /// The AI entity that drives the body (`STU_066B4605`'s target): none for
     /// a human player's body. Not a native of its own; the server's.
@@ -157,6 +158,35 @@ impl BodyPossession {
 
     pub const fn primary(self) -> Option<u32> {
         self.primary
+    }
+}
+
+impl EntityRelation {
+    /// What component 44 says of `entity`, which is `controller` or an
+    /// entity without that component; `bodies` are the controller's. Only a
+    /// controller has the component, with or without a body: it is its own
+    /// controller (`0x7FF789AE7F10`) and names its bodies, while a body
+    /// possesses nothing (`0x7FF789BFDBD0` answers entity 0 without the
+    /// component). Only the primary body has it as its controller, only the
+    /// current one as its current possessor. None: another relation, a
+    /// controller's own current possessor, or a possessor that isn't known.
+    pub fn possession(
+        self,
+        entity: u32,
+        controller: Option<u32>,
+        bodies: BodyPossession,
+    ) -> Option<u32> {
+        let own = controller == Some(entity);
+        match self {
+            Self::PossessedBody => Some(bodies.primary.filter(|_| own).unwrap_or(0)),
+            Self::CurrentBody => Some(bodies.current.filter(|_| own).unwrap_or(0)),
+            Self::Controller if own => controller,
+            Self::CurrentPossessor if own => None,
+            Self::Controller if bodies.primary == Some(entity) => controller,
+            Self::CurrentPossessor if bodies.current == Some(entity) => controller,
+            Self::Controller | Self::CurrentPossessor => Some(0),
+            _ => None,
+        }
     }
 }
 
@@ -1786,6 +1816,25 @@ impl<'t> Evaluator<'t> {
         Ok(point.map(|part| part as f32))
     }
 
+    /// A hardpoint operand of `config`; None when unset or zero.
+    fn hardpoint(
+        &mut self,
+        config: &Json,
+        name: &str,
+        context: &mut impl Context,
+        depth: usize,
+    ) -> Result<Option<u64>, EvalError> {
+        let operand = child(config, name);
+        if operand.is_null() {
+            return Ok(None);
+        }
+        let hardpoint = match self.config(operand, context, depth)? {
+            Value::Asset(hardpoint) => hardpoint,
+            value => to_int(&value, 0) as u64,
+        };
+        Ok((hardpoint != 0).then_some(hardpoint))
+    }
+
     /// The +28 read of [`evaluate_value`]: a config list collects the rows
     /// of each of its configs in order.
     fn value(
@@ -3109,17 +3158,9 @@ impl Evaluator<'_> {
                 let entity = to_entity(&self.config(child(config, "m_entity"), context, nested)?)
                     .filter(|&entity| valid_entity(entity))
                     .ok_or_else(unsupported)?;
-                let bone = child(config, "m_hardPoint");
-                let bone = if bone.is_null() {
-                    0
-                } else {
-                    match self.config(bone, context, nested)? {
-                        Value::Asset(bone) => bone,
-                        value => to_int(&value, 0) as u64,
-                    }
-                };
+                let bone = self.hardpoint(config, "m_hardPoint", context, nested)?;
                 let mut transform = context
-                    .entity_transform(entity, None, (bone != 0).then_some(bone))
+                    .entity_transform(entity, None, bone)
                     .or_else(|| context.entity_transform(entity, None, None))
                     .ok_or_else(unsupported)?;
                 let vector = child(config, "m_64E06CA4");
@@ -3143,6 +3184,27 @@ impl Evaluator<'_> {
                     transform.inverse_point(vector).ok_or_else(unsupported)?
                 };
                 Value::Vector(result.map(rounded))
+            }
+            // A point of an entity's own frame in the world (`0x7FF789BFB190`):
+            // the matrix's rows times the point plus its translation, of the
+            // hardpoint `m_bone` when set. Without an entity (0: the map) the
+            // lookup `0x7FF789C26C80` gives the identity, so the point is
+            // the world's already. A placement prompt's position is relative
+            // to what it was placed on, and read back through this.
+            "STU_C5148EFE" if native_fields(config, &["m_entity", "m_BD631144", "m_bone"]) => {
+                let point = self.point(config, "m_BD631144", [0.0; 3], context, nested)?;
+                let entity = to_entity(&self.config(child(config, "m_entity"), context, nested)?)
+                    .filter(|&entity| valid_entity(entity));
+                let bone = self.hardpoint(config, "m_bone", context, nested)?;
+                let point = point.map(f64::from);
+                Value::Vector(match entity {
+                    Some(entity) => context
+                        .entity_transform(entity, None, bone)
+                        .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?
+                        .place(point)
+                        .map(rounded),
+                    None => point,
+                })
             }
             // Where a body looks: 2200A66D along its aim, 021D01CD along the
             // ground, C8C4C20D its heading in degrees, atan2(x, z) of the

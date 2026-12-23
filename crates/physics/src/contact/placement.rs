@@ -1,9 +1,15 @@
-//! Scene queries used by the native placement selector, separate from mover
-//! probes: an actual sphere sweep and a capsule-overlap distance test.
+//! Scene queries used by the native placement selectors, separate from mover
+//! probes: a sphere or translated-segment sweep, a capsule-overlap distance
+//! test and the ground faces around a hit.
 
 use super::{
-    gjk::{PointSetSize, SimplexCache, gjk, sweep::ShapeHit},
-    math::{ContactFrame, Vec3},
+    gjk::{
+        PointSetSize, SimplexCache, gjk,
+        sweep::{
+            CastOptions, CastShape, MeshProbe, ShapeHit, mesh_sweep_with_initial, scene_shape_cast,
+        },
+    },
+    math::{ContactFrame, Vec3, add, cross, dot, rotate, scale, sub},
     mesh::ContactBounds,
     round::{Capsule, RoundShape, capsule_capsule, capsule_sphere},
     triangle::SKIN,
@@ -36,10 +42,20 @@ impl ContactWorld {
         radius: f32,
         category: impl Fn(u32) -> u16,
     ) -> Result<Option<PlacementQueryHit>, PointSetSize> {
-        let bounds = ContactBounds {
-            low: std::array::from_fn(|k| start[k].min(end[k]) - radius - SKIN),
-            high: std::array::from_fn(|k| start[k].max(end[k]) + radius + SKIN),
-        };
+        self.placement_segment_sweep(start, end, [0.0; 3], radius, category)
+    }
+
+    /// `0x7FF789BAE800`'s query kind 2: the sphere cast's probe extended by
+    /// `segment` from its centre (zero: the plain sphere).
+    pub fn placement_segment_sweep(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        segment: Vec3,
+        radius: f32,
+        category: impl Fn(u32) -> u16,
+    ) -> Result<Option<PlacementQueryHit>, PointSetSize> {
+        let bounds = sweep_bounds(start, end, segment, radius);
         let mut best: Option<PlacementQueryHit> = None;
         for id in self.query(bounds) {
             let mask = category(id);
@@ -48,37 +64,48 @@ impl ContactWorld {
             }
             let shape = &self.shapes()[id as usize];
             let limit = best.map_or(1.0, |hit| hit.hit.fraction);
-            let query = SceneCast {
-                start,
-                end,
+            if let Some((hit, surface)) = geometry_segment_sweep(
+                shape.geometry(),
+                shape.frame(),
+                shape.properties(),
+                [start, end, segment],
                 radius,
-                // The caller admitted this proxy; the kernel reads only the
-                // categories its triangles must share.
-                filter: SceneFilter {
-                    mask,
-                    bodies: u16::MAX,
-                    group: 0,
-                    skip_mask: false,
-                },
-                hit_initial_overlap: false,
-            };
-            if let Some((hit, triangle)) =
-                cast_shape(shape.geometry(), shape.frame(), query, limit)?
-            {
-                let properties = match (shape.geometry(), triangle) {
-                    (StaticGeometry::Mesh(mesh), Some(number)) => {
-                        mesh.properties(number).expect("cast triangle")
-                    }
-                    _ => shape.properties(),
-                };
+                mask,
+                limit,
+            )? {
                 best = Some(PlacementQueryHit {
                     hit,
                     shape: id,
-                    surface: properties,
+                    surface,
                 });
             }
         }
         Ok(best)
+    }
+
+    /// [`placement_geometry_ground`] on the proxy a cast of this world met.
+    #[allow(clippy::too_many_arguments)]
+    pub fn placement_ground(
+        &self,
+        shape: u32,
+        point: Vec3,
+        normal: Vec3,
+        surface: u32,
+        radius: f32,
+        allow_no_ground: bool,
+        category: u16,
+    ) -> Option<bool> {
+        let shape = self.shapes().get(shape as usize)?;
+        placement_geometry_ground(
+            shape.geometry(),
+            shape.frame(),
+            point,
+            normal,
+            surface,
+            radius,
+            allow_no_ground,
+            category,
+        )
     }
 
     /// Capsule overlap uses distance, not a zero-length mover sweep. The
@@ -172,6 +199,254 @@ impl ContactWorld {
     }
 }
 
+/// The bounds a sphere (or a segment with a radius) sweeps.
+pub fn sweep_bounds(start: Vec3, end: Vec3, segment: Vec3, radius: f32) -> ContactBounds {
+    let extent = radius + SKIN;
+    ContactBounds {
+        low: std::array::from_fn(|k| start[k].min(end[k]) + segment[k].min(0.0) - extent),
+        high: std::array::from_fn(|k| start[k].max(end[k]) + segment[k].max(0.0) + extent),
+    }
+}
+
+/// One shape's cast by `[start, end, segment]`: the hit with its property
+/// dword (a mesh's from the triangle it met, a solid's `properties`). It
+/// never reports the overlap a probe starts in. A point's probe takes
+/// the sphere kernels, a segment's the convex ones (`0x7FF789CDBA70`).
+pub fn geometry_segment_sweep(
+    geometry: &StaticGeometry,
+    frame: Option<ContactFrame>,
+    properties: u32,
+    [start, end, segment]: [Vec3; 3],
+    radius: f32,
+    category: u16,
+    max_fraction: f32,
+) -> Result<Option<(ShapeHit, u32)>, PointSetSize> {
+    if geometry.mask() & category == 0 {
+        return Ok(None);
+    }
+    let found = if segment == [0.0; 3] {
+        let query = SceneCast {
+            start,
+            end,
+            radius,
+            // The caller admitted this shape; the kernel reads only the
+            // categories its triangles must share.
+            filter: SceneFilter {
+                mask: category,
+                bodies: u16::MAX,
+                group: 0,
+                skip_mask: false,
+            },
+            hit_initial_overlap: false,
+        };
+        cast_shape(geometry, frame, query, max_fraction)?
+    } else {
+        let points = [[0.0; 3], segment];
+        let frame = frame.unwrap_or(ContactFrame::IDENTITY);
+        let point;
+        let capsule;
+        let (obstacle, padding): (&[Vec3], f32) = match geometry {
+            StaticGeometry::Mesh(mesh) => {
+                let probe = MeshProbe {
+                    points: &points,
+                    radius,
+                    start,
+                    end,
+                    category,
+                };
+                let hit = mesh_sweep_with_initial(mesh, frame, probe, max_fraction, false)?;
+                return Ok(hit.map(|hit| {
+                    let properties = mesh.properties(hit.triangle).expect("cast triangle");
+                    (hit.hit, properties)
+                }));
+            }
+            StaticGeometry::Hull(hull) => (&hull.vertices, SKIN),
+            StaticGeometry::Round {
+                shape: RoundShape::Sphere(sphere),
+                ..
+            } => {
+                point = [sphere.center];
+                (&point, sphere.radius)
+            }
+            StaticGeometry::Round {
+                shape: RoundShape::Capsule(round),
+                ..
+            } => {
+                capsule = [round.a, round.b];
+                (&capsule, round.radius)
+            }
+        };
+        scene_shape_cast(
+            CastShape {
+                points: obstacle,
+                radius: padding,
+                frame: Some(frame.into()),
+            },
+            CastShape {
+                points: &points,
+                radius: radius.max(SKIN),
+                frame: Some(
+                    ContactFrame {
+                        translation: start,
+                        ..ContactFrame::IDENTITY
+                    }
+                    .into(),
+                ),
+            },
+            CastOptions {
+                translation: sub(end, start),
+                max_fraction,
+                hit_touching: false,
+                shrink: false,
+            },
+        )?
+        .map(|hit| (hit, None))
+    };
+    Ok(found.map(|(hit, triangle)| {
+        let properties = match (geometry, triangle) {
+            (StaticGeometry::Mesh(mesh), Some(number)) => {
+                mesh.properties(number).expect("cast triangle")
+            }
+            _ => properties,
+        };
+        (hit, properties)
+    }))
+}
+
+/// Whether the hit stands on ground (`0x7FF789BB5550`), on the shape it met,
+/// in that shape's frame: a mesh's faces within `radius` decide it, since a
+/// rounded edge's sweep normal can't; a solid's hit normal does.
+/// A category mismatch is rejected before either the mesh or solid dispatch.
+#[allow(clippy::too_many_arguments)]
+pub fn placement_geometry_ground(
+    geometry: &StaticGeometry,
+    frame: Option<ContactFrame>,
+    point: Vec3,
+    normal: Vec3,
+    surface: u32,
+    radius: f32,
+    allow_no_ground: bool,
+    category: u16,
+) -> Option<bool> {
+    if geometry.mask() & category == 0 {
+        return Some(false);
+    }
+    let StaticGeometry::Mesh(mesh) = geometry else {
+        return Some(normal[1] > 0.719_34 && (allow_no_ground || surface & 0x10000 == 0));
+    };
+    let frame = frame.unwrap_or(ContactFrame::IDENTITY);
+    let local = frame.local(point);
+    let raised = frame.local(add(point, [0.0, radius, 0.0]));
+    let conjugate = [
+        -frame.rotation[0],
+        -frame.rotation[1],
+        -frame.rotation[2],
+        frame.rotation[3],
+    ];
+    let up = rotate(conjugate, [0.0, 1.0, 0.0]);
+    let low = local.map(|lane| lane - radius);
+    let high = local.map(|lane| lane + radius);
+    let mut nearest = 1000.0;
+    let mut valid = false;
+    let mut any = false;
+    for number in mesh.query(low, high, category) {
+        any = true;
+        let triangle = mesh.triangle(number)?;
+        if triangle.mask & 0x18 == 0 {
+            continue;
+        }
+        let closest = placement_triangle_point(*triangle.corners(), raised);
+        let delta = sub(raised, closest);
+        let squared = dot(delta, delta);
+        let limit = if valid {
+            nearest - 0.000_011_920_929
+        } else {
+            nearest + 0.000_011_920_929
+        };
+        if squared > limit {
+            continue;
+        }
+        let [a, b, c] = *triangle.corners();
+        // BB5550's SSE Newton sequence is the contact normalization,
+        // not the placement selector's distinct normalization product.
+        let axis = cross(sub(b, a), sub(c, a));
+        let length = dot(axis, axis);
+        if length <= 1.175_494_4e-36 {
+            valid = false;
+            continue;
+        }
+        let steepness = dot(super::math::native_normalize(axis), up);
+        let ground = if steepness > 0.719_34 {
+            true
+        } else if steepness < 0.000_011_920_929 {
+            continue;
+        } else {
+            false
+        };
+        valid = ground && (allow_no_ground || triangle.surface & 1 == 0);
+        if ground {
+            nearest = squared;
+        }
+    }
+    Some(if any {
+        valid
+    } else {
+        normal[1] > 0.719_34 && (allow_no_ground || surface & 0x10000 == 0)
+    })
+}
+
+/// CD8230, including its RCPPS/Newton barycentric weights and feature order.
+fn placement_triangle_point([a, b, c]: [Vec3; 3], point: Vec3) -> Vec3 {
+    let [pa, pb, pc] = [a, b, c].map(|vertex| sub(vertex, point));
+    let ab = sub(pb, pa);
+    let ac = sub(pc, pa);
+    let bc = sub(pc, pb);
+    let ab_start = -dot(ab, pa);
+    let ab_end = dot(ab, pb);
+    let ac_start = -dot(ac, pa);
+    let ac_end = dot(ac, pc);
+    let bc_start = -dot(bc, pb);
+    let bc_end = dot(bc, pc);
+    let normal = cross(ab, ac);
+    let face_a = dot(cross(pb, pc), normal);
+    let face_b = dot(cross(pc, pa), normal);
+    let face_c = dot(cross(pa, pb), normal);
+    let reciprocal = |value: f32| {
+        if value.abs() > 1.175_494_4e-36 {
+            let estimate = lucy_simd::reciprocal_estimate(value);
+            (2.0 - estimate * value) * estimate
+        } else {
+            0.0
+        }
+    };
+    if ab_start <= 0.0 && ac_start <= 0.0 {
+        return a;
+    }
+    if ab_end <= 0.0 && bc_start <= 0.0 {
+        return b;
+    }
+    if ac_end <= 0.0 && bc_end <= 0.0 {
+        return c;
+    }
+    if ab_end > 0.0 && ab_start > 0.0 && face_c <= 0.0 {
+        let r = reciprocal(ab_start + ab_end);
+        return add(scale(b, r * ab_start), scale(a, r * ab_end));
+    }
+    if ac_end > 0.0 && ac_start > 0.0 && face_b <= 0.0 {
+        let r = reciprocal(ac_start + ac_end);
+        return add(scale(c, r * ac_start), scale(a, r * ac_end));
+    }
+    if bc_end > 0.0 && bc_start > 0.0 && face_a <= 0.0 {
+        let r = reciprocal(bc_start + bc_end);
+        return add(scale(c, r * bc_start), scale(b, r * bc_end));
+    }
+    let r = reciprocal((face_b + face_a) + face_c);
+    add(
+        add(scale(b, r * face_b), scale(a, r * face_a)),
+        scale(c, r * face_c),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,5 +535,124 @@ mod tests {
                 .unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn swept_segment_hits_a_round_obstacle_that_its_origin_sphere_misses() {
+        let world = world();
+        let mask = |id| if id == 0 { 1 } else { 0 };
+        assert!(
+            world
+                .placement_sweep([2.0, 1.0, 0.0], [2.0, -1.0, 0.0], 0.1, mask)
+                .unwrap()
+                .is_none()
+        );
+        let hit = world
+            .placement_segment_sweep(
+                [2.0, 1.0, 0.0],
+                [2.0, -1.0, 0.0],
+                [-2.0, 0.0, 0.0],
+                0.1,
+                mask,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(hit.shape, 0);
+        assert!(0.0 < hit.hit.fraction && hit.hit.fraction < 1.0);
+        assert!(
+            world
+                .placement_segment_sweep(
+                    [2.0, 1.0, 0.0],
+                    [2.0, -1.0, 0.0],
+                    [-2.0, 0.0, 0.0],
+                    0.1,
+                    |_| 0,
+                )
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            world
+                .placement_segment_sweep(
+                    [2.0, 1.0, 0.0],
+                    [2.0, -1.0, 0.0],
+                    [-2.0, 0.0, 0.0],
+                    0.1,
+                    |id| if id == 0 { 2 } else { 0 },
+                )
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn nearby_mesh_face_not_the_sweeps_rounded_normal_decides_ground() {
+        use crate::collision::cache::{Mesh, Triangle};
+        use crate::contact::mesh::ContactMesh;
+        for surface in [0, 1] {
+            let mesh = ContactMesh::new(
+                Mesh {
+                    vertices: vec![[-2.0, 0.0, -2.0], [0.0, 0.0, 2.0], [2.0, 0.0, -2.0]],
+                    triangles: vec![Triangle {
+                        corners: [0, 1, 2],
+                        wings: [-1; 3],
+                        mask: 0x18,
+                        surface,
+                        material: 0,
+                    }],
+                    nodes: Vec::new(),
+                    body: 1,
+                },
+                [1.0; 3],
+                0x18,
+            )
+            .unwrap();
+            let world = ContactWorld::new(vec![
+                StaticShape::new(StaticGeometry::Mesh(std::sync::Arc::new(mesh)), None, 0).unwrap(),
+            ])
+            .unwrap();
+            assert_eq!(
+                world.placement_ground(
+                    0,
+                    [0.0; 3],
+                    [1.0, 0.0, 0.0],
+                    u32::from(surface) << 16,
+                    0.1,
+                    false,
+                    0x18,
+                ),
+                Some(surface == 0)
+            );
+            assert_eq!(
+                world.placement_ground(
+                    0,
+                    [0.0; 3],
+                    [1.0, 0.0, 0.0],
+                    u32::from(surface) << 16,
+                    0.1,
+                    true,
+                    0x18,
+                ),
+                Some(true)
+            );
+            for segment in [[0.0; 3], [0.1, 0.0, 0.0]] {
+                let hit = world
+                    .placement_segment_sweep(
+                        [0.0, 1.0, 0.0],
+                        [0.0, -1.0, 0.0],
+                        segment,
+                        0.1,
+                        |_| 0x18,
+                    )
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(hit.surface, u32::from(surface) << 16);
+            }
+            // The face's category isn't the query's: no ground.
+            assert_eq!(
+                world.placement_ground(0, [0.0; 3], [0.0, 1.0, 0.0], 0, 0.1, true, 1),
+                Some(false)
+            );
+        }
     }
 }

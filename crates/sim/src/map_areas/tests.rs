@@ -89,12 +89,13 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
         br#"{"maps": {
             "0x0800000000000001": {"spawn_rooms": [{"placeable": 126, "team": 0,
                 "boxes": [{"centre": [0, 0, 0], "half": [1, 1, 1], "rotation": [0, 0, 0, 1]}]}],
+                "placement_kill_plane": -50.0,
                 "damage_areas": [
-                    {"placeable": 700, "damage": 100.0,
+                    {"placeable": 700, "damage": 100.0, "placement_blocker": false,
                      "boxes": [{"centre": [0, -20, 0], "half": [10, 2, 10], "rotation": [0, 0, 0, 1]}]},
-                    {"placeable": 701, "damage": 0.0,
+                    {"placeable": 701, "damage": 0.0, "placement_blocker": true,
                      "boxes": [{"centre": [0, 0, 0], "half": [1, 1, 1], "rotation": [0, 0, 0, 1]}]},
-                    {"placeable": 702, "identifier": "0x0D80000000002962", "damage": 9999.0,
+                    {"placeable": 702, "identifier": "0x0D80000000002962", "damage": 9999.0, "placement_blocker": true,
                      "boxes": [{"centre": [0, -40, 0], "half": [1, 1, 1], "rotation": [0, 0, 0, 1]}]}],
                 "server_placeables": [{"placeable": 340, "definition": "0x0400000000001307",
                     "raycast_receiver": "0x0E9000000000002A",
@@ -145,6 +146,26 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
     .unwrap();
     let mut map = GameMap::practice_range();
     map.map_guid = 0x0800_0000_0000_0001;
+    // The blocker flag forbids placement, a damage of 0 included; the damage
+    // alone doesn't, and an area with an identifier needs its mode.
+    let regions = data.placement_regions(&map, &BTreeSet::new()).unwrap();
+    // The box's top is 1. The client's slab divides by the hardware's
+    // reciprocal estimate (relative error e, at most 1.5 * 2^-12) after one
+    // Newton step, which leaves e^2 = 1.34e-7 of the 1 m to it, and rounds
+    // the sum to a float (6e-8 at 1): under 2^-22.
+    let [x, top, z] = regions
+        .intersect([0.0, 2.0, 0.0], [0.0, -2.0, 0.0])
+        .unwrap();
+    assert_eq!([x, z], [0.0; 2]);
+    assert!((top - 1.0).abs() < 2.0_f32.powi(-22), "{top}");
+    assert_eq!(
+        regions.intersect([8.0, -16.0, 0.0], [8.0, -24.0, 0.0]),
+        None
+    );
+    assert_eq!(
+        regions.intersect([0.0, -60.0, 0.0], [0.0, -56.0, 0.0]),
+        Some([0.0, -60.0, 0.0])
+    );
     let rooms = data.spawn_rooms(&map);
     assert_eq!(rooms.len(), 1);
     assert_eq!(rooms[0].team, Some(0));

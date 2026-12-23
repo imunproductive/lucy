@@ -975,6 +975,30 @@ impl World for PlayerWorld {
         true
     }
 
+    /// The prompt selector's view (`0x7FF789C2D280`): the body's eye and aim,
+    /// its level right, and the masks its team's casts take. Free for all
+    /// (team 4) samples the ground with both team walls.
+    fn placement_prompt_frame(
+        &self,
+        site: Site,
+        entity: u32,
+    ) -> Option<crate::vm::placement_prompt::PlacementPromptFrame> {
+        let (eye, angles) = self.eye(site, entity)?;
+        let team = crate::expr::team_from_filter(self.body_filter);
+        Some(crate::vm::placement_prompt::PlacementPromptFrame {
+            eye: eye.map(|value| value as f32),
+            aim: crate::expr::aim(angles).map(|value| value as f32),
+            right: crate::expr::aim([angles[0].wrapping_add(16_384), 0]).map(|value| value as f32),
+            up: [0.0, 1.0, 0.0],
+            map_mask: match team {
+                0 => 8,
+                1 => 16,
+                _ => 24,
+            },
+            body_mask: if team == 4 { 0x1099 } else { 0x1081 },
+        })
+    }
+
     /// The body's own mover's, as the match gives it each move.
     fn speed_scale(&self, site: Site, entity: u32) -> Option<f64> {
         (self.is_player_site(site) && entity == self.entity)
@@ -1201,27 +1225,13 @@ impl World for PlayerWorld {
             return match relation {
                 EntityRelation::Owner => self.actor_owner,
                 EntityRelation::Shooter => Some(self.projectile_shooter.unwrap_or(0)),
-                EntityRelation::Controller => Some(
-                    if self
-                        .bodies
-                        .is_some_and(|bodies| bodies.primary() == Some(self.entity))
-                    {
-                        self.controller
-                    } else {
-                        0
-                    },
+                // It has no component 44; nobody possesses it until a player
+                // takes it over.
+                _ => relation.possession(
+                    entity,
+                    Some(self.controller),
+                    self.bodies.unwrap_or_default(),
                 ),
-                EntityRelation::CurrentPossessor => Some(
-                    if self
-                        .bodies
-                        .is_some_and(|bodies| bodies.current() == Some(self.entity))
-                    {
-                        self.controller
-                    } else {
-                        0
-                    },
-                ),
-                _ => crate::vm::listed_relation(self.targets.as_deref()?, relation, entity),
             };
         }
         if !self.is_player_site(site)
@@ -1239,38 +1249,31 @@ impl World for PlayerWorld {
             // The controller, which the clients see possessing every
             // player's body. Assumption for an AI hero's body: whether
             // retail's current possessor was its AI entity is open.
-            EntityRelation::CurrentPossessor if entity == self.entity => Some(
-                if self
-                    .bodies
-                    .is_some_and(|bodies| bodies.current() == Some(self.entity))
-                {
-                    self.controller
-                } else {
-                    0
-                },
+            EntityRelation::CurrentPossessor if entity == self.entity => relation.possession(
+                entity,
+                Some(self.controller),
+                self.bodies.unwrap_or_default(),
             ),
+            // His bodies aren't told yet: the listed ones may say.
+            EntityRelation::PossessedBody | EntityRelation::CurrentBody
+                if known && entity != self.entity && self.bodies.is_none() =>
+            {
+                crate::vm::listed_relation(self.targets.as_deref()?, relation, entity)
+            }
             // The body's primary possessor (component 44): a human's
             // controller, an AI hero's AI entity (`crate::ai_definitions`).
-            // A possessor is its own.
-            EntityRelation::Controller if entity == self.entity => Some(
-                if self
-                    .bodies
-                    .is_some_and(|bodies| bodies.primary() == Some(self.entity))
-                {
+            EntityRelation::Controller
+            | EntityRelation::PossessedBody
+            | EntityRelation::CurrentBody
+                if known =>
+            {
+                let controller = if entity == self.entity {
                     ai.unwrap_or(self.controller)
                 } else {
-                    0
-                },
-            ),
-            EntityRelation::Controller if known => Some(entity),
-            EntityRelation::PossessedBody if known && entity != self.entity => self
-                .bodies
-                .map(|bodies| bodies.primary().unwrap_or(0))
-                .or_else(|| crate::vm::listed_relation(self.targets.as_deref()?, relation, entity)),
-            EntityRelation::CurrentBody if known && entity != self.entity => self
-                .bodies
-                .map(|bodies| bodies.current().unwrap_or(0))
-                .or_else(|| crate::vm::listed_relation(self.targets.as_deref()?, relation, entity)),
+                    entity
+                };
+                relation.possession(entity, Some(controller), self.bodies.unwrap_or_default())
+            }
             // Neither a body nor a controller has component 72.
             EntityRelation::Owner if known => Some(0),
             // A human's body has no AI entity. An AI hero's runs none of
@@ -1743,7 +1746,8 @@ mod tests {
                 world.related_entity(site, EntityRelation::CurrentPossessor, CASTER_BODY),
                 Some(CASTER_CONTROLLER),
             );
-            // A body has no component 44: it possesses none.
+            // A body has no component 44; whether another entity has one is
+            // unknown.
             assert_eq!(
                 [EntityRelation::PossessedBody, EntityRelation::CurrentBody]
                     .map(|relation| world.related_entity(site, relation, CASTER_BODY)),

@@ -493,6 +493,7 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
             parameters: self.parameters.as_deref(),
             candidate: self.candidate.clone(),
             weapon_source: None,
+            variable_override: None,
             sender: self.sender,
             watcher: None,
             read_native: false,

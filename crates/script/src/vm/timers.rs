@@ -227,6 +227,13 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                         let node = self.graph(id).state(usize::from(raw)).expect("selector");
                         self.update_placement(key, node)?;
                     }
+                    Some(StateKind::PlacementProbe { .. }) => {
+                        let node = self
+                            .graph(id)
+                            .state(usize::from(raw))
+                            .expect("placement probe");
+                        self.update_placement_probe(key, node)?;
+                    }
                     Some(StateKind::Shockwave) => self.update_shockwave(key)?,
                     Some(StateKind::FilterArray) => self.refresh_filter_array(key)?,
                     Some(StateKind::Hover) => {

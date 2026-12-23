@@ -4,6 +4,11 @@ use super::*;
 
 impl<W: World + ?Sized> InstanceContext<'_, W> {
     pub(super) fn read(&mut self, key: VarKey) -> Value {
+        if let Some((variable, value)) = self.variable_override
+            && key == source_key(self.site.instance, variable)
+        {
+            return value.clone();
+        }
         if !self.reads.contains(&key) {
             self.reads.push(key);
         }
@@ -541,6 +546,7 @@ impl<W: World + ?Sized> Context for InstanceContext<'_, W> {
             reads: Vec::new(),
             foreign_reads: Vec::new(),
             parameters: None,
+            variable_override: None,
             candidate: None,
             weapon_source: None,
             sender: None,
