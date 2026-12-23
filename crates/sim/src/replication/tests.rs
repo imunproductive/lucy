@@ -3658,6 +3658,7 @@ mod hurt;
 mod input_timing;
 mod messages;
 mod multikills;
+mod placement_confirm;
 mod recovery;
 
 mod spawn_room;

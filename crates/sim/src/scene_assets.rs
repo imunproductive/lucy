@@ -384,6 +384,8 @@ pub struct PreparedScene {
     placeable_rays: Arc<PlaceableRays>,
     breakables: MapBreakableState,
     ray_profiles: Arc<RayProfiles>,
+    /// The map as every script world's casts meet it.
+    map_rays: Arc<dyn MapRays>,
     contacts: Option<Arc<ContactWorld>>,
     controller: Controller,
     mode_ui: BitWriter,
@@ -802,7 +804,12 @@ impl SceneAssets {
                 bot.attach_animation(body, fixed);
             }
         }
-        let map_rays = SceneRays::shared(&rays, &placeable_rays, &self.ray_profiles);
+        let map_rays = SceneRays::shared(
+            &rays,
+            &placeable_rays,
+            &self.ray_profiles,
+            self.map_areas.placement_regions(&map, identifiers),
+        );
         let bot_scripts = BotScripts::new(
             scripts.bot_graphs.clone(),
             self.codecs
@@ -885,7 +892,7 @@ impl SceneAssets {
             server_placeables.clone(),
             Arc::clone(&map_tags),
             self.map_areas.entity_references(&map, identifiers),
-            map_rays,
+            Arc::clone(&map_rays),
             Arc::clone(&volumes),
         );
         let mut scene = PreparedScene {
@@ -895,6 +902,7 @@ impl SceneAssets {
             rays,
             placeable_rays,
             ray_profiles: Arc::clone(&self.ray_profiles),
+            map_rays,
             contacts,
             controller,
             mode_ui,
@@ -1247,7 +1255,7 @@ impl PreparedScene {
 
     /// The map's collision as the scripts' ray casts meet it.
     pub fn map_rays(&self) -> Arc<dyn MapRays> {
-        SceneRays::shared(&self.rays, &self.placeable_rays, &self.ray_profiles)
+        Arc::clone(&self.map_rays)
     }
 
     /// The map's entities with target tags in this mode, for the scripts'

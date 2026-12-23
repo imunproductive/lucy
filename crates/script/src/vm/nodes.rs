@@ -175,12 +175,23 @@ const ASSUMED_NO_OPS: &[&str] = &[
     "STU_7947FBE4",
     "STU_5B025A5D",
     "STU_8A8255AF",
+    // Server-only (no registration of its own): three numbers
+    // (`m_2B82763B`, `m_22248C37`, `m_5C22817C`) for `m_targets`, always
+    // itself. On the deployables, the RIP-Tire and D.Va's mech, mostly from
+    // their entry; the first two grow with Torbjörn's turret's level
+    // (`1688` rid70/rid72/rid73: 0.25/0.4, 0.5/0.6, 1/1). Meaning unknown.
+    "STU_A90C5991",
 ];
 
 /// Melee's states (graph 0043): knockback and three unnamed ones. The client
 /// reads them as on/off only ("none" codec); the server doesn't run their
 /// effect yet, like the Python VM.
 const ASSUMED_INERT_STATES: &[&str] = &[
+    // Both Teleporter ends' test for solid geometry in the actor's body
+    // (`157D` rid52, `158E` rid53): server-only (no registration of its
+    // own), and it never fires here. docs/dev/loose-ends.md, "Deployables
+    // aren't crushed by moving geometry".
+    "STU_57BDCAB6",
     "STU_23A00A53",
     "STU_0A6BE10E",
     "STUStatescriptStatePhysicsExplosion",
@@ -308,7 +319,22 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                         continue;
                     }
                     if target.class == "STU_43DB06B1" && input == "m_6647ED22" {
-                        self.freeze_placement(key);
+                        self.confirm_placement(key, target, depth + 1)?;
+                        taken = true;
+                        continue;
+                    }
+                    if target.class == "STU_4C96470A"
+                        && !landing::is_landing(target)
+                        && input == "m_6647ED22"
+                    {
+                        self.confirm_placement_prompt(key, target, depth + 1)?;
+                        taken = true;
+                        continue;
+                    }
+                    if matches!(target.class.as_str(), "STU_6C7C71D8" | "STU_41484EE1")
+                        && input == "m_C721B06C"
+                    {
+                        self.input_placement_probe(key, target, depth + 1)?;
                         taken = true;
                         continue;
                     }
@@ -1392,7 +1418,9 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             interception::CLASS => StateKind::Interception,
             "STU_FBFF5DE7" => StateKind::WallCheck,
             "STU_96F571ED" => StateKind::AreaResidency,
-            "STU_4C96470A" => StateKind::Landing,
+            "STU_4C96470A" if landing::is_landing(node) => StateKind::Landing,
+            "STU_4C96470A" => StateKind::PlacementPrompt { frozen: 0 },
+            "STU_6C7C71D8" | "STU_41484EE1" => StateKind::PlacementProbe { values: [0; 4] },
             "STU_43DB06B1" => StateKind::Placement {
                 frozen: 0,
                 result: placement::PlacementResult::default(),
@@ -1633,6 +1661,8 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             StateKind::WallCheck => self.begin_wall_check(key, node)?,
             StateKind::AreaResidency => self.begin_area_residency(key, node)?,
             StateKind::Landing => self.begin_landing(key, node)?,
+            StateKind::PlacementPrompt { .. } => self.begin_placement_prompt(key),
+            StateKind::PlacementProbe { .. } => self.begin_placement_probe(key, node, depth)?,
             StateKind::Placement { .. } => self.begin_placement(key, node, depth)?,
             StateKind::ViewLimits { .. } => self.refresh_view_limits(key),
             StateKind::Shockwave => self.begin_shockwave(key, node)?,
