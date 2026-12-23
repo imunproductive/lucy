@@ -31,6 +31,7 @@ rule("Scenario")
 	}
 	conditions
 	{
+		Is Dummy Bot(Event Player) == False;
 		Is Alive(Event Player) == True;
 		Global Variable(A) == Null;
 	}
@@ -39,6 +40,8 @@ rule("Scenario")
 		Set Global Variable(A, True);
 		Wait(2, Ignore Condition);
 		Teleport(Event Player, Vector(5.5, 0, -3.078));
+		Wait(0.5, Ignore Condition);
+		Create Dummy Bot(Hero(Soldier: 76), Team 2, 5, Vector(8.5, 0, 6), Direction Towards(Vector(8.5, 0, 6), Position Of(Event Player)));
 	}
 }
 rule("Interact: wreck the mech, then fill Call Mech")
@@ -51,6 +54,7 @@ rule("Interact: wreck the mech, then fill Call Mech")
 	}
 	conditions
 	{
+		Is Dummy Bot(Event Player) == False;
 		Is Button Held(Event Player, Button(Interact)) == True;
 	}
 	actions
@@ -70,6 +74,7 @@ rule("Reload: fill Self-Destruct")
 	}
 	conditions
 	{
+		Is Dummy Bot(Event Player) == False;
 		Is Button Held(Event Player, Button(Reload)) == True;
 	}
 	actions
