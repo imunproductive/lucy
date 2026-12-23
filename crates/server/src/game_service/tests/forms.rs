@@ -187,10 +187,9 @@ impl Play {
     ) {
         assert!(
             self.hold(server, player, seconds, (0, false), done),
-            "waiting for {what}: {:?}, {:?}, {}",
+            "waiting for {what}: {:?}, {:?}",
             possessed_bodies(player),
             server.workshop_report(MATCH),
-            server.bodies(MATCH).unwrap()[0].debug,
         );
     }
 }
@@ -230,11 +229,28 @@ const MECH_GAPS: [(u32, u16, &str); 4] = [
     (0x0276, 88, "STU_E9485CAF"),
 ];
 
-pub(super) fn known_mech_gaps() -> BTreeSet<(u32, Option<u16>, String)> {
-    MECH_GAPS
+/// What its graphs also pass over once the mode entity wrecks it.
+const WRECK_GAPS: [(u32, u16, &str); 5] = [
+    // Whom her voice lines address (`STU_ED45C5E8`): nobody.
+    (0x01ca, 106, "STU_ED45C5E8"),
+    (0x01ca, 126, "STU_ED45C5E8"),
+    // The attacker's owner: the mode entity has none. Both nodes then take
+    // the attacker itself.
+    (0x01cf, 199, "STU_F76C486C"),
+    (0x0276, 117, "STU_F76C486C"),
+    // Invincible with no `m_target`: the wreck itself.
+    (0x0276, 20, "STU_D07EBF01"),
+];
+
+fn gaps_of(known: &[(u32, u16, &str)]) -> BTreeSet<(u32, Option<u16>, String)> {
+    known
         .iter()
         .map(|&(graph, node, what)| (graph, Some(node), what.to_owned()))
         .collect()
+}
+
+pub(super) fn known_mech_gaps() -> BTreeSet<(u32, Option<u16>, String)> {
+    gaps_of(&MECH_GAPS)
 }
 
 /// D.Va in her mech walks off, self-destructs and calls a new one, all by
@@ -300,7 +316,6 @@ fn dva_leaves_her_mech_where_it_stands_and_calls_a_new_one() {
 
     // Call Mech.
     play.wait(&server, &mut dva, 0.5);
-    eprintln!("SCRATCH before: {}", server.bodies(MATCH).unwrap()[0].debug);
     let pressed = server.now();
     play.hold(&server, &mut dva, 0.1, (ULTIMATE, false), |_, _| false);
     play.until(&server, &mut dva, ("a new mech", 4.0), in_mech);
@@ -363,7 +378,10 @@ fn a_wrecked_mech_puts_dva_out_with_her_own_health() {
     });
     assert_eq!(health(&server), Some([150.0, 150.0]));
     assert_eq!(hits(&server), count(1.0, 599.0));
-    assert_eq!(mech_gaps(&server, mech), known_mech_gaps());
+    assert_eq!(
+        mech_gaps(&server, mech),
+        &known_mech_gaps() | &gaps_of(&WRECK_GAPS)
+    );
     play.until(&server, &mut dva, ("the next hit", 3.0), |server, _| {
         health(server) != Some([150.0, 150.0])
     });

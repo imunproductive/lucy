@@ -5003,40 +5003,6 @@ impl WorldDelivery {
             })
     }
 
-    /// SCRATCH: the current body's active states by graph, and `variables`.
-    pub fn debug_body(&self, variables: &[u32]) -> String {
-        let Some(snapshot) = self
-            .body_script
-            .as_ref()
-            .and_then(|script| script.runtime.snapshot())
-        else {
-            return "no script".into();
-        };
-        let mut out = String::new();
-        for (id, instance) in snapshot.instances.iter() {
-            let active: Vec<_> = instance
-                .states
-                .iter()
-                .filter(|(_, state)| state.active)
-                .map(|(raw, state)| (*raw, state.start_ms))
-                .collect();
-            let local: Vec<_> = variables
-                .iter()
-                .filter_map(|id| Some((id, instance.variables.get(id)?)))
-                .collect();
-            out += &format!("\n{id} {:04X} {active:?} {local:?}", instance.graph);
-        }
-        let entity = snapshot.entity_variables();
-        let shared: Vec<_> = variables
-            .iter()
-            .filter_map(|id| Some((id, entity.get(id)?)))
-            .collect();
-        format!(
-            "{:08X} at {} ms {shared:?}{out}",
-            snapshot.entity, snapshot.now_ms
-        )
-    }
-
     /// Tests: the targets of the active scope state `state` of the current
     /// body's instance of graph `graph`, each with the instance its frame
     /// record names there (`lucy_script` `vm/scopes.rs`).
