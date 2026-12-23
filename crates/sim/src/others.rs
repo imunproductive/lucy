@@ -1878,10 +1878,12 @@ mod tests {
                 .any(|(_, delivery)| matches!(delivery, OtherDelivery::Body(_)))
         );
         assert!(output.records.iter().any(|(_, delivery)| {
+            // Its first update: 0 is what a create carried, and this client
+            // had none of the body's.
             *delivery
                 == OtherDelivery::Health {
                     body: id,
-                    revision: 0,
+                    revision: 1,
                 }
         }));
         assert_eq!(others.movements()[0].entity, id.entity);
