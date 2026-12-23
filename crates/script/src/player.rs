@@ -1729,6 +1729,12 @@ mod tests {
                 world.related_entity(site, EntityRelation::CurrentPossessor, CASTER_BODY),
                 Some(CASTER_CONTROLLER),
             );
+            // A body has no component 44: it possesses none.
+            assert_eq!(
+                [EntityRelation::PossessedBody, EntityRelation::CurrentBody]
+                    .map(|relation| world.related_entity(site, relation, CASTER_BODY)),
+                [Some(0), Some(0)]
+            );
             assert_eq!(
                 world.related_entity(site, EntityRelation::PossessedBody, UNLISTED),
                 None
