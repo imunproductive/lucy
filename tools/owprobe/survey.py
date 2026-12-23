@@ -644,8 +644,8 @@ def _shot(pid, path):
 
 def brief(name, r):
     """One ability's result in a few lines."""
-    lines = [f"== {name}: {r['frames']} frames, lost {r['lost']}, corrections {r['accepted_corrections']}/"
-             f"{r['correction_returns']}" + (f", VOID: {r['void']}" if "void" in r else "")]
+    lines = [f"== {name}: {r['frames']} frames, lost {r['lost']}, corrections {r['accepted_corrections']} of "
+             f"{r['compared_records']} compared records" + (f", VOID: {r['void']}" if "void" in r else "")]
     if r["position"]:
         first, last, far = r["position"]["first"], r["position"]["last"], r["position"]["max"]
         lines.append(f"   feet: {[round(v, 2) for v in first['client']]} -> client {[round(v, 2) for v in last['client']]}"
