@@ -204,10 +204,12 @@ def cmd_fetch(args):
 
 
 # The client's correction points (OwnerPrediction.md): the movement correction gate (returns 1 when it takes a server
-# record that differs from its prediction and replays; [rdx+0x78] the record's frame), the owner chunk applier and the
-# statescript rollback.
+# record that differs from its prediction and replays; [rdx+0x78] the record's frame), the comparison of a record with
+# the prediction (the gate also returns 0 without a record to compare), the owner chunk applier and the statescript
+# rollback.
 CORRECTION_HOOKS = (
     ("correction", 0x7FF78970F660, {"reads": ["[rdx+0x78]:u32"], "ret": True}),
+    ("comparison", 0x7FF789B73E00, {}),
     ("applier", 0x7FF78991E3C0, {}),
     ("rollback", 0x7FF78991F5D0, {}),
 )

@@ -51,6 +51,7 @@ const RAY_TURN: [f32; 2] = [0.951_056_54, 0.309_016_97];
 const FLAT_TINY: f32 = 1.175_494_4e-36;
 const PLANE_STEEP: f32 = 1.192_092_9e-4;
 
+#[derive(Clone, Debug, PartialEq)]
 pub struct GroundProbe {
     slope_cos: f64,
     slope_tan: f64,

@@ -61,6 +61,7 @@
 //! 5 mm out of a wall (the engine's contact skin).
 
 pub mod correction;
+pub mod flight;
 pub mod ground;
 pub mod ground_walk;
 pub mod hover;
@@ -77,6 +78,7 @@ pub mod platform;
 #[cfg(test)]
 mod ported_tests;
 pub(crate) mod posture;
+pub mod profiles;
 pub mod rise;
 pub mod settings;
 pub mod trial;
@@ -101,12 +103,13 @@ use crate::{
     mover::kinematics::{Ground, MotionInput, Poses, VelocityStep, poses},
     mover::modifiers::{
         BOTH_TEAMS, CAP_TINY, KNOCKBACK_SCALE, MOVE_TIME_SCALE, Modifier, ModifierKey,
-        ModifierTimeline, TAKE_OFF, VectorModifier, VectorModifierTimeline, VelocityChange,
-        VelocityElement, ViewLimitTimeline, ViewLimits, hold_view, narrow,
+        ModifierTimeline, MovementModifiers, TAKE_OFF, VectorModifier, VectorModifierTimeline,
+        VelocityChange, VelocityElement, ViewLimitTimeline, hold_view, narrow,
     },
     mover::posture::{
         CROUCHED, IN_AIR, JUMPED, NOT_GROUND_UNDER, Posture, PostureStep, TOUCHING, snap,
     },
+    mover::profiles::{Profile, ProfileTimeline},
     mover::settings::MoverSettings,
     nav::Navigation,
 };
@@ -131,6 +134,7 @@ pub enum Behaviour {
     PathWalk(PathWalk),
     Turn(Turn),
     Rise(Rise),
+    Flight(flight::Flight),
     Ledge(ledge::Ledge),
     WallClimb(wall_climb::WallClimb),
 }
@@ -146,6 +150,7 @@ impl Behaviour {
             Self::Turn(_) => 7,
             Self::PathWalk(_) => 10,
             Self::Rise(_) => 13,
+            Self::Flight(_) => 16,
         }
     }
 }
@@ -207,7 +212,9 @@ pub fn resting_spring(base: &MoverSettings) -> [i32; 2] {
 }
 
 pub struct Mover {
+    /// The settings in force: a graph's profile, or the body's own.
     base: MoverSettings,
+    authored: Profile,
     category: u16,
     probe: GroundProbe,
     body: CharacterBody,
@@ -215,6 +222,7 @@ pub struct Mover {
     modifiers: ModifierTimeline,
     vector_modifiers: VectorModifierTimeline,
     view_limits: ViewLimitTimeline,
+    profiles: ProfileTimeline,
     last_command: Option<Command>,
     last_input: Option<u32>,
     pose: Movement,
@@ -261,10 +269,13 @@ impl Mover {
         let position = position.map(snap);
         let posture = Posture::new(&base);
         let spring = posture.spring_steps().map(i32::from);
+        let authored = Profile::new(base)?;
         Ok(Self {
             base,
+            profiles: ProfileTimeline::default(),
             category,
-            probe: GroundProbe::new(&base)?,
+            probe: authored.probe().clone(),
+            authored,
             vector_modifiers: VectorModifierTimeline::default(),
             view_limits: ViewLimitTimeline::default(),
             body: standing_body(&base, world, position, category),
@@ -439,10 +450,13 @@ impl Mover {
         self.vector_modifiers.track(frame, active);
     }
 
-    /// The view limits block the graphs' states merge to after `frame`, or
-    /// none while no view limits state is on ([`ViewLimitTimeline::track`]).
-    pub fn track_view_limits(&mut self, frame: u32, merged: Option<ViewLimits>) {
-        self.view_limits.track(frame, merged);
+    /// Everything the body's graphs project after `frame`; the default ends
+    /// all of it.
+    pub fn track(&mut self, frame: u32, active: &MovementModifiers) {
+        self.track_modifiers(frame, &active.scalars);
+        self.track_vectors(frame, &active.vectors);
+        self.view_limits.track(frame, active.view_limits);
+        self.profiles.track(frame, &active.profiles);
     }
 
     /// Queue native knockback for the next posed frame's late velocity
@@ -1235,6 +1249,9 @@ mod tests {
             )
             .unwrap();
         let carry = mover.reparent(probe.ground.and(probe.shape), start, dt as f32);
+        let anchor = mover
+            .posture
+            .spring_anchor(mover.pose.position[1], &mover.base);
         mover
             .posture
             .advance(
@@ -1253,6 +1270,13 @@ mod tests {
                 |radius, top| mover.body.try_resize(radius, top),
             )
             .unwrap();
+        mover.posture.settle_spring(
+            anchor,
+            mover.pose.position[1],
+            &mover.base,
+            &settings,
+            dt as f32,
+        );
         let normal = probe.ground.map_or([0.0, 1.0, 0.0], |hit| hit.normal);
         let ground = mover.posture.ground();
         let before = velocity_step(
