@@ -2720,7 +2720,7 @@ fn wrecking_balls_roll_selects_and_releases_its_authored_mover_profile() {
     press(&mut runtime, 65..=160);
     let profiles = &runtime.movement_modifiers().unwrap().profiles;
     assert_eq!(profiles.len(), 1, "Roll must hold exactly one profile");
-    let settings = &profiles.values().next().unwrap().settings;
+    let settings = profiles.values().next().unwrap().profile.settings();
     assert_eq!(settings.run_forward, 10.0);
     assert_eq!(settings.run_backward, 10.0);
     assert_eq!(settings.run_strafe, 10.0);

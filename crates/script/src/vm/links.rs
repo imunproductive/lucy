@@ -295,7 +295,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                     let Some(profile) = node.mover_profile(slot) else {
                         continue;
                     };
-                    let Ok(settings) = profile else {
+                    let Ok(profile) = profile else {
                         self.report(
                             self.site(id, node),
                             Issue::UnsupportedField("mover profile"),
@@ -314,7 +314,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                             slot,
                         },
                         ProfileOverride {
-                            settings: Arc::clone(settings),
+                            profile: Arc::clone(profile),
                             priority,
                         },
                     );

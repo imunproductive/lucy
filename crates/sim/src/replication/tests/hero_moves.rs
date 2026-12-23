@@ -3000,7 +3000,13 @@ fn sigmas_gravitic_flux_flies_with_its_authored_mover() {
         .collect();
     assert_eq!(gravity, [(Operation::Set, 0.0)]);
     assert_eq!(modifiers.profiles.len(), 1);
-    let settings = &modifiers.profiles.values().next().unwrap().settings;
+    let settings = modifiers
+        .profiles
+        .values()
+        .next()
+        .unwrap()
+        .profile
+        .settings();
     assert_eq!(
         [
             settings.run_forward,
