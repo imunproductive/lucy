@@ -5447,9 +5447,10 @@ fn parameter_id(config: &Json) -> u32 {
 }
 
 /// The entities a message's target names: one, or a list's, its lists'
-/// too. `0F4A` st101 collects each payload's and point's list of doors
-/// (`097B`), a list of lists, and st99/st100 send the doors `0702` with
-/// just that as their target.
+/// too (the client's value iterator goes into an array's arrays,
+/// `0x7FF78AA8F700`; the send's target dispatch `0x7FF789C5C3E0` runs it).
+/// `0F4A` st101 collects each payload's and point's list of doors
+/// (`097B`), a list of lists, and st99/st100 send the doors `0702`.
 fn named_entities(value: &Value, entities: &mut Vec<u32>) {
     match value {
         Value::Entity(entity) if expr::valid_entity(*entity) => entities.push(*entity),
