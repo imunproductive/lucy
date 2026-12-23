@@ -4331,12 +4331,21 @@ fn a_hurt_body_on_a_health_pack_asks_it_for_its_heal() {
 /// from him toward that enemy. An enemy who leaves the match takes his
 /// instance along. So does one who dies in Death Blossom; Deadeye's search
 /// keeps whom it locked (`m_32AFE9AA` 0), and its graph skips the dead. The
-/// ability's end takes the rest.
+/// ability's end takes the rest, and so do Deadeye's cancel and the
+/// shooter's death.
 #[test]
 #[ignore = "requires the derived 104319 statescript catalog"]
 fn death_blossom_and_deadeye_run_an_instance_for_each_enemy_on_the_shooter() {
-    use lucy_wire::commands::FIRE;
+    use lucy_script::vitals::Death;
+    use lucy_wire::commands::{FIRE, SECONDARY};
 
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Event {
+        EnemyDies,
+        EnemyLeaves,
+        Cancel,
+        ShooterDies,
+    }
     const ABILITY_3: u32 = 0x20;
     const REAPER: u64 = 0x02e0_0000_0000_0002;
     const CASSIDY: u64 = 0x02e0_0000_0000_0042;
@@ -4349,13 +4358,32 @@ fn death_blossom_and_deadeye_run_an_instance_for_each_enemy_on_the_shooter() {
     )
     .unwrap();
     let hardpoints = hitboxes.hardpoints(TRAINING_BOT).unwrap();
-    // The aura's graph, when the shooter fires (Deadeye locks on first), when
-    // the first enemy dies or leaves, and whose instances stay.
-    for (hero, graph, fire_at, gone_at, leaves, stay) in [
-        (REAPER, 0x0045, None, 80, false, &[SIDE][..]),
-        (REAPER, 0x0045, None, 80, true, &[SIDE]),
-        (CASSIDY, 0x01ee, Some(150), 130, false, &[NEAR, SIDE]),
-        (CASSIDY, 0x01ee, Some(150), 130, true, &[SIDE]),
+    // The aura's graph, when the shooter fires (Deadeye locks on first), what
+    // happens when, whose instances stay after it, and who is shot in all.
+    let both = &[NEAR, SIDE][..];
+    let side = &[SIDE][..];
+    for (hero, graph, fire_at, (event, at), stay, shot) in [
+        (REAPER, 0x0045, None, (Event::EnemyDies, 80), side, both),
+        (REAPER, 0x0045, None, (Event::EnemyLeaves, 80), side, both),
+        (REAPER, 0x0045, None, (Event::ShooterDies, 80), &[], both),
+        (
+            CASSIDY,
+            0x01ee,
+            Some(150),
+            (Event::EnemyDies, 130),
+            both,
+            side,
+        ),
+        (
+            CASSIDY,
+            0x01ee,
+            Some(150),
+            (Event::EnemyLeaves, 130),
+            side,
+            side,
+        ),
+        (CASSIDY, 0x01ee, None, (Event::Cancel, 130), &[], &[]),
+        (CASSIDY, 0x01ee, None, (Event::ShooterDies, 130), &[], &[]),
     ] {
         let full = Variables::from([(13024, Value::Bool(true))]);
         let (mut runtime, spawn) = hero_body(hero, Some(full), None);
@@ -4380,7 +4408,7 @@ fn death_blossom_and_deadeye_run_an_instance_for_each_enemy_on_the_shooter() {
                 tags: Some(Arc::new(BTreeSet::new())),
                 ..standing(entity, 1, entity & !0xff, feet)
             }));
-            if near_gone && leaves {
+            if near_gone && event == Event::EnemyLeaves {
                 bodies.retain(|body| body.entity != NEAR);
             }
             bodies
@@ -4407,25 +4435,42 @@ fn death_blossom_and_deadeye_run_an_instance_for_each_enemy_on_the_shooter() {
         };
         let mut struck = BTreeSet::new();
         for step in 1..=300 {
-            if step == gone_at {
+            if step == at {
                 assert_eq!(
                     running(&runtime),
                     [NEAR, SIDE].map(|enemy| Some(Value::Entity(enemy))),
                     "{graph:04X}"
                 );
-                runtime.set_target_candidates(&bodies(true));
+                match event {
+                    Event::EnemyDies | Event::EnemyLeaves => {
+                        runtime.set_target_candidates(&bodies(true));
+                    }
+                    Event::ShooterDies => {
+                        let source = Death {
+                            time: 1.0,
+                            frame: spawn.frame + step,
+                            killer: NEAR,
+                        };
+                        let total = runtime.vitals().unwrap().total();
+                        assert!(runtime.vitals_mut().unwrap().damage(total, source).killed);
+                        runtime.health_changed().unwrap();
+                    }
+                    Event::Cancel => {}
+                }
             }
-            if step == gone_at + 15 {
+            if step == at + 15 {
                 let stay: Vec<_> = stay
                     .iter()
                     .map(|&enemy| Some(Value::Entity(enemy)))
                     .collect();
-                assert_eq!(running(&runtime), stay, "{graph:04X}, left {leaves}");
+                assert_eq!(running(&runtime), stay, "{graph:04X} {event:?}");
             }
             let buttons = if step == 30 {
                 ABILITY_3
             } else if Some(step) == fire_at {
                 FIRE
+            } else if event == Event::Cancel && (at..at + 12).contains(&step) {
+                SECONDARY
             } else {
                 0
             };
@@ -4445,8 +4490,8 @@ fn death_blossom_and_deadeye_run_an_instance_for_each_enemy_on_the_shooter() {
                     assert_ne!(runtime.world.graphs.aura(aura).unwrap().graph, Some(graph));
                 }
             }
-            for shot in runtime.take_shots(Some(command), &mover) {
-                let PosedShot::Hitscan(shot) = shot else {
+            for posed in runtime.take_shots(Some(command), &mover) {
+                let PosedShot::Hitscan(shot) = posed else {
                     continue;
                 };
                 // The shot's line passes through an enemy's chest.
@@ -4459,18 +4504,12 @@ fn death_blossom_and_deadeye_run_an_instance_for_each_enemy_on_the_shooter() {
                 struck.extend(enemy.map(|&(entity, _)| entity));
             }
         }
-        // Reaper shot both before the first died; Cassidy only the living.
-        let expected: &[u32] = if graph == 0x0045 {
-            &[NEAR, SIDE]
-        } else {
-            &[SIDE]
-        };
         assert_eq!(
             struck.into_iter().collect::<Vec<_>>(),
-            expected,
-            "{graph:04X}"
+            shot,
+            "{graph:04X} {event:?}"
         );
-        assert_eq!(running(&runtime), [], "{graph:04X}");
+        assert_eq!(running(&runtime), [], "{graph:04X} {event:?}");
     }
 }
 
