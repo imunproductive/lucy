@@ -170,6 +170,13 @@ pub struct MoveKey {
     pub activation: u32,
 }
 
+impl MoveKey {
+    /// Whether both are activations of the same state.
+    pub fn same_state(self, other: Self) -> bool {
+        (self.instance, self.raw_state) == (other.instance, other.raw_state)
+    }
+}
+
 /// How a move ended: the state finishes or aborts.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MoveEnd {

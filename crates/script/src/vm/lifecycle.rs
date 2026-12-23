@@ -73,7 +73,9 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 self.exit_subgraph(id, node, "m_underSubgraphPlug", depth + 1)?;
                 self.unlink_single_output(key, depth + 1)?;
             }
-            StateKind::CosmeticEntity => self.unlink_single_output(key, depth + 1)?,
+            StateKind::CosmeticEntity | StateKind::Recorder => {
+                self.unlink_single_output(key, depth + 1)?;
+            }
             StateKind::Anim => {
                 self.machine.animations.remove(&key);
                 if let Some(events) = self.machine.animation_events.as_mut() {
@@ -138,7 +140,6 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 self.machine.hero_selects.remove(&key);
             }
             StateKind::Rewind { .. } => self.end_rewind(id, node),
-            StateKind::Recorder => self.end_recorder(key, depth + 1)?,
             StateKind::Status => {
                 self.world.set_status(self.site(id, node), None);
             }
@@ -336,8 +337,6 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 } else if matches!(kind, StateKind::Ability { .. }) {
                     self.unlink_ability_stack(key, 0)?;
                     self.finish_cooldown(key)?;
-                } else if kind == StateKind::Recorder {
-                    self.end_recorder(key, 0)?;
                 } else {
                     self.unlink_single_output(key, 0)?;
                 }
@@ -368,6 +367,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                     .expect("active rewind");
                 self.end_rewind(id, node);
             }
+            self.drop_recorders(id);
             // Its persistent senders let their message go
             // ([`Self::end_send_state`]).
             let senders: Vec<u16> = self.machine.snapshot.instances[&id]

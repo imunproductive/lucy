@@ -28,9 +28,7 @@ impl Recorder {
     /// BA2160 uses trunc(seconds * rate) + 1; it does not round the
     /// duration to command frames or keep an invented 256-frame window.
     pub fn new(config: Recording) -> Self {
-        let capacity = ((config.seconds * config.rate) as i32)
-            .saturating_add(1)
-            .max(1) as usize;
+        let capacity = Self::capacity(config);
         Self {
             samples: VecDeque::with_capacity(capacity),
             capacity,
@@ -38,6 +36,24 @@ impl Recorder {
             next: 0.0,
             newest_frame: None,
         }
+    }
+
+    fn capacity(config: Recording) -> usize {
+        ((config.seconds * config.rate) as i32)
+            .saturating_add(1)
+            .max(1) as usize
+    }
+
+    /// The state begins again: BA2160 empties the ring only when its size
+    /// changes, and samples again from the movement's present time on.
+    pub fn restart(&mut self, config: Recording) {
+        if self.capacity != Self::capacity(config) {
+            *self = Self::new(config);
+            return;
+        }
+        self.rate = config.rate;
+        self.next = 0.0;
+        self.newest_frame = None;
     }
 
     /// BA4A00 appends at most once per update. A delayed update does not
@@ -370,6 +386,37 @@ mod tests {
         recorder.record(pose(last - 1), 0.016);
         assert_eq!(recorder.samples.back().unwrap().movement.frame, Some(last));
         assert_eq!(recorder.cursor(3.0), Some(70));
+    }
+
+    /// Recall ends the recorder's state as it begins and starts it again
+    /// 0.9 s later.
+    #[test]
+    fn a_recorder_begun_again_keeps_its_samples_unless_its_size_changes() {
+        let config = Recording {
+            seconds: 10.0,
+            rate: 10.0,
+        };
+        let mut recorder = Recorder::new(config);
+        // Samples at 0.016, 0.128 (0.116 passed) and 0.224 s (0.216).
+        for frame in 1..=15 {
+            recorder.record(pose(frame), 0.016);
+        }
+        let frames = |recorder: &Recorder| -> Vec<u32> {
+            let samples = recorder.samples.iter();
+            samples
+                .map(|sample| sample.movement.frame.unwrap())
+                .collect()
+        };
+        assert_eq!(frames(&recorder), [1, 8, 14]);
+        recorder.restart(config);
+        recorder.record(pose(71), 0.016);
+        assert_eq!(frames(&recorder), [1, 8, 14, 71]);
+        recorder.restart(Recording {
+            seconds: 5.0,
+            ..config
+        });
+        assert_eq!(recorder.capacity, 51);
+        assert!(recorder.samples.is_empty());
     }
 
     #[test]

@@ -136,11 +136,14 @@ fn recall_recorder_publishes_a_live_kind_two_handle_and_its_authored_sampling() 
         .queue_message(1, STOP_RECORDER, Variables::new())
         .unwrap();
     component.run_now(&mut EmptyWorld).unwrap();
+    // The state's end leaves the recording alone; it goes with its instance.
+    assert!(!component.snapshot().unwrap().instances[&1].states[&4].active);
+    assert_eq!(component.take_motions(), []);
+    component.destroy_instance(1, &mut EmptyWorld).unwrap();
     assert_eq!(
         component.take_motions(),
-        vec![Motion::EndRecord { key: identity }]
+        [Motion::EndRecord { key: identity }]
     );
-    assert!(!component.snapshot().unwrap().instances[&1].states[&4].active);
 }
 
 #[test]

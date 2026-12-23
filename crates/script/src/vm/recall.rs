@@ -62,13 +62,19 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         )
     }
 
-    pub(super) fn end_recorder(&mut self, key: StateKey, depth: usize) -> Result<(), InitFault> {
-        if let Some(identity) = self.machine.recorders.remove(&key) {
-            self.machine
-                .motions
-                .push(Motion::EndRecord { key: identity });
-        }
-        self.unlink_single_output(key, depth)
+    /// The recorders of an instance that goes. The state's own end keeps
+    /// them: its client class ends with an empty function (vtable
+    /// `0x7FF78B530830` slot 24), and Recall ends the recorder's state in
+    /// the frame its rewind begins.
+    pub(super) fn drop_recorders(&mut self, instance: u16) {
+        let machine = &mut *self.machine;
+        machine.recorders.retain(|key, identity| {
+            let kept = key.instance != instance;
+            if !kept {
+                machine.motions.push(Motion::EndRecord { key: *identity });
+            }
+            kept
+        });
     }
 
     pub(super) fn end_rewind(&mut self, id: u16, node: &Node) {
@@ -122,7 +128,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         let Some(identity) = self.machine.recorders.get(&recorder_key).copied() else {
             self.report(
                 self.site(id, node),
-                Issue::UnsupportedField("Recall recorder is not active"),
+                Issue::UnsupportedField("Recall recorder never began"),
             );
             return Ok(());
         };

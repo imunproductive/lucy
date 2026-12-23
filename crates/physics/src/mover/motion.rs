@@ -18,9 +18,16 @@ impl Mover {
         self.native.blink(key, start_frame, config);
     }
 
-    /// Install the recorder whose authored output is a kind-2 state handle.
+    /// The recorder whose authored output is a kind-2 state handle begins:
+    /// a new one, or the same state's again with what it recorded.
     pub fn start_recording(&mut self, key: MoveKey, config: Recording, quantum: f64) {
-        let mut recorder = Recorder::new(config);
+        let mut recorder = match self.history.take() {
+            Some((begun, mut recorder)) if begun.same_state(key) => {
+                recorder.restart(config);
+                recorder
+            }
+            _ => Recorder::new(config),
+        };
         recorder.record(self.pose, quantum);
         self.history = Some((key, recorder));
     }
@@ -29,6 +36,7 @@ impl Mover {
         self.history.as_ref().map(|(_, recorder)| recorder)
     }
 
+    /// The recorder's instance is gone.
     pub fn end_recording(&mut self, key: MoveKey) {
         if self
             .history

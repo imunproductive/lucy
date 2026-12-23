@@ -114,7 +114,12 @@ impl PlayerBodyRuntime {
             index += 1;
             match action {
                 Action::Start(key, config) => {
-                    self.recall_vitals = Some(RecallVitals::new(key, config));
+                    // As long as the recorder it stands beside: it goes on
+                    // when the same state begins again.
+                    match &mut self.recall_vitals {
+                        Some(history) if history.key.same_state(key) => history.key = key,
+                        history => *history = Some(RecallVitals::new(key, config)),
+                    }
                     self.record_recall_health();
                 }
                 Action::Stop(key)

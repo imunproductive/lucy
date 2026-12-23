@@ -1794,23 +1794,21 @@ pub enum Motion {
         start_frame: u32,
         config: lucy_physics::mover::blink::Blink,
     },
-    /// Native recorder lifecycle, identified by its actual state handle.
+    /// The recorder state begins. Its samples stay when it ends and go on
+    /// when it begins again.
     Record {
         key: lucy_physics::mover::MoveKey,
         config: lucy_physics::mover::recorder::Recording,
     },
-    EndRecord {
-        key: lucy_physics::mover::MoveKey,
-    },
+    /// The recorder's instance is gone, its samples with it.
+    EndRecord { key: lucy_physics::mover::MoveKey },
     /// Recall uses the referenced recorder's cursor and authored easing.
     Rewind {
         key: lucy_physics::mover::MoveKey,
         config: lucy_physics::mover::recorder::RewindConfig,
     },
     /// 7FE0E0 reevaluates the authored lookback on either kind of end.
-    EndRewind {
-        seconds: f32,
-    },
+    EndRewind { seconds: f32 },
     /// An element of a velocity action (`STU_FF3471E9`) for the next pose.
     Velocity(VelocityElement),
 }
@@ -4020,7 +4018,8 @@ struct Machine {
     ai_moves: BTreeMap<StateKey, [f64; 3]>,
     /// The running HeroSelect states' hero limits (`vm/hero_select.rs`).
     hero_selects: BTreeMap<StateKey, hero_select::HeroLimits>,
-    /// Active native recorder identities; the mover owns their samples.
+    /// The recorders begun in the instances that run, ended or not; the
+    /// mover owns their samples.
     recorders: BTreeMap<StateKey, lucy_physics::mover::MoveKey>,
     /// Motions started or ended since the mover took them.
     motions: Vec<Motion>,
