@@ -208,7 +208,7 @@ impl Parkour {
             frame: self.frame,
             world_tick: Some(self.frame),
             heal: false,
-            pools: lucy_script::vitals::HealedPools::ALL,
+            pools: lucy_script::vitals::PoolKinds::ALL,
             tags: lucy_script::weapons::DamageTags::NONE,
             direction: None,
             environment: true,
