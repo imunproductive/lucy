@@ -535,12 +535,15 @@ impl PlayerBodyRuntime {
             return;
         };
         let (movement, terrain) = pose_movement(mover, frame);
+        let categories =
+            crate::model_pose::body::CATEGORY_VARIABLES.map(|id| self.component.entity_asset(id));
         pose.tick(crate::model_pose::body::PoseTick {
             frame,
             movement,
             terrain,
             scene: Some(mover.contacts()),
             events: &events,
+            categories,
         });
         if tracing::enabled!(target: "lucy::pose", tracing::Level::DEBUG) {
             let record = mover.record();
@@ -551,12 +554,16 @@ impl PlayerBodyRuntime {
                 translation: mover.pose().position,
             };
             let shield = pose.frames().frame(root, Some(140), None);
+            let arm = pose.frames().frame(root, Some(44), None);
             let cells: Vec<_> = pose.cells().iter().map(|cell| cell.unwrap_or(0)).collect();
             tracing::debug!(
                 target: "lucy::pose",
                 frame,
                 events = events.len(),
                 node140 = ?shield.map(|frame| (frame.rows, frame.translation)),
+                node44 = ?arm.map(|frame| (frame.rows, frame.translation)),
+                node28 = ?pose.frames().frame(root, Some(28), None).map(|frame| frame.translation),
+                categories = ?categories,
                 cells = ?cells,
                 rows = ?pose.request_rows(),
                 "pose"

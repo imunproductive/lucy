@@ -481,7 +481,7 @@ fn a_killing_hit_sends_its_damage_message_before_the_death_message() {
         frame: 1000,
         world_tick: Some(1000),
         heal: false,
-        pools: HealedPools::ALL,
+        pools: PoolKinds::ALL,
         tags: splash,
         direction: Some([0.0, 0.0, 1.0]),
         environment: false,
