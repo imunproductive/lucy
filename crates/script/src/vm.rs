@@ -3638,6 +3638,13 @@ impl Component {
         })
     }
 
+    /// The direction a running AI aim state (`STU_E88BA88B`) holds the body
+    /// to: its `m_EDA78B80`. [INFERENCE] from the data: where the AI heroes'
+    /// graphs compute it, it is a target minus their eye or their own place.
+    pub fn ai_facing(&self) -> Option<[f64; 3]> {
+        self.machine.ai_facings.values().next().copied()
+    }
+
     /// The running AI movement states' points to walk to, for the walker
     /// ([`AiMoveRequest`]); a state's point goes once the walker reported
     /// the walk over, and comes back when its input plug asks again.
@@ -4160,6 +4167,8 @@ struct Machine {
     grapples: BTreeMap<StateKey, grapple::Cast>,
     /// The running AI movement states' points to walk to ([`AiMoveRequest`]).
     ai_moves: BTreeMap<StateKey, [f64; 3]>,
+    /// The running AI aim states' directions ([`Component::ai_facing`]).
+    ai_facings: BTreeMap<StateKey, [f64; 3]>,
     /// The running HeroSelect states' hero limits (`vm/hero_select.rs`).
     hero_selects: BTreeMap<StateKey, hero_select::HeroLimits>,
     /// Motions started or ended since the mover took them.

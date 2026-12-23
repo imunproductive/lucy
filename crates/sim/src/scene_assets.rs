@@ -2015,6 +2015,7 @@ impl PreparedScene {
                 );
             }
             let goal = self.bot_scripts.move_goal(slot, bot.entity);
+            bot.face(self.bot_scripts.facing(slot, bot.entity));
             let ended = bot.step(
                 tick,
                 goal.map(|goal| goal.target),
@@ -2028,6 +2029,14 @@ impl PreparedScene {
             if let (Some(goal), Some(ended)) = (goal, ended) {
                 self.bot_scripts.move_arrived(slot, bot.entity, goal, ended);
             }
+            tracing::debug!(
+                target: "lucy::bot_pose",
+                tick,
+                entity = bot.entity,
+                position = ?bot.position,
+                yaw = bot.yaw,
+                goal = ?goal.map(|goal| goal.target),
+            );
             if !bot.dead {
                 let (arms_forward, anim) = self
                     .bot_scripts
