@@ -1571,8 +1571,10 @@ fn a_body_that_dies_raises_its_dead_flag() {
 }
 
 /// Death ends Moira's Coalescence (`1007` rid2) and not Lúcio's Sound
-/// Barrier (`073A` rid22, `m_E9420655` true): the only one of the game's
-/// 115 abilities that goes on.
+/// Barrier (`073A` rid22, `m_E9420655` true) once he has landed: the only
+/// one of the game's 115 abilities that goes on. In his leap (st3, 0.66 s)
+/// his graph ends it itself: the death takes `#33`, and st3 stops the
+/// ability when it is no longer the top there (rid5 -> rid3).
 #[test]
 #[ignore = "requires the derived 104319 statescript catalog"]
 fn death_stops_a_running_ability_but_not_sound_barrier() {
@@ -1582,9 +1584,11 @@ fn death_stops_a_running_ability_but_not_sound_barrier() {
         vm::StateKind,
     };
 
-    for (hero, graph, button, goes_on) in [
-        (0x02e0_0000_0000_01a2, 0x1007, 0x20, false),
-        (0x02e0_0000_0000_0079, 0x073a, 0x20, true),
+    const LUCIO: u64 = 0x02e0_0000_0000_0079;
+    for (hero, graph, dies_after, goes_on) in [
+        (0x02e0_0000_0000_01a2, 0x1007, 2, false),
+        (LUCIO, 0x073a, 2, false),
+        (LUCIO, 0x073a, 45, true),
     ] {
         let (mut runtime, spawn) = hero_body(hero, None, None);
         run_frames(&mut runtime, spawn, 60);
@@ -1602,12 +1606,12 @@ fn death_stops_a_running_ability_but_not_sound_barrier() {
         )
         .unwrap();
         let mut frame = spawn.frame + 60;
-        let mut run = |runtime: &mut PlayerBodyRuntime, buttons| {
-            for _ in 0..2 {
+        let mut run = |runtime: &mut PlayerBodyRuntime, frames| {
+            for _ in 0..frames {
                 frame += 1;
                 let command = Command {
                     frame,
-                    buttons,
+                    buttons: 0x20,
                     ..Command::default()
                 };
                 runtime.advance(command, &mover, BodyStep::Posed).unwrap();
@@ -1622,18 +1626,22 @@ fn death_stops_a_running_ability_but_not_sound_barrier() {
                     })
             })
         };
-        run(&mut runtime, button);
-        assert!(running(&runtime), "{graph:04X} starts");
+        run(&mut runtime, dies_after);
+        assert!(running(&runtime), "{graph:04X} runs");
         let source = Death {
             time: 1.0,
-            frame: spawn.frame + 62,
+            frame: spawn.frame + 60 + dies_after,
             killer: 0xa000_0201,
         };
         let total = runtime.vitals().unwrap().total();
         assert!(runtime.vitals_mut().unwrap().damage(total, source).killed);
         runtime.health_changed().unwrap();
-        run(&mut runtime, button);
-        assert_eq!(running(&runtime), goes_on, "{graph:04X} after the death");
+        run(&mut runtime, 2);
+        assert_eq!(
+            running(&runtime),
+            goes_on,
+            "{graph:04X} dead after {dies_after} frames"
+        );
     }
 }
 
