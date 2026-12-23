@@ -157,7 +157,8 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
         } else {
             "m_425337C6"
         };
-        self.follow(key.instance, node, plug, Some(key), depth)
+        self.follow(key.instance, node, plug, Some(key), depth)?;
+        Ok(())
     }
 
     pub(super) fn update_placement(&mut self, key: StateKey, node: &Node) -> Result<(), InitFault> {
