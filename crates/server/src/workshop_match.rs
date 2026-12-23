@@ -827,6 +827,47 @@ mod tests {
         );
     }
 
+    /// The client probe's scenarios each open a match: their settings name
+    /// a mode and maps the server hosts it on (`--workshop` leaves the
+    /// player in the menu otherwise), Watchpoint: Gibraltar with its colon
+    /// among them.
+    #[test]
+    #[ignore = "requires an Overwatch 1.74 install (just test-game <install>)"]
+    fn the_probes_scenarios_name_maps_that_play_here() {
+        let data = lucy_testkit::runtime_dir().join("data");
+        let catalog = Catalog::load(&data).unwrap();
+        let names = SettingNames::load(&data).unwrap();
+        let hosted = lucy_content::maps::MapCatalog::load(&data).unwrap();
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/owprobe/scenarios");
+        let mut opened = BTreeMap::new();
+        for file in std::fs::read_dir(folder).unwrap() {
+            let path = file.unwrap().path();
+            if path
+                .extension()
+                .is_none_or(|extension| extension != "workshop")
+            {
+                continue;
+            }
+            let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let script = ScriptMatch::parse(&text, &catalog, &names).unwrap();
+            assert!(
+                !script.skipped.iter().any(|line| line.starts_with("maps:")),
+                "{name}: {:?}",
+                script.skipped
+            );
+            let map = script.games.iter().find_map(|game| {
+                let maps = game.maps.as_ref()?;
+                maps.iter()
+                    .find_map(|&map| hosted.game_map(map, game.mode, "Workshop", false, &[1, 1]))
+            });
+            let map = map.unwrap_or_else(|| panic!("{name}: no map of its modes plays here"));
+            opened.insert(name, map.name);
+        }
+        assert_eq!(opened["escort-payload"], "Watchpoint: Gibraltar");
+        assert_eq!(opened["hybrid-payload"], "King's Row");
+    }
+
     /// A mode with every setting at its default is its bare name
     /// (SkyboxDetector): on, on every map; `disabled …` bare stays off.
     #[test]

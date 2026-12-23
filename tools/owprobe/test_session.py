@@ -24,6 +24,26 @@ class MatchWatchTest(unittest.TestCase):
         watch = MatchWatch("Researcher", 0.0)
         self.assertIsNone(watch.feed(LEFT.replace(b"Researcher", b"Someone"), 0.0))
 
+    def test_a_workshop_script_the_server_cant_open_ends_the_session_at_once(self):
+        watch = MatchWatch("Researcher", 30.0, workshop=True)
+        refused = b"WARN lobby{account=Researcher}: [WS] a.workshop: no map of its modes plays here\n"
+        self.assertEqual(watch.feed(refused, 0.0), "got no match: no map of its modes plays here")
+
+    def test_a_workshop_match_is_due_after_the_login(self):
+        watch = MatchWatch("Researcher", 30.0, workshop=True)
+        for _ in range(2):
+            watch.logged_in(5.0)
+        self.assertIsNone(watch.feed(b"", 34.9))
+        self.assertEqual(watch.feed(b"", 35.0), "got no match after his login")
+        found = MatchWatch("Researcher", 30.0, workshop=True)
+        found.logged_in(5.0)
+        self.assertIsNone(found.feed(FOUND, 20.0))
+        found.logged_in(5.0)
+        self.assertIsNone(found.feed(b"", 100.0))
+        menus = MatchWatch("Researcher", 30.0)
+        menus.logged_in(5.0)
+        self.assertIsNone(menus.feed(b"", 100.0))
+
 
 class SessionWatchTest(unittest.TestCase):
     def test_the_session_ends_its_game_and_reports_why(self):
