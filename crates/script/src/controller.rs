@@ -1064,6 +1064,63 @@ mod tests {
         assert_eq!(world.entity_exists(site, actor), Some(false));
     }
 
+    /// Forced to another hero while heroes assemble, out of his spawn
+    /// room: `288B` st37 stacks hero select open (st36, #2438e) while the
+    /// mode holds `0692`, and he may not pick (`STU_E4C6AAB4`). The force
+    /// (`0CBC`, `0C90` rid161) makes #940e the forced hero, and the switch
+    /// (`037F`, `288B` rid228) his pick, and `288B` loops in one update:
+    /// st98 (`!may pick && !#2114e`) stacks #2438e closed above st36, so
+    /// st47's false branch sets #2114e (`#940e == #13161e`); st98 ends,
+    /// st36 opens #2438e again, and st47's true branch clears #2114e. The
+    /// client stops an instance after 1000 events of one due time
+    /// ("Stopping runaway script", `0x7FF78AAA21F0`) and keeps the rest of
+    /// the component: `288B` goes, `0C90` and its force stay.
+    #[test]
+    #[ignore = "requires the derived 104319 graph bundle"]
+    fn a_force_out_of_the_spawn_room_as_heroes_assemble_stops_only_hero_select() {
+        use lucy_content::heroes::ANA;
+        const ASSEMBLE: u64 = 0x0240_0000_0000_0692;
+        const FORCE: u64 = 0x0240_0000_0000_0cbc;
+        /// The mode entity's count of forces (`0C90` st102).
+        const FORCES: u32 = 22368;
+        let mut world =
+            ControllerWorld::new(GRAPHS.clone(), ESCORT, CONTROLLER, Unknowns::Tolerate);
+        world.team = Some(0);
+        world.heroes = vec![playable(SOLDIER), playable(ANA)];
+        let mut script = ControllerScript::start(world, PVP_CONTROLLER, 1).unwrap();
+        let mode: Arc<[(u32, Variables)]> = Arc::from([(
+            GAME_MODE_ENTITY,
+            Variables::from([(FORCES, Value::Integer(1))]),
+        )]);
+        script.set_map_variables(&mode).unwrap();
+        script.advance(10).unwrap();
+        // Soldier lives (`06E4`: st71 sets #2114e) and stands out of his
+        // spawn room as heroes start to assemble: st36 opens #2438e, so
+        // st47 clears #2114e, and st98 closes #2438e again above st36.
+        script.possessed(0x22, SOLDIER);
+        script.hero_ready(11).unwrap();
+        script.set_may_pick(false);
+        script.advance(12).unwrap();
+        script.receive(ASSEMBLE, Variables::new()).unwrap();
+        script.advance(20).unwrap();
+        assert_eq!(
+            script.hero_select_state(),
+            Some(HeroSelectState {
+                open: false,
+                pick: None
+            })
+        );
+        script
+            .receive(FORCE, Variables::from([(0x5d, Value::Asset(ANA))]))
+            .unwrap();
+        script.possessed(0x23, ANA);
+        script.hero_switched(21, SOLDIER, ANA, CONTROLLER).unwrap();
+        script.hero_ready(22).unwrap();
+        script.advance(30).unwrap();
+        assert_eq!(script.hero_select_state(), None);
+        assert_eq!(script.forced_hero(), Some(ANA));
+    }
+
     /// `0C90` in `mode`, without a ruleset: the mode's own variables.
     fn start(mode: u64) -> ControllerScript {
         start_in(mode, 0)
