@@ -2365,20 +2365,20 @@ mod tests {
     use lucy_content::heroes::SOLDIER;
     use lucy_core::tick::FIRST_TICK;
 
-    /// A player standing on Watchpoint: Gibraltar's payload rides it: it
-    /// goes 2 m/s up the steepest part of its track, turning and tilting
-    /// along it, and he keeps his place on the deck to the grid step while
-    /// it carries him, relative velocity 0. Its collision takes the pitch:
-    /// he stands on the tilted deck, so of two places 3 m apart along it
-    /// the front one is higher by the slope.
+    /// A player rides Watchpoint: Gibraltar's payload up its steepest part
+    /// as his client did in two sessions (`refs/evidence/ModeGraph5`,
+    /// `escort1` and `platform1`), at the speed each match drew: his place
+    /// on the deck in every tick, in steps of 1/1024 m. In the first the
+    /// probe's disc holds him (the centre ray finds no ground where he will
+    /// be a tick on), and he keeps the place he had while the payload stood.
+    /// In the second the ray does, and he rides 11 steps higher, for a tick's
+    /// climb of the deck. His velocity stays 0.
     #[test]
     #[ignore = "requires the derived 104319 data and the install"]
-    fn a_player_on_the_payload_is_carried_up_its_slope() {
-        use lucy_content::maps::{MapCatalog, ObjectiveKind};
-        use lucy_physics::mover::platform::PlatformClock;
+    fn a_player_rides_the_payload_as_his_client_did() {
+        use lucy_content::maps::MapCatalog;
 
-        const STEP: f64 = 0.016;
-        const SPEED: f64 = 2.0;
+        const TICK: f64 = 0.016;
         let runtime = lucy_testkit::runtime_dir();
         let assets = SceneAssets::load(&runtime)
             .unwrap()
@@ -2399,37 +2399,36 @@ mod tests {
                 .next()
                 .unwrap()
                 .placeable;
-        let scene = assets.prepare(map).unwrap();
-        let track =
-            Arc::clone(&map_areas::tracks(scene.map(), scene.server_placeables())[&payload]);
-        let place = |distance: f64| {
-            map_areas::StatePlace::along(track.position(distance), track.direction(distance))
-        };
-        // The steepest 4 m of the track going up.
-        let climb = |at: f64| track.direction(at)[1].min(track.direction(at + 4.0)[1]);
-        let steepest = (0..((track.length() - 8.0) * 2.0) as u32)
-            .map(|half| f64::from(half) * 0.5)
-            .max_by(|a, b| climb(*a).total_cmp(&climb(*b)))
-            .unwrap();
-        let slope = climb(steepest);
-        assert!(slope > 0.05, "the track climbs: {slope}");
-        let body = scene.heroes().get(SOLDIER).unwrap().body;
-        // TEMPORARY: where he lands and how he keeps his place, by spot.
-        for along in [1.5, -1.5, -1.0, -2.0, -3.0] {
-            let start = place(steepest);
+        for (speed, stood, rides) in [
+            (1.733_25, [-4, 1140, -2810], [-4, 1140, -2810]),
+            (1.558_06, [-7, 1140, -2636], [-7, 1151, -2631]),
+        ] {
+            let scene = assets.prepare(map.clone()).unwrap();
+            let track =
+                Arc::clone(&map_areas::tracks(scene.map(), scene.server_placeables())[&payload]);
+            let place = |distance: f64| {
+                map_areas::StatePlace::along(track.position(distance), track.direction(distance))
+            };
+            let mut distance = 48.97;
             let mut time = 1.0;
-            let scene = assets.prepare(scene.map().clone()).unwrap();
-            scene.moving_bodies.record_place(payload, time, start);
-            let above = start.frame().place([0.0, 4.0, along as f32]);
+            scene
+                .moving_bodies
+                .record_place(payload, time, place(distance));
+            let feet = place(distance)
+                .frame()
+                .place(stood.map(|step| step as f32 / 1024.0));
+            let body = scene.heroes().get(SOLDIER).unwrap().body;
             let mut mover = scene
-                .player_mover_at(body, 1, above.map(f64::from), 0)
+                .player_mover_at(body, 1, feet.map(f64::from), 0)
                 .unwrap();
-            let mut distance = steepest;
-            let mut last = [0.0; 3];
-            for tick in 0..240 {
-                time += STEP;
+            let mut last = [0; 3];
+            for tick in 0.. {
+                time += TICK;
                 if tick >= 125 {
-                    distance += SPEED * STEP;
+                    distance += speed * TICK;
+                }
+                if distance > 55.0 {
+                    break;
                 }
                 scene
                     .moving_bodies
@@ -2442,102 +2441,28 @@ mod tests {
                             frame: 101 + tick,
                             ..Command::default()
                         },
-                        STEP,
+                        TICK,
                         |_, _| {},
                     )
                     .unwrap();
                 let record = mover.record();
-                if record.position != last {
-                    println!(
-                        "spot {along} tick {tick}: {:?} parent {:?} velocity {:?} world {:?}",
-                        record.position,
-                        record.parent.map(|parent| parent.node),
-                        record.velocity,
-                        mover.pose().position
-                    );
-                    last = record.position;
+                let local = record.position.map(|axis| (axis * 1024.0).round() as i32);
+                if local != last {
+                    println!("{speed} tick {tick} {distance:.2} m: {local:?}");
+                    last = local;
                 }
-            }
-        }
-        // Two bodies on the deck, 1.5 m before and behind its middle, set
-        // down 1 m above it while it stands.
-        let start = place(steepest);
-        let mut heights = Vec::new();
-        for along in [1.5, -1.5] {
-            let mut time = 1.0;
-            let scene = assets.prepare(scene.map().clone()).unwrap();
-            scene.moving_bodies.record_place(payload, time, start);
-            let above = start.frame().place([0.0, 4.0, along as f32]);
-            let mut mover = scene
-                .player_mover_at(body, 1, above.map(f64::from), 0)
-                .unwrap();
-            let mut distance = steepest;
-            let mut kept = None;
-            for tick in 0..240 {
-                time += STEP;
-                // It stands for 2 s while he lands, then climbs.
-                if tick >= 125 {
-                    distance += SPEED * STEP;
-                }
-                let place = place(distance);
-                scene.moving_bodies.record_place(payload, time, place);
-                scene.pose_moving_at(time as f32, time);
-                mover
-                    .step(
-                        scene.ground.triangles(),
-                        Command {
-                            frame: 101 + tick,
-                            ..Command::default()
-                        },
-                        STEP,
-                        |_, _| {},
-                    )
-                    .unwrap();
-                if tick < 124 {
+                if tick < 60 {
                     continue;
                 }
-                let record = mover.record();
-                let parent = record.parent.expect("he rides the payload");
-                assert_eq!(parent.entity, payload);
+                assert_eq!(record.parent.map(|parent| parent.entity), Some(payload));
                 assert_eq!(record.velocity, [0.0; 3], "tick {tick}");
-                let local = *kept.get_or_insert(record.position);
-                if tick == 124 {
-                    heights.push((record.position, mover.pose().position));
-                }
-                assert_eq!(record.position, local, "tick {tick}");
-                // In the world: his place on the payload where it is now.
-                let frame = scene
-                    .moving_bodies
-                    .frame_before(
-                        &scene
-                            .contacts
-                            .as_ref()
-                            .unwrap()
-                            .shapes()
-                            .iter()
-                            .find_map(|shape| {
-                                shape.platform().filter(|platform| {
-                                    platform.entity == payload && platform.node == parent.node
-                                })
-                            })
-                            .unwrap(),
-                        0.0,
-                    )
-                    .unwrap();
-                let world = frame.place(local.map(|axis| axis as f32));
-                let feet = mover.pose().position;
-                for axis in 0..3 {
-                    assert!(
-                        (f64::from(world[axis]) - feet[axis]).abs() < 1.0 / 1024.0,
-                        "tick {tick}: {world:?} {feet:?}"
-                    );
+                if tick < 125 {
+                    assert_eq!(local, stood, "tick {tick}");
+                } else if distance > 51.0 {
+                    assert_eq!(local, rides, "tick {tick}, {distance} m");
                 }
             }
         }
-        let [front, back] = heights[..] else {
-            unreachable!()
-        };
-        println!("slope {slope}: front {front:?}, back {back:?}");
     }
 
     /// The mode graph's tag queries find the map's tagged placeables: on

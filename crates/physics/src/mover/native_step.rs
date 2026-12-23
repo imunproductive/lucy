@@ -170,14 +170,13 @@ impl Mover {
         let mut normal = [0.0, 1.0, 0.0];
         if !posture_handled {
             let start = self.ride_in_world(dt as f32);
-            let [sx, sy, sz] = start.shift.map(f64::from);
-            let [x, y, z] = self.pose.position;
             let probe = self.probe.probe_in(
                 rays,
                 self.body.query_world(),
                 &settings,
                 ProbePose {
-                    feet: [x + sx, y + sy, z + sz],
+                    feet: self.pose.position,
+                    shift: start.shift.map(f64::from),
                     velocity: self.pose.velocity,
                     spring: self.posture.spring_offset(),
                     crouched: self.posture.crouched(),
