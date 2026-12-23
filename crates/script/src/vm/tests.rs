@@ -7807,7 +7807,7 @@ fn an_aura_runs_its_graph_on_the_body_until_its_instance_ends() {
     // Destroyed from outside before its wait ends (a closed scope's
     // instance), its states let go all the same.
     let id = component
-        .apply_aura(AURA, ENEMY, ENEMY, &[], &mut world)
+        .apply_aura(AURA, SEARCHER, ENEMY, ENEMY, &[], &mut world)
         .unwrap()
         .unwrap();
     assert_eq!(world.effects.unkillable(), Some(f64::from(0.1_f32)));
