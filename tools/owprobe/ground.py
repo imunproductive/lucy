@@ -26,6 +26,7 @@ from pathlib import Path
 
 import numpy as np
 
+FORMAT = b"OW174COL" + struct.pack("<I", 9)  # the caches' magic and version
 SENSOR = 0x800  # the body category of trigger volumes: nothing stands on or stops at them
 STATIC = 0x1081  # the body categories of a model's shapes the caches keep
 PLAYER_BITS = 0x18  # the categories of the two teams' bodies in a surface's mask
@@ -119,17 +120,15 @@ def triangles(path, low, high):
         return points[keep].astype("f8"), masks[keep]
 
     blob = Path(path).read_bytes()
-    version, size = struct.unpack_from("<II", blob, 8)
-    if blob[:8] != b"OW174COL" or version != 9:
+    if not blob.startswith(FORMAT):
         raise ValueError(f"{path}: not a format 9 collision cache")
+    size, = struct.unpack_from("<I", blob, 12)
     header = json.loads(blob[16:16 + size])
     r = _Reader(zlib.decompress(blob[16 + size:]))
     parts = [cropped(*_mesh(r, *counts)) for counts in header["meshes"]]
     parts += [cropped(*_hull(r)) for _ in range(header["hulls"])]
-    for _ in range(header["spheres"]):
-        r.at += 8 + 16
-    for _ in range(header["capsules"]):
-        r.at += 8 + 28
+    for _ in range(header["spheres"] + header["capsules"]):
+        _shape(r)
     models = [[_shape(r) for _ in range(r.read("H")[0])] for _ in range(header["models"])]
     for _ in range(header["placements"]):
         model, _group, *place = r.read("IH10f")
@@ -310,9 +309,19 @@ class Ground:
         return out
 
 
+def _current(path):
+    """Whether a collision cache is there, in the format read here."""
+    try:
+        with open(path, "rb") as file:
+            return file.read(len(FORMAT)) == FORMAT
+    except OSError:
+        return False
+
+
 def cache_of(name):
     """(the folder of derived game data with a map's collision caches, the map's id) by its English name, from the
-    agents' seed, the tools' state folder or the test data (which has the most maps); None without one."""
+    agents' seed, the tools' state folder or the test data (which has the most maps); None without one. Data of
+    older code, whose caches have another format, is passed over."""
     from tools import paths
 
     from .session import AGENT_SEED
@@ -325,7 +334,7 @@ def cache_of(name):
             continue
         for guid in sorted(g for g, m in maps.items() if (m.get("Name") or "").lower() == name.lower()):
             number = int(guid.split(".")[0], 16)
-            if all((data / "collision" / f"{number:04X}{kind}").is_file() for kind in (".col", ".rays.col")):
+            if all(_current(data / "collision" / f"{number:04X}{kind}") for kind in (".col", ".rays.col")):
                 return data / "collision", number
     return None
 
