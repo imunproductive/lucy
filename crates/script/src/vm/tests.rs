@@ -7768,7 +7768,7 @@ fn an_aura_runs_its_graph_on_the_body_until_its_instance_ends() {
     )
     .unwrap();
     let id = component
-        .apply_aura(AURA, ENEMY, ENEMY, &[], &mut world)
+        .apply_aura(AURA, SEARCHER, ENEMY, ENEMY, &[], &mut world)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -8377,7 +8377,7 @@ fn holding(modifiers: Vec<Json>, world: &mut Aurad) -> Component {
     )
     .unwrap();
     component
-        .apply_aura(AURA, ENEMY, ENEMY, &[], world)
+        .apply_aura(AURA, SEARCHER, ENEMY, ENEMY, &[], world)
         .unwrap()
         .unwrap();
     component
@@ -8511,7 +8511,7 @@ fn mercys_damage_boost_is_the_beamed_bodys_and_credits_mercy() {
         )
         .unwrap();
         component
-            .apply_aura(aura, instigator, MERCY, &[], &mut world)
+            .apply_aura(aura, SEARCHER, instigator, MERCY, &[], &mut world)
             .unwrap()
             .unwrap();
         for frame in 1..=64 {

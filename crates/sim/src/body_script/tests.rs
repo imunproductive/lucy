@@ -3824,6 +3824,7 @@ fn the_biotic_field_aura_heals_the_body_through_its_own_graph() {
     runtime
         .change_aura(&AuraChange::Apply {
             source: Some(source),
+            host: spawn.entity,
             target: spawn.entity,
             aura: 0x04a0_0000_0000_025f,
             instigator: FIELD,
@@ -3838,6 +3839,7 @@ fn the_biotic_field_aura_heals_the_body_through_its_own_graph() {
     runtime
         .change_aura(&AuraChange::Remove {
             source,
+            host: spawn.entity,
             target: spawn.entity,
         })
         .unwrap();
@@ -3916,6 +3918,7 @@ fn the_healing_orbs_aura_heals_an_ally_for_its_thrower() {
     runtime
         .change_aura(&AuraChange::Apply {
             source: Some(source),
+            host: spawn.entity,
             target: spawn.entity,
             aura: 0x04a0_0000_0000_02a1,
             instigator: ORB,
@@ -3927,6 +3930,7 @@ fn the_healing_orbs_aura_heals_an_ally_for_its_thrower() {
     runtime
         .change_aura(&AuraChange::Remove {
             source,
+            host: spawn.entity,
             target: spawn.entity,
         })
         .unwrap();
@@ -3992,6 +3996,7 @@ fn crossfade_follows_foreign_song_and_amp_changes() {
     runtime
         .change_aura(&AuraChange::Apply {
             source: Some(source),
+            host: spawn.entity,
             target: spawn.entity,
             aura: 0x04a0_0000_0000_00a4,
             instigator: LUCIO,
@@ -4321,6 +4326,194 @@ fn a_hurt_body_on_a_health_pack_asks_it_for_its_heal() {
         "{:?}",
         snapshot.assumptions
     );
+}
+
+/// Death Blossom and Deadeye put an aura on each enemy in reach whose graph
+/// runs on the shooter (ApplyAura's `m_3273B2AB`): one instance of `0045` or
+/// `01EE` for each enemy, in the shooter's own component, whose shots leave
+/// from him toward that enemy. An enemy who leaves the match takes his
+/// instance along. So does one who dies in Death Blossom; Deadeye's search
+/// keeps whom it locked (`m_32AFE9AA` 0), and its graph skips the dead. The
+/// ability's end takes the rest, and so do Deadeye's cancel and the
+/// shooter's death.
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog"]
+fn death_blossom_and_deadeye_run_an_instance_for_each_enemy_on_the_shooter() {
+    use lucy_script::vitals::Death;
+    use lucy_wire::commands::{FIRE, SECONDARY};
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Event {
+        EnemyDies,
+        EnemyLeaves,
+        Cancel,
+        ShooterDies,
+    }
+    const ABILITY_3: u32 = 0x20;
+    const REAPER: u64 = 0x02e0_0000_0000_0002;
+    const CASSIDY: u64 = 0x02e0_0000_0000_0042;
+    const NEAR: u32 = 0xa000_0401;
+    const SIDE: u32 = 0xa000_0501;
+    const TRAINING_BOT: u64 = 0x0400_0000_0000_1403;
+    const CHEST: u64 = 0x0dc0_0000_0000_0001;
+    let hitboxes = crate::hitboxes::HitboxCatalog::load(
+        lucy_testkit::runtime_dir().join("data/game_hitboxes_174.json"),
+    )
+    .unwrap();
+    let hardpoints = hitboxes.hardpoints(TRAINING_BOT).unwrap();
+    // The aura's graph, when the shooter fires (Deadeye locks on first), what
+    // happens when, whose instances stay after it, and who is shot in all.
+    let both = &[NEAR, SIDE][..];
+    let side = &[SIDE][..];
+    for (hero, graph, fire_at, (event, at), stay, shot) in [
+        (REAPER, 0x0045, None, (Event::EnemyDies, 80), side, both),
+        (REAPER, 0x0045, None, (Event::EnemyLeaves, 80), side, both),
+        (REAPER, 0x0045, None, (Event::ShooterDies, 80), &[], both),
+        (
+            CASSIDY,
+            0x01ee,
+            Some(150),
+            (Event::EnemyDies, 130),
+            both,
+            side,
+        ),
+        (
+            CASSIDY,
+            0x01ee,
+            Some(150),
+            (Event::EnemyLeaves, 130),
+            side,
+            side,
+        ),
+        (CASSIDY, 0x01ee, None, (Event::Cancel, 130), &[], &[]),
+        (CASSIDY, 0x01ee, None, (Event::ShooterDies, 130), &[], &[]),
+    ] {
+        let full = Variables::from([(13024, Value::Bool(true))]);
+        let (mut runtime, spawn) = hero_body(hero, Some(full), None);
+        let [x, y, z] = spawn.pose.position;
+        let enemies = [(NEAR, [x + 1.0, y, z + 5.0]), (SIDE, [x - 2.0, y, z + 4.0])];
+        let bodies = |near_gone: bool| {
+            let mut bodies = vec![standing(
+                spawn.entity,
+                0,
+                spawn.controller,
+                spawn.pose.position,
+            )];
+            bodies.extend(enemies.map(|(entity, feet)| TargetCandidate {
+                dead: near_gone && entity == NEAR,
+                filter: crate::scene::body_filter(
+                    lucy_script::vm::BodyRole::Hero,
+                    0x100_0000,
+                    near_gone && entity == NEAR,
+                ),
+                health: Some(lucy_script::vitals::Vitals::new(600.0, 0.0, 0.0).health_snapshot()),
+                hardpoints: Some(Arc::clone(&hardpoints)),
+                tags: Some(Arc::new(BTreeSet::new())),
+                ..standing(entity, 1, entity & !0xff, feet)
+            }));
+            if near_gone && event == Event::EnemyLeaves {
+                bodies.retain(|body| body.entity != NEAR);
+            }
+            bodies
+        };
+        runtime.set_target_candidates(&bodies(false));
+        let mover = Mover::new(
+            MoverSettings::default(),
+            Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+            spawn.pose.position,
+            0,
+            0x18,
+        )
+        .unwrap();
+        let running = |runtime: &PlayerBodyRuntime| {
+            let snapshot = runtime.snapshot().unwrap();
+            let mut targets: Vec<_> = snapshot
+                .instances
+                .values()
+                .filter(|instance| instance.graph == graph)
+                .map(|instance| instance.variables.get(&536).cloned())
+                .collect();
+            targets.sort_by_key(|target| format!("{target:?}"));
+            targets
+        };
+        let mut struck = BTreeSet::new();
+        for step in 1..=300 {
+            if step == at {
+                assert_eq!(
+                    running(&runtime),
+                    [NEAR, SIDE].map(|enemy| Some(Value::Entity(enemy))),
+                    "{graph:04X}"
+                );
+                match event {
+                    Event::EnemyDies | Event::EnemyLeaves => {
+                        runtime.set_target_candidates(&bodies(true));
+                    }
+                    Event::ShooterDies => {
+                        let source = Death {
+                            time: 1.0,
+                            frame: spawn.frame + step,
+                            killer: NEAR,
+                        };
+                        let total = runtime.vitals().unwrap().total();
+                        assert!(runtime.vitals_mut().unwrap().damage(total, source).killed);
+                        runtime.health_changed().unwrap();
+                    }
+                    Event::Cancel => {}
+                }
+            }
+            if step == at + 15 {
+                let stay: Vec<_> = stay
+                    .iter()
+                    .map(|&enemy| Some(Value::Entity(enemy)))
+                    .collect();
+                assert_eq!(running(&runtime), stay, "{graph:04X} {event:?}");
+            }
+            let buttons = if step == 30 {
+                ABILITY_3
+            } else if Some(step) == fire_at {
+                FIRE
+            } else if event == Event::Cancel && (at..at + 12).contains(&step) {
+                SECONDARY
+            } else {
+                0
+            };
+            let command = Command {
+                frame: spawn.frame + step,
+                buttons,
+                ..Command::default()
+            };
+            runtime.advance(command, &mover, BodyStep::Posed).unwrap();
+            for change in runtime.take_aura_changes() {
+                if change.host() == spawn.entity {
+                    runtime.change_aura(&change).unwrap();
+                } else {
+                    let AuraChange::Apply { aura, .. } = change else {
+                        continue;
+                    };
+                    assert_ne!(runtime.world.graphs.aura(aura).unwrap().graph, Some(graph));
+                }
+            }
+            for posed in runtime.take_shots(Some(command), &mover) {
+                let PosedShot::Hitscan(shot) = posed else {
+                    continue;
+                };
+                // The shot's line passes through an enemy's chest.
+                let enemy = enemies.iter().find(|(_, feet)| {
+                    let to: [f64; 3] =
+                        std::array::from_fn(|k| feet[k] + hardpoints[&CHEST][k] - shot.origin[k]);
+                    let length = to.iter().map(|part| part * part).sum::<f64>().sqrt();
+                    (0..3).all(|k| (shot.direction[k] - to[k] / length).abs() < 1e-5)
+                });
+                struck.extend(enemy.map(|&(entity, _)| entity));
+            }
+        }
+        assert_eq!(
+            struck.into_iter().collect::<Vec<_>>(),
+            shot,
+            "{graph:04X} {event:?}"
+        );
+        assert_eq!(running(&runtime), [], "{graph:04X} {event:?}");
+    }
 }
 
 /// `0033` regenerates shields 3 s after the last hit, not the first: each
