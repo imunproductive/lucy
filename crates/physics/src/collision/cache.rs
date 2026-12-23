@@ -1050,7 +1050,7 @@ mod tests {
 
     #[test]
     fn rejects_other_versions_oversize_headers_and_truncated_compression() {
-        for version in [2, 3, 4, 5, 6, 7, 9] {
+        for version in [2, 3, 4, 5, 6, 7, 8, 10] {
             let blob = encode_header(version, &header());
             assert!(
                 matches!(read_cache(blob.as_slice()), Err(CacheError::Version(found)) if found == version)

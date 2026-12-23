@@ -287,9 +287,9 @@ fn a_prop_that_goes_lets_shots_projectiles_and_players_pass() {
 }
 
 /// The Range's console `C00001CF` (definition `0572`, bit 88, durability
-/// 25): its screen goes at the third shot, and what flies over the stand
-/// meets the wall behind; the stand stays, and stops shots and players as
-/// before.
+/// 25): its screen, which never stopped a player, goes at the third shot,
+/// and what flies over the stand meets the wall behind. The stand stays: it
+/// stops shots as before, and a player still climbs it and gets to the wall.
 #[test]
 #[ignore = "requires the derived 104319 data"]
 fn a_console_loses_its_screen_and_keeps_its_stand() {
@@ -297,14 +297,6 @@ fn a_console_loses_its_screen_and_keeps_its_stand() {
     // 2 m behind it, on its floor.
     let feet = [44.897, 1.02, 33.553];
     let mut range = Range::new(practice_range(), feet, -14_392);
-    eprintln!(
-        "CONSOLE {:?} {} {:?} {} {:?}",
-        range.ray(1.5),
-        range.projectile(1.5),
-        range.ray(0.5),
-        range.projectile(0.5),
-        range.walk()
-    );
     for shots in 0..4 {
         let whole = shots < 3;
         assert_eq!(range.alive(88), whole);
@@ -317,7 +309,7 @@ fn a_console_loses_its_screen_and_keeps_its_stand() {
         assert_eq!(range.projectile(1.5), stopped);
         assert_eq!(range.ray(0.5), Some((2075, CONSOLE, 2)));
         assert_eq!(range.projectile(0.5), 2070);
-        eprintln!("CONSOLE walk {shots} {:?}", range.walk());
+        assert_eq!(range.walk(), (2156, 911));
         range.shoot(1.5);
     }
 }
@@ -348,7 +340,6 @@ fn the_grid_finds_the_floor_a_scan_of_every_shape_finds() {
             found += u32::from(floor.is_some());
         }
     }
-    eprintln!("FLOORS {found}");
     assert!(found > 0);
 }
 
@@ -419,8 +410,7 @@ fn a_broken_rail_leaves_a_kerb() {
     let mut leaning = range.body(0.0, 0.0);
     range.replay(&mut leaning, &RECORDED[..WHOLE]);
     let mut atop = range.body(2.0, 0.95);
-    let stood = range.run(&mut atop, 0, 60);
-    eprintln!("ATOP {stood:?}");
+    range.run(&mut atop, 0, 60);
     for _ in 0..3 {
         assert!(range.alive(22));
         assert_eq!(range.ray(0.5), Some((1967, RAIL, 1)));
@@ -441,6 +431,5 @@ fn a_broken_rail_leaves_a_kerb() {
     range.replay(&mut late, &RECORDED[WHOLE..]);
     let fallen = range.run(&mut atop, 0, 60);
     let dropped = range.run(&mut range.body(2.0, 0.3), 0, 60);
-    eprintln!("ATOP {fallen:?} {dropped:?}");
     assert_eq!(fallen, dropped);
 }
