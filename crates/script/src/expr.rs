@@ -1717,7 +1717,6 @@ impl<'t> Evaluator<'t> {
         }
     }
 
-<<<<<<< HEAD
     /// The track of the entity in `config`'s field `name` (a track class's
     /// entity, [`Context::track`]); an entity with none fails the class.
     fn entity_track(
@@ -1732,8 +1731,8 @@ impl<'t> Evaluator<'t> {
             .filter(|&entity| valid_entity(entity))
             .and_then(|entity| context.track(entity))
             .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))
-||||||| b1958d46
-=======
+    }
+
     /// A point operand of `config` as float32 (0x7FF789806DE0): a vector,
     /// also the first of nested arrays (0x7FF789E75E70), or a valid
     /// entity's position; `default` for anything else.
@@ -1754,7 +1753,6 @@ impl<'t> Evaluator<'t> {
             _ => return Ok(default),
         };
         Ok(point.map(|part| part as f32))
->>>>>>> main
     }
 
     /// The +28 read of [`evaluate_value`]: a config list collects the rows

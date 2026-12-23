@@ -187,7 +187,7 @@ impl Bench {
 
     /// The match into its round, assembly and setup cut to a second each by
     /// Set Match Time.
-    fn into_round(&mut self) {
+    fn reach_round(&mut self) {
         let mut cut = None;
         self.until("the round", 10.0, |bench| {
             let phase = bench.state().phase;
@@ -308,7 +308,7 @@ pub(super) fn candidate(slot: usize, actor: &Actor) -> TargetCandidate {
 fn slow_a_payload_waits_rolls_back_heals_and_is_contested() {
     const SEARCH: u32 = 5;
     let mut bench = Bench::start(GIBRALTAR, ESCORT, &[ATTACKERS, DEFENDERS]);
-    bench.into_round();
+    bench.reach_round();
     assert_eq!(bench.distance(), 0.0, "nobody pushed yet");
     let speed = push_speed(1.1, bench.scene.mode_random());
     // Each tick's end and the payload's step in it.
@@ -412,7 +412,7 @@ fn slow_a_payload_waits_rolls_back_heals_and_is_contested() {
 #[ignore = "temporary"]
 fn slow_an_escort_match_temporary_gap() {
     let mut bench = Bench::start(GIBRALTAR, ESCORT, &[ATTACKERS, DEFENDERS]);
-    bench.into_round();
+    bench.reach_round();
     let took = bench.until("past checkpoint 1", 120.0, |bench| {
         bench.beside_payload(0);
         bench.distance() > 92.0
