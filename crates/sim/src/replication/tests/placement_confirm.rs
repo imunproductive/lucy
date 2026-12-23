@@ -563,6 +563,40 @@ fn symmetra_teleporter_confirmation_creates_both_real_endpoints() {
             (0x0400_0000_0000_26f2, 0x157d, 1),
         ],
     );
+    let feet = player.position();
+    let snapshot = player.snapshot();
+    let prompt = snapshot
+        .instances
+        .values()
+        .find(|instance| instance.graph == 0x1571)
+        .and_then(|instance| instance.variables.get(&1626));
+    let Some(&ScriptValue::Vector([x, y, z])) = prompt else {
+        panic!("no confirmed far end: {prompt:?}");
+    };
+    // The far end stands 0.05 m over the prompt's point (node3), on the map
+    // straight ahead. The near one (node70) is the selector's: the floor
+    // 1.5 m ahead of her feet (node72's ray: feet + 1.5 up + 1.5 forward,
+    // straight down).
+    for (definition, expected) in [
+        (0x0400_0000_0000_272d, [x, y + 0.05, z]),
+        (0x0400_0000_0000_26f2, [feet[0], feet[1], feet[2] + 1.5]),
+    ] {
+        let position = player
+            .combat
+            .spawned_mut()
+            .actors()
+            .find(|actor| actor.creation.definition == definition)
+            .and_then(|actor| actor.creation.position)
+            .unwrap();
+        assert!(
+            position
+                .iter()
+                .zip(expected)
+                .all(|(at, wanted)| (at - wanted).abs() < 0.01),
+            "{definition:X} at {position:?}, not {expected:?}; feet {feet:?}"
+        );
+    }
+    assert!((x - feet[0]).abs() < 0.01 && z > feet[2] + 4.0, "{x} {z}");
 }
 
 #[test]

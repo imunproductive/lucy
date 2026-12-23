@@ -66,6 +66,17 @@ const OUTPUTS: [&str; 7] = [
     "m_68FB80DA",
 ];
 
+/// The second output set, by the slot of the preview output each repeats:
+/// the descriptor lists both in the same order (+0x1B8 to +0x1D8, +0x1F0 to
+/// +0x210), and the graphs number their variables alike (#2478/#2479/#2480
+/// and #14877/#2481/#2482). No graph sets the set's other fields.
+const CONFIRMED: [(usize, &str); 4] = [
+    (0, "m_2D3A077F"),
+    (3, "m_5630ADFE"),
+    (4, "m_1CFF6755"),
+    (6, "m_3D226439"),
+];
+
 impl PlacementResult {
     pub(super) fn value(self, slot: usize) -> Value {
         let vector =
@@ -130,10 +141,13 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
     }
 
     /// `m_6647ED22`: the client's handler `0x7FF7897F9990` only sets the
-    /// confirmation byte, which stops the measuring; it doesn't measure
-    /// again. Success or rejection is the server's to answer, by the
-    /// retained result. [INFERENCE] once per begin, on the byte's 0 to 1
-    /// edge, like the placement prompt.
+    /// confirmation byte, which freezes the preview's outputs. The rest is
+    /// the server's; no client code has it. [INFERENCE] as the placement
+    /// prompt: once per begin, on the byte's 0 to 1 edge, the server
+    /// searches the spot, writes it to the second output set ([`CONFIRMED`])
+    /// and follows success, or follows rejection and writes nothing. All
+    /// three users read `m_2D3A077F` behind the success plug as the place
+    /// to spawn at (`0232` pos66, `026A` pos72, `1571` pos70 and pos91).
     pub(super) fn confirm_placement(
         &mut self,
         key: StateKey,
@@ -142,7 +156,7 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
     ) -> Result<(), InitFault> {
         let Some(State {
             active: true,
-            kind: StateKind::Placement { frozen, result },
+            kind: StateKind::Placement { frozen, .. },
             ..
         }) = self.state_mut(key)
         else {
@@ -152,7 +166,21 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
             return Ok(());
         }
         *frozen = 1;
-        let plug = if result.valid {
+        let mut confirmed = PlacementResult::default();
+        if self
+            .search_placement(key.instance, node, &mut confirmed)
+            .is_none()
+        {
+            self.report(
+                self.site(key.instance, node),
+                Issue::UnsupportedField("placement selector confirmation query"),
+            );
+            return Ok(());
+        }
+        let plug = if confirmed.valid {
+            for (slot, name) in CONFIRMED {
+                self.put(key.instance, node, name, confirmed.value(slot))?;
+            }
             "m_F6955E81"
         } else {
             "m_425337C6"
@@ -172,6 +200,7 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
         let old = result;
         if self
             .search_placement(key.instance, node, &mut result)
+            .and_then(|()| self.override_placement(key.instance, node, &mut result))
             .is_none()
         {
             let site = self.site(key.instance, node);
@@ -372,9 +401,20 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
             result.hit = true;
             break;
         }
-        // Slot16's optional second ray changes geometry and the first-ray
-        // point, but not the valid byte computed by BC65E0.
+        Some(())
+    }
+
+    /// Slot16's optional second ray changes the preview's geometry and the
+    /// first-ray point, but not the valid byte computed by BC65E0. It starts
+    /// at the body's drawn place (`STU_0BA27A07`), so it is only looks.
+    fn override_placement(
+        &mut self,
+        id: u16,
+        node: &Node,
+        result: &mut PlacementResult,
+    ) -> Option<()> {
         if !field(&node.fields, "m_D14637AE").is_null() {
+            let ignore = self.placement_ignore(id, node);
             let (start, end, reference) = self.placement_ray(id, node, "m_D14637AE");
             let mut second = PlacementResult::default();
             let hit = self.placement_cast(id, node, start, end, 0.0, "m_E727F099", &ignore)?;

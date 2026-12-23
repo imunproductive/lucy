@@ -1192,7 +1192,8 @@ impl World for PlayerWorld {
             return Some((self.hero != 0).then_some(self.hero));
         }
         if entity != self.entity {
-            return None;
+            // Another body's is what its create published, its component 123.
+            return self.listed(entity)?.published_hero;
         }
         let body = self.graphs.bodies().get(&self.body?)?;
         let hero = body.hero.as_deref().and_then(lucy_core::guid::parse_guid)?;
@@ -2146,6 +2147,18 @@ mod tests {
         assert_eq!(world.entity_hero(site, BODY), Some(Some(HERO)));
         assert_eq!(world.entity_hero(site, 0xa000_0102), None);
         assert_eq!(world.entity_hero(site, 0xa000_0104), None);
+        // Another body's hero is the one its create published, or none.
+        for published in [Some(Some(HERO + 1)), Some(None)] {
+            let mut bodies = world.targets.clone().unwrap();
+            let other = bodies
+                .iter_mut()
+                .find(|body| body.entity == 0xa000_0102)
+                .unwrap();
+            other.published_hero = published;
+            let unpublished = world.targets.replace(bodies);
+            assert_eq!(world.entity_hero(site, 0xa000_0102), published);
+            world.targets = unpublished;
+        }
         assert_eq!(world.entity_hero(other_site, BODY), None);
 
         let component = Component::start(
