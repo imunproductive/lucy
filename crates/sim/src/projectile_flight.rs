@@ -34,6 +34,7 @@ use crate::hitscan::{ActorTarget, Contact, Impact, TargetPose, contact};
 use lucy_core::tick::TICK_PERIOD;
 use lucy_physics::{collision::index::IndexError, static_ray::Vec3};
 use lucy_script::{
+    vitals::HealedPools,
     vm::CombatMod,
     weapons::{DamageTags, ExpiryVolley, HitDefinition, ProjectileBallistics},
 };
@@ -920,6 +921,7 @@ impl ProjectileFlight {
                         loadout: direct.loadout,
                         tags: direct.tags,
                         heal: direct.ally_heal(),
+                        pools: HealedPools::ALL,
                         knockback: direct.knockback.clone(),
                     });
                 }
@@ -1085,6 +1087,7 @@ impl ProjectileFlight {
                         loadout: blast.hit.loadout,
                         tags: blast.hit.tags,
                         heal: if blast.hit.allies { damage } else { 0.0 },
+                        pools: HealedPools::ALL,
                         knockback: None,
                     });
                 }

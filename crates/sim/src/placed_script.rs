@@ -43,7 +43,7 @@ use lucy_script::{
         DummyChange, EntityReferences, EntityVolumes, MADE_FIRST, MADE_SPAN, MapEntityWorld,
         NextDummy,
     },
-    snapshot::{ProjectedSnapshot, SnapshotEncoder, View},
+    snapshot::{ProjectedSnapshot, SnapshotEncoder, SnapshotError, View},
     stream::{ScriptChunk, Stream, StreamError},
     vm::{
         AuraChange, GameMessage, HealthChange, MapRays, MessageEnd, ParentWrite, Pickup,
@@ -60,7 +60,41 @@ use crate::map_areas::{PlacedScript, ROOM_MESSAGE, room_message};
 #[derive(Clone, Debug)]
 pub struct PlacedFrame {
     pub serial: u64,
+    /// For a client that came after its running pulsers' pulses.
     pub bits: Arc<BitWriter>,
+    /// By each of those pulses' times (ms), oldest first: for a client in
+    /// the match since then, the pulses from there on new
+    /// ([`SnapshotEncoder::full_from`]).
+    pub pulses: Vec<(u64, Arc<BitWriter>)>,
+}
+
+impl PlacedFrame {
+    pub(crate) fn new(
+        encoder: &SnapshotEncoder<'_>,
+        projected: &ProjectedSnapshot,
+        serial: u64,
+    ) -> Result<Self, SnapshotError> {
+        let mut pulses = Vec::new();
+        for pulsed_ms in projected.pulse_times() {
+            let bits = encoder.full_from(projected, pulsed_ms)?;
+            pulses.push((pulsed_ms, Arc::new(bits)));
+        }
+        Ok(Self {
+            serial,
+            bits: Arc::new(encoder.full(projected)?),
+            pulses,
+        })
+    }
+
+    /// The frame's next chunk on a client's stream of the entity.
+    pub(crate) fn queue(&self, stream: &mut Stream) -> Result<ScriptChunk, StreamError> {
+        let bits = self
+            .pulses
+            .iter()
+            .find(|&&(pulsed_ms, _)| pulsed_ms >= stream.watched_from_ms())
+            .map_or(&self.bits, |(_, bits)| bits);
+        stream.full(bits)
+    }
 }
 
 /// An entity a placeable's graph made (a health pack's visual), as the
@@ -306,15 +340,11 @@ impl PlacedScripts {
             {
                 continue;
             }
-            match encoder.full(&projected) {
-                Ok(bits) => {
-                    let serial = frames
-                        .get(&placed.entity)
-                        .map_or(1, |(_, frame)| frame.serial + 1);
-                    let frame = PlacedFrame {
-                        serial,
-                        bits: Arc::new(bits),
-                    };
+            let serial = frames
+                .get(&placed.entity)
+                .map_or(1, |(_, frame)| frame.serial + 1);
+            match PlacedFrame::new(&encoder, &projected, serial) {
+                Ok(frame) => {
                     frames.insert(placed.entity, (projected, frame));
                 }
                 Err(error) => {
@@ -576,25 +606,28 @@ impl PlacedViews {
     }
 
     /// The chunks of the frames this client doesn't have yet, for the
-    /// placeables whose create it holds.
+    /// placeables whose create it holds; the client is in the match since
+    /// `watched_from_ms`.
     pub(crate) fn update<'a>(
         &mut self,
         frames: impl Iterator<Item = (u32, &'a PlacedFrame)>,
         created: impl Fn(u32) -> bool,
+        watched_from_ms: u64,
     ) -> Result<Vec<ScriptChunk>, StreamError> {
         let mut out = Vec::new();
         for (entity, frame) in frames {
             if !created(entity) {
                 continue;
             }
-            let view = self.views.entry(entity).or_insert_with(|| PlacedView {
-                stream: Stream::new(entity),
-                serial: 0,
+            let view = self.views.entry(entity).or_insert_with(|| {
+                let mut stream = Stream::new(entity);
+                stream.watch_from(watched_from_ms);
+                PlacedView { stream, serial: 0 }
             });
             if view.serial == frame.serial {
                 continue;
             }
-            out.push(view.stream.full(&frame.bits)?);
+            out.push(frame.queue(&mut view.stream)?);
             view.serial = frame.serial;
         }
         Ok(out)
@@ -662,6 +695,37 @@ mod tests {
         PlacedFrame {
             serial,
             bits: Arc::new(bits),
+            pulses: Vec::new(),
+        }
+    }
+
+    /// An entity whose every frame is whole and whose graphs pulsed at 1600
+    /// and 3200 ms ([`PlacedFrame::pulses`]): a client gets as new the
+    /// pulses since it came, in its first frame and, when that one is lost,
+    /// in the newer one that replaces it.
+    #[test]
+    fn a_whole_frame_carries_the_pulses_since_the_client_came_as_new() {
+        const ACTOR: u32 = 0x8000_0166;
+        let pulsing = |serial| PlacedFrame {
+            serial,
+            pulses: vec![(1600, frame(11).bits), (3200, frame(12).bits)],
+            ..frame(10)
+        };
+        for (came, expected) in [(0, 11), (1600, 11), (1601, 12), (3200, 12), (3201, 10)] {
+            let mut views = PlacedViews::default();
+            let mut plain = Stream::new(ACTOR);
+            for serial in [1, 2] {
+                let sent = views
+                    .update([(ACTOR, &pulsing(serial))].into_iter(), |_| true, came)
+                    .unwrap();
+                assert_eq!(
+                    sent,
+                    [plain.full(&frame(expected).bits).unwrap()],
+                    "came at {came} ms, frame {serial}"
+                );
+            }
+            assert!(!views.current(ACTOR, 1));
+            assert!(views.current(ACTOR, 2));
         }
     }
 
@@ -674,25 +738,25 @@ mod tests {
         let first = frame(1);
         assert!(
             views
-                .update([(DOOR, &first)].into_iter(), |_| false)
+                .update([(DOOR, &first)].into_iter(), |_| false, 0)
                 .unwrap()
                 .is_empty()
         );
         let sent = views
-            .update([(DOOR, &first)].into_iter(), |_| true)
+            .update([(DOOR, &first)].into_iter(), |_| true, 0)
             .unwrap();
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].last, 1);
         assert!(views.current(DOOR, 1));
         assert!(
             views
-                .update([(DOOR, &first)].into_iter(), |_| true)
+                .update([(DOOR, &first)].into_iter(), |_| true, 0)
                 .unwrap()
                 .is_empty()
         );
         let second = frame(2);
         let sent = views
-            .update([(DOOR, &second)].into_iter(), |_| true)
+            .update([(DOOR, &second)].into_iter(), |_| true, 0)
             .unwrap();
         assert_eq!(sent[0].last, 2);
         assert!(!views.current(DOOR, 1));

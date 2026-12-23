@@ -1,6 +1,7 @@
 """The integrator's merges: land agent branches on main, then run the batch suites.
 
     python tools/integrate.py land <branch>...   # merge each, check it, push it; stop at the first failure
+    python tools/integrate.py land --together <branch>...   # merge all, then check and push once
     python tools/integrate.py check              # the per-merge checks on main as it is
     python tools/integrate.py batch              # test-slow and test-dpk on main as it is
 
@@ -106,16 +107,18 @@ def land(args: argparse.Namespace) -> None:
     git("fetch", "-q", "origin", "main")
     if unpushed := git("log", "--oneline", "origin/main..main").stdout.strip():
         sys.exit(f"refusing: main has commits that were never pushed, maybe a merge that failed its checks:\n{unpushed}")
-    for branch in args.branches:
-        print(f"=== {branch}", flush=True)
-        merge = git("merge", "--no-ff", "--no-edit", branch, check=False)
-        if merge.returncode != 0:
-            conflicts = git("diff", "--name-only", "--diff-filter=U").stdout.split()
-            git("merge", "--abort", check=False)
-            sys.exit(f"CONFLICT merging {branch} (merge aborted): {' '.join(conflicts) or merge.stderr.strip()}")
-        print(git("log", "--oneline", "-1").stdout.strip(), flush=True)
+    groups = [args.branches] if args.together else [[branch] for branch in args.branches]
+    for group in groups:
+        for branch in group:
+            print(f"=== {branch}", flush=True)
+            merge = git("merge", "--no-ff", "--no-edit", branch, check=False)
+            if merge.returncode != 0:
+                conflicts = git("diff", "--name-only", "--diff-filter=U").stdout.split()
+                git("merge", "--abort", check=False)
+                sys.exit(f"CONFLICT merging {branch} (merge aborted): {' '.join(conflicts) or merge.stderr.strip()}")
+            print(git("log", "--oneline", "-1").stdout.strip(), flush=True)
         if not checks():
-            sys.exit(f"STOPPED at {branch}: the merge {head()} stays on main, unpushed")
+            sys.exit(f"STOPPED at {' '.join(group)}: the merge {head()} stays on main, unpushed")
         git("push", "-q", "origin", "main")
         print(f"pushed {head()}", flush=True)
     print("LAND DONE", flush=True)
@@ -138,6 +141,7 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     command = commands.add_parser("land", help="merge, check and push each branch in turn")
     command.add_argument("branches", nargs="+")
+    command.add_argument("--together", action="store_true", help="check and push once, after merging all")
     command.set_defaults(run=land)
     commands.add_parser("check", help="the per-merge checks on main").set_defaults(run=check)
     commands.add_parser("batch", help="test-slow and test-dpk on main").set_defaults(run=batch)

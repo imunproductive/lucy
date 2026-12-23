@@ -27,21 +27,18 @@ Debug builds and tests compile with Cranelift on a pinned nightly (`rust-toolcha
 Run these, and nothing more:
 
 1. `cargo fmt --all`
-2. `cargo clippy --workspace --all-targets --locked -- -D warnings`
-3. `just test` (`cargo nextest run --workspace --locked`, then the doc tests)
-4. The tests of every crate your change can affect, game-install tests included:
+2. `cargo clippy --locked --all-targets -p <crate> -- -D warnings` for each crate you changed
+3. The tests of what you changed, and of the code that calls it, game-install tests included:
 
    ```powershell
-   just test-affected D:\Games\Overwatch
+   just test-named D:\Games\Overwatch lucy-sim body_script
    ```
 
-   It runs the crates `tools/affected.py` names: the ones you changed since `main` and every crate that depends on them, without the `slow_` and `serial_` tests. A change to `script`, `sim` or `physics` reaches nearly every crate (about 4 minutes); a change to `lobby` or `assets`, far less. A name filter is not enough here: a bot change once passed its own `sim` filters and broke a `server` test that only the full run at merge found.
+   It runs the game-install tests of one crate whose names contain the filter (as in `cargo test`); `cargo nextest run -p <crate> --locked <filter>` runs the unit tests. Look for callers in other crates: a bot change once passed its own `sim` filters and broke a `server` test. For the long match tests of `lucy-server`, add `gametest` at the end to run them optimised.
 
-   While you work, `just test-named D:\Games\Overwatch lucy-sim body_script` runs the game-install tests of one crate whose names contain the filter (as in `cargo test`), for a quick loop. For the long match tests of `lucy-server`, add `gametest` at the end to run them optimised.
+   If you changed only the dashboard (`web/dashboard`), run `just dashboard-build` (commit `web/dashboard/dist/` with the source), `just dashboard-test`, and `cargo nextest run -p lucy-server --locked dashboard` (the server embeds the build) instead of steps 1-3.
 
-   If you changed only the dashboard (`web/dashboard`), run `just dashboard-build` (commit `web/dashboard/dist/` with the source), `just dashboard-test`, and `cargo nextest run -p lucy-server --locked dashboard` (the server embeds the build) instead of steps 1-4.
-
-Do not run `just test-game` or `just test-slow` while you work on a feature. They take many minutes and check areas you did not touch. The integrator (whoever merges) runs them once after a batch of merges, with `python tools/integrate.py` ([testing.md](docs/dev/testing.md#merging)).
+In your report, name the tests you ran and what you left unchecked. The integrator (whoever merges) runs the full checks on every merge before it is pushed, and the slow suites once after a batch, with `python tools/integrate.py` ([testing.md](docs/dev/testing.md#merging)); a failure there comes back to you. So do not run `just test`, `just test-affected`, `just test-game` or `just test-slow` yourself: they take many minutes, and the merge runs them again.
 
 ## Game checks
 
