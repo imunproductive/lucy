@@ -388,28 +388,21 @@ impl World for ControllerWorld {
         (entity == self.entity && tag == RESPAWN_CAMERA_SKIP).then_some(false)
     }
 
-    /// The controller possesses its body, or nothing (entity 0) before the
-    /// first spawn. `STU_DB742151` is the controller itself once it
-    /// possesses a body (component 44), else none; its body's is the
-    /// controller. A controller has no owner (component 72); a human
-    /// controller has no AI control entity.
+    /// The controller and its body ([`EntityRelation::possession`]). A
+    /// controller has no owner (component 72); a human controller has no AI
+    /// control entity.
     fn related_entity(
         &mut self,
         _site: Site,
         relation: EntityRelation,
         entity: u32,
     ) -> Option<u32> {
-        let possessing = self.body.map(|_| self.entity);
         match relation {
-            EntityRelation::PossessedBody if entity == self.entity => Some(self.body.unwrap_or(0)),
-            EntityRelation::Controller if entity == self.entity => Some(possessing.unwrap_or(0)),
-            EntityRelation::Controller | EntityRelation::CurrentPossessor
-                if self.body == Some(entity) =>
-            {
-                possessing
-            }
             EntityRelation::Owner if entity == self.entity => Some(0),
             EntityRelation::AiControlEntity if entity == self.entity => Some(0),
+            _ if entity == self.entity || self.body == Some(entity) => {
+                relation.possession(entity, Some(self.entity), self.body)
+            }
             _ => None,
         }
     }

@@ -379,7 +379,6 @@ fn entity_relations_resolve_only_the_active_player_pair() {
     };
     let unsupported_owner = || Err(EvalError::UnsupportedConfig("STU_F76C486C".into()));
     let unsupported_controller = || Err(EvalError::UnsupportedConfig("STU_DB742151".into()));
-    let unsupported_body = || Err(EvalError::UnsupportedConfig("STU_0AC15F78".into()));
     assert_eq!(
         evaluate(&mut first, &controller, Value::Entity(spawn.entity)),
         Ok(Value::Entity(spawn.controller))
@@ -426,9 +425,10 @@ fn entity_relations_resolve_only_the_active_player_pair() {
             Ok(Value::Entity(0))
         );
     }
+    // A body has no component 44: it possesses none.
     assert_eq!(
         evaluate(&mut second, &body, Value::Entity(replacement.entity)),
-        unsupported_body()
+        Ok(Value::Entity(0))
     );
     assert_eq!(
         evaluate(&mut second, &possessor, Value::Entity(spawn.entity)),

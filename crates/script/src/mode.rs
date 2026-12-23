@@ -310,10 +310,7 @@ impl World for ModeWorld {
     }
 
     /// The players' controllers and bodies relate as a player's world
-    /// answers for his own (`ControllerWorld`): a controller possesses
-    /// his current body (entity 0 while he has none, `STU_0AC15F78`) and
-    /// is his own controller once he has one; a body's controller and
-    /// current possessor is its player's controller. The Workshop's
+    /// answers for his own ([`EntityRelation::possession`]). The Workshop's
     /// Respawn `1383` sends `06B6` to `STU_0AC15F78` of each player, a dead
     /// body included. Others: unknown.
     fn related_entity(
@@ -323,18 +320,7 @@ impl World for ModeWorld {
         entity: u32,
     ) -> Option<u32> {
         let player = self.player_of(entity)?;
-        let possessing = player.body.map(|_| player.controller);
-        if entity == player.controller {
-            return match relation {
-                EntityRelation::PossessedBody => Some(player.body.unwrap_or(0)),
-                EntityRelation::Controller => Some(possessing.unwrap_or(0)),
-                _ => None,
-            };
-        }
-        match relation {
-            EntityRelation::Controller | EntityRelation::CurrentPossessor => possessing,
-            _ => None,
-        }
+        relation.possession(entity, Some(player.controller), player.body)
     }
 
     /// The players' bodies in the players' order; a player without one

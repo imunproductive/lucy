@@ -1178,8 +1178,8 @@ impl World for PlayerWorld {
             return match relation {
                 EntityRelation::Owner => self.actor_owner,
                 EntityRelation::Shooter => Some(self.projectile_shooter.unwrap_or(0)),
-                EntityRelation::Controller | EntityRelation::CurrentPossessor => Some(0),
-                _ => crate::vm::listed_relation(self.targets.as_deref()?, relation, entity),
+                // Nobody possesses it, and it has no component 44.
+                _ => relation.possession(entity, None, None),
             };
         }
         if !self.is_player_site(site)
@@ -1200,12 +1200,14 @@ impl World for PlayerWorld {
             EntityRelation::CurrentPossessor if entity == self.entity => Some(self.controller),
             // The body's primary possessor (component 44): a human's
             // controller, an AI hero's AI entity (`crate::ai_definitions`).
-            // A possessor is its own.
-            EntityRelation::Controller if entity == self.entity => {
-                Some(ai.unwrap_or(self.controller))
+            EntityRelation::Controller | EntityRelation::PossessedBody if known => {
+                let controller = if entity == self.entity {
+                    ai.unwrap_or(self.controller)
+                } else {
+                    entity
+                };
+                relation.possession(entity, Some(controller), Some(self.entity))
             }
-            EntityRelation::Controller if known => Some(entity),
-            EntityRelation::PossessedBody if known && entity != self.entity => Some(self.entity),
             // Neither a body nor a controller has component 72.
             EntityRelation::Owner if known => Some(0),
             // A human's body has no AI entity. An AI hero's runs none of

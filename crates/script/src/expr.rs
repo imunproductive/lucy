@@ -87,11 +87,11 @@ pub enum EntityRelation {
     Owner,
     /// `STU_F7262B36`: the entity that currently possesses the body.
     CurrentPossessor,
-    /// `STU_0AC15F78`: the body the entity possesses.
+    /// `STU_0AC15F78`: the body the entity possesses ([`Self::possession`]).
     PossessedBody,
-    /// `STU_DB742151`: the entity itself if it has component 44 (it
-    /// possesses a body: a controller), else its possessor from the
-    /// client's reverse table of component 44 (`0x7FF789CB7F10`).
+    /// `STU_DB742151`: the entity itself if it has component 44 (a
+    /// controller), else its possessor from the client's reverse table of
+    /// component 44 (`0x7FF789CB7F10`; [`Self::possession`]).
     Controller,
     /// The AI entity that drives the body (`STU_066B4605`'s target): none for
     /// a human player's body. Not a native of its own; the server's.
@@ -107,6 +107,32 @@ pub enum EntityRelation {
     /// (component 31 state +0xB0, else component 28 +0x380;
     /// `Eval_STU_42259244` 0x7FF789BE5950), null when unparented.
     MovementParent,
+}
+
+impl EntityRelation {
+    /// What component 44 says of `entity`, which is `controller` or an
+    /// entity without that component; `body` is the one the controller
+    /// possesses. Only a controller has the component, with or without a
+    /// body: it is its own controller (`0x7FF789AE7F10`) and names its body,
+    /// while a body possesses nothing (`0x7FF789BFDBD0` answers entity 0
+    /// without the component). None: another relation, a controller's own
+    /// current possessor, or a possessor that isn't known.
+    pub fn possession(
+        self,
+        entity: u32,
+        controller: Option<u32>,
+        body: Option<u32>,
+    ) -> Option<u32> {
+        let own = controller == Some(entity);
+        match self {
+            Self::PossessedBody => Some(body.filter(|_| own).unwrap_or(0)),
+            Self::Controller if own => controller,
+            Self::CurrentPossessor if own => None,
+            Self::Controller | Self::CurrentPossessor if body == Some(entity) => controller,
+            Self::Controller | Self::CurrentPossessor => Some(0),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
