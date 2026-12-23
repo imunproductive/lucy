@@ -22,8 +22,9 @@ use crate::{
         AiMoveRequest, AuraChange, BodyEffects, BodyMove, CombatMod, Component, HealthChange,
         InitFault, Knockback, MAX_INIT_WORK, MapRays, Motion, PlayRequest, RaisedCriteria,
         RevivePlacement, Scaled, SeenBodies, ShotEvent, Site, Snapshot, TargetCandidate,
-        TargetTagEffect, Unknowns, World, body_roots,
+        TargetTagEffect, Unknowns, VoiceRequest, World, body_roots,
     },
+    voice_lines::{VoiceLine, VoiceState},
     weapons::DamageTags,
     wire::{Value, Variables},
 };
@@ -185,6 +186,8 @@ pub struct BotWorld {
     /// The criteria the body raised on itself ([`World::criteria`]) since
     /// the match last took them, in order.
     pub criteria: Vec<RaisedCriteria>,
+    /// The body's voice: its stimuli's cooldowns and its lines' turns.
+    pub voice: VoiceState,
     /// Its 13 movement bits as the match moves it: on the ground
     /// ([`BOT_MOVEMENT_SAMPLE`]) unless a knockback threw it. Assumption:
     /// on the ground the other bits stay off, moving (bit 4) too on a patrol
@@ -387,6 +390,16 @@ impl World for BotWorld {
         if raised.target == site.entity {
             self.criteria.push(raised);
         }
+    }
+
+    /// Only the length counts: a bot's voice stimuli aren't said
+    /// ([`crate::voice_lines`]).
+    fn voice_stimulus(&mut self, site: Site, request: VoiceRequest) -> Option<f64> {
+        if !request.targets.contains(&site.entity) {
+            return None;
+        }
+        let set = self.graphs.voice_sets().for_body(self.body);
+        self.voice.length(set, &request)
     }
 
     fn modify_health(&mut self, change: HealthChange) -> bool {
@@ -864,6 +877,7 @@ impl BotBody {
             unknowns,
             vitals: Arc::clone(&spawn.vitals),
             criteria: Vec::new(),
+            voice: VoiceState::default(),
             movement_sample: BOT_MOVEMENT_SAMPLE,
             health_changes: Vec::new(),
             aura_changes: Vec::new(),
@@ -1306,6 +1320,15 @@ impl BotBody {
     /// ([`World::criteria`]).
     pub fn take_criteria(&mut self) -> Vec<RaisedCriteria> {
         std::mem::take(&mut self.world.criteria)
+    }
+
+    /// The line the bot says at world tick `tick` for a criteria it raised,
+    /// if its voice set answers it now.
+    pub fn answer_criteria(&mut self, raised: RaisedCriteria, tick: u32) -> Option<VoiceLine> {
+        let set = self.world.graphs.voice_sets().for_body(self.world.body);
+        self.world
+            .voice
+            .answer(set, self.world.entity, raised, tick)
     }
 
     /// The bodies the body's target searches can find from now on, as the
@@ -2627,6 +2650,7 @@ mod tests {
         assert_eq!(vitals.lock().unwrap().total(), 200.0);
         let change = AuraChange::Apply {
             source: None,
+            host: ENTITY,
             target: ENTITY,
             aura: 0x04a0_0000_0000_0191,
             instigator: 0xa000_0201,
@@ -3134,6 +3158,7 @@ mod tests {
             let landed = 130;
             let aura = AuraChange::Apply {
                 source: None,
+                host: ENTITY,
                 target: ENTITY,
                 aura: BIOTIC_GRENADE,
                 instigator: ANA,
@@ -3252,6 +3277,7 @@ mod tests {
             );
             let change = AuraChange::Apply {
                 source: None,
+                host: ENTITY,
                 target: ENTITY,
                 aura: 0x04a0_0000_0000_0000 | aura,
                 instigator: APPLIER,
@@ -3366,6 +3392,7 @@ mod tests {
         bot.set_target_candidates(&targets);
         let change = AuraChange::Apply {
             source: None,
+            host: ENTITY,
             target: ENTITY,
             aura: 0x04a0_0000_0000_0169,
             instigator: APPLIER,

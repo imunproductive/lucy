@@ -4,13 +4,15 @@
 
 use std::time::Duration;
 
-use lucy_script::vm::{PlayRequest, ScopeChange};
+use lucy_script::{
+    vm::{PlayRequest, ScopeChange},
+    voice_lines::VoiceLine,
+};
 use lucy_sim::{
     combat::{Combat, PlayerEvent},
     messages::{Players, Recipients, deliver, deliver_held, deliver_updates},
     mode_script::ModeRunner,
     replication::{RoomPlayer, WorldDelivery, show_players},
-    voice_lines::VoiceLine,
 };
 
 use super::{RoomState, combat::room_peers};
@@ -307,19 +309,19 @@ impl RoomState {
 
     /// ClientInVoice 27500 for the lines the players' bodies said this tick
     /// (the communication wheel's and the pain lines,
-    /// `lucy_sim::voice_lines`): each goes to every client of the room
+    /// `lucy_script::voice_lines`): each goes to every client of the room
     /// whose body its audience lists (all for the wheel's; the hurt body
     /// and its attacker for a pain line) and is within the stimulus's
     /// radius of the speaker's (35 m for both), the speaker's own client
     /// too. Assumption: the client doesn't apply the radius itself; the
     /// bots' lines go out the same way.
     pub(super) fn say_player_lines(&mut self, tick: u32) {
-        let Some(world) = self.room.world.as_ref() else {
+        if self.room.world.is_none() {
             return;
-        };
+        }
         let mut said: Vec<(VoiceLine, [f64; 3])> = Vec::new();
         for peer in self.peers.values_mut() {
-            let lines = peer.world.take_voice_lines(&world.scene, tick);
+            let lines = peer.world.take_voice_lines(tick);
             if let Some(position) = peer.world.hearing_position() {
                 said.extend(lines.into_iter().map(|line| (line, position)));
             }

@@ -41,6 +41,7 @@ use crate::{
         Root, ScopeChange, ScopeSource, Site, Snapshot, StateKind, TrackedStat, Unknowns,
         VoiceRequest, World,
     },
+    voice_lines::{VoiceLine, VoiceState},
     wire::{Value, Variables},
 };
 use lucy_wire::entity::GAME_MODE_ENTITY;
@@ -190,8 +191,11 @@ pub struct ControllerWorld {
     pub players: Vec<(u32, i64)>,
     pub unknowns: Unknowns,
     outbox: Vec<GameMessage>,
-    /// The voice stimuli the graphs asked the controller to say.
-    voices: Vec<VoiceRequest>,
+    /// The voice of the possessed body (its entity) for the controller's
+    /// own voice stimuli: their cooldowns and lines' turns.
+    voice: (u32, VoiceState),
+    /// The lines the controller's voice stimulus states said.
+    voices: Vec<VoiceLine>,
     /// The stats the graphs counted (`0215` Multikills, `0C90` Lives and
     /// Time Alive).
     tracked_stats: Vec<TrackedStat>,
@@ -225,6 +229,7 @@ impl ControllerWorld {
             players: Vec::new(),
             unknowns,
             outbox: Vec::new(),
+            voice: (0, VoiceState::default()),
             voices: Vec::new(),
             tracked_stats: Vec::new(),
             body_moves: Vec::new(),
@@ -443,15 +448,27 @@ impl World for ControllerWorld {
         true
     }
 
-    /// A server-only voice stimulus aimed at the controller (`0215` st28,
-    /// the hero's own line 1.6 s after a third kill, `00C9.078`): the
-    /// controller has no voice set, so its possessed body says it.
-    fn voice_stimulus(&mut self, _site: Site, request: VoiceRequest) -> bool {
+    /// A voice stimulus aimed at the controller: the controller has no voice
+    /// set, so its possessed body says a server-only one (`0215` st28, the
+    /// hero's own line 1.6 s after a third kill, `00C9.078`); of the others
+    /// only the length counts.
+    fn voice_stimulus(&mut self, _site: Site, request: VoiceRequest) -> Option<f64> {
         if !request.targets.contains(&self.entity) {
-            return false;
+            return None;
         }
-        self.voices.push(request);
-        true
+        let speaker = self.body?;
+        let set = self.graphs.hero_voice_set(self.hero?);
+        if self.voice.0 != speaker {
+            self.voice = (speaker, VoiceState::default());
+        }
+        let voice = &mut self.voice.1;
+        if !request.server_only {
+            return voice.length(set, &request);
+        }
+        let line = voice.say(set, speaker, request)?;
+        let seconds = line.seconds;
+        self.voices.push(line);
+        Some(seconds)
     }
 
     /// The controller's stats wait for the match.
@@ -749,9 +766,9 @@ impl ControllerScript {
         std::mem::take(&mut self.world.outbox)
     }
 
-    /// The voice stimuli the graphs asked the controller to say since the
-    /// last call; its possessed body says them.
-    pub fn take_voices(&mut self) -> Vec<VoiceRequest> {
+    /// The lines the controller's voice stimulus states had its possessed
+    /// body say since the last call.
+    pub fn take_voices(&mut self) -> Vec<VoiceLine> {
         std::mem::take(&mut self.world.voices)
     }
 
@@ -1045,6 +1062,63 @@ mod tests {
         assert_eq!(world.entity_exists(site, actor), Some(true));
         world.map_variables = Some(Arc::from([]));
         assert_eq!(world.entity_exists(site, actor), Some(false));
+    }
+
+    /// Forced to another hero while heroes assemble, out of his spawn
+    /// room: `288B` st37 stacks hero select open (st36, #2438e) while the
+    /// mode holds `0692`, and he may not pick (`STU_E4C6AAB4`). The force
+    /// (`0CBC`, `0C90` rid161) makes #940e the forced hero, and the switch
+    /// (`037F`, `288B` rid228) his pick, and `288B` loops in one update:
+    /// st98 (`!may pick && !#2114e`) stacks #2438e closed above st36, so
+    /// st47's false branch sets #2114e (`#940e == #13161e`); st98 ends,
+    /// st36 opens #2438e again, and st47's true branch clears #2114e. The
+    /// client stops an instance after 1000 events of one due time
+    /// ("Stopping runaway script", `0x7FF78AAA21F0`) and keeps the rest of
+    /// the component: `288B` goes, `0C90` and its force stay.
+    #[test]
+    #[ignore = "requires the derived 104319 graph bundle"]
+    fn a_force_out_of_the_spawn_room_as_heroes_assemble_stops_only_hero_select() {
+        use lucy_content::heroes::ANA;
+        const ASSEMBLE: u64 = 0x0240_0000_0000_0692;
+        const FORCE: u64 = 0x0240_0000_0000_0cbc;
+        /// The mode entity's count of forces (`0C90` st102).
+        const FORCES: u32 = 22368;
+        let mut world =
+            ControllerWorld::new(GRAPHS.clone(), ESCORT, CONTROLLER, Unknowns::Tolerate);
+        world.team = Some(0);
+        world.heroes = vec![playable(SOLDIER), playable(ANA)];
+        let mut script = ControllerScript::start(world, PVP_CONTROLLER, 1).unwrap();
+        let mode: Arc<[(u32, Variables)]> = Arc::from([(
+            GAME_MODE_ENTITY,
+            Variables::from([(FORCES, Value::Integer(1))]),
+        )]);
+        script.set_map_variables(&mode).unwrap();
+        script.advance(10).unwrap();
+        // Soldier lives (`06E4`: st71 sets #2114e) and stands out of his
+        // spawn room as heroes start to assemble: st36 opens #2438e, so
+        // st47 clears #2114e, and st98 closes #2438e again above st36.
+        script.possessed(0x22, SOLDIER);
+        script.hero_ready(11).unwrap();
+        script.set_may_pick(false);
+        script.advance(12).unwrap();
+        script.receive(ASSEMBLE, Variables::new()).unwrap();
+        script.advance(20).unwrap();
+        assert_eq!(
+            script.hero_select_state(),
+            Some(HeroSelectState {
+                open: false,
+                pick: None
+            })
+        );
+        script
+            .receive(FORCE, Variables::from([(0x5d, Value::Asset(ANA))]))
+            .unwrap();
+        script.possessed(0x23, ANA);
+        script.hero_switched(21, SOLDIER, ANA, CONTROLLER).unwrap();
+        script.hero_ready(22).unwrap();
+        script.advance(30).unwrap();
+        assert_eq!(script.hero_select_state(), None);
+        assert_eq!(script.forced_hero(), Some(ANA));
     }
 
     /// `0C90` in `mode`, without a ruleset: the mode's own variables.

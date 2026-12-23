@@ -20,6 +20,7 @@ mod move_to;
 mod placement;
 mod rays;
 mod track;
+mod voice;
 
 /// Quick Draw's actual emote pose channels drive `023A`'s Watch nodes,
 /// which send `17E9`/`17EA` to the existing `01D2` weapon graph. No test
@@ -1929,17 +1930,24 @@ fn queued_messages_abort_and_rearm_waits_without_crossing_instance_scope() {
     assert_eq!(snapshot.instances[&7].variables[&11], Value::Bool(true));
     assert_eq!(snapshot.instances[&1].variables[&11], Value::Bool(true));
 
-    for _ in 0..=MAX_EVENTS_PER_UPDATE {
+    // More than RUNAWAY_EVENTS events at one due time stop that instance
+    // only, as the client stops a runaway script; the other root runs on.
+    for _ in 0..=RUNAWAY_EVENTS {
         component
             .queue_message(7, 0x0240_0000_0000_0001, Variables::new())
             .unwrap();
     }
+    component.run_now(&mut EmptyWorld).unwrap();
+    let snapshot = component.snapshot().unwrap();
+    assert!(!snapshot.instances.contains_key(&7));
+    assert!(snapshot.instances.contains_key(&1));
     assert_eq!(
-        component.run_now(&mut EmptyWorld),
-        Err(InitFault::EventBudget { instance: 7 })
+        component
+            .queue_message(1, 0x0240_0000_0000_0001, Variables::new())
+            .unwrap(),
+        1
     );
-    assert!(component.snapshot().is_none());
-    assert_eq!(component.run_now(&mut EmptyWorld), Err(InitFault::Halted));
+    component.run_now(&mut EmptyWorld).unwrap();
 }
 
 /// The answers the Python reference gave for the training bot (`0B92`,
@@ -7768,7 +7776,7 @@ fn an_aura_runs_its_graph_on_the_body_until_its_instance_ends() {
     )
     .unwrap();
     let id = component
-        .apply_aura(AURA, ENEMY, ENEMY, &[], &mut world)
+        .apply_aura(AURA, SEARCHER, ENEMY, ENEMY, &[], &mut world)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -8364,7 +8372,7 @@ fn holding(modifiers: Vec<Json>, world: &mut Aurad) -> Component {
     )
     .unwrap();
     component
-        .apply_aura(AURA, ENEMY, ENEMY, &[], world)
+        .apply_aura(AURA, SEARCHER, ENEMY, ENEMY, &[], world)
         .unwrap()
         .unwrap();
     component
@@ -8498,7 +8506,7 @@ fn mercys_damage_boost_is_the_beamed_bodys_and_credits_mercy() {
         )
         .unwrap();
         component
-            .apply_aura(aura, instigator, MERCY, &[], &mut world)
+            .apply_aura(aura, SEARCHER, instigator, MERCY, &[], &mut world)
             .unwrap()
             .unwrap();
         for frame in 1..=64 {

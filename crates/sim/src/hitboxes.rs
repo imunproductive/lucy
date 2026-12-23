@@ -38,10 +38,19 @@ pub struct HitShape {
     pub fixed: bool,
 }
 
+/// A shape of the animated hit list in the frame of the bone it hangs on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoneShape {
+    /// The bone's id in the model's skeleton.
+    pub bone: u32,
+    pub shape: HitShape,
+}
+
 /// Every body's [`HitShape`]s and model hardpoints.
 #[derive(Debug, Default)]
 pub struct HitboxCatalog {
     by_body: HashMap<u64, Arc<[HitShape]>>,
+    on_bones: HashMap<u64, Box<[BoneShape]>>,
     hardpoints: HashMap<u64, Arc<Hardpoints>>,
     model_frames: HashMap<u64, Arc<lucy_script::expr::ModelFrames>>,
 }
@@ -49,6 +58,9 @@ pub struct HitboxCatalog {
 #[derive(Deserialize)]
 struct RawBody {
     shapes: Vec<RawShape>,
+    /// The same shapes in their bones' frames, in the same order.
+    #[serde(default)]
+    bone_shapes: Vec<RawBoneShape>,
     #[serde(default)]
     hardpoints: HashMap<String, Vec3>,
     #[serde(default)]
@@ -63,6 +75,14 @@ struct RawBody {
 pub(crate) struct AttachmentPoint {
     pub bone: u32,
     pub translation: Vec3,
+}
+
+#[derive(Deserialize)]
+struct RawBoneShape {
+    bone: u32,
+    a: Vec3,
+    b: Vec3,
+    radius: f64,
 }
 
 #[derive(Deserialize)]
@@ -91,6 +111,7 @@ impl HitboxCatalog {
         let raw: HashMap<String, RawBody> =
             serde_json::from_str(text).map_err(|error| invalid(error.to_string()))?;
         let mut by_body = HashMap::new();
+        let mut on_bones = HashMap::new();
         let mut hardpoints = HashMap::new();
         let mut model_frames = HashMap::new();
         for (body, raw) in raw {
@@ -125,6 +146,27 @@ impl HitboxCatalog {
                     },
                 })
                 .collect();
+            if !raw.bone_shapes.is_empty() {
+                if raw.bone_shapes.len() != shapes.len() {
+                    return Err(invalid(format!("body {body}: its shapes do not pair")));
+                }
+                let placed = raw.bone_shapes.iter().zip(&*shapes);
+                on_bones.insert(
+                    guid,
+                    placed
+                        .map(|(raw, shape)| BoneShape {
+                            bone: raw.bone,
+                            shape: HitShape {
+                                a: raw.a,
+                                b: raw.b,
+                                radius: raw.radius,
+                                critical: shape.critical,
+                                fixed: false,
+                            },
+                        })
+                        .collect(),
+                );
+            }
             if !shapes.is_empty() {
                 by_body.insert(guid, shapes);
             }
@@ -185,6 +227,7 @@ impl HitboxCatalog {
         }
         Ok(Self {
             by_body,
+            on_bones,
             hardpoints,
             model_frames,
         })
@@ -194,6 +237,12 @@ impl HitboxCatalog {
     /// capsule.
     pub fn for_body(&self, body: u64) -> Option<Arc<[HitShape]>> {
         self.by_body.get(&body).cloned()
+    }
+
+    /// The body's animated hit list on its bones; `None` for a body without
+    /// one (a bot's is in [`crate::bot_animation`]).
+    pub fn on_bones(&self, body: u64) -> Option<&[BoneShape]> {
+        self.on_bones.get(&body).map(|shapes| &**shapes)
     }
 
     /// The body's model hardpoints in its frame; `None` for a body without

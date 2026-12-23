@@ -118,8 +118,9 @@ fn strike_player(hero: &str, buttons: u32, hold: Duration, victim: u16) -> (f64,
 /// and plays `0D07` on his body, whose velocity action throws him away; his
 /// own client gets the instance in his body's frames.
 ///
-/// The distance is the server's own, not yet compared with a recording of
-/// the client. He starts at (34.27, 23.84) (x, z), flies along -x at
+/// His client flies the same way up to the stop but never runs the check
+/// that ends it (`refs/reports/FlightMovement.md` §9), so no recording can
+/// confirm the distance. He starts at (34.27, 23.84) (x, z), flies along -x at
 /// 16.3 m/s, glances off a slanted wall at x = 32.1 and slides along it at
 /// about 13.5 m/s. `0D07` st20 (`STU_FBFF5DE7`) tries a move of 0.6 m along
 /// his velocity (`STU_309B0570`) in every update and ends the throw when a
@@ -137,8 +138,9 @@ fn doomfists_punch_plays_its_victim_graph_on_the_enemy_and_throws_him() {
 
 /// Lúcio's Soundwave (Secondary Fire) on the enemy beside him: its
 /// ModifyHealth's push vector (`0776` rid28, 17 m/s along his aim) throws
-/// him, and `0776` plays `0ECA` on his body. The distance is the server's
-/// own, not yet compared with a recording of the client.
+/// him, and `0776` plays `0ECA` on his body. Recorded on Hanamura, the
+/// server's flight is the client's in every frame after the push arrives
+/// (`refs/reports/FlightMovement.md` §9).
 #[test]
 #[ignore = "requires a prepared 104319 Practice Range scene"]
 fn lucios_soundwave_plays_its_victim_graph_on_the_enemy_and_pushes_him() {

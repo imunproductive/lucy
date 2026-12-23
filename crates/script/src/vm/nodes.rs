@@ -675,39 +675,73 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         entities
     }
 
-    /// A server-only `VoiceStimulus` state began: ask the world to say its
-    /// stimulus ([`World::voice_stimulus`]). A stimulus, target or delay
-    /// that can't be evaluated says nothing; the state stays on as a plain
-    /// state either way, as the client's networked ones do.
-    pub(super) fn begin_voice_stimulus(&mut self, key: StateKey, node: &Node) {
+    /// A `VoiceStimulus` state (`STU_40E05F6B`) began: its line starts
+    /// `m_B0263D2D` seconds later ([`Self::start_voice_line`]). The client's
+    /// begin `0x7FF789C53F70` keeps the delay at `+472` and its update
+    /// `0x7FF789C54090` returns until it passed.
+    fn begin_voice_stimulus(&mut self, key: StateKey, node: &Node) -> Result<(), InitFault> {
+        let delay = self.voice_ms(key.instance, node, "m_B0263D2D");
+        self.post_after(key.instance, delay, Event::Timer(key.raw, 1))
+    }
+
+    /// The delay of a `VoiceStimulus` state passed: its line starts
+    /// ([`World::voice_stimulus`]) and the state finishes as the client's
+    /// update `0x7FF789C54090` has it. With a line, `m_73F1803C` takes the
+    /// line's length and the margin `m_E0E02BD4` in seconds, `m_0687866A`
+    /// fires, and the state finishes once both passed. With none (a stimulus
+    /// or target that can't be evaluated among them) it finishes when more
+    /// than the margin has passed. The client's next line of the same
+    /// request (its voice system's slot `+168`) belongs to the conversations,
+    /// which the server doesn't run.
+    pub(super) fn start_voice_line(&mut self, key: StateKey, node: &Node) -> Result<(), InitFault> {
         let id = key.instance;
         let site = self.site(id, node);
+        let margin = self.voice_ms(id, node, "m_E0E02BD4");
         let stimulus = match self.evaluate_quietly(id, node, field(&node.fields, "m_stimulus")) {
-            Some(Value::Asset(stimulus)) if stimulus != 0 => stimulus,
-            _ => return,
-        };
-        let delay = match field(&node.fields, "m_B0263D2D") {
-            Json::Null => 0.0,
-            config => match self.evaluate_quietly(id, node, config) {
-                Some(Value::Float(seconds)) => seconds,
-                Some(Value::Integer(seconds)) => seconds as f64,
-                _ => return,
-            },
+            Some(Value::Asset(stimulus)) => stimulus,
+            _ => 0,
         };
         let targets = self.voice_targets(id, node);
-        if targets.is_empty() {
-            return;
-        }
-        let audience = self.criteria_audience(id, node);
-        let request = VoiceRequest {
-            stimulus,
-            targets,
-            delay,
-            audience,
+        let seconds = if stimulus == 0 || targets.is_empty() {
+            None
+        } else {
+            let audience = self.criteria_audience(id, node);
+            let request = VoiceRequest {
+                stimulus,
+                targets,
+                audience,
+                tick: self.machine.frame,
+                server_only: node.server_only,
+            };
+            self.world.voice_stimulus(site, request)
         };
-        if !self.world.voice_stimulus(site, request) {
-            self.assume(site, &node.class, "no line (the world plays none)");
+        let Some(seconds) = seconds else {
+            return self.post_after(id, margin + 1, Event::Finish(key.raw));
+        };
+        let end = Self::milliseconds(seconds) + margin;
+        // Posted first: a plug that ends the state takes it away again.
+        self.post_after(id, end, Event::Finish(key.raw))?;
+        if let Ok(Some(length)) = expr::lvalue(field(&node.fields, "m_73F1803C")) {
+            let length = source_key(id, length);
+            self.write(length, Value::Float(end as f64 * 0.001))?;
         }
+        self.follow(id, node, "m_0687866A", Some(key), 0)?;
+        Ok(())
+    }
+
+    /// A voice time in whole ms, the VM's clock; 0 for a negative one.
+    fn milliseconds(seconds: f64) -> u64 {
+        (seconds.max(0.0) * 1000.0).round() as u64
+    }
+
+    /// A `VoiceStimulus` state's time field in ms; 0 for one unset, negative
+    /// or not evaluated.
+    fn voice_ms(&mut self, id: u16, node: &Node, name: &str) -> u64 {
+        let config = field(&node.fields, name);
+        if config.is_null() {
+            return 0;
+        }
+        Self::milliseconds(self.config_number(id, node, config).unwrap_or(0.0))
     }
 
     /// The entities a criteria action's `m_297E0B63` lists, in order, each
@@ -1144,10 +1178,11 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             // true mode (`m_9507488A`) aborts at once and is not modelled.
             "STU_B1FA9C2A" if field(&node.fields, "m_9507488A").is_null() => StateKind::Plain,
             "STU_7B9E8909" => StateKind::Plain,
-            // A voice stimulus plays a line on the client that runs it (a
-            // networked or client-only state: the server keeps it plain and
-            // its frames carry it); a server-only one is the server's to say
-            // ([`World::voice_stimulus`], on begin).
+            // A voice stimulus is on while its line plays
+            // ([`Self::begin_voice_stimulus`]). The client's class
+            // (`0x7FF78990DDE0`, `0x7FF78990DE50`) runs only client-only
+            // states and instances the server didn't send: it leaves a
+            // networked state's line and its end to the server.
             "STU_40E05F6B" => StateKind::Plain,
             // The field of view (Ana's and Widowmaker's zoom, `0B94` st23,
             // `001B` st7) acts on the owner's camera, which the server
@@ -1648,15 +1683,8 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                     return Ok(());
                 }
             }
-            // The client's own run finishes the state once its line has
-            // played (`0x7FF789C54090` keeps the line's end at `+488` and
-            // then calls `0x7FF78AA812E0`); a state left on would ignore the
-            // next begin: `01CA` st46 says one line per kill. The server
-            // finishes it at once (it doesn't know the line's length; `01CA`
-            // st34's finished plug only clears a list).
-            StateKind::Plain if node.class == "STU_40E05F6B" && node.server_only => {
-                self.begin_voice_stimulus(key, node);
-                self.post(id, Event::Finish(key.raw))?;
+            StateKind::Plain if node.class == "STU_40E05F6B" => {
+                self.begin_voice_stimulus(key, node)?;
             }
             StateKind::Plain if node.class == "STU_54FEB21C" && is_server_ended(node) => {
                 self.end_wind_up(key, node)?;

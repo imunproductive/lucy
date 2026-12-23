@@ -42,8 +42,9 @@ use lucy_script::{
         AssistLink, AuraChange, BodyEffects, BodyVelocity, Component, GameMessage, Knockback,
         MAX_INIT_WORK, MapRays, MessageEnd, Motion, MoveRequest, ParentWrite, Pickup, PlayRequest,
         RaisedCriteria, Root, Scaled, ScopeChange, ScopeSource, ShotEvent, Site, Snapshot,
-        StateKind, TargetCandidate, TrackedStat, Unknowns, VoiceRequest, World,
+        StateKind, TargetCandidate, TrackedStat, Unknowns, World,
     },
+    voice_lines::VoiceLine,
     weapons::{
         ActorRadii, DamageTags, ExpiryVolley, HitDefinition, ProjectileBallistics,
         contact_map_radius, launch_direction, launch_lift, pellet_fan, pellet_rings, ray_profile,
@@ -758,6 +759,10 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         self.pose.as_ref().map(|pose| Arc::clone(pose.frames()))
     }
 
+    fn hit_pose(&self) -> Option<&Arc<crate::model_pose::hit::HitPose>> {
+        self.pose.as_ref()?.hit_pose()
+    }
+
     fn frame_ms(&self) -> u32 {
         FRAME_MS as u32
     }
@@ -996,7 +1001,11 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         self.world.take_criteria()
     }
 
-    fn take_voices(&mut self) -> Vec<VoiceRequest> {
+    fn answer_criteria(&mut self, raised: RaisedCriteria, tick: u32) -> Option<VoiceLine> {
+        self.world.answer_criteria(raised, tick)
+    }
+
+    fn take_voices(&mut self) -> Vec<VoiceLine> {
         self.world.take_voices()
     }
 
