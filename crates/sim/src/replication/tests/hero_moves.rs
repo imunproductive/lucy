@@ -168,6 +168,38 @@ impl Player {
         });
     }
 
+    /// An enemy's hit kills him, with its messages.
+    fn kill(&mut self) {
+        let hit = PlayerHit {
+            body: self.world.current_body().unwrap(),
+            shooter: Shooter {
+                source: 0x1000_0201,
+                team: 1,
+                bot: false,
+            },
+            amount: 10_000.0,
+            critical: false,
+            loadout: None,
+            frame: self.frame,
+            world_tick: Some(self.frame),
+            heal: false,
+            tags: lucy_script::weapons::DamageTags::NONE,
+            direction: None,
+            environment: false,
+            from: None,
+            source: None,
+            health_pack: false,
+            pools: lucy_script::vitals::PoolKinds::ALL,
+            kill: true,
+        };
+        let now = Duration::from_millis(u64::from(self.frame - FIRST_TICK) * 16);
+        let damage = self
+            .world
+            .damage_body(&self.scene, &hit, self.frame, now)
+            .unwrap();
+        assert!(damage.killed);
+    }
+
     fn position(&self) -> [f64; 3] {
         self.world.mover.as_ref().unwrap().pose().position
     }
@@ -2915,4 +2947,318 @@ fn genjis_swift_strike_passes_the_peer_its_graph_disables() {
     // its far radius. This is a geometric passage assertion, not a
     // weakened trajectory comparison or a hero-specific bypass.
     assert!(progress(genji.position()) > 2.5);
+}
+
+/// Junkrat's Total Mayhem: his death message `003E` (`022A` rid1) drops six
+/// bombs (rid9, 10, 12-15, each `m_58631C73`), one each, from his dead
+/// body. A Soldier: 76 killed with the trigger held fires no more, though
+/// his client goes on holding it.
+#[test]
+#[ignore = "requires the derived 104319 data and the Practice Range collision"]
+fn a_dead_body_drops_its_bombs_but_does_not_hold_the_trigger() {
+    const JUNKRAT: u64 = 0x02e0_0000_0000_0065;
+    const BOMB: u64 = 0x0400_0000_0000_0515;
+    const FIRE: u32 = 0x01;
+    let mut junkrat = Player::spawn(JUNKRAT);
+    let flights = |player: &Player| {
+        let script = player.world.body_script.as_ref().unwrap();
+        let graphs = script.flights.iter().map(|flight| flight.shot.graph);
+        graphs.collect::<Vec<_>>()
+    };
+    let body = junkrat.world.current_body().unwrap();
+    junkrat.kill();
+    assert!(flights(&junkrat).is_empty());
+    junkrat.idle(3, 0);
+    assert_eq!(flights(&junkrat), [0x022a; 6]);
+    assert!(
+        junkrat
+            .world
+            .body_script
+            .as_ref()
+            .unwrap()
+            .flights
+            .iter()
+            .all(|flight| flight.shot.entity == body)
+    );
+    let fired = junkrat.world.body_script.as_ref().unwrap().fired.iter();
+    assert!(fired.clone().all(|shot| shot.definition == BOMB));
+    junkrat.idle(30, 0);
+    assert_eq!(flights(&junkrat).len(), 6, "once");
+
+    let mut soldier = Player::spawn(lucy_content::heroes::SOLDIER);
+    let hold = |soldier: &mut Player, frames| {
+        soldier.world.shots.clear();
+        for _ in 0..frames {
+            soldier.step(Command {
+                buttons: FIRE,
+                ..Command::default()
+            });
+        }
+        soldier.world.shots.len()
+    };
+    assert!(hold(&mut soldier, 40) > 0);
+    soldier.kill();
+    assert_eq!(hold(&mut soldier, 60), 0);
+}
+
+#[test]
+#[ignore = "requires the derived 104319 data and the Practice Range collision"]
+fn echo_flight_runs_the_authored_native_request_and_ends_with_its_graph() {
+    use lucy_physics::mover::{Behaviour, flight::Flight};
+    let mut echo = Player::spawn(ECHO);
+    echo.press(BLINK, 0);
+    let mut observed = false;
+    // 1BB6's authored duration is6 seconds; include its .2-second entry
+    // wait and the final frame boundary, without replacing its fuel logic.
+    for _ in 0..389 {
+        let requests = echo
+            .world
+            .body_script
+            .as_mut()
+            .unwrap()
+            .runtime
+            .take_move_requests(echo.frame);
+        for request in requests {
+            if request.node_rid == 29 && echo.graph_state(0x1bb6, 15) {
+                assert_eq!(request.params, Behaviour::Flight(Flight { control: 1.0 }));
+                observed = true;
+            }
+        }
+        echo.step(Command {
+            forward: 127,
+            buttons: JUMP,
+            ..Command::default()
+        });
+    }
+    assert!(observed, "1BB6 rid29/st15 must actually activate");
+    assert!(
+        !echo.graph_state(0x1bb6, 15),
+        "the authored six-second flight ended"
+    );
+    assert!(
+        !echo
+            .world
+            .body_script
+            .as_mut()
+            .unwrap()
+            .runtime
+            .take_move_requests(echo.frame)
+            .iter()
+            .any(|request| matches!(request.params, Behaviour::Flight(_)))
+    );
+}
+
+/// Gravitic Flux `1E41`: Sigma's flight (rid30/st14) holds his flying mover
+/// (rid29/st13) in its subgraph: no gravity (mod 11 set to 0) and 7.15 m/s
+/// each way, where he walks at 5.5.
+#[test]
+#[ignore = "requires the derived 104319 data and the Practice Range collision"]
+fn sigmas_gravitic_flux_flies_with_its_authored_mover() {
+    use lucy_physics::mover::{Behaviour, flight::Flight, modifiers::Operation};
+    const SIGMA: u64 = 0x02e0_0000_0000_023b;
+    let mut assets = SceneAssets::load(lucy_testkit::runtime_dir()).unwrap();
+    assets.set_player_unknowns(Unknowns::Tolerate);
+    assets.set_ult_generation(lucy_script::wire::Variables::from([(
+        13024,
+        ScriptValue::Bool(true),
+    )]));
+    let scene = assets.prepare(GameMap::practice_range()).unwrap();
+    let mut sigma = Player::spawn_on(SIGMA, scene, WorldDelivery::new(OWNER).unbuffered());
+    sigma.idle(1, 0);
+    sigma.press(0x20, 0);
+    for _ in 0..125 {
+        if sigma.graph_state(0x1e41, 14) {
+            break;
+        }
+        sigma.idle(1, 0);
+    }
+    assert!(sigma.graph_state(0x1e41, 14), "Gravitic Flux's flight");
+    assert!(sigma.graph_state(0x1e41, 13), "Gravitic Flux's mover");
+    let runtime = &mut sigma.world.body_script.as_mut().unwrap().runtime;
+    let modifiers = runtime.movement_modifiers().unwrap();
+    let gravity: Vec<_> = modifiers
+        .scalars
+        .iter()
+        .filter(|(key, modifier)| key.state == 13 && modifier.index == 11)
+        .map(|(_, modifier)| (modifier.operation, modifier.value))
+        .collect();
+    assert_eq!(gravity, [(Operation::Set, 0.0)]);
+    assert_eq!(modifiers.profiles.len(), 1);
+    let settings = modifiers
+        .profiles
+        .values()
+        .next()
+        .unwrap()
+        .profile
+        .settings();
+    assert_eq!(
+        [
+            settings.run_forward,
+            settings.run_backward,
+            settings.run_strafe
+        ],
+        [7.15; 3]
+    );
+    assert!(
+        runtime
+            .take_move_requests(sigma.frame)
+            .iter()
+            .any(|request| request.node_rid == 30
+                && request.params == Behaviour::Flight(Flight { control: 1.0 }))
+    );
+}
+
+#[test]
+#[ignore = "requires the derived 104319 data and the Practice Range collision"]
+fn mercy_valkyrie_and_guardian_angel_keep_both_authored_flight_rows() {
+    use lucy_physics::mover::{Behaviour, flight::Flight};
+    use lucy_script::vm::TargetCandidate;
+    const MERCY: u64 = 0x02e0_0000_0000_0004;
+    const ALLY: u32 = 0xa000_0201;
+    let mut assets = SceneAssets::load(lucy_testkit::runtime_dir()).unwrap();
+    assets.set_player_unknowns(Unknowns::Tolerate);
+    assets.set_ult_generation(lucy_script::wire::Variables::from([(
+        13024,
+        ScriptValue::Bool(true),
+    )]));
+    let scene = assets.prepare(GameMap::practice_range()).unwrap();
+    let mut mercy = Player::spawn_on(MERCY, scene, WorldDelivery::new(OWNER).unbuffered());
+    let body = mercy.scene.heroes().get(MERCY).unwrap().body;
+    mercy.world.mover = Some(
+        mercy
+            .scene
+            .player_mover_at(body, 0, [54.565_429_687_5, 1.0, 20.171_875], 32768)
+            .unwrap(),
+    );
+    mercy.idle(1, 32768);
+    mercy.press(0x20, 32768);
+    for _ in 0..63 {
+        if mercy.graph_state(0x10da, 33) {
+            break;
+        }
+        mercy.idle(1, 32768);
+    }
+    assert!(
+        mercy.graph_state(0x10da, 33),
+        "Valkyrie must activate, not merely receive Q"
+    );
+    assert!(
+        mercy
+            .world
+            .body_script
+            .as_mut()
+            .unwrap()
+            .runtime
+            .take_move_requests(mercy.frame)
+            .iter()
+            .any(|request| request.node_rid == 51
+                && request.params == Behaviour::Flight(Flight { control: 1.0 }))
+    );
+    let [x, y, z] = mercy.position();
+    let candidate = |entity, feet| TargetCandidate {
+        entity,
+        movement_parent: None,
+        team: Some(0),
+        dead: false,
+        controller: Some(entity & !1),
+        player: Some(entity & !1),
+        ai: false,
+        ai_control: None,
+        feet,
+        height: 2.0,
+        radius: 0.5,
+        yaw: 0.0,
+        tags: None,
+        health: Some(lucy_script::vitals::Vitals::new(200.0, 0.0, 0.0).health_snapshot()),
+        spawned: Vec::new(),
+        hardpoints: None,
+        published_hero: None,
+        velocity: Some(lucy_script::vm::BodyVelocity::unparented([0.0; 3])),
+        filter: crate::scene::body_filter(
+            lucy_script::vm::BodyRole::Hero,
+            crate::scene::team_bit(0).unwrap(),
+            false,
+        ),
+        eye_position: None,
+        transform: Some(lucy_script::expr::EntityTransform {
+            rows: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            translation: feet,
+        }),
+        model_frames: None,
+    };
+    mercy.world.set_target_candidates(&[
+        candidate(OWNER | 1, [x, y, z]),
+        candidate(ALLY, [x, y, z - 10.0]),
+    ]);
+    // The cast's 0.5 s Wait (10DA rid18) holds the ability slot #33 (rid19),
+    // so no ability starts before 0.5 / 0.016 = 31.25 frames.
+    mercy.idle(32, 32768);
+    mercy.press(BLINK, 32768);
+    let mut pulled = false;
+    let mut coexisted = false;
+    let mut jump_cancelled = false;
+    for _ in 0..125 {
+        let requests = mercy
+            .world
+            .body_script
+            .as_mut()
+            .unwrap()
+            .runtime
+            .take_move_requests(mercy.frame);
+        let moving = requests
+            .iter()
+            .any(|request| matches!(request.params, Behaviour::MoveTo(_)));
+        pulled |= moving;
+        if mercy.graph_state(0x006e, 49) {
+            let rows: Vec<_> = requests
+                .iter()
+                .filter(|request| matches!(request.params, Behaviour::Flight(_)))
+                .collect();
+            assert_eq!(
+                rows.len(),
+                2,
+                "006E's Valkyrie-only .5-second row must coexist with 10DA"
+            );
+            assert!(
+                rows.iter()
+                    .any(|request| request.node_rid == 91 && request.priority == -1.0)
+            );
+            assert!(
+                rows.iter()
+                    .any(|request| request.node_rid == 51 && request.priority == 0.0)
+            );
+            coexisted = true;
+        }
+        // rid63/st34's logical Jump sets#87 and aborts the pull through
+        // rid62; only that authored cancellation takes the slingshot branch.
+        if moving && !jump_cancelled && mercy.graph_state(0x006e, 34) {
+            mercy.step(Command {
+                yaw: 32768,
+                buttons: JUMP,
+                ..Command::default()
+            });
+            jump_cancelled = true;
+        }
+        mercy.idle(1, 32768);
+    }
+    assert!(
+        pulled,
+        "Guardian Angel must acquire the ally and submit its authored #431 MoveTo"
+    );
+    assert!(
+        jump_cancelled,
+        "Guardian Angel's authored jump-cancel listener ran"
+    );
+    assert!(
+        coexisted,
+        "006E rid91/st49 must actually activate under Valkyrie"
+    );
+    assert!(
+        !mercy.graph_state(0x006e, 49),
+        "the authored .5-second extra flight row ended"
+    );
+    assert!(
+        mercy.graph_state(0x10da, 33),
+        "Valkyrie remains active after Guardian Angel"
+    );
 }

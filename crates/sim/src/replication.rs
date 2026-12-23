@@ -2,7 +2,7 @@
 
 use std::{
     borrow::Borrow,
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     io,
     ops::Range,
     sync::Arc,
@@ -1003,16 +1003,16 @@ impl BodyScript {
     }
 
     /// One frame of the body's script, its searches that rewind seeing the
-    /// bodies as `rewind` has them at the command's view. A dead body's
-    /// reports go nowhere (combat.py `Combat.command`: the dead do not
-    /// shoot).
+    /// bodies as `rewind` has them at the command's view. A dead body
+    /// shoots only what its script still reports: the volleys that may fire
+    /// while dead (Junkrat's Total Mayhem; `vm/volleys.rs`
+    /// `report_volley`).
     fn advance(
         &mut self,
         mover: &mut Mover,
         command: Command,
         step: BodyStep,
         rewind: Option<&TargetRewind<'_>>,
-        dead: bool,
     ) -> io::Result<Vec<PosedShot>> {
         if command.frame > self.frame {
             if let Some(rewind) = rewind {
@@ -1051,9 +1051,7 @@ impl BodyScript {
             return Ok(Vec::new());
         }
         if let Some(modifiers) = self.runtime.movement_modifiers() {
-            mover.track_modifiers(command.frame, &modifiers.scalars);
-            mover.track_vectors(command.frame, &modifiers.vectors);
-            mover.track_view_limits(command.frame, modifiers.view_limits);
+            mover.track(command.frame, modifiers);
         } else if self.corrections.is_some() {
             return Err(invalid("body VM lost its movement projection"));
         }
@@ -1072,9 +1070,6 @@ impl BodyScript {
         let shots = self
             .runtime
             .take_shots((step == BodyStep::Posed).then_some(command), mover);
-        if dead {
-            return Ok(hits);
-        }
         for shot in shots {
             match shot {
                 PosedShot::Projectile(shot) => self.launch_projectile(*shot),
@@ -4284,9 +4279,7 @@ impl WorldDelivery {
             script.stream.retire();
             if let Some(mover) = &mut self.mover {
                 let frame = mover.pose().frame.unwrap_or(script.frame);
-                mover.track_modifiers(frame, &BTreeMap::new());
-                mover.track_vectors(frame, &BTreeMap::new());
-                mover.track_view_limits(frame, None);
+                mover.track(frame, &MovementModifiers::default());
             }
             if let Some(projectiles) = &mut script.projectiles {
                 self.queue_projectiles(script.id, projectiles.retire())
@@ -5127,7 +5120,10 @@ impl WorldDelivery {
                 let pose = mover.pose();
                 scene.player_target(hero, pose.position, pose.yaw, mover.crouched())
             },
-            velocity: Some(mover.pose().velocity),
+            velocity: Some(lucy_script::vm::BodyVelocity {
+                world: mover.pose().velocity,
+                stored: mover.record().velocity,
+            }),
             dead: self.death.is_some(),
             health: vitals.map(Vitals::health_snapshot),
             tags: scene.body_tags(hero.body),
@@ -5269,11 +5265,16 @@ impl WorldDelivery {
             .filter(|script| script.id == body.id)
         {
             Some(script) => {
-                let result = script.runtime.vitals_mut()?.damage_with_floor(
-                    amount,
-                    source,
-                    unkillable,
-                    tags.pools(),
+                let vitals = script.runtime.vitals_mut()?;
+                let result = vitals.damage_with_floor(amount, source, unkillable, tags.pools());
+                tracing::debug!(
+                    target: "lucy::hits",
+                    "{:08X} took {:.3} of {:.3} from {:08X}, {:.1} left",
+                    body.id.entity,
+                    result.dealt,
+                    hit.amount,
+                    hit.shooter.source,
+                    vitals.total()
                 );
                 if result.dealt > 0.0 {
                     failure = script.runtime.health_changed().err();
@@ -5920,8 +5921,7 @@ impl WorldDelivery {
                     && let Some(mover) = self.mover.as_mut()
                     && let Some(modifiers) = script.runtime.movement_modifiers()
                 {
-                    mover.track_modifiers(script.frame, &modifiers.scalars);
-                    mover.track_vectors(script.frame, &modifiers.vectors);
+                    mover.track(script.frame, modifiers);
                 }
                 played
             }
@@ -7272,10 +7272,8 @@ impl WorldDelivery {
                     },
                     |input| repeated(input, frame),
                 );
-                if let Err(error) = script.advance(mover, held, step, rewind, dead) {
-                    mover.track_modifiers(frame, &BTreeMap::new());
-                    mover.track_vectors(frame, &BTreeMap::new());
-                    mover.track_view_limits(frame, None);
+                if let Err(error) = script.advance(mover, held, step, rewind) {
+                    mover.track(frame, &MovementModifiers::default());
                     pending.gap = ScriptGap::default();
                     failed = Some(error.to_string());
                     break;
@@ -7285,11 +7283,11 @@ impl WorldDelivery {
         if dead {
             used += mover
                 .step_pending_with(&mut pending.poses, budget - used, |mover, command| {
-                    if let Some(script) = script.as_mut().filter(|_| failed.is_none())
-                        && let Err(error) =
-                            script.advance(mover, command, BodyStep::Posed, rewind, true)
-                    {
-                        failed = Some(error.to_string());
+                    if let Some(script) = script.as_mut().filter(|_| failed.is_none()) {
+                        match script.advance(mover, command, BodyStep::Posed, rewind) {
+                            Ok(hits) => shots.extend(hits),
+                            Err(error) => failed = Some(error.to_string()),
+                        }
                     }
                     Ok(())
                 })
@@ -7379,7 +7377,7 @@ impl WorldDelivery {
                     .finish_move(*request, *end == MoveEnd::Arrived, command.frame)
             });
             let advanced =
-                ended.and_then(|()| script.advance(mover, command, BodyStep::Posed, rewind, false));
+                ended.and_then(|()| script.advance(mover, command, BodyStep::Posed, rewind));
             match advanced {
                 Ok(hits) => {
                     shots.extend(hits);
@@ -7396,9 +7394,7 @@ impl WorldDelivery {
                     }
                 }
                 Err(error) => {
-                    mover.track_modifiers(command.frame, &BTreeMap::new());
-                    mover.track_vectors(command.frame, &BTreeMap::new());
-                    mover.track_view_limits(command.frame, None);
+                    mover.track(command.frame, &MovementModifiers::default());
                     failed = Some(error.to_string());
                 }
             }

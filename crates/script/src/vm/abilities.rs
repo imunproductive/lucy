@@ -145,6 +145,15 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 .is_some_and(|value| truthy(&value))
     }
 
+    /// Whether a boolean field of the node that is false when unset is true.
+    pub(super) fn flag_set(&mut self, key: StateKey, node: &Node, name: &str) -> bool {
+        let config = field(&node.fields, name);
+        !config.is_null()
+            && self
+                .evaluate(key.instance, node, config, Some(key))
+                .is_some_and(|value| truthy(&value))
+    }
+
     pub(super) fn ability_stack_allows(&mut self, key: StateKey, node: &Node, name: &str) -> bool {
         let config = field(&node.fields, name);
         if config.is_null() {
@@ -183,18 +192,24 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             .state(usize::from(key.raw))
             .expect("ability state");
         self.settle_cooldown(key, node, depth)?;
-        if self.machine.owner_dead {
-            return self.stop_ability(key, node, depth);
-        }
-        let Some(buttons) = self.ability_buttons(key, node) else {
-            return Ok(());
-        };
         let active_flag = if ability_is_stacked(node) {
             ABILITY_PUSHED
         } else {
             ABILITY_RUNNING
         };
-        if flags & active_flag != 0 {
+        let running = flags & active_flag != 0;
+        // A dead body starts and keeps no ability (the start check
+        // 0x7FF789BB8D20 and the keep check 0x7FF789BB87E0) but one whose
+        // `m_C558D07B` lets it start while dead or whose `m_E9420655` lets
+        // it go on: of the game's 115 only Lúcio's `073A` rid22 goes on.
+        let while_dead = if running { "m_E9420655" } else { "m_C558D07B" };
+        if self.machine.owner_dead && !self.flag_set(key, node, while_dead) {
+            return self.stop_ability(key, node, depth);
+        }
+        let Some(buttons) = self.ability_buttons(key, node) else {
+            return Ok(());
+        };
+        if running {
             self.keep_ability(key, node, flags, buttons, depth)
         } else {
             self.try_start_ability(key, node, flags, buttons, depth)
@@ -255,13 +270,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             flags &= !ABILITY_HELD;
             self.set_ability_flags(key, flags);
         }
-        let keep_held = field(&node.fields, "m_755F9921");
-        if hold == 0
-            || (!keep_held.is_null()
-                && self
-                    .evaluate(key.instance, node, keep_held, Some(key))
-                    .is_some_and(|value| truthy(&value)))
-        {
+        if hold == 0 || self.flag_set(key, node, "m_755F9921") {
             if stop != 0 && self.take_ability_press(key, node, stop, false) {
                 if stop == start {
                     self.set_ability_flags(key, flags | ABILITY_HELD);
@@ -297,10 +306,10 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
     /// a press while another ability holds the stack at the same priority
     /// starts this one when that one ends (Rocket Punch pressed during
     /// Rising Uppercut, Rising Uppercut pressed in the punch's last
-    /// frames). Not modelled: the client's flag 8, the hold button's latch,
-    /// which its code only reads and clears (the server's frames set it),
-    /// and the stun gate (`m_C558D07B` false and the entity's
-    /// 0x7FF789B2CC30).
+    /// frames). The gate for a dead body (0x7FF789B2CC30) is in
+    /// [`Self::activate_ability`]. Not modelled: the client's flag 8, the
+    /// hold button's latch, which its code only reads and clears (the
+    /// server's frames set it).
     pub(super) fn try_start_ability(
         &mut self,
         key: StateKey,
