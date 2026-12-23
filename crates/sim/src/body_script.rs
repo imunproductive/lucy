@@ -683,8 +683,9 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         Some(vitals.cumulative_component())
     }
 
-    fn placed(&mut self, pose: Movement) {
+    fn placed(&mut self, pose: Movement) -> io::Result<()> {
         self.positioned(pose, pose.velocity, pose.parent, true);
+        self.component.placed(&mut self.world).map_err(unsupported)
     }
 
     fn take_target_tags_update(&mut self) -> Option<EntityComponent> {

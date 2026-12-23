@@ -6450,7 +6450,7 @@ fn slow_a_practice_vs_ai_match_plays_its_ai_heroes_to_the_end() {
     use lucy_script::vm::Unknowns;
     use lucy_sim::{
         ai::{Difficulty, ROSTER},
-        match_flow::ASSAULT,
+        match_flow::{ASSAULT, Phase},
         scene_assets::SceneAssets,
     };
 
@@ -6579,8 +6579,20 @@ fn slow_a_practice_vs_ai_match_plays_its_ai_heroes_to_the_end() {
     );
 
     // The match: a sample of the bodies every quarter second until the
-    // player's game goes home.
-    let deadline = server.now() + Duration::from_secs(900);
+    // player's game goes home. Without overtime it is over within `0F4A`'s
+    // own times: 30 s to assemble, 45 s of setup, 240 s for A, 180 s more
+    // for B and the match end's cards (56.4 s, below), 551.4 s. Overtime has
+    // no limit of its own: it lasts while an attacker is on the point, whose
+    // areas reach 9.7 m (A) and 11.9 m (B) from its middle, and once none is
+    // its fuse (#6971) burns out in 5 s.
+    const SAMPLE: Duration = Duration::from_millis(250);
+    const FUSE: Duration = Duration::from_secs(5);
+    let points: Vec<_> = map
+        .objectives_of(ObjectiveKind::Point)
+        .map(|point| point.position)
+        .collect();
+    let started = server.now();
+    let (mut overtime, mut unheld) = (Duration::ZERO, Duration::ZERO);
     let mut samples = Vec::new();
     let mut next_sample = server.now();
     let mut home = false;
@@ -6592,12 +6604,38 @@ fn slow_a_practice_vs_ai_match_plays_its_ai_heroes_to_the_end() {
             .is_some_and(|(messages, _)| messages.iter().any(|message| message.id == 20304));
         if server.now() >= next_sample {
             let bodies = server.bodies(MATCH).unwrap();
+            let matches = server.snapshot().unwrap();
+            if let Some(flow) = matches
+                .iter()
+                .find(|playing| playing.id == MATCH)
+                .map(|playing| &playing.flow)
+                .filter(|flow| flow.overtime && flow.phase == Some(Phase::Round))
+            {
+                let point = points[(flow.objective as usize).min(points.len() - 1)];
+                let held = bodies.iter().any(|body| {
+                    Some(body.team) == flow.attackers
+                        && body.position.is_some_and(|feet| flat(feet, point) < 12.0)
+                });
+                overtime += SAMPLE;
+                unheld = if held {
+                    Duration::ZERO
+                } else {
+                    unheld + SAMPLE
+                };
+                assert!(
+                    unheld <= FUSE + SAMPLE,
+                    "overtime with no attacker on the point"
+                );
+            }
             if !bodies.is_empty() {
                 samples.push(bodies);
             }
-            next_sample += Duration::from_millis(250);
+            next_sample += SAMPLE;
         }
-        assert!(server.now() < deadline, "waiting for the end of the match");
+        assert!(
+            server.now() - started < Duration::from_secs(552) + overtime,
+            "waiting for the end of the match, {overtime:?} of it overtime"
+        );
     }
 
     // The AI heroes are other players to the player's game: a card with

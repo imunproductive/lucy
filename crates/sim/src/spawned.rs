@@ -825,6 +825,13 @@ impl SpawnedEntities {
         self.settle(self.frame);
     }
 
+    /// Whether `end.sender`, one of these, holds the message to the target
+    /// now ([`lucy_script::vm::Component::held_sends`]).
+    pub fn holds_send(&self, end: &MessageEnd) -> bool {
+        self.actors()
+            .any(|actor| actor.entity == end.sender && actor.component.held_sends().contains(end))
+    }
+
     pub fn end_message(&mut self, end: &MessageEnd) {
         for item in &mut self.spawned {
             if end.target == item.actor.entity {

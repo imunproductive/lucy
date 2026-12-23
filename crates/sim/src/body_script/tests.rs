@@ -91,7 +91,7 @@ fn player_natives_follow_the_verified_owner_and_override_shapes() {
         position: [55.166_992_187_5, 0.584_960_937_5, 18.678_710_937_5],
         ..Movement::default()
     };
-    runtime.placed(pose);
+    runtime.placed(pose).unwrap();
     assert_eq!(
         evaluate(&mut runtime, &velocity),
         Ok(Value::Vector([0.0; 3]))
@@ -1582,7 +1582,7 @@ fn a_body_that_dies_raises_its_dead_flag() {
         yaw: 16384,
         ..spawn.pose
     };
-    runtime.placed(revived_pose);
+    runtime.placed(revived_pose).unwrap();
     runtime.health_changed().unwrap();
     assert_eq!(runtime.vitals().unwrap().total(), total);
     assert_eq!(flag(&runtime), Some(Value::Bool(false)));

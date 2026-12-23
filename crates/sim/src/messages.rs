@@ -41,12 +41,18 @@ use crate::{
 pub const MAX_MESSAGES: usize = 256;
 
 /// What a tick's [`deliver`] left for the next: the messages over its
-/// [`MAX_MESSAGES`], and the tick's ends behind them (an end never goes
-/// before the message it ends).
+/// [`MAX_MESSAGES`], and the tick's ends behind them.
 #[derive(Default)]
 pub struct Backlog {
     messages: Vec<GameMessage>,
     ends: Vec<MessageEnd>,
+}
+
+impl Backlog {
+    /// The sends of an entity that left the room end with the next tick's.
+    pub fn end(&mut self, ends: Vec<MessageEnd>) {
+        self.ends.extend(ends);
+    }
 }
 
 /// Some of the room's entities that run graphs.
@@ -59,6 +65,10 @@ pub trait Recipients {
     /// A persistent sender let its message to `end.target`, one of these,
     /// go.
     fn end(&mut self, end: &MessageEnd);
+    /// Whether `end.sender`, one of these, holds the message to the target
+    /// now: it sent it again after that end, or another of its states holds
+    /// it too.
+    fn holds(&self, end: &MessageEnd) -> bool;
     /// A persistent sender that `update.target`, one of these, holds
     /// changed its parameters; these route none by default.
     fn update(&mut self, _update: &GameMessage) {}
@@ -165,24 +175,25 @@ pub fn deliver(
     queue.retain(|message| {
         message.target == EVERY_ENTITY || recipients.iter().any(|group| group.runs(message.target))
     });
-    // A persistent send that ended this tick while another of the same
-    // sender, target and message waits to be delivered (`0F4A` holds `079E`
-    // to its objective in setup, and again from the round's state as the
-    // setup's ends) ends first, so the receiver takes the new one, even when
-    // the new one waits past the cap. [Assumption: a send that began and
-    // ended within one tick while another like it began is not met.]
-    let (first, later): (Vec<MessageEnd>, Vec<MessageEnd>) = ends.into_iter().partition(|end| {
-        queue.iter().any(|message| {
+    // A persistent sender is a live entry of the client's message registry
+    // (`0x7FF789CAA770`), which a receiver looks up once a frame
+    // (GameMessages.md "When"), so only what a sender holds as the tick is
+    // routed counts, the last of its sends and ends. Ended and sent again
+    // (`0F4A`'s `0919` and `079E` as an objective starts): the receiver finds
+    // the same sender and takes the new parameters without going idle
+    // (`0x7FF789C614B0`). Sent and ended: it finds no sender, so the message
+    // goes with its end. No graph sends one message both persistently and
+    // once, so a message that waits beside an end is the persistent one.
+    backlog.ends.extend(ends);
+    backlog
+        .ends
+        .retain(|end| !recipients.iter().any(|group| group.holds(end)));
+    queue.retain(|message| {
+        !backlog.ends.iter().any(|end| {
             (message.sender, message.target, message.message)
                 == (end.sender, end.target, end.message)
         })
     });
-    for end in first {
-        if let Some(group) = recipients.iter_mut().find(|group| group.runs(end.target)) {
-            group.end(&end);
-        }
-    }
-    backlog.ends.extend(later);
     if queue.len() > MAX_MESSAGES {
         backlog.messages = queue.split_off(MAX_MESSAGES);
         eprintln!(
@@ -281,6 +292,10 @@ impl Recipients for Players<'_, '_> {
         }
     }
 
+    fn holds(&self, end: &MessageEnd) -> bool {
+        self.worlds.iter().any(|world| world.holds_send(end))
+    }
+
     fn entities(&self) -> Vec<u32> {
         self.worlds
             .iter()
@@ -308,6 +323,11 @@ impl Recipients for Bots<'_> {
         self.scripts.end_message(end);
     }
 
+    /// The bots' worlds report no ends.
+    fn holds(&self, _end: &MessageEnd) -> bool {
+        false
+    }
+
     fn entities(&self) -> Vec<u32> {
         self.scripts.entities()
     }
@@ -324,6 +344,12 @@ impl Recipients for PlacedScripts {
 
     fn end(&mut self, end: &MessageEnd) {
         self.end_message(end);
+    }
+
+    fn holds(&self, end: &MessageEnd) -> bool {
+        self.world()
+            .and_then(|world| world.entity(end.sender))
+            .is_some_and(|placed| placed.holds_send(end))
     }
 
     fn update(&mut self, update: &GameMessage) {
@@ -355,6 +381,10 @@ impl Recipients for SpawnedEntities {
         self.end_message(end);
     }
 
+    fn holds(&self, end: &MessageEnd) -> bool {
+        self.holds_send(end)
+    }
+
     fn entities(&self) -> Vec<u32> {
         SpawnedEntities::entities(self)
     }
@@ -371,6 +401,10 @@ impl Recipients for ModeRunner {
 
     fn end(&mut self, end: &MessageEnd) {
         self.end_message(end);
+    }
+
+    fn holds(&self, end: &MessageEnd) -> bool {
+        self.holds_send(end)
     }
 
     /// The mode entity's own instances take its broadcasts from the VM.
@@ -392,6 +426,8 @@ mod tests {
         entities: BTreeSet<u32>,
         taken: Vec<(u32, u64)>,
         ended: Vec<(u32, u64)>,
+        /// What these hold to others.
+        sends: Vec<MessageEnd>,
     }
 
     impl Group {
@@ -400,6 +436,7 @@ mod tests {
                 entities: entities.iter().copied().collect(),
                 taken: Vec::new(),
                 ended: Vec::new(),
+                sends: Vec::new(),
             }
         }
     }
@@ -426,6 +463,10 @@ mod tests {
             self.ended.push((end.target, end.message));
         }
 
+        fn holds(&self, end: &MessageEnd) -> bool {
+            self.sends.contains(end)
+        }
+
         fn entities(&self) -> Vec<u32> {
             self.entities.iter().copied().collect()
         }
@@ -438,6 +479,76 @@ mod tests {
             message,
             parameters: Variables::new(),
         }
+    }
+
+    /// The last of a sender's sends and ends in a tick counts. Sent and
+    /// ended (a reviving body's `08AE` to the capture point he died on), its
+    /// target sees neither and holds nothing; ended and sent again (`0F4A`'s
+    /// `0919` for the next objective), it gets the new one with no end
+    /// between. A send of another message, or to another entity, ends.
+    #[test]
+    fn a_ticks_last_send_or_end_counts() {
+        let end = |target, message| MessageEnd {
+            sender: 0x20,
+            target,
+            message,
+        };
+        for held in [false, true] {
+            let mut mode = Group::new(&[0x20]);
+            let mut placed = Group::new(&[1, 2]);
+            if held {
+                mode.sends.push(end(1, 0x0919));
+            }
+            deliver(
+                &mut Backlog::default(),
+                vec![mail(0x20, 1, 0x0919)],
+                vec![end(1, 0x0919), end(2, 0x0919), end(1, 0x079e)],
+                &mut [&mut mode, &mut placed],
+            );
+            let others = [(2, 0x0919), (1, 0x079e)];
+            if held {
+                assert_eq!(placed.taken, [(1, 0x0919)]);
+                assert_eq!(placed.ended, others);
+            } else {
+                assert_eq!(placed.taken, []);
+                assert_eq!(placed.ended, [(1, 0x0919), others[0], others[1]]);
+            }
+        }
+    }
+
+    /// The same past the tick's MAX_MESSAGES: a send that waits for the next
+    /// tick is dropped when its sender ends it meanwhile, and an end that
+    /// waits is dropped when its sender sends again meanwhile.
+    #[test]
+    fn a_waiting_send_or_end_gives_way_to_the_next_ticks() {
+        let end = |target| MessageEnd {
+            sender: 0x20,
+            target,
+            message: 7,
+        };
+        let mut mode = Group::new(&[0x20]);
+        let mut placed = Group::new(&[1, 2, 3]);
+        let mut backlog = Backlog::default();
+        let mut messages = vec![mail(0x20, 3, 9); MAX_MESSAGES];
+        messages.push(mail(0x20, 1, 7));
+        deliver(
+            &mut backlog,
+            messages,
+            vec![end(2)],
+            &mut [&mut mode, &mut placed],
+        );
+        assert_eq!(placed.taken, vec![(3, 9); MAX_MESSAGES]);
+        assert_eq!(placed.ended, []);
+        placed.taken.clear();
+        mode.sends.push(end(2));
+        deliver(
+            &mut backlog,
+            vec![mail(0x20, 2, 7)],
+            vec![end(1)],
+            &mut [&mut mode, &mut placed],
+        );
+        assert_eq!(placed.taken, [(2, 7)]);
+        assert_eq!(placed.ended, [(1, 7)]);
     }
 
     /// A held broadcast reaches every entity once, entities that start later
