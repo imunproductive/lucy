@@ -23,7 +23,7 @@ use super::{
         LocomotionCommand, LocomotionEvaluation, MovementInput, NativeAngles, ParameterView,
         SelectedRequest, SelectedRequests, UpdateInput, WorldProduced, WorldProducer,
     },
-    eval::{EvalError, Evaluator, History, Inputs, NativeSwitches, Op, RenderRules},
+    eval::{EvalError, Evaluator, Inputs, NativeSwitches, Op, RenderRules},
     frames::{FramePool, PoseKey},
     hit::{HitPose, HitRig},
     requests::{
@@ -281,7 +281,6 @@ impl<'a> LocomotionEvaluation for Locomotion<'a> {
         let inputs = Inputs {
             parameters: self.cells,
             catalog: self.catalog,
-            history: None,
         };
         let ops = match self.evaluator.emit(&pose.set, &inputs, self.switches) {
             Ok(ops) => ops,
@@ -424,8 +423,6 @@ pub struct BodyPose {
     published: Arc<ModelFrames>,
     /// The body's hit list; None: it keeps its static shapes.
     hit_rig: Option<Arc<HitRig>>,
-    /// The movement categories and headings of the last ticks.
-    history: History,
     /// The pose shots at this command frame meet ([`super::hit`]).
     hit: Option<Arc<HitPose>>,
     /// The first failure is logged; later ones of the same kind are not.
@@ -543,7 +540,6 @@ impl BodyPose {
             switches,
             published: Arc::clone(rest),
             hit_rig: None,
-            history: History::default(),
             hit: None,
             reported: false,
             pose,
@@ -586,7 +582,9 @@ impl BodyPose {
     /// (`lucy_wire::entity::write_movement`): the requests stay empty and
     /// what only the block or the live update writes stays 0 (the landing
     /// impact 43, the turn residual 182, the gait phases 429/705, the
-    /// graph-held categories 228/229/1411).
+    /// graph-held categories 228/229/1411). The history the selectors would
+    /// crossfade over (`B221E0`) is filled from the same block and stays
+    /// empty, so the pose changes at once with the movement category.
     fn hit_pose_of(&mut self, movement: &MovementInput) -> Option<Arc<HitPose>> {
         let rig = Arc::clone(self.hit_rig.as_ref()?);
         let input = UpdateInput {
@@ -600,16 +598,9 @@ impl BodyPose {
             bypass_base: false,
             disable_air_category: false,
         };
-        let row = self
-            .biped
-            .reconstruct_record(&input, &mut Angles)
-            .and_then(|()| biped::history_row(movement, TICK_QUANTUM_US, &mut Angles));
-        match row {
-            Ok(row) => self.history.push(row),
-            Err(error) => {
-                self.report(format_args!("hit pose record: {error:?}"));
-                return None;
-            }
+        if let Err(error) = self.biped.reconstruct_record(&input, &mut Angles) {
+            self.report(format_args!("hit pose record: {error:?}"));
+            return None;
         }
         let compiled = self.pose.set.compiled.as_ref().expect("checked at new");
         let biped = &self.biped;
@@ -621,11 +612,7 @@ impl BodyPose {
             &RequestInputs::default(),
             &AuxRows::default(),
         );
-        Some(Arc::new(HitPose::new(
-            rig,
-            cells.into_boxed_slice(),
-            self.history,
-        )))
+        Some(Arc::new(HitPose::new(rig, cells.into_boxed_slice())))
     }
 
     /// The parameter cells of the last publication, by compiled declaration.
@@ -730,7 +717,6 @@ impl BodyPose {
         let inputs = Inputs {
             parameters: &self.cells,
             catalog: &self.catalog.catalog,
-            history: None,
         };
         match self.evaluator.evaluate_with(
             &self.pose.set,

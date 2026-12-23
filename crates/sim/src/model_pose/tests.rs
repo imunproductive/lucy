@@ -244,7 +244,6 @@ fn evaluate(
     let inputs = Inputs {
         parameters: &parameters,
         catalog: &catalog.catalog,
-        history: None,
     };
     let composed = evaluator
         .evaluate_with(&pose.set, &inputs, NATIVE_SWITCHES, rules)
@@ -348,7 +347,6 @@ fn brigitte_bone_44(catalog: &PoseCatalog, cells: &[u64; 31]) -> super::math::Sq
     let inputs = Inputs {
         parameters: &parameters,
         catalog: &catalog.catalog,
-        history: None,
     };
     let composed = evaluator
         .evaluate(&pose.set, &inputs, NATIVE_SWITCHES)

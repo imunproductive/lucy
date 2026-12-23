@@ -931,6 +931,9 @@ pub fn write_movement(
     delta(out, i64::from(state.spring[0]), &[8, 12, 17])?;
     delta(out, speed, &[8, 10, 24])?;
     delta(out, i64::from(state.spring[1]), &[8, 12, 17])?;
+    // The animation block: without it the client tests shots on a pose that
+    // lacks the target's gait, turn and requests, and so does
+    // `BodyPose::hit_pose_of` in lucy-sim. Change both together.
     out.bit(false); // +384
     out.bit(state.fall != 0.0);
     if state.fall != 0.0 {

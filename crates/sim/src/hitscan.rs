@@ -2119,7 +2119,6 @@ mod tests {
         use crate::model_pose::body::{NATIVE_SWITCHES, PACK, PoseCatalog, PoseSource, PoseTick};
 
         type Shot = (u32, f64, Vec3, Option<Vec3>);
-        #[expect(clippy::excessive_precision, reason = "the client's own f32 values")]
         const SHOTS: [Shot; 19] = [
             (
                 2538,
@@ -2313,9 +2312,30 @@ mod tests {
                     .map(|k| (met[k] - ORIGIN[k]) * direction[k])
                     .sum::<f64>();
                 let (distance, critical) = entered.expect("the client's round met him");
+                // The shape his point lies on, and how squarely he met it.
+                let (off, square) = seen
+                    .placed()
+                    .map(|(a, b, radius, ..)| {
+                        let axis: Vec3 = std::array::from_fn(|k| b[k] - a[k]);
+                        let from_a: Vec3 = std::array::from_fn(|k| met[k] - a[k]);
+                        let dot = |u: Vec3, v: Vec3| (0..3).map(|k| u[k] * v[k]).sum::<f64>();
+                        let share = if dot(axis, axis) > 0.0 {
+                            (dot(from_a, axis) / dot(axis, axis)).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        let out: Vec3 = std::array::from_fn(|k| from_a[k] - axis[k] * share);
+                        let length = dot(out, out).sqrt();
+                        ((length - radius).abs(), dot(out, *direction).abs() / length)
+                    })
+                    .min_by(|one, other| one.0.total_cmp(&other.0))
+                    .unwrap();
+                assert!(off < 0.002, "{frame}: {off} m off the shape");
+                // A surface moved by e is met e / cos(angle to its normal)
+                // sooner or later along the ray.
                 assert!(
-                    (distance - along).abs() < 0.002,
-                    "{frame}: {distance} m, the client's {along} m"
+                    (distance - along).abs() < 0.002 / square,
+                    "{frame}: {distance} m, the client's {along} m, met at {square}"
                 );
                 assert_eq!(critical, Some(true), "{frame}");
                 let present = now.entry(ORIGIN, *direction, 12.0, 0.0);
@@ -2325,6 +2345,134 @@ mod tests {
         assert!(shots.next().is_none());
         // The rewound pose is what agrees, not the pose of the command.
         assert!(moved > 0.01, "{moved}");
+    }
+
+    #[test]
+    #[ignore = "scratch"]
+    fn scratch_counts() {
+        use crate::model_pose::body::{NATIVE_SWITCHES, PACK, PoseCatalog, PoseSource, PoseTick};
+        let data = lucy_testkit::runtime_dir().join("data");
+        let catalog = Arc::new(PoseCatalog::load(data.join(PACK)).unwrap());
+        let hitboxes =
+            crate::hitboxes::HitboxCatalog::load(data.join("game_hitboxes_174.json")).unwrap();
+        let list = |t: &str| -> Vec<f64> { t.split(',').map(|x| x.parse().unwrap()).collect() };
+        let v3 = |t: &str| -> Vec3 { list(t).try_into().unwrap() };
+        let shots = fs::read_to_string("D:/Temp/soldierspread/shots.txt").unwrap();
+        let moves = fs::read_to_string("D:/Temp/soldierspread/moves.txt").unwrap();
+        let mut poses: HashMap<(String, String), HashMap<u32, Arc<HitPose>>> = HashMap::new();
+        let mut current = (String::new(), None);
+        for line in moves.lines() {
+            let p: Vec<&str> = line.split(' ').collect();
+            let key = format!("{} {}", p[0], p[1]);
+            let guid = u64::from_str_radix(p[2], 16).unwrap();
+            if current.0 != key {
+                let pose = catalog.body(guid).unwrap();
+                let rig = HitRig::new(
+                    Arc::clone(&pose),
+                    Arc::clone(&catalog),
+                    NATIVE_SWITCHES,
+                    hitboxes.on_bones(guid).unwrap(),
+                    hitboxes.for_body(guid).unwrap(),
+                )
+                .unwrap();
+                let body = PoseSource {
+                    catalog: Arc::clone(&catalog),
+                    pose,
+                    rest: hitboxes.model_frames(guid).unwrap(),
+                    switches: NATIVE_SWITCHES,
+                    hit: Some(Arc::new(rig)),
+                };
+                current = (key, Some(body.start().unwrap()));
+            }
+            let body = current.1.as_mut().unwrap();
+            let frame: u32 = p[3].parse().unwrap();
+            let flags: u32 = p[4].parse().unwrap();
+            let speed = list(p[6])[1] as f32;
+            let (mut movement, mut terrain) = crate::model_pose::tests::standing(frame);
+            movement.last_input_frame = 0;
+            movement.flags = flags;
+            movement.world_velocity[1] = speed;
+            movement.vertical_velocity = speed;
+            movement.encoded_pitch = match (p[0], p[1]) {
+                ("aim1", "A0000201") => -574,
+                ("aim1", _) => -8116,
+                _ => 0,
+            };
+            terrain.flags = flags;
+            body.tick(PoseTick {
+                frame,
+                movement,
+                terrain,
+                scene: None,
+                events: &[],
+                categories: [0; 3],
+            });
+            poses
+                .entry((p[0].to_owned(), p[1].to_owned()))
+                .or_default()
+                .insert(frame, Arc::clone(body.hit_pose().unwrap()));
+        }
+        let word = |hit: Option<(f64, bool, u64)>| match hit {
+            None => "miss".to_owned(),
+            Some((_, true, _)) => "head".to_owned(),
+            Some((_, false, _)) => "body".to_owned(),
+        };
+        for line in shots.lines() {
+            let p: Vec<&str> = line.split(' ').collect();
+            let frame: u32 = p[1].parse().unwrap();
+            let view = f64::from(frame) - p[2].parse::<f64>().unwrap();
+            let (origin, direction, met) = (v3(p[3]), v3(p[4]), v3(p[6]));
+            let along = (0..3)
+                .map(|k| (met[k] - origin[k]) * direction[k])
+                .sum::<f64>();
+            let length = if p[5] == "7" { along + 1.0 } else { along };
+            let (mut new, mut old) = (None, None);
+            let mut client = None;
+            for target in p[9].split(';').filter(|t| !t.is_empty()) {
+                let t: Vec<&str> = target.split('/').collect();
+                let guid = u64::from_str_radix(t[1], 16).unwrap();
+                let from = |shapes| TargetPose {
+                    feet: v3(t[2]),
+                    yaw: t[3].parse::<f64>().unwrap().to_radians(),
+                    shapes: Some(shapes),
+                    ..standing(0.0, 0.0)
+                };
+                let ticks = &poses[&(p[0].to_owned(), t[0].to_owned())];
+                let at = |frame: u32| Arc::clone(&ticks[&frame]);
+                let tick = view.floor() as u32;
+                let live = from(HitShapes::Posed {
+                    ticks: [at(tick), at(tick + 1)],
+                    share: view.fract(),
+                });
+                let rest = from(HitShapes::Placed(hitboxes.for_body(guid).unwrap()));
+                for (best, pose) in [(&mut new, &live), (&mut old, &rest)] {
+                    if let Some((distance, critical)) = pose.entry(origin, direction, length, 0.0) {
+                        let hit = (distance, critical.unwrap(), guid);
+                        if best.is_none_or(|best: (f64, bool, u64)| distance < best.0) {
+                            *best = Some(hit);
+                        }
+                    }
+                }
+                if p[5] == "7" {
+                    for (a, b, radius, critical, _) in live.placed() {
+                        let off = (segment_distance(met, a, b) - radius).abs();
+                        if client.is_none_or(|best: (f64, bool, u64)| off < best.0) {
+                            client = Some((off, critical, guid));
+                        }
+                    }
+                }
+            }
+            println!(
+                "COUNT {} {frame} {} client {} new {} old {} logged {} off {:.4}",
+                p[0],
+                p[9].split('/').nth(1).unwrap_or("none"),
+                word(client),
+                word(new),
+                word(old),
+                p[8],
+                client.map_or(0.0, |client| client.0),
+            );
+        }
     }
 
     /// A bot's shapes are posed each tick; a rewound shot meets the pose
