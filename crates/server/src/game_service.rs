@@ -67,7 +67,7 @@ use lucy_lobby::handoff::Handoff;
 use lucy_script::{snapshot::ProjectedSnapshot, vm::GameMessage};
 use lucy_sim::{
     ai::Difficulty,
-    combat::{BotReplacement, Combat},
+    combat::Combat,
     egress::GameEgress,
     instance::{RETAIL_QUANTA, TOURNAMENT_QUANTA},
     match_flow::{MatchFlow, Timers},
@@ -1028,8 +1028,6 @@ const LATENCY_STEP: u16 = 20;
 #[derive(Default)]
 struct CombatUi {
     notices: VecDeque<CombatNotice>,
-    last_notice_by_entity: HashMap<u32, u32>,
-    replacements: VecDeque<(Duration, BotReplacement)>,
     /// The frame of the last hit notice queued: the client's hit list drops
     /// a hit older than its last entry (leafall903/ORPHEUS `server.py`
     /// `_promote_combat_notice`), and held notices can leave out of order.

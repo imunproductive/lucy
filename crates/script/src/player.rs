@@ -31,9 +31,9 @@ use crate::{
     vm::{
         AssistLink, AuraChange, BodyEffects, BodyMove, CombatMod, DEAD_FILTER_BIT, DummyBot,
         EntityCreation, EnvironmentCredit, GameMessage, HealthChange, Knockback, MapRays,
-        MessageEnd, ParentWrite, Pickup, PlayRequest, RaisedCriteria, ScopeChange, SeenBodies,
-        SeenBody, Site, TargetCandidate, TargetTagEffect, TrackedStat, Unknowns, VoiceRequest,
-        World,
+        MessageEnd, ParentWrite, Pickup, PlayRequest, RaisedCriteria, RevivePlacement, ScopeChange,
+        SeenBodies, SeenBody, Site, TargetCandidate, TargetTagEffect, TrackedStat, Unknowns,
+        VoiceRequest, World,
     },
     wheel::{Cosmetic, Cosmetics},
     wire::{Value, Variables},
@@ -453,10 +453,10 @@ impl World for PlayerWorld {
         true
     }
 
-    /// The body's own revival waits for the match
-    /// ([`Self::take_revive`]), which brings it back where it lies.
-    fn revive(&mut self, _site: Site, body: u32) -> bool {
-        if body != self.entity {
+    /// Workshop self-revival brings the body back where it lies. Explicit
+    /// placement is declined until the player's native mover supports it.
+    fn revive(&mut self, _site: Site, body: u32, placement: RevivePlacement) -> bool {
+        if body != self.entity || placement.position.is_some() || placement.heading.is_some() {
             return false;
         }
         self.revive = true;
@@ -1652,6 +1652,38 @@ mod tests {
             world.related_entity(site, EntityRelation::PossessedBody, CASTER_CONTROLLER),
             None,
         );
+    }
+
+    #[test]
+    fn self_revival_keeps_workshop_support_but_declines_explicit_placement() {
+        let graphs =
+            GraphStore::from_json(br#"{"version":1,"graphs":[],"bodies":{},"missing":[]}"#)
+                .unwrap();
+        let mut world = PlayerWorld::new(Arc::new(graphs), CONTROLLER, BODY, 0, 0, 0);
+        let site = Site {
+            entity: BODY,
+            instance: 1,
+            graph: 0x0c8e,
+            node: None,
+        };
+        for placement in [
+            RevivePlacement {
+                position: Some([1.0, 2.0, 3.0]),
+                heading: None,
+            },
+            RevivePlacement {
+                position: None,
+                heading: Some(90.0),
+            },
+        ] {
+            assert!(!world.revive(site, BODY, placement));
+            assert!(!world.take_revive());
+        }
+        assert!(!world.revive(site, CONTROLLER, RevivePlacement::default()));
+        assert!(!world.take_revive());
+        assert!(world.revive(site, BODY, RevivePlacement::default()));
+        assert!(world.take_revive());
+        assert!(!world.take_revive());
     }
 
     /// The body's own facts come from its world; other bodies' from the

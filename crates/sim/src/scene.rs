@@ -73,7 +73,7 @@
 //!   (Soldier: 76's bullets and Ana's darts left a hole and the map's
 //!   impact sound on the wall behind it, Helix Rockets flew through it),
 //!   though the server hit it. The filter bits were not the cause; nor was
-//!   the record cadence (`bots.rs` `Bot::record_due`: every frame now;
+//!   the record cadence (every bot's record goes out every frame now;
 //!   Helix Rockets then exploded on the bot, perhaps only at the server's
 //!   release point, but bullets still went through), nor the bots' entity
 //!   id class (`bots.rs` module notes), nor the spring steps (the bot's
@@ -316,20 +316,6 @@ pub fn bot_controller_create(bot: &Bot, slot: usize) -> io::Result<EntityUpdate>
     let mut definition = Create::new(PLAYER_DEFINITION, components);
     definition.flags = WITH_PARTICIPANT | WITH_TRANSFORM | WITH_SCALE;
     Ok(create(entity, definition))
-}
-
-/// The respawned bot's controller in `slot` now controls its new body: its
-/// component 44 again.
-pub fn bot_controller_link(bot: &Bot, slot: usize) -> io::Result<EntityUpdate> {
-    Ok(EntityUpdate {
-        entity: bot_controller_entity(slot)?,
-        operation: Some(Operation::Update(vec![possession_link(bot.entity)])),
-        ..EntityUpdate::default()
-    })
-}
-
-fn possession_link(body: u32) -> Component {
-    fields(44, vec![Some(ComponentValue::Entity(body)); 3])
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1014,10 +1000,9 @@ mod tests {
     }
 
     /// Each bot's controller comes right after its body in the initial
-    /// world; a respawned body's link is the controller's component 44
-    /// again.
+    /// world and possesses that body's stable entity.
     #[test]
-    fn the_initial_world_and_a_respawn_carry_the_controllers() {
+    fn the_initial_world_carries_the_controllers() {
         let bots = fixture_bots();
         let map = GameMap::practice_range();
         let card = PlayerCard::default();
@@ -1033,8 +1018,8 @@ mod tests {
             index: GMP_STATS,
             fields: Vec::new(),
         };
-        let entities: Vec<u32> = initial_world(&map, &player, board, &bots, 0.5)
-            .unwrap()
+        let updates = initial_world(&map, &player, board, &bots, 0.5).unwrap();
+        let entities: Vec<u32> = updates
             .iter()
             .map(|update| update.entity)
             .skip(map.placeables.len() + 2)
@@ -1049,15 +1034,18 @@ mod tests {
             ]
         );
 
-        let fresh = bots[0].respawned(BOT_ENTITY + 2, 0);
-        assert_eq!(
-            bot_controller_link(&fresh, 0).unwrap(),
-            EntityUpdate {
-                entity: BOT_CONTROLLER_ENTITY,
-                operation: Some(Operation::Update(vec![link(BOT_ENTITY + 2)])),
-                ..EntityUpdate::default()
-            }
-        );
+        for (slot, bot) in bots.iter().enumerate() {
+            let controller = updates
+                .iter()
+                .find(|update| update.entity == bot_controller_entity(slot).unwrap())
+                .unwrap();
+            let possession = created(controller)
+                .components
+                .iter()
+                .find(|component| component.index == 44)
+                .unwrap();
+            assert_eq!(*possession, link(bot.entity));
+        }
         assert!(bot_controller_entity((BOT_ENTITY - BOT_CONTROLLER_ENTITY) as usize).is_err());
     }
 

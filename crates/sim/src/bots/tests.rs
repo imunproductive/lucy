@@ -1,7 +1,7 @@
 use super::*;
 use lucy_content::maps::PRACTICE_RANGE_MAP;
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, time::Duration};
+use std::collections::BTreeMap;
 
 /// Path work without a limit: these bots have no navigation.
 static PATHS: PathBudget = PathBudget::unlimited();
@@ -291,7 +291,7 @@ fn a_player_in_the_way_holds_a_walk_until_he_steps_aside() {
 }
 
 #[test]
-fn death_stops_the_bot_and_respawn_restarts_the_route_after_create() {
+fn death_stops_the_bot_and_revive_moves_the_retained_body() {
     let goal = Some([0.0, 0.0, 10.0]);
     let mut bot = walker([0.0, 0.0, 10.0]);
     bot.step(1, goal, |_, _, _, _| None, &PATHS);
@@ -317,34 +317,38 @@ fn death_stops_the_bot_and_respawn_restarts_the_route_after_create() {
     assert_eq!(state.throttles, [0; 2]);
     assert_eq!(state.input_frame, None);
     assert_eq!(bot.movement(101).input_frame, Some(100));
-    // A dead bot's record goes in every frame, as a living one's.
-    assert!((101..400).all(|tick| bot.record_due(tick)));
-
-    let replacement = BOT_ENTITY + 15;
-    // Respawned after the practice modes' 3 s (`game_respawns`).
-    let tick = 100
-        + Duration::from_secs(3)
-            .as_millis()
-            .div_ceil(TICK_PERIOD.as_millis()) as u32;
-    let records_from = tick + BOT_RECORD_DELAY;
-    let mut fresh = bot.respawned(replacement, records_from);
-    assert!(Arc::ptr_eq(&fresh.spawn, &bot.spawn));
-    assert_eq!(fresh.entity, replacement);
-    assert!(!fresh.dead);
-    assert_eq!(fresh.position, [0.0; 3]);
-    assert_eq!(fresh.movement(tick).input_frame, Some(NO_INPUT));
-    // Its records start once its create had time to arrive, then go in
-    // every frame, resting or not (retail; Python's came about once a
-    // second, so the client couldn't place the bot until its turn).
-    assert!(!fresh.record_due(records_from - 1));
-    assert!((records_from..records_from + 200).all(|at| fresh.record_due(at)));
-    // A new body stands until its script asks for a point (its patrol's
-    // first walk, 3 s on in `0B8E`), then sets off in that tick.
-    let goal = Some([0.0, 0.0, 10.0]);
-    fresh.step(tick, None, |_, _, _, _| None, &PATHS);
-    assert!(!fresh.walking());
-    fresh.step(tick + 1, goal, |_, _, _, _| None, &PATHS);
-    assert!(fresh.walking());
+    let entity = bot.entity;
+    let spawn = Arc::clone(&bot.spawn);
+    let tick = 588;
+    let position = [2.0, 0.0, 3.0];
+    bot.revive(position, 16384.0, tick);
+    assert!(Arc::ptr_eq(&bot.spawn, &spawn));
+    assert_eq!(bot.entity, entity);
+    assert!(!bot.dead);
+    assert_eq!(bot.position, position);
+    assert_eq!(bot.yaw, 16384.0);
+    assert_eq!(
+        bot.capsule(&settings),
+        Some(lucy_physics::mover::ground::standing_capsule(
+            &settings, position
+        ))
+    );
+    assert_eq!(bot.movement(tick).input_frame, Some(NO_INPUT));
+    assert_eq!(bot.movement(tick).discontinuity, state.discontinuity + 1);
+    assert_eq!(bot.movement(tick).velocity, [0.0; 3]);
+    // No second-create delay: the existing body can be sent immediately.
+    // A retained patrol asks for its next point through the same script.
+    bot.step(tick, None, |_, _, _, _| None, &PATHS);
+    assert!(!bot.walking());
+    bot.step(tick + 1, goal, |_, _, _, _| None, &PATHS);
+    assert!(bot.walking());
+    bot.died();
+    bot.revive(position, -16384.0, tick + 2);
+    assert_eq!(bot.entity, entity);
+    assert_eq!(
+        bot.movement(tick + 2).discontinuity,
+        state.discontinuity + 2
+    );
 }
 
 /// An endless floor at y = 0 for bodies of categories 0x08 and 0x10, as the
@@ -638,8 +642,11 @@ fn a_knocked_bot_flies_on_its_mover_and_walks_on_once_it_lands() {
             down = Some(tick);
         }
         if down.is_none() {
-            assert!(bot.record_due(tick));
-            assert_ne!(bot.movement(tick).flags, 0);
+            let record = bot.movement(tick);
+            // These records inherit their carrier packet's frame.
+            assert_eq!(record.frame, None);
+            assert_eq!(record.position, bot.position);
+            assert_ne!(record.flags, 0);
         }
         if bot.flight.is_none() {
             still = Some(tick);

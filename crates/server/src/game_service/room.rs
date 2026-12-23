@@ -33,7 +33,7 @@ use lucy_lobby::handoff::Handoff;
 use lucy_sim::{
     ai::Random,
     combat::Combat,
-    instance::{Instance, Member},
+    instance::{Instance, Member, fit_names},
     match_flow::{MatchFlow, Timers},
     messages::{Backlog, HeldReach},
     mode_script::ModeRunner,
@@ -42,10 +42,7 @@ use lucy_sim::{
     scene_assets::PreparedScene,
     workshop::WorkshopRun,
 };
-use lucy_wire::{
-    entity::{MAX_PAYLOAD, frame},
-    messages::{Message, encode},
-};
+use lucy_wire::{jam::codec::Schemas, messages::Message};
 
 use super::{
     FIRST_AI_CONNECTION, LATENCY_STEP, MAX_PONGS, MatchSnapshot, OpenReply, Opening, Peer, Player,
@@ -56,7 +53,7 @@ use super::{
 };
 use crate::{
     clock::{GameClock, Step, next_tick_after},
-    connection::{GameConnections, Received, SILENCE_TIME, Timeout},
+    connection::{GameConnections, Received, Timeout},
     ingress::{IngressError, MessageKind, Pong},
 };
 
@@ -406,13 +403,10 @@ impl RoomState {
 
     /// The roster's 20300 fits a datagram.
     fn check_roster(&self) -> io::Result<()> {
-        let initial = self.room.message(0, true);
-        let bytes = encode(&self.schemas, initial.id, &initial.fields).map_err(invalid)?;
-        let payload = frame(u32::MAX, u32::MAX, 0, &[(0, bytes)], &[], &[]).map_err(invalid)?;
-        if payload.len() > MAX_PAYLOAD {
-            return Err(invalid("match roster exceeds the game datagram budget"));
-        }
-        Ok(())
+        self.room
+            .message(&self.schemas, 0, true)
+            .map(drop)
+            .map_err(|error| invalid(format!("match roster: {error}")))
     }
 
     /// A seat for each of these slots of the match, on these connections.
@@ -781,7 +775,10 @@ impl RoomState {
         }
         let room = &self.room;
         if received.opened {
-            let _ = peer.reliable(&self.schemas, room.message(slot, true));
+            let load = room.message(&self.schemas, slot, true);
+            if let Err(error) = load.and_then(|load| peer.reliable(&self.schemas, load)) {
+                tracing::error!("[game] no map load for slot {slot}: {error}");
+            }
         }
         let Some(payload) = received.payload else {
             return;
@@ -981,7 +978,7 @@ impl RoomState {
         if simulate && self.fail {
             panic!("a test stops match {:04X}", self.id[0] & 0xFFFF);
         }
-        let mut spawned = Vec::new();
+        let mut revived = Vec::new();
         let mut bot_events = Vec::new();
         let mut bot_voices = Vec::new();
         if simulate {
@@ -1009,9 +1006,13 @@ impl RoomState {
             let room = &mut self.room;
             let next = room.next_dummy();
             if let Some(world) = &mut room.world {
-                // combat.py `update`: the dead bots' death scripts, then
-                // the respawns with new scripts.
+                // The retained 0BA8 script requests revival of the same body.
                 world.scene.advance_bot_deaths(tick);
+                if let Some(combat) = &mut world.combat
+                    && let Ok(updates) = combat.revive_bots(&mut world.scene, tick, now)
+                {
+                    revived = updates;
+                }
                 // The live bots' reactions to their hits, and the voice
                 // lines they call for.
                 world.scene.advance_live_bots(tick);
@@ -1045,13 +1046,6 @@ impl RoomState {
                 dummies = world.scene.take_dummy_changes();
                 scopes = world.scene.take_scope_changes();
                 bot_voices = world.scene.take_bot_voices();
-                if let Some(combat) = &mut world.combat
-                    && let Ok(replacements) = combat.respawn_due(&mut world.scene, tick, now)
-                    && !replacements.is_empty()
-                {
-                    world.scene.prepare_respawned_bots(tick);
-                    spawned = replacements;
-                }
                 bot_events = world.scene.take_bot_events();
             }
             // The mode starts after the placeables' first tick, with
@@ -1105,6 +1099,9 @@ impl RoomState {
             }
             if simulate {
                 if let Some(world) = &room.world {
+                    for update in &revived {
+                        peer.world.queue_health(update.clone());
+                    }
                     peer.world.update_bots(&world.scene, &bot_events, tick);
                     peer.world.update_placed(&world.scene);
                 }
@@ -1121,14 +1118,6 @@ impl RoomState {
                         }
                     }
                 }
-            }
-            if peer.world.world_started() {
-                peer.combat_ui.replacements.extend(
-                    spawned
-                        .iter()
-                        .cloned()
-                        .map(|bot| (now.saturating_add(SILENCE_TIME), bot)),
-                );
             }
             if let Some(world) = room.world.as_ref().filter(|_| simulate) {
                 let hero = peer.world.current_hero();
@@ -1159,7 +1148,7 @@ impl RoomState {
                     if let Some(view) = peer.world.take_spawn_view() {
                         peer.notice(view);
                     }
-                    peer.flush_combat(&self.schemas, now);
+                    peer.flush_combat(&self.schemas);
                 }
                 let movements = match &self.room.world {
                     Some(world) if simulate => peer.world.movement(&world.scene, tick),
@@ -1410,8 +1399,15 @@ impl Room {
         })
     }
 
-    pub(super) fn message(&self, slot: usize, initial: bool) -> Message {
-        let members: Vec<_> = self
+    /// The map load (20300) or the game (20301) for the player in `slot`,
+    /// its names cut to fit a datagram ([`fit_names`]).
+    pub(super) fn message(
+        &self,
+        schemas: &Schemas,
+        slot: usize,
+        initial: bool,
+    ) -> io::Result<Message> {
+        let mut members: Vec<_> = self
             .players
             .iter()
             .map(|player| Member {
@@ -1422,15 +1418,16 @@ impl Room {
                 ranked: player.info.ranked,
             })
             .collect();
+        fit_names(&self.map, &mut members, schemas).map_err(invalid)?;
         let instance = Instance {
             map: &self.map,
             members: &members,
         };
         let player = &self.players[slot];
-        if initial {
+        Ok(if initial {
             instance.load(player.entity, player.quanta())
         } else {
             instance.update(player.entity)
-        }
+        })
     }
 }
