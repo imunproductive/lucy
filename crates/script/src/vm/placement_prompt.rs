@@ -82,6 +82,10 @@ fn rotate(value: Vec3, axis: Vec3, angle: f32) -> Vec3 {
     std::array::from_fn(|k| (along * axis[k] + cosine * value[k]) + perpendicular[k] * sine)
 }
 
+/// How far around the hit the faces decide whether it is ground
+/// (`0x7FF789BAEB76` to `0x7FF789BB5550`), whatever the search's radius.
+const GROUND_RADIUS: f32 = 0.05;
+
 #[derive(Clone, Copy)]
 struct Search {
     frame: PlacementPromptFrame,
@@ -307,7 +311,9 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
             return Some(None);
         }
         let eye = search.frame.eye;
-        let angle = FRAC_PI_2 - dot(search.frame.up, search.frame.aim).asin();
+        // The client's own arcsine (0.13 degrees off at 18): the first
+        // retry turns to a whole multiple of the step in that measure.
+        let angle = FRAC_PI_2 - expr::client_asin(dot(search.frame.up, search.frame.aim));
         let mut increment = search.retry_degrees * 0.017_453_292;
         if increment <= 0.0 {
             increment = angle;
@@ -531,17 +537,19 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
             reach
         } + search.step;
         let end = add(start, [0.0, -drop, 0.0]);
-        let segment = if swept_segment && !(direction[1] < 0.0 && index == 0) {
-            sub(next, start)
+        // Without a segment BAE800 clears the query's radius (`0x7FF789BAEA4B`,
+        // +0x1A0): the sample is a ray.
+        let (segment, sample_radius) = if swept_segment && !(direction[1] < 0.0 && index == 0) {
+            (sub(next, start), radius)
         } else {
-            [0.0; 3]
+            ([0.0; 3], 0.0)
         };
         let Some(hit) = self.prompt_cast(
             id,
             node,
             start,
             end,
-            radius,
+            sample_radius,
             segment,
             search.frame.body_mask,
             false,
@@ -562,7 +570,7 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
             || !self.world.placement_prompt_ground(
                 self.site(id, node),
                 &hit,
-                radius,
+                GROUND_RADIUS,
                 search.allow_no_ground,
                 ground_mask,
             )?

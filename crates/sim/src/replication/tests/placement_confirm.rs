@@ -4,8 +4,10 @@
 use super::*;
 use crate::{
     combat::Combat,
+    match_flow::ASSAULT,
     messages::{Backlog, Players, Recipients, deliver, deliver_updates},
 };
+use lucy_content::maps::MapCatalog;
 use lucy_script::{
     expr::Value as ScriptValue,
     player::EntityChange,
@@ -20,6 +22,7 @@ const SYMMETRA: u64 = 0x02e0_0000_0000_0016;
 const MEI: u64 = 0x02e0_0000_0000_00dd;
 const SIGMA: u64 = 0x02e0_0000_0000_023b;
 const BAPTISTE: u64 = 0x02e0_0000_0000_0221;
+const HANAMURA: u64 = 0x0800_0000_0000_0165;
 const ABILITY_2: u32 = 0x10;
 const ULTIMATE: u32 = 0x20;
 /// The view, yaw and pitch, of a player who has no captured pose.
@@ -46,13 +49,42 @@ impl PlacementPlayer {
 
     /// `pose`: the feet and view of a real client's cast, else open floor.
     fn spawn_at(hero: u64, pose: Option<([f64; 3], (i32, i32))>) -> Self {
+        Self::spawn_on(GameMap::practice_range(), hero, pose)
+    }
+
+    /// Hanamura, where `tools/owprobe/scenarios/placement.workshop` puts the
+    /// real client: its feet at (5.5, 0, -3.078), looking 18 degrees down
+    /// along +z (`refs/evidence/SameBody/placement/sessions`).
+    fn spawn_as_the_client_stood(hero: u64) -> Self {
+        let map = MapCatalog::load(lucy_testkit::runtime_dir().join("data"))
+            .unwrap()
+            .game_map(HANAMURA, ASSAULT, "Assault", false, &[6, 6])
+            .unwrap();
+        Self::spawn_on(map, hero, Some(([5.5, 0.0, -3.078_125], (0, 3277))))
+    }
+
+    /// The point a graph's confirmed prompt wrote to its variable.
+    fn placed_at(&self, graph: u32, variable: u32) -> [f64; 3] {
+        let snapshot = self.snapshot();
+        let instance = snapshot
+            .instances
+            .values()
+            .find(|instance| instance.graph == graph)
+            .unwrap();
+        match instance.variables.get(&variable) {
+            Some(&ScriptValue::Vector(point)) => point,
+            other => panic!("no confirmed point: {other:?}"),
+        }
+    }
+
+    fn spawn_on(map: GameMap, hero: u64, pose: Option<([f64; 3], (i32, i32))>) -> Self {
         let mut assets = SceneAssets::load(lucy_testkit::runtime_dir())
             .unwrap()
             .with_collision_build(crate::scene_assets::install_collision_build(
                 lucy_testkit::game_dir(),
             ));
         assets.set_player_unknowns(Unknowns::Tolerate);
-        let scene = assets.prepare(GameMap::practice_range()).unwrap();
+        let scene = assets.prepare(map).unwrap();
         let combat = Combat::new(&scene);
         let mut player = Self {
             scene,
@@ -665,12 +697,14 @@ fn mei_ice_wall_creates_five_pillars_at_the_captured_casts() {
 /// Gravitic Flux's placement only: `1E41` pos23 confirms, and its success
 /// plug turns the point into the world's (pos77, #2478) and starts the next
 /// phase (pos30, #59 = 2). What lifts Sigma and his targets is another node.
+/// The point is the real client's preview, from his place in the air: it is
+/// 5 mm beside him, where the 0.115 m ball on his line of sight met a pillar.
 #[test]
-#[ignore = "requires the derived 104319 data and the Practice Range collision"]
+#[ignore = "requires the derived 104319 data and the Hanamura collision"]
 fn sigma_gravitic_flux_confirmation_places_its_point() {
-    let mut player = PlacementPlayer::spawn_at(SIGMA, None);
+    let mut player = PlacementPlayer::spawn_as_the_client_stood(SIGMA);
     player.open(0x1e41, 7, ULTIMATE);
-    let feet = player.position();
+    assert_eq!(player.position(), [5.5, 2.933_593_75, -3.078_125]);
     let shots = player.shots;
     player.press(FIRE);
     assert!(!player.selecting(0x1e41, 7));
@@ -685,14 +719,53 @@ fn sigma_gravitic_flux_confirmation_places_its_point() {
         Some(&ScriptValue::Integer(2)),
         "the success plug ran"
     );
-    let Some(&ScriptValue::Vector(point)) = instance.variables.get(&2478) else {
-        panic!("no confirmed point: {:?}", instance.variables.get(&2478));
-    };
-    // He looks down along +z over a flat floor.
-    assert!((point[0] - feet[0]).abs() < 0.01, "{point:?} from {feet:?}");
-    assert!(
-        (1.0..35.0).contains(&(point[2] - feet[2])),
-        "{point:?} from {feet:?}"
+    assert_near(
+        player.placed_at(0x1e41, 2478),
+        [
+            5.495_170_116_424_560_5,
+            0.010_000_177_659_094_334,
+            9.535_859_107_971_191,
+        ],
     );
     assert_eq!(player.shots, shots);
+}
+
+/// The far end stands on the point the real client previewed. The first point
+/// her search finds is nearer than the least distance (#11903, 4 m), so this
+/// is also a retry with the aim raised.
+#[test]
+#[ignore = "requires the derived 104319 data and the Hanamura collision"]
+fn symmetra_teleporter_goes_where_the_client_previewed_it() {
+    let mut player = PlacementPlayer::spawn_as_the_client_stood(SYMMETRA);
+    player.open(0x1571, 39, ABILITY_2);
+    player.press(FIRE);
+    assert_near(
+        player.placed_at(0x1571, 1626),
+        [5.5, 1.788_139_343_261_718_8e-7, 1.304_458_618_164_062_5],
+    );
+}
+
+/// Shadow Step's marker, where the real client previewed it.
+#[test]
+#[ignore = "requires the derived 104319 data and the Hanamura collision"]
+fn reaper_shadow_step_goes_where_the_client_previewed_it() {
+    let mut player = PlacementPlayer::spawn_as_the_client_stood(REAPER);
+    player.open(0x00f2, 0, ABILITY_2);
+    player.press(FIRE);
+    assert_near(
+        player.placed_at(0x00f2, 985),
+        [5.5, 1.788_139_343_261_718_8e-7, 1.338_155_269_622_802_7],
+    );
+}
+
+/// Within 0.2 mm: the client's eye stood 0.04 mm above the hero's 1.3 m,
+/// which moves a point 4 m away by 0.12 mm.
+fn assert_near(point: [f64; 3], expected: [f64; 3]) {
+    assert!(
+        point
+            .iter()
+            .zip(expected)
+            .all(|(at, wanted)| (at - wanted).abs() < 2e-4),
+        "{point:?}, not {expected:?}"
+    );
 }
