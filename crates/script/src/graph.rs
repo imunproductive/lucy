@@ -15,6 +15,7 @@ use flate2::bufread::MultiGzDecoder;
 use serde::Deserialize;
 use serde_json::{Map, Value, value::RawValue};
 
+use lucy_content::voice_sets::{VoiceCatalog, VoiceSet};
 use lucy_core::guid::parse_guid;
 use lucy_physics::mover::profiles::Profile;
 use lucy_wire::entity::WheelLoadout;
@@ -640,12 +641,16 @@ fn parse_graphs(raw: &[&RawValue]) -> io::Result<Vec<Graph>> {
     Ok(parsed.into_iter().map(|(_, graph)| graph).collect())
 }
 
+/// Each entity definition's voice set, beside the bundles.
+const VOICE_SETS_FILE: &str = "game_voice_sets_174.json";
+
 /// The files the server loads beside a bundle ([`GraphStore::load_runtime`]).
 struct RuntimeFiles {
     rulesets: Arc<Rulesets>,
     tunables: Arc<Tunables>,
     anim_lengths: Arc<AnimLengths>,
     ai_definitions: Arc<AiDefinitions>,
+    voice_sets: Arc<VoiceCatalog>,
 }
 
 impl RuntimeFiles {
@@ -655,6 +660,7 @@ impl RuntimeFiles {
             tunables: Arc::new(Tunables::load(data.join(TUNABLES_FILE))?),
             anim_lengths: Arc::new(AnimLengths::load(data.join(ANIM_LENGTHS_FILE))?),
             ai_definitions: Arc::new(AiDefinitions::load(data.join(AI_DEFINITIONS_FILE))?),
+            voice_sets: Arc::new(VoiceCatalog::load(data.join(VOICE_SETS_FILE))?),
         })
     }
 }
@@ -721,6 +727,9 @@ pub struct GraphStore {
     /// (`game_ai_definitions_174.json`), loaded beside the bundle; none
     /// until [`GraphStore::with_ai_definitions`].
     ai_definitions: Arc<AiDefinitions>,
+    /// Each entity definition's voice set (`game_voice_sets_174.json`),
+    /// loaded beside the bundle; none until [`GraphStore::with_voice_sets`].
+    voice_sets: Arc<VoiceCatalog>,
     missing: Vec<u32>,
     auras: BTreeMap<u64, Aura>,
     /// The Workshop's action graphs: the 211 that hold its server-only
@@ -856,6 +865,7 @@ impl GraphStore {
             tunables: Arc::default(),
             anim_lengths: Arc::default(),
             ai_definitions: Arc::default(),
+            voice_sets: Arc::default(),
             missing: bundle.missing,
             auras,
             workshop_actions,
@@ -990,6 +1000,23 @@ impl GraphStore {
             .with_tunables(Arc::clone(&files.tunables))
             .with_anim_lengths(Arc::clone(&files.anim_lengths))
             .with_ai_definitions(Arc::clone(&files.ai_definitions))
+            .with_voice_sets(Arc::clone(&files.voice_sets))
+    }
+
+    /// The voice sets the entities' lines come from
+    /// ([`crate::voice_lines`]).
+    pub fn with_voice_sets(mut self, voice_sets: Arc<VoiceCatalog>) -> Self {
+        self.voice_sets = voice_sets;
+        self
+    }
+
+    pub fn voice_sets(&self) -> &VoiceCatalog {
+        &self.voice_sets
+    }
+
+    /// The voice set of hero `hero`'s body.
+    pub fn hero_voice_set(&self, hero: u64) -> Option<&VoiceSet> {
+        self.voice_sets.for_body(self.hero_body(hero)?)
     }
 
     /// The AI definitions an AI-possessed body's graphs read
