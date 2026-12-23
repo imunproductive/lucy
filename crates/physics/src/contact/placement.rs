@@ -209,9 +209,13 @@ pub fn sweep_bounds(start: Vec3, end: Vec3, segment: Vec3, radius: f32) -> Conta
 }
 
 /// One shape's cast by `[start, end, segment]`: the hit with its property
-/// dword (a mesh's from the triangle it met, a solid's `properties`). It
-/// never reports the overlap a probe starts in. A point's probe takes
-/// the sphere kernels, a segment's the convex ones (`0x7FF789CDBA70`).
+/// dword (a mesh's from the triangle it met, a solid's `properties`). A
+/// probe that starts touching hits at fraction 0: the scene query's
+/// constructor sets that byte (`0x7FF789AFC716`, query +0x19A, read at
+/// `0x7FF789AFF385`), and no placement routine clears it. The selector's
+/// support check needs it: its ball of 0.1 m starts 0.1 m over the floor.
+/// A point's probe takes the sphere kernels, a segment's the convex ones
+/// (`0x7FF789CDBA70`).
 pub fn geometry_segment_sweep(
     geometry: &StaticGeometry,
     frame: Option<ContactFrame>,
@@ -237,7 +241,7 @@ pub fn geometry_segment_sweep(
                 group: 0,
                 skip_mask: false,
             },
-            hit_initial_overlap: false,
+            hit_initial_overlap: true,
         };
         cast_shape(geometry, frame, query, max_fraction)?
     } else {
@@ -254,7 +258,7 @@ pub fn geometry_segment_sweep(
                     end,
                     category,
                 };
-                let hit = mesh_sweep_with_initial(mesh, frame, probe, max_fraction, false)?;
+                let hit = mesh_sweep_with_initial(mesh, frame, probe, max_fraction, true)?;
                 return Ok(hit.map(|hit| {
                     let properties = mesh.properties(hit.triangle).expect("cast triangle");
                     (hit.hit, properties)
@@ -296,7 +300,7 @@ pub fn geometry_segment_sweep(
             CastOptions {
                 translation: sub(end, start),
                 max_fraction,
-                hit_touching: false,
+                hit_touching: true,
                 shrink: false,
             },
         )?
@@ -583,6 +587,50 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    /// `1571`'s support check: a ball of 0.1 m from 0.1 m over the floor to
+    /// 0.15 m under it.
+    #[test]
+    fn a_sweep_that_starts_touching_hits_at_once() {
+        use crate::collision::cache::{Mesh, Triangle};
+        use crate::contact::mesh::ContactMesh;
+        let floor = ContactMesh::new(
+            Mesh {
+                vertices: vec![[-2.0, 0.0, -2.0], [0.0, 0.0, 2.0], [2.0, 0.0, -2.0]],
+                triangles: vec![Triangle {
+                    corners: [0, 1, 2],
+                    wings: [-1; 3],
+                    mask: 0x18,
+                    surface: 0,
+                    material: 0,
+                }],
+                nodes: Vec::new(),
+                body: 1,
+            },
+            [1.0; 3],
+            0x18,
+        )
+        .unwrap();
+        let floor = ContactWorld::new(vec![
+            StaticShape::new(StaticGeometry::Mesh(std::sync::Arc::new(floor)), None, 0).unwrap(),
+        ])
+        .unwrap();
+        let fraction = |world: &ContactWorld, from: f32, to: f32, segment| {
+            world
+                .placement_segment_sweep([0.0, from, 0.0], [0.0, to, 0.0], segment, 0.1, |_| 0x1F)
+                .unwrap()
+                .map(|hit| hit.hit.fraction)
+        };
+        for segment in [[0.0; 3], [0.0, 0.0, 0.5]] {
+            assert_eq!(fraction(&floor, 0.1, -0.15, segment), Some(0.0));
+            // 0.4 m up it falls 0.3 of the 0.55 m first.
+            let fell = fraction(&floor, 0.4, -0.15, segment).unwrap();
+            assert!((fell - 0.3 / 0.55).abs() < 0.01, "{fell}");
+            assert_eq!(fraction(&floor, 0.4, 0.2, segment), None);
+        }
+        // Inside a solid too: the 0.5 m sphere at the origin.
+        assert_eq!(fraction(&world(), 0.3, -0.3, [0.0; 3]), Some(0.0));
     }
 
     #[test]
