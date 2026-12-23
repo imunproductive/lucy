@@ -500,8 +500,11 @@ mod tests {
                     wings: [-1; 3],
                     mask,
                     surface: 0,
+                    material: 0,
                 })
                 .collect(),
+                nodes: Vec::new(),
+                body: 1,
             },
             [1.0; 3],
             u16::MAX,

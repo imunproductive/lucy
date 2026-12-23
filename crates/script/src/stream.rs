@@ -110,6 +110,7 @@ pub struct Stream {
     last: u32,
     delivered: u32,
     data_last: u32,
+    watched_from_ms: u64,
 }
 
 impl Stream {
@@ -119,7 +120,19 @@ impl Stream {
             last: 0,
             delivered: 0,
             data_last: 0,
+            watched_from_ms: u64::MAX,
         }
+    }
+
+    /// The client is in the match since the frame that starts at `ms`: a
+    /// pulse from then on is new to it
+    /// ([`crate::snapshot::Seen::Before`]). Unset, every pulse is old.
+    pub fn watch_from(&mut self, ms: u64) {
+        self.watched_from_ms = ms;
+    }
+
+    pub fn watched_from_ms(&self) -> u64 {
+        self.watched_from_ms
     }
 
     /// A stream of `entity` that goes on from chunk `last` of another one:
@@ -259,6 +272,7 @@ pub struct BodyStream<S> {
     /// The newest frame (server tick) of a datagram that carried the full
     /// chunk ([`Self::full_sent`]).
     full_frame: u32,
+    watched_from_ms: u64,
 }
 
 impl<S> BodyStream<S> {
@@ -282,7 +296,17 @@ impl<S> BodyStream<S> {
             latest_lost: None,
             initial_owner: None,
             full_frame: 0,
+            watched_from_ms: u64::MAX,
         }
+    }
+
+    /// As [`Stream::watch_from`]; a restarted owner stream keeps it.
+    pub fn watch_from(&mut self, ms: u64) {
+        self.watched_from_ms = ms;
+    }
+
+    pub fn watched_from_ms(&self) -> u64 {
+        self.watched_from_ms
     }
 
     /// A stream of `entity` that goes on from chunk `last` of another one

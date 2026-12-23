@@ -144,6 +144,16 @@ impl Context for World {
         Some((start[1] >= y && y >= end[1]).then_some([start[0], y, start[2]]))
     }
 
+    fn map_point(
+        &mut self,
+        start: [f32; 3],
+        end: [f32; 3],
+        profile: Option<u64>,
+    ) -> Option<Option<[f32; 3]>> {
+        assert_eq!(profile, Some(0x0690_0000_0000_0065));
+        self.scene_point(start, end, crate::expr::DROP_QUERY)
+    }
+
     fn map_supports_mode(&mut self, mode: u64) -> Option<bool> {
         Some(self.map_modes.as_ref()?.contains(&mode))
     }
@@ -1053,6 +1063,359 @@ fn yaw_and_pitch_in_degrees_make_a_direction_and_back() {
         [-60.0, 0.0, 0.0],
     );
     close(evaluate(&turn([0.0; 3], start), &mut world), [0.0; 3]);
+}
+
+fn axis_rotation(point: Json, pivot: Json, angle: Json, axis: i64) -> Json {
+    json!({"$":"STU_DADD0A1D","m_CFEC5F76":point,"m_220789B0":pivot,
+        "m_ED584F48":angle,"m_C3681302":axis,"m_EE729DCB":0})
+}
+
+/// `Eval_STU_DADD0A1D` (0x7FF789BE8A20): point defaults forward,
+/// pivot defaults zero, angle defaults zero, and axis defaults X.
+#[test]
+fn axis_rotation_uses_the_native_point_pivot_and_angle_defaults() {
+    let mut world = World::default();
+    for config in [
+        json!({"$":"STU_DADD0A1D"}),
+        axis_rotation(Json::Null, Json::Null, Json::Null, 0),
+        axis_rotation(var(1), var(2), var(3), 0),
+        axis_rotation(int(7), int(8), int(0), 0),
+    ] {
+        assert_eq!(
+            evaluate(&config, &mut world),
+            Ok(Value::Vector([0.0, 0.0, 1.0]))
+        );
+    }
+    world.variables.insert(1, Value::Vector([0.0, 0.0, 1.0]));
+    let cos = f32::from_bits(0xB33B_BD2E);
+    let mut config = axis_rotation(var(1), Json::Null, float(90.0), 0);
+    config.as_object_mut().unwrap().remove("m_C3681302");
+    assert_eq!(
+        evaluate(&config, &mut world),
+        Ok(Value::Vector([0.0, -1.0, f64::from(cos)]))
+    );
+}
+
+/// Native sinf(+90 degrees) is 1; cosf is 0xB33BBD2E after the
+/// f32 multiplication by 0x3C8EFA35, not a mathematical zero.
+#[test]
+fn axis_rotation_matches_all_three_native_positive_quarter_turns() {
+    let mut world = World::default();
+    world.variables.insert(1, Value::Vector([1.0, 2.0, 3.0]));
+    let cos = f32::from_bits(0xB33B_BD2E);
+    for (axis, expected) in [
+        (0, [1.0, 2.0 * cos - 3.0, 2.0 + 3.0 * cos]),
+        (1, [3.0 + cos, 2.0, 3.0 * cos - 1.0]),
+        (2, [cos - 2.0, 1.0 + 2.0 * cos, 3.0]),
+    ] {
+        assert_eq!(
+            evaluate(
+                &axis_rotation(var(1), Json::Null, float(90.0), axis),
+                &mut world
+            ),
+            Ok(Value::Vector(expected.map(f64::from))),
+            "axis {axis}"
+        );
+    }
+}
+
+/// Actual `0622` pos150: D0E0DA18(DADD0A1D(#3192, null, -90, 1)).
+#[test]
+fn ice_wall_orientation_reads_the_rotated_direction_as_yaw_and_pitch() {
+    let mut world = World::default();
+    world.variables.insert(3192, Value::Vector([0.0, 0.0, 1.0]));
+    let rotation = axis_rotation(var(3192), Json::Null, float(-90.0), 1);
+    assert_eq!(
+        evaluate(&rotation, &mut world),
+        Ok(Value::Vector([
+            -1.0,
+            0.0,
+            f64::from(f32::from_bits(0xB33B_BD2E))
+        ]))
+    );
+    assert_eq!(
+        evaluate(&query("STU_D0E0DA18", "m_3ABD589C", rotation), &mut world),
+        Ok(Value::Vector([-90.0, 0.0, 0.0]))
+    );
+}
+
+#[test]
+fn axis_rotation_narrows_before_subtraction_and_adds_the_pivot_after_rotation() {
+    let mut world = World::default();
+    world
+        .variables
+        .insert(1, Value::Vector([5.250_000_1, 7.500_000_1, -1.250_000_01]));
+    world
+        .variables
+        .insert(2, Value::Vector([1.250_000_01, 2.500_000_01, 3.750_000_01]));
+    world.variables.insert(3, Value::Float(90.000_001));
+    let cos = f32::from_bits(0xB33B_BD2E);
+    assert_eq!(
+        evaluate(&axis_rotation(var(1), var(2), var(3), 1), &mut world),
+        Ok(Value::Vector(
+            [(-5.0 + 4.0 * cos) + 1.25, 7.5, (-5.0 * cos - 4.0) + 3.75].map(f64::from)
+        ))
+    );
+
+    // An invalid raw enum skips trig even for NaN, but does not skip the
+    // lossy f32 subtract/add round trip around a large pivot.
+    world.variables.insert(1, Value::Vector([1.0; 3]));
+    world.variables.insert(
+        2,
+        Value::Vector([33_554_432.0, -16_777_216.0, 33_554_432.0]),
+    );
+    world.variables.insert(3, Value::Float(f64::NAN));
+    for axis in [-1, 3, 255] {
+        assert_eq!(
+            evaluate(&axis_rotation(var(1), var(2), var(3), axis), &mut world),
+            Ok(Value::Vector([0.0; 3]))
+        );
+    }
+}
+
+/// TryGetVector (0x7FF789E75E70) follows only the first array member.
+/// Its recursion does not turn an entity inside an array into a point.
+#[test]
+fn axis_rotation_reads_first_array_vectors_but_not_array_entities() {
+    let mut world = World::default();
+    world.positions.insert(OTHER, [4.0, 5.0, 6.0]);
+    let vector = Value::Vector([4.0, 5.0, 6.0]);
+    for (value, expected) in [
+        (
+            Value::Array(vec![vector.clone(), Value::Vector([9.0; 3])]),
+            [4.0, 5.0, 6.0],
+        ),
+        (
+            Value::Array(vec![Value::Array(vec![vector.clone()])]),
+            [4.0, 5.0, 6.0],
+        ),
+        (Value::Array(vec![]), [0.0, 0.0, 1.0]),
+        (
+            Value::Array(vec![Value::Null, vector.clone()]),
+            [0.0, 0.0, 1.0],
+        ),
+        (
+            Value::Array(vec![Value::Integer(2), vector.clone()]),
+            [0.0, 0.0, 1.0],
+        ),
+        (
+            Value::Array(vec![Value::Entity(OTHER), vector.clone()]),
+            [0.0, 0.0, 1.0],
+        ),
+        (
+            Value::Array(vec![Value::Array(vec![Value::Entity(UNKNOWN)])]),
+            [0.0, 0.0, 1.0],
+        ),
+    ] {
+        world.variables.insert(1, value);
+        assert_eq!(
+            evaluate(
+                &axis_rotation(var(1), Json::Null, Json::Null, 1),
+                &mut world
+            ),
+            Ok(Value::Vector(expected))
+        );
+    }
+    world.variables.insert(1, vector);
+    let cos = f32::from_bits(0xB33B_BD2E);
+    for (pivot, expected) in [
+        (
+            Value::Array(vec![Value::Array(vec![Value::Vector([1.0, 2.0, 3.0])])]),
+            [4.0 + 3.0 * cos, 5.0, (3.0 * cos - 3.0) + 3.0],
+        ),
+        (
+            Value::Array(vec![]),
+            [6.0 + 4.0 * cos, 5.0, 6.0 * cos - 4.0],
+        ),
+        (
+            Value::Array(vec![Value::Entity(UNKNOWN)]),
+            [6.0 + 4.0 * cos, 5.0, 6.0 * cos - 4.0],
+        ),
+    ] {
+        world.variables.insert(2, pivot);
+        assert_eq!(
+            evaluate(&axis_rotation(var(1), var(2), float(90.0), 1), &mut world),
+            Ok(Value::Vector(expected.map(f64::from)))
+        );
+    }
+}
+
+#[test]
+fn axis_rotation_requires_positions_only_for_direct_valid_entities() {
+    let mut world = World::default();
+    world.positions.insert(OTHER, [4.0, 5.0, 6.0]);
+    let cos = f32::from_bits(0xB33B_BD2E);
+    for (entity, point_expected, pivot_expected) in [
+        (
+            OTHER,
+            Ok(Value::Vector(
+                [6.0 + 4.0 * cos, 5.0, 6.0 * cos - 4.0].map(f64::from),
+            )),
+            Ok(Value::Vector(
+                [(-5.0 - 4.0 * cos) + 4.0, 0.0, (-5.0 * cos + 4.0) + 6.0].map(f64::from),
+            )),
+        ),
+        (
+            0,
+            Ok(Value::Vector([1.0, 0.0, f64::from(cos)])),
+            Ok(Value::Vector([1.0, 0.0, f64::from(cos)])),
+        ),
+        (
+            0xBFFF_FFFF,
+            Ok(Value::Vector([1.0, 0.0, f64::from(cos)])),
+            Ok(Value::Vector([1.0, 0.0, f64::from(cos)])),
+        ),
+        (
+            UNKNOWN,
+            Err(EvalError::UnsupportedConfig("STU_DADD0A1D".into())),
+            Err(EvalError::UnsupportedConfig("STU_DADD0A1D".into())),
+        ),
+    ] {
+        world.variables.insert(1, Value::Entity(entity));
+        assert_eq!(
+            evaluate(
+                &axis_rotation(var(1), Json::Null, float(90.0), 1),
+                &mut world
+            ),
+            point_expected
+        );
+        assert_eq!(
+            evaluate(
+                &axis_rotation(Json::Null, var(1), float(90.0), 1),
+                &mut world
+            ),
+            pivot_expected
+        );
+    }
+}
+
+#[test]
+fn axis_rotation_preserves_strict_operand_errors_and_field_shape() {
+    let mut world = World::default();
+    let mut config = axis_rotation(
+        json!({"$":"UnknownPoint"}),
+        json!({"$":"UnknownPivot"}),
+        json!({"$":"UnknownAngle"}),
+        3,
+    );
+    for (field, class) in [
+        ("m_CFEC5F76", "UnknownPoint"),
+        ("m_220789B0", "UnknownPivot"),
+        ("m_ED584F48", "UnknownAngle"),
+    ] {
+        assert_eq!(
+            evaluate(&config, &mut world),
+            Err(EvalError::UnsupportedConfig(class.into()))
+        );
+        config[field] = Json::Null;
+    }
+    for (field, value) in [("m_unknown", Json::Null), ("m_EE729DCB", json!(1))] {
+        let mut malformed = config.clone();
+        malformed[field] = value;
+        assert_eq!(
+            evaluate(&malformed, &mut world),
+            Err(EvalError::UnsupportedConfig("STU_DADD0A1D".into()))
+        );
+    }
+}
+
+/// `Eval_STU_A4F22D6B`: three numbers as x, y and z, an unset one 0
+/// (`010C` rid93 sets x alone).
+#[test]
+fn three_numbers_make_a_vector() {
+    let mut world = World::default();
+    world.variables.insert(1, Value::Integer(3));
+    let vector = json!({"$":"STU_A4F22D6B", "m_3DCE8650": var(1),
+        "m_447C0E2E": float(0.1), "m_25252423": null, "m_EE729DCB":0});
+    assert_eq!(
+        evaluate(&vector, &mut world),
+        Ok(Value::Vector([3.0, f64::from(0.1f32), 0.0]))
+    );
+}
+
+/// `Eval_STU_9FA47317`: the first equal row, nested arrays opened, else -1.
+#[test]
+fn an_index_counts_the_rows_before_the_first_equal_one() {
+    let mut world = World::default();
+    let index = |wanted: Json| {
+        json!({"$":"STU_9FA47317", "m_153EC56B": wanted, "m_814F8EC3": var(1),
+        "m_EE729DCB":0})
+    };
+    // No array yet.
+    assert_eq!(evaluate(&index(int(7)), &mut world), Ok(Value::Integer(-1)));
+    let nested = Value::Array(vec![Value::Float(7.0), Value::Entity(OTHER)]);
+    world.variables.insert(
+        1,
+        Value::Array(vec![Value::Integer(9), nested, Value::Integer(7)]),
+    );
+    world.variables.insert(2, Value::Entity(OTHER));
+    for (wanted, at) in [(int(9), 0), (int(7), 1), (var(2), 2), (int(8), -1)] {
+        assert_eq!(evaluate(&index(wanted), &mut world), Ok(Value::Integer(at)));
+    }
+    assert_eq!(
+        evaluate(&index(Json::Null), &mut world),
+        Ok(Value::Integer(-1))
+    );
+    // One value is an array of one.
+    world.variables.insert(1, Value::Integer(7));
+    assert_eq!(evaluate(&index(int(7)), &mut world), Ok(Value::Integer(0)));
+    // `0F76` rid145: the place of the smallest number.
+    world
+        .variables
+        .insert(1, Value::Array([4.0, 1.5, 1.5].map(Value::Float).to_vec()));
+    let least = json!({"$":"STU_17330930", "m_814F8EC3": var(1),
+        "m_A53100D5": int(0), "m_EE729DCB":0});
+    assert_eq!(evaluate(&index(least), &mut world), Ok(Value::Integer(1)));
+}
+
+/// `Eval_STU_CB3CA9A2` with the filter of `1B4A`'s altitude: the length to
+/// the hit, the whole length on a miss, both ends held to ±2000; no map or
+/// a filter that names bodies can't be answered.
+#[test]
+fn a_clear_way_is_as_long_as_the_ray_to_its_first_hit() {
+    let mut world = World::default();
+    let mut distance = json!({"$":"STU_CB3CA9A2", "m_B4FC39B6": var(1),
+        "m_FCC616FC": var(2), "m_instigator": var(1), "m_EE729DCB":0,
+        "m_filter": {"$":"STUConfigVarFilter", "m_84065FD1":0, "m_condition":null,
+            "m_C1903771": {"$":"STU_20DB8AB5", "m_C1903771":"0x0690000000000065",
+                "m_EE729DCB":0}, "m_EE729DCB":0}});
+    let unsupported = || Err(EvalError::UnsupportedConfig("STU_CB3CA9A2".into()));
+    world.variables.insert(1, Value::Entity(BODY));
+    world
+        .variables
+        .insert(2, Value::Vector([3.0, -10_000.0, 4.0]));
+    world.positions.insert(BODY, [3.0, 9.0, 4.0]);
+    assert_eq!(evaluate(&distance, &mut world), unsupported());
+    let mut length = |floor: f64, distance: &Json| {
+        world.floor = Some([floor, 0.0, 0.0]);
+        match evaluate(distance, &mut world) {
+            Ok(Value::Float(length)) => length,
+            other => panic!("{other:?}"),
+        }
+    };
+    // The length's square root is an estimate and one Newton step.
+    assert!((length(1.0, &distance) - 8.0).abs() < 1e-5);
+    assert_eq!(length(9.0, &distance), 0.0);
+    assert!((length(-5000.0, &distance) - 2009.0).abs() < 1e-3);
+    distance["m_filter"]["m_84065FD1"] = json!(1);
+    assert_eq!(evaluate(&distance, &mut world), unsupported());
+}
+
+/// `Eval_STU_A37A910D`: no entity has a component 70 here, so no link; its
+/// operands must still be known.
+#[test]
+fn a_linked_entity_is_none_without_component_70() {
+    let mut world = World::default();
+    let linked = |of: Json| {
+        json!({"$":"STU_A37A910D", "m_152B6961": of, "m_A60150E2": int(1),
+            "m_EE729DCB":0})
+    };
+    world.variables.insert(1, Value::Entity(OTHER));
+    assert_eq!(evaluate(&linked(var(1)), &mut world), Ok(Value::Entity(0)));
+    assert_eq!(
+        evaluate(&linked(json!({"$":"Unknown"})), &mut world),
+        Err(EvalError::UnsupportedConfig("Unknown".into()))
+    );
 }
 
 /// `Eval_STU_6EDA44A7`: points in the entity's frame (side, up, forward),

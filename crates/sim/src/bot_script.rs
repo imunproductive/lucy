@@ -44,8 +44,8 @@ use lucy_script::{
     timeline::FRAME_MS,
     vm::{
         AiMoveRequest, AuraChange, BodyEffects, BodyMove, GameMessage, HealthChange, Knockback,
-        MapRays, MessageEnd, Motion, PlayRequest, Scaled, ShotEvent, Snapshot, TargetCandidate,
-        Unknowns,
+        MapRays, MessageEnd, Motion, PlayRequest, RevivePlacement, Scaled, ShotEvent, Snapshot,
+        TargetCandidate, Unknowns,
     },
     weapons::{
         ActorRadii, DamageTags, HitDefinition, ProjectileBallistics, authored_number,
@@ -54,9 +54,6 @@ use lucy_script::{
 };
 use lucy_wire::entity::{Component, EntityUpdate};
 
-/// How long a dead bot's death script runs: `int(BOT_RESPAWN / TICK)`
-/// frames, 3 s of 16 ms frames rounded down (combat.py `_advance_bot_death`).
-const DEATH_LIFETIME_FRAMES: u32 = 187;
 /// At most about a second of missed frames replays the firing bots' weapons
 /// (combat.py `COMBAT_CATCH_UP`).
 const COMBAT_CATCH_UP: u32 = 64;
@@ -96,6 +93,9 @@ pub enum BotEvent {
     },
     /// A later frame of the death script (`queue_bot_death_update`).
     DeathUpdate { entity: u32, frame: Arc<BotFrame> },
+    /// The same entity returned to life; its stream continues from the
+    /// existing acknowledged baseline, not a new create/full-frame pair.
+    Revive { entity: u32, frame: Arc<BotFrame> },
 }
 
 /// A firing bot's shot: the match flies it against the players and the
@@ -158,8 +158,6 @@ pub struct BotScripts {
     ruleset: u64,
     practice: bool,
     slots: Vec<Option<BotScript>>,
-    /// The entity each slot's script was last prepared for.
-    prepared: Vec<Option<u32>>,
     pending: VecDeque<usize>,
     events: Vec<BotEvent>,
     /// The last world tick the weapons ran (combat.py `Combat.tick`).
@@ -207,7 +205,6 @@ impl BotScripts {
             ruleset: map.ruleset,
             practice: map.map_guid == PRACTICE_RANGE_MAP && map.mode_guid == PRACTICE_RANGE_MODE,
             slots: bots.iter().map(|_| None).collect(),
-            prepared: vec![None; bots.len()],
             pending,
             events: Vec::new(),
             weapons_tick: 0,
@@ -286,33 +283,9 @@ impl BotScripts {
         }
     }
 
-    /// A respawned bot gets a new script under its new entity
-    /// (combat.py `_respawn_bot`).
-    pub(crate) fn prepare_respawned(&mut self, bots: &[Bot], tick: u32) {
-        let Some(graphs) = &self.graphs else {
-            return;
-        };
-        let due: Vec<usize> = bots
-            .iter()
-            .enumerate()
-            .filter(|&(slot, bot)| {
-                self.prepared[slot].is_some_and(|entity| entity != bot.entity)
-                    && graphs.entity_body(bot.spawn.body).is_some()
-            })
-            .map(|(slot, _)| slot)
-            .collect();
-        for slot in due {
-            self.prepare(slot, &bots[slot], tick);
-        }
-    }
-
-    /// match.py `_prepare_bot_script`: a firing bot of the Practice Range
-    /// starts its firing behavior at its spawner, a bot whose spawner lists
-    /// the patrol its patrol (`Bot::patrol`). A bot made again after a
-    /// death puts itself together ([`ScriptSpawn::respawned`]).
+    /// Prepare the spawner's one retained script. A firing bot starts its
+    /// firing behavior and a patrol spawner its authored patrol.
     fn prepare(&mut self, slot: usize, bot: &Bot, tick: u32) {
-        let respawned = self.prepared[slot].is_some_and(|entity| entity != bot.entity);
-        self.prepared[slot] = Some(bot.entity);
         self.slots[slot] = None;
         let Some(graphs) = &self.graphs else {
             return;
@@ -330,7 +303,6 @@ impl BotScripts {
             vitals: Arc::clone(&bot.vitals),
             firing_position: (bot.spawn.firing && self.practice).then_some(bot.position),
             patrol: bot.patrol(),
-            respawned,
             map_rays: Some(&self.map_rays),
         };
         let started = BotBody::start(Arc::clone(graphs), spawn, self.unknowns)
@@ -428,6 +400,7 @@ impl BotScripts {
             return Ok(());
         };
         script.body.set_movement_sample(bot.movement_sample());
+        script.body.positioned(bot.position, bot.movement(at).yaw);
         if !script
             .body
             .advance_live(at, Some(bot.position))
@@ -497,6 +470,9 @@ impl BotScripts {
         let direction = self.hit_direction(killer, slot, bots);
         let script = self.slots[slot].as_mut().expect("a running bot script");
         script.death = Some((tick, killer));
+        script
+            .body
+            .positioned(bots[slot].position, bots[slot].movement(tick).yaw);
         // A Training Bot's death credits no assists (StatCredit.md "Open").
         let (_, parameters) =
             death_message(killer, death.critical, death.loadout, death.tags, &[], None);
@@ -545,8 +521,7 @@ impl BotScripts {
         }
     }
 
-    /// combat.py `_advance_bot_death`: a dead bot's script runs its due
-    /// events within the death's lifetime; each changed frame goes out.
+    /// Run dead bodies' authored timers, including `0BA8`'s revive request.
     pub(crate) fn advance_deaths(&mut self, bots: &[Bot], tick: u32) {
         for (slot, bot) in bots.iter().enumerate() {
             if !bot.dead {
@@ -558,6 +533,7 @@ impl BotScripts {
             else {
                 continue;
             };
+            script.body.positioned(bot.position, bot.movement(tick).yaw);
             let graphs = self.graphs.as_deref().expect("a running bot script");
             let BotScript {
                 entity,
@@ -568,7 +544,7 @@ impl BotScripts {
             } = script;
             let mut failure = None;
             let mut frames = Vec::new();
-            let result = body.advance_death(tick, DEATH_LIFETIME_FRAMES, |_, snapshot| {
+            let result = body.advance_death(tick, |_, snapshot| {
                 if failure.is_some() {
                     return;
                 }
@@ -597,6 +573,69 @@ impl BotScripts {
             );
             if let Some(reason) = result.err().map(|error| error.to_string()).or(failure) {
                 eprintln!("bot {entity:08X}'s death script timer failed ({reason})");
+                self.slots[slot] = None;
+            }
+        }
+    }
+
+    pub(crate) fn take_revives(&mut self) -> Vec<(usize, RevivePlacement)> {
+        self.slots
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(slot, script)| Some((slot, script.as_mut()?.body.take_revive()?)))
+            .collect()
+    }
+
+    /// Whether the script of the bot in `slot` asks for its revival.
+    pub(crate) fn revives_itself(&self, slot: usize) -> bool {
+        self.slots[slot]
+            .as_ref()
+            .is_some_and(|script| script.body.revives_itself())
+    }
+
+    /// The bot in `slot` is back at its new pose: its retained script takes
+    /// the native revival. A bot whose script stopped starts a new one on
+    /// the same body.
+    pub(crate) fn revived(&mut self, slot: usize, bot: &Bot, tick: u32) {
+        let Some(script) = self.slots[slot].as_mut() else {
+            eprintln!(
+                "{} ({:08X})'s body script had stopped: a timer revived it, and it starts a new one",
+                bot.spawn.name, bot.entity
+            );
+            bot.vitals.lock().expect("bot vitals poisoned").revive();
+            self.prepare(slot, bot, tick);
+            if let Some(script) = &self.slots[slot] {
+                self.events.push(BotEvent::Revive {
+                    entity: bot.entity,
+                    frame: Arc::clone(&script.latest_live),
+                });
+            }
+            return;
+        };
+        script.death = None;
+        let revived = script
+            .body
+            .revive(tick, bot.position, bot.movement(tick).yaw)
+            .map_err(|error| error.to_string());
+        let frame = revived.and_then(|_| {
+            let script = self.slots[slot].as_ref().expect("a retained bot script");
+            let snapshot = script.body.snapshot().ok_or("the script halted")?;
+            self.frame(&script.body, snapshot, &script.initial)
+                .map_err(|error| error.to_string())
+        });
+        match frame {
+            Ok(frame) => {
+                let frame = Arc::new(frame);
+                let script = self.slots[slot].as_mut().expect("a retained bot script");
+                script.produced = frame.full.clone();
+                script.latest_live = Arc::clone(&frame);
+                self.events.push(BotEvent::Revive {
+                    entity: bot.entity,
+                    frame,
+                });
+            }
+            Err(reason) => {
+                eprintln!("{}'s revival failed ({reason})", bot.spawn.name);
                 self.slots[slot] = None;
             }
         }
@@ -914,6 +953,7 @@ impl BotScripts {
             let Some(script) = self.slots[slot].as_mut() else {
                 continue;
             };
+            script.body.positioned(bot.position, bot.movement(tick).yaw);
             // A changed movement sample runs the frame too: its sampler
             // follows the body each frame (a knocked bot's landing).
             let resampled = script.body.set_movement_sample(bot.movement_sample());
@@ -1318,14 +1358,10 @@ struct BotView {
     nameplate: Option<u32>,
     /// Chunks replaced before their ACK: neither current nor retried.
     cancelled: BTreeSet<u32>,
-    create_acked: bool,
     dirty: bool,
     /// The bot's rocket copies whose launch still needs their volley in
     /// this client's frames, in firing order (`volleys`).
     volleys: VecDeque<u64>,
-    /// The bot's destroy waits for this client (server.py
-    /// `_body_destroy_wait`).
-    destroy_wait: bool,
 }
 
 /// What a client's view of the bots needs from its world this update.
@@ -1337,6 +1373,8 @@ pub(crate) struct BotViewContext<'a> {
     pub identity: &'a dyn Fn(u32) -> bool,
     /// The bots whose create this client holds, current lifetimes only.
     pub live: &'a [u32],
+    /// The client is in the match since then (`WorldDelivery`).
+    pub watched_from_ms: u64,
 }
 
 /// Every bot's statescript on one client.
@@ -1358,26 +1396,9 @@ impl BotViews {
         *self = Self::default();
     }
 
-    /// The bot's create went away with its lifetime.
-    pub(crate) fn forget(&mut self, entity: u32) {
-        if let Some(mut view) = self.views.remove(&entity) {
-            view.stream.retire();
-        }
-        self.refused.remove(&entity);
-    }
-
     pub(crate) fn create_arrived(&mut self, entity: u32) {
         if let Some(view) = self.views.get_mut(&entity) {
             view.stream.create_arrived();
-            view.create_acked = true;
-        }
-    }
-
-    /// The bot's destroy waits for this client's frames (server.py
-    /// `_hold_body_destroy`).
-    pub(crate) fn hold_destroy(&mut self, entity: u32) {
-        if let Some(view) = self.views.get_mut(&entity) {
-            view.destroy_wait = true;
         }
     }
 
@@ -1422,21 +1443,6 @@ impl BotViews {
         false
     }
 
-    /// The bot's frames still owed to this client hold back its destroy
-    /// (server.py `_body_destroy_pending`).
-    pub(crate) fn pending(&self, entity: u32, health_pending: bool) -> bool {
-        self.views.get(&entity).is_some_and(|view| {
-            view.create_acked
-                && ((view.stream.pending().next().is_some() && view.nameplate.is_none())
-                    || view.live.is_some()
-                    || view
-                        .death_frames
-                        .as_ref()
-                        .is_some_and(|frames| !frames.is_empty())
-                    || (view.death_frames.is_some() && health_pending))
-        })
-    }
-
     /// Register new lifetimes, take the room's events, flush what they and
     /// this client's ACKs made due, then the practice nameplates. Returns
     /// the chunks to queue, in order.
@@ -1477,6 +1483,21 @@ impl BotViews {
                         if view.death_frames.is_none() {
                             view.live = Some(Arc::clone(frame));
                             flush.frames(*entity, view, false);
+                        }
+                    }
+                }
+                BotEvent::Revive { entity, frame } => {
+                    if let Some(view) = self.views.get_mut(entity) {
+                        view.death_frames = None;
+                        view.death_snapshot = None;
+                        view.live = Some(Arc::clone(frame));
+                        if view.stream.base().is_some() {
+                            let mut projected =
+                                Chosen::new(Arc::clone(frame), context.mode_ready, None)
+                                    .projected()
+                                    .clone();
+                            flush.hold_volleys(view, &mut projected);
+                            flush.queue(*entity, view, projected, false);
                         }
                     }
                 }
@@ -1557,6 +1578,7 @@ impl Flush<'_, '_> {
         let latest = self.scripts.latest(entity)?;
         let chosen = Chosen::new(Arc::clone(latest), self.context.mode_ready, None);
         let mut stream = BodyStream::new(entity);
+        stream.watch_from(self.context.watched_from_ms);
         let chunk = self
             .encoder
             .queue_full(&mut stream, chosen.projected())
@@ -1571,10 +1593,8 @@ impl Flush<'_, '_> {
                     death_snapshot: None,
                     nameplate: None,
                     cancelled: BTreeSet::new(),
-                    create_acked: false,
                     dirty: false,
                     volleys: VecDeque::new(),
-                    destroy_wait: false,
                 })
             }
             Err(reason) => {
@@ -1692,7 +1712,7 @@ impl Flush<'_, '_> {
             .front()
             .and_then(|&serial| seen.iter().find(|copy| copy.serial == serial))?
             .projectile;
-        (!view.destroy_wait && self.context.tick < first.deadline()).then_some(first)
+        (self.context.tick < first.deadline()).then_some(first)
     }
 
     /// Put the volleys of the rocket copies still waiting for their launch

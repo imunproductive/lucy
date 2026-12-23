@@ -699,14 +699,9 @@ fn project_created(
         {
             continue;
         }
-        item.frame = match encoder.full(&projected) {
-            Ok(bits) => Some((
-                projected,
-                PlacedFrame {
-                    serial: item.frame.as_ref().map_or(1, |(_, frame)| frame.serial + 1),
-                    bits: Arc::new(bits),
-                },
-            )),
+        let serial = item.frame.as_ref().map_or(1, |(_, frame)| frame.serial + 1);
+        item.frame = match PlacedFrame::new(encoder, &projected, serial) {
+            Ok(frame) => Some((projected, frame)),
             Err(error) => {
                 eprintln!(
                     "the made entity {:08X}'s frame does not encode ({error:?})",
@@ -933,15 +928,21 @@ mod tests {
     /// in ends (#59 + 1), at the end of that server frame; card 3 has
     /// `.id(2579)` and moves on with no presenter at its time's end. After
     /// the last card `180A` sends its clients `0BED` and ends the game
-    /// (`STU_147B34C6`). Every frame of the mode entity can be made.
+    /// (`STU_147B34C6`). Every frame of the mode entity can be made, and the
+    /// first one with a card graph carries its start pulser's pulse fresh:
+    /// only that runs the graph's client-only part (`027F`'s
+    /// VICTORY/DEFEAT).
     #[test]
-    #[ignore = "requires the derived 104319 data"]
+    #[ignore = "requires the derived 104319 data and the install (Anubis' collision)"]
     fn the_match_end_plays_its_cards_and_then_ends_the_game() {
         use lucy_content::maps::MapCatalog;
+        use lucy_script::{snapshot::Seen, timeline::FRAME_MS};
         const ANUBIS: u64 = 0x0800_0000_0000_005b;
         const CARDS: u16 = 7;
         let runtime = lucy_testkit::runtime_dir();
-        let assets = SceneAssets::load(&runtime).unwrap();
+        let assets = SceneAssets::load(&runtime).unwrap().with_collision_build(
+            crate::scene_assets::install_collision_build(lucy_testkit::game_dir()),
+        );
         let catalog = MapCatalog::load(runtime.join("data")).unwrap();
         let mut map = catalog
             .game_map(
@@ -973,6 +974,7 @@ mod tests {
         let mut last_step = None;
         let mut last_bit = None;
         let mut shown = std::collections::BTreeSet::new();
+        let mut first_pulses = std::collections::BTreeMap::new();
         for frame in 3..=3600u32 {
             mode.advance(frame, &Variables::new(), Vec::new());
             let next = mode.project(projected.as_ref());
@@ -981,7 +983,7 @@ mod tests {
                 "frame {frame} can't be made: {:?}",
                 mode.gaps()
             );
-            projected = next;
+            let before = std::mem::replace(&mut projected, next);
             let frame_now = projected.as_ref().unwrap();
             let Some(script) = mode.script_mut() else {
                 panic!("the mode graph stopped: {:?}", mode.gaps());
@@ -1023,7 +1025,57 @@ mod tests {
                     .map(|(_, graph)| graph)
                     .filter(|&graph| graph != 0x180a),
             );
+            // A card graph's start entry begins its pulser (m_C85E2CBA
+            // unset) in the frame that creates its instance, and the client
+            // runs the graph's client-only part (`027F`: VICTORY/DEFEAT)
+            // only for a pulse it reads fresh the first time: the delta on
+            // the frame before (as a client that acknowledged it gets it)
+            // carries it fresh.
+            for (id, played) in listed(frame_now) {
+                let pulser = match played {
+                    0x027f => 9,
+                    0x0281 => 21,
+                    0x0282 => 6,
+                    0x0283 => 12,
+                    0x0b46 | 0x184c | 0x184d => 0,
+                    0x17ca => 5,
+                    0x17e2 | 0x17e4 => 2,
+                    _ => continue,
+                };
+                first_pulses.entry(id).or_insert_with(|| {
+                    (
+                        played,
+                        frame,
+                        before.as_ref().and_then(|before| {
+                            frame_now.state_payload_on_wire(id, pulser, Seen::Base(before))
+                        }),
+                    )
+                });
+            }
             if frame == 20 {
+                // A client that comes three frames after `027F` did (a late
+                // joiner) gets the mode entity whole and reads its pulse as
+                // old.
+                assert_eq!(
+                    frame_now.state_payload_on_wire(14, 9, Seen::Before(20 * FRAME_MS)),
+                    Some(lucy_script::codecs::StatePayload::from([
+                        ("fresh".into(), Value::Bool(false)),
+                        ("count".into(), Value::Integer(1)),
+                    ]))
+                );
+                // `027F`'s client-only st2 takes the winner (`03A6`, #7525)
+                // from `0F4A` st20, which holds `0695` to every entity on
+                // {1, 1, 0}: running in the client's copy of the root, it
+                // registers the message there for every entity on masks 1,
+                // 2 (`m_67FD6A60`) and 16, and st2 (client-only) looks for
+                // mask 2 (ModeGraphGaps.md "ResultText"). So the frame
+                // carries st20 and the server holds the same `0695`.
+                assert!(frame_now.state(1, 20).is_some());
+                assert!(mode.held().iter().any(|message| {
+                    message.message == 0x0240_0000_0000_0695
+                        && (message.sender, message.target) == (GAME_MODE_ENTITY, EVERY_ENTITY)
+                        && message.parameters == Variables::from([(0x03a6, Value::Integer(0))])
+                }));
                 // Card 0 (from 272 ms): `027F`, `17DF`, `181E`, `0D94`,
                 // `184C`, each in a scope instance (9 to 13) and played in
                 // a root instance (14 to 18).
@@ -1104,6 +1156,30 @@ mod tests {
             [
                 0x027f, 0x0281, 0x0282, 0x0283, 0x0b46, 0x0d94, 0x17ca, 0x17df, 0x17e2, 0x17e3,
                 0x17e4, 0x1818, 0x181e, 0x184c, 0x184d
+            ]
+        );
+        // Each card graph's played instance, the first frame that has it
+        // (card 0's at frame 17; a card a presenter moves on to in the frame
+        // after its #59 step, when st17 lists it: 218, 550, 1632; card 4,
+        // which card 3's wait moves on to before st17's tick, in 2569) and
+        // its pulser there: fresh, its first pulse.
+        let fresh = Some(lucy_script::codecs::StatePayload::from([
+            ("fresh".into(), Value::Bool(true)),
+            ("count".into(), Value::Integer(1)),
+        ]));
+        assert_eq!(
+            first_pulses.into_iter().collect::<Vec<_>>(),
+            [
+                (14, (0x027f, 17, fresh.clone())),
+                (18, (0x184c, 17, fresh.clone())),
+                (24, (0x0281, 218, fresh.clone())),
+                (25, (0x17e2, 218, fresh.clone())),
+                (31, (0x0282, 550, fresh.clone())),
+                (32, (0x184d, 550, fresh.clone())),
+                (37, (0x0283, 1632, fresh.clone())),
+                (39, (0x17e4, 1632, fresh.clone())),
+                (40, (0x0b46, 1632, fresh.clone())),
+                (42, (0x17ca, 2569, fresh)),
             ]
         );
         // In ms: card 0 at 32 + 240 = 272 (frame 17, which sets #59 to 0),
