@@ -80,6 +80,32 @@ fn player_natives_follow_the_verified_owner_and_override_shapes() {
     assert_eq!(evaluate(&mut runtime, &branch), Ok(Value::Bool(false)));
     runtime.world.mode = lucy_content::maps::TUTORIAL_MODE;
     assert_eq!(evaluate(&mut runtime, &branch), Ok(Value::Bool(true)));
+
+    // The velocity follows the mover on a tick that keeps the last movement
+    // record too; the feet are Cassidy's as his Roll began (F6272,
+    // RollMovement.md), whose height the server took for his speed.
+    let owner = json!({"$":"STU_B5A0CAF0"});
+    let velocity = json!({"$":"STU_309B0570","m_entity":owner});
+    let position = json!({"$":"STU_8CBDD81C","m_entity":owner});
+    let pose = Movement {
+        position: [55.166_992_187_5, 0.584_960_937_5, 18.678_710_937_5],
+        ..Movement::default()
+    };
+    runtime.placed(pose);
+    assert_eq!(
+        evaluate(&mut runtime, &velocity),
+        Ok(Value::Vector([0.0; 3]))
+    );
+    assert_eq!(
+        evaluate(&mut runtime, &position),
+        Ok(Value::Vector(pose.position))
+    );
+    runtime.positioned(pose, [1.0, -2.0, 3.0], None, false);
+    assert_eq!(
+        evaluate(&mut runtime, &velocity),
+        Ok(Value::Vector([1.0, -2.0, 3.0]))
+    );
+    assert_eq!(runtime.world.movement.velocity, [0.0; 3]);
 }
 
 #[test]
@@ -2757,6 +2783,58 @@ fn charge_requests_owner_records_from_its_first_ability_frame_without_a_collisio
             .unwrap();
         assert!(runtime.owner_needs_records(), "wind-up frame {offset}");
     }
+}
+
+/// Wrecking Ball's Roll `1203` takes a whole mover component
+/// (`STU_ED2B22BD`), not a speed scale, and gives the body's own back.
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog"]
+fn wrecking_balls_roll_selects_and_releases_its_authored_mover_profile() {
+    const BALL: u64 = 0x02e0_0000_0000_01ca;
+    let (mut runtime, spawn) = charge_body(BALL, None);
+    let mover = Mover::new(
+        MoverSettings::default(),
+        Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+        spawn.pose.position,
+        0,
+        0x18,
+    )
+    .unwrap();
+    // Shift (command bit 8) toggles Roll on its press.
+    let press = |runtime: &mut PlayerBodyRuntime, frames: std::ops::RangeInclusive<u32>| {
+        for offset in frames.clone() {
+            runtime
+                .advance(
+                    Command {
+                        frame: spawn.frame + offset,
+                        buttons: if offset == *frames.start() { 8 } else { 0 },
+                        ..Command::default()
+                    },
+                    &mover,
+                    BodyStep::Posed,
+                )
+                .unwrap();
+        }
+    };
+    run_frames(&mut runtime, spawn, 64);
+    assert!(runtime.movement_modifiers().unwrap().profiles.is_empty());
+    press(&mut runtime, 65..=160);
+    let profiles = &runtime.movement_modifiers().unwrap().profiles;
+    assert_eq!(profiles.len(), 1, "Roll must hold exactly one profile");
+    let settings = profiles.values().next().unwrap().profile.settings();
+    assert_eq!(settings.run_forward, 10.0);
+    assert_eq!(settings.run_backward, 10.0);
+    assert_eq!(settings.run_strafe, 10.0);
+    assert_eq!(settings.stand_radius, 0.5);
+    // 0x7FF789ACF400 raises the authored 2.0 to radius * 2.1 + pogo in
+    // float32.
+    assert_eq!(settings.stand_height, f64::from(0.5_f32 * 2.1_f32 + 1.0));
+    assert_eq!(settings.stand_pogo, 1.0);
+    assert_eq!(settings.accel_ground, 4.0);
+    assert_eq!(settings.accel_air, 2.0);
+    assert_eq!(settings.decel_air_base, 0.0);
+    press(&mut runtime, 161..=256);
+    assert!(runtime.movement_modifiers().unwrap().profiles.is_empty());
 }
 
 /// Storm Bow `00B9` st7 chases #677 toward 1 at 1.375/s; release captures

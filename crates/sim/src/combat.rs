@@ -60,9 +60,10 @@ use lucy_script::{
     ultimate::Dealt,
     vitals::{Death, HealthScope, HealthSnapshot, PoolKinds, Vitals},
     vm::{
-        ASSIST_DEFENSIVE, ASSIST_OFFENSIVE, AssistLink, AuraChange, BodyEffects, CombatMod,
-        DAMAGE_DEALT, DAMAGE_TAKEN, GameMessage, HEALING_DEALT, HEALING_TAKEN, HEALTH_PACK,
-        Hardpoints, HealthChange, SeenBody, ShotEvent, TargetCandidate, TrackedStat, combat_scale,
+        ASSIST_DEFENSIVE, ASSIST_OFFENSIVE, AssistLink, AuraChange, BodyEffects, BodyVelocity,
+        CombatMod, DAMAGE_DEALT, DAMAGE_TAKEN, GameMessage, HEALING_DEALT, HEALING_TAKEN,
+        HEALTH_PACK, Hardpoints, HealthChange, SeenBody, ShotEvent, TargetCandidate, TrackedStat,
+        combat_scale,
     },
     weapons::{ActorRadii, DamageTags, HitDefinition, HitFilterPath, ProjectileBallistics},
     wire::{Value, Variables},
@@ -704,7 +705,7 @@ pub struct PlayerTarget {
     /// The body runtime's canonical eye point; no capsule/hero fallback.
     pub eye_position: Option<[f64; 3]>,
     /// Native component28 velocity for entity-relative graph queries.
-    pub velocity: Option<[f64; 3]>,
+    pub velocity: Option<BodyVelocity>,
     pub dead: bool,
     /// Immutable values from the body's authoritative pools, retaining each
     /// native scope and kind. None: unknown.
@@ -996,7 +997,7 @@ impl Combat {
                         let [x, y, z] = bot.position;
                         [x, y + eyes.height(bot.crouched()), z]
                     }),
-                    velocity: Some(bot.velocity),
+                    velocity: Some(bot.body_velocity()),
                     ..candidate(
                         bot.entity,
                         bot.spawn.team,

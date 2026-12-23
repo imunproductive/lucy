@@ -137,8 +137,7 @@ impl Sprinter {
             .advance(command, &self.mover, BodyStep::Posed)
             .unwrap();
         let mods = self.runtime.movement_modifiers().unwrap();
-        self.mover.track_modifiers(frame, &mods.scalars);
-        self.mover.track_vectors(frame, &mods.vectors);
+        self.mover.track(frame, mods);
         let [vx, _, vz] = self.mover.pose().velocity;
         vx.hypot(vz)
     }

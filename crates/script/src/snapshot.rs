@@ -3169,6 +3169,7 @@ fn state_payload(
             | StateKind::Turn
             | StateKind::Hover
             | StateKind::Rise
+            | StateKind::Flight
             | StateKind::AiMove
             | StateKind::ModifyHealth { .. }
             | StateKind::Status

@@ -20,9 +20,12 @@ use lucy_wire::{
     entity::{ComponentValue, MAX_ENTITY_RECORDS, Movement},
     jam::codec::{Fields, Value},
 };
-use std::sync::{
-    Mutex,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 fn forward(frame: u32) -> Command {

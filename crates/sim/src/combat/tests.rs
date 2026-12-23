@@ -1769,7 +1769,7 @@ fn direct_hit_pellets_preserve_damage_and_tags_but_queue_one_enemy_force() {
         filter: crate::scene::body_filter(lucy_script::vm::BodyRole::Hero, 0x80_0000 << team, dead),
         pose: pose.clone(),
         eye_position: None,
-        velocity: Some([0.0; 3]),
+        velocity: Some(lucy_script::vm::BodyVelocity::unparented([0.0; 3])),
         dead,
         health: None,
         tags: None,
