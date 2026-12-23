@@ -327,7 +327,7 @@ mod game {
         }
         assert!(scene.bots()[slot].walking());
         let walking = scene.bot_target(&scene.bots()[slot]).shapes.unwrap();
-        assert_eq!(walking.len(), standing.len());
+        assert_eq!(walking.iter().count(), standing.iter().count());
         let moved = walking
             .iter()
             .zip(standing.iter())

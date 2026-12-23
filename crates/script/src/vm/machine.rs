@@ -71,6 +71,7 @@ impl Machine {
             motions: Vec::new(),
             applied_auras: BTreeMap::new(),
             aura_instances: BTreeMap::new(),
+            aura_hosts: BTreeMap::new(),
             scopes: BTreeMap::new(),
             outcomes: BTreeMap::new(),
             sent: BTreeMap::new(),

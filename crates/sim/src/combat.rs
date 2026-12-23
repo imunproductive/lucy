@@ -42,7 +42,9 @@ use crate::{
         ActorTarget, HitscanShot, Impact, ShotContact, TargetHistory, TargetPose, TargetRelation,
         ViewFrame,
     },
-    projectile_flight::{ContactKind, FlightEnd, ProjectileActorContact, ProjectileFlight},
+    projectile_flight::{
+        ContactKind, FlightEnd, FlightEvent, ProjectileActorEvent, ProjectileFlight,
+    },
     projectiles::{
         FieldDeliver, FieldIds, FiredProjectile, ProjectileActorKey, ProjectileEvent, SeenIds,
         ShotKey,
@@ -823,7 +825,7 @@ pub struct Combat {
     next_rocket: u64,
     landed: Vec<u64>,
     /// Physical facts wait until the canonical actor admission below.
-    projectile_contacts: Vec<ProjectileActorContact>,
+    projectile_events: Vec<ProjectileActorEvent>,
     /// The auras the hits put on bodies since the match last looked.
     auras: Vec<AuraHit>,
     /// The stats the room counted natively since the match last looked
@@ -872,7 +874,7 @@ impl Combat {
             ),
             next_rocket: 0,
             landed: Vec::new(),
-            projectile_contacts: Vec::new(),
+            projectile_events: Vec::new(),
             auras: Vec::new(),
             counted: Vec::new(),
             modified: Vec::new(),
@@ -1914,17 +1916,14 @@ impl Combat {
             }
         }
         if let Some((key, entity)) = actor {
-            self.projectile_contacts
-                .extend(
-                    step.contacts
-                        .iter()
-                        .copied()
-                        .map(|contact| ProjectileActorContact {
-                            key,
-                            entity,
-                            contact,
-                        }),
-                );
+            let contacts = step.contacts.iter().copied().map(FlightEvent::Contact);
+            let end = step.end.as_ref().map(|end| FlightEvent::End(end.point));
+            self.projectile_events
+                .extend(contacts.chain(end).map(|event| ProjectileActorEvent {
+                    key,
+                    entity,
+                    event,
+                }));
         }
         for impact in &step.impacts {
             tracing::debug!(
@@ -3307,10 +3306,10 @@ pub fn deliver_projectiles(
         .flat_map(|world| world.projectile_flights(tick))
         .collect();
     combat.spawned.advance(tick, candidates, opened, &flights);
-    // Admit first-step completed actors before dispatching their real contact.
+    // Admit first-step completed actors before dispatching their contact and end.
     combat
         .spawned
-        .receive_projectile_contacts(tick, combat.projectile_contacts.drain(..));
+        .receive_projectile_events(tick, combat.projectile_events.drain(..));
     let births: Vec<_> = combat.spawned.take_projectile_births().collect();
     // The output's dependent graph may test the actor's existence at once
     // (`STU_E72F6348`): every script world sees this tick's live births
