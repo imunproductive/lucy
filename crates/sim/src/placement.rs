@@ -5,13 +5,16 @@ use crate::hitscan::SceneRays;
 use lucy_script::vm::placement::{PlacementCast, PlacementHit, PlacementOverlap};
 
 /// `query_parts` is sorted by contact-world proxy id, and contains every
-/// entity-owned shape, fixed or moving. Absence means static map geometry.
+/// entity-owned shape, fixed or moving. Absence means static map geometry;
+/// so does a prop only the clients make, which the scripts' worlds don't
+/// hold.
 fn part(map: &SceneRays, shape: u32) -> Option<(u32, u16)> {
     let parts = &map.placeables.query_parts;
     parts
         .binary_search_by_key(&shape, |&(id, _, _)| id)
         .ok()
         .map(|index| (parts[index].1, parts[index].2))
+        .filter(|&(entity, _)| !crate::map_breakables::client_made(entity))
 }
 
 fn category(map: &SceneRays, id: u32, profile: Option<u64>, ignore: &[u32]) -> u16 {

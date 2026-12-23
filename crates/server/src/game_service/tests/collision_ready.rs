@@ -35,6 +35,7 @@ fn watch(server: &Lockstep, ticket: &Handoff, slot: usize) -> Watcher {
         sequences: HashSet::new(),
         datagrams: Vec::new(),
         ticks: Vec::new(),
+        alive: BTreeMap::new(),
     }
 }
 

@@ -714,6 +714,7 @@ fn budget_reuses_trimmed_space_and_only_displaces_remote_movement() {
             clock: 0,
             reliable: &reliable,
             unreliable: &unreliable,
+            map_bits: None,
             queued: &queued,
             movements: &movements,
             owner_correction: true,
@@ -770,6 +771,7 @@ fn record_cap_keeps_fifo_and_reserves_the_owner_correction() {
                 clock: 0,
                 reliable: &[],
                 unreliable: &[],
+                map_bits: None,
                 queued: &queued[..count],
                 movements: &movements,
                 owner_correction: true,
@@ -827,6 +829,7 @@ fn a_queued_burst_drains_while_the_owner_correction_goes_every_packet() {
                 clock: 0,
                 reliable: &[],
                 unreliable: &[],
+                map_bits: None,
                 queued: left,
                 movements: &movements,
                 owner_correction: true,
@@ -886,6 +889,7 @@ fn a_record_that_fits_only_alone_goes_before_the_owner_correction() {
             clock: 0,
             reliable: &[],
             unreliable: &[],
+            map_bits: None,
             queued: &queued,
             movements: &movements,
             owner_correction: true,
@@ -912,6 +916,7 @@ fn rejects_over_budget_oldest_records_and_malformed_components() {
         clock: 0,
         reliable: &reliable,
         unreliable: &[],
+        map_bits: None,
         queued: &oversized,
         movements: &[],
         owner_correction: false,
@@ -926,6 +931,7 @@ fn rejects_over_budget_oldest_records_and_malformed_components() {
         clock: 0,
         reliable: &[],
         unreliable: &[],
+        map_bits: None,
         queued: &oversized,
         movements: &[],
         owner_correction: false,
@@ -971,5 +977,157 @@ fn pet_owner_is_one_entity_handle_not_an_asset_guid() {
             component: 72,
             field: 0
         })
+    ));
+}
+
+/// Live channel 5 starts at bit 45 here, not on a byte boundary. The
+/// replay listener's present/full wrapper would shift the first byte index.
+#[test]
+fn global_map_bytes_are_direct_unaligned_complete_alive_byte_deltas() {
+    let bytes = [
+        MapByte {
+            value: 0xfd,
+            changed: 1,
+        },
+        MapByte {
+            value: 0xf6,
+            changed: 3,
+        },
+        MapByte {
+            value: 0x7f,
+            changed: 4,
+        },
+    ];
+    let queued = [EntityUpdate {
+        entity: 0x8000_0077,
+        ..EntityUpdate::default()
+    }];
+    for (since, expected) in [
+        (0, &[(0_u8, 0xfd_u8), (1, 0xf6), (2, 0x7f)][..]),
+        (1, &[(1, 0xf6), (2, 0x7f)][..]),
+        (4, &[][..]),
+    ] {
+        let selected = select_frame(
+            FrameCandidates {
+                tick: 5000,
+                clock: 0xb,
+                reliable: &[],
+                unreliable: &[],
+                map_bits: Some(MapBits {
+                    revision: 4,
+                    since,
+                    bytes: &bytes,
+                }),
+                queued: &queued,
+                movements: &[],
+                owner_correction: false,
+                reliable_only: false,
+            },
+            |_| 12,
+        )
+        .unwrap();
+        assert_eq!(selected.map_revision, (since < 4).then_some(4));
+        let mut input = BitReader::new(&selected.payload);
+        assert_eq!(input.var_a().unwrap(), 5000);
+        assert!(!input.bit().unwrap()); // Empty message channel.
+        assert_eq!(input.var_a().unwrap(), 12);
+        assert_eq!(input.bits(4).unwrap(), 0xb); // Preserve every clock flag.
+        assert!(!input.bit().unwrap()); // No ping.
+        assert!(input.bit().unwrap()); // Keep entity channel.
+        assert_eq!(input.position(), 45);
+        for &(index, value) in expected {
+            assert!(input.bit().unwrap());
+            assert_eq!(input.bits(8).unwrap(), u64::from(index));
+            assert_eq!(input.bits(8).unwrap(), u64::from(value));
+        }
+        assert!(!input.bit().unwrap()); // Direct list terminator.
+        assert_eq!(input.position(), 46 + expected.len() * 17);
+        assert_eq!(input.bits(7).unwrap(), 1);
+        assert_eq!(input.entity_id().unwrap(), Some(queued[0].entity));
+        assert!(input.bit().unwrap()); // Entity channel 0.
+        assert!(!input.bit().unwrap()); // End of this entity.
+        if since == 4 {
+            // An up-to-date optional stream is byte-exactly the old None case.
+            assert_eq!(
+                selected.payload,
+                frame(5000, 12, 0xb, &[], &[], &[&queued[0]]).unwrap()
+            );
+        }
+    }
+
+    // The maximum native u8 index must not wrap to a different alive byte.
+    let too_many = [MapByte {
+        value: 0xff,
+        changed: 1,
+    }; 257];
+    assert!(matches!(
+        frame_with(
+            5000,
+            0,
+            0,
+            &[],
+            &[],
+            &[],
+            Some(MapBits {
+                revision: 1,
+                since: 0,
+                bytes: &too_many
+            }),
+            &mut RecordBits::default(),
+        ),
+        Err(WorldError::MapByteIndexOutOfRange(256))
+    ));
+}
+
+#[test]
+fn global_map_budget_can_send_only_the_header_without_claiming_unsent_entities() {
+    let mut chunk = BitWriter::new();
+    chunk.raw(&vec![0x5a; MAX_PAYLOAD]);
+    let queued = [EntityUpdate {
+        entity: 0x8000_0001,
+        chunk: Some(chunk),
+        ..EntityUpdate::default()
+    }];
+    let bytes = [MapByte {
+        value: 0xfe,
+        changed: 1,
+    }];
+    let candidates = |map_bits| FrameCandidates {
+        tick: 5000,
+        clock: 0,
+        reliable: &[],
+        unreliable: &[],
+        map_bits,
+        queued: &queued,
+        movements: &[],
+        owner_correction: false,
+        reliable_only: false,
+    };
+    let selected = select_frame(
+        candidates(Some(MapBits {
+            revision: 1,
+            since: 0,
+            bytes: &bytes,
+        })),
+        |records| u32::from(!records.is_empty()),
+    )
+    .unwrap();
+    assert!(selected.entities.is_empty());
+    assert_eq!(selected.map_revision, Some(1));
+    assert_eq!(selected.payload.len(), 9); // 45 + 17 + 1 + 7 = 70 bits.
+    assert_eq!(selected.payload, hex("112710000030803f00"));
+    let mut input = BitReader::new(&selected.payload);
+    assert_eq!(input.var_a().unwrap(), 5000);
+    assert!(!input.bit().unwrap());
+    assert_eq!(input.var_a().unwrap(), 0); // No entity/correction was encoded.
+    assert_eq!(input.bits(6).unwrap(), 0x20); // Clock=0, no ping, keep ch4.
+    assert!(input.bit().unwrap());
+    assert_eq!(input.bits(8).unwrap(), 0);
+    assert_eq!(input.bits(8).unwrap(), 0xfe);
+    assert!(!input.bit().unwrap());
+    assert_eq!(input.bits(7).unwrap(), 0);
+    assert!(matches!(
+        select_frame(candidates(None), |_| 0),
+        Err(WorldError::QueuedDataDoesNotFit)
     ));
 }
