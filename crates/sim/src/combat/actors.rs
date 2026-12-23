@@ -192,7 +192,7 @@ fn apply_actor_health(
                 if invincible {
                     lucy_script::vitals::Damage::default()
                 } else {
-                    vitals.damage_with_floor(amount, source, unkillable)
+                    vitals.damage_with_floor(amount, source, unkillable, tags.pools())
                 }
             },
         );
@@ -934,7 +934,7 @@ mod tests {
             loadout: None,
             tags: DamageTags::NONE,
             heal: 10.0,
-            pools: HealedPools::ALL,
+            pools: PoolKinds::ALL,
         };
         let source = Death {
             time: 0.0,
@@ -1085,7 +1085,7 @@ mod tests {
                     loadout: None,
                     tags: DamageTags::NONE,
                     heal: amount,
-                    pools: HealedPools::ALL,
+                    pools: PoolKinds::ALL,
                 },
                 heal,
                 amount,
@@ -1154,7 +1154,7 @@ mod tests {
             loadout: None,
             tags: DamageTags::NONE,
             heal: 0.0,
-            pools: HealedPools::ALL,
+            pools: PoolKinds::ALL,
         };
         let source = Death {
             time: 0.0,

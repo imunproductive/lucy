@@ -5267,7 +5267,7 @@ impl WorldDelivery {
         {
             Some(script) => {
                 let vitals = script.runtime.vitals_mut()?;
-                let result = vitals.damage_with_floor(amount, source, unkillable);
+                let result = vitals.damage_with_floor(amount, source, unkillable, tags.pools());
                 tracing::debug!(
                     target: "lucy::hits",
                     "{:08X} took {:.3} of {:.3} from {:08X}, {:.1} left",
@@ -5285,7 +5285,7 @@ impl WorldDelivery {
             None => self
                 .plain_vitals
                 .get_or_insert_with(|| hero_vitals(scene, body.hero))
-                .damage_with_floor(amount, source, unkillable),
+                .damage_with_floor(amount, source, unkillable, tags.pools()),
         };
         if result.dealt <= 0.0 {
             self.send_contact(hit, tags, amount);
