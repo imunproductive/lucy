@@ -3144,6 +3144,56 @@ mod tests {
         assert!(shot(&crouched, 0.35, 1.0).is_some());
     }
 
+    /// Every hero has a hit pose of his own standing, crouched and in the
+    /// air, his standing head within 0.2 m of his eye height, which is
+    /// another field of the body (`game_eyes_174.json`).
+    #[test]
+    #[ignore = "requires derived 104319 game data"]
+    fn every_hero_is_hit_in_a_pose_of_his_own() {
+        use crate::model_pose::body::{NATIVE_SWITCHES, PoseSource, PoseTick};
+        let assets = SceneAssets::load(lucy_testkit::runtime_dir()).unwrap();
+        for hero in assets.heroes().heroes() {
+            let rest = assets.hitboxes.for_body(hero.body).unwrap();
+            for flags in [0, 2, 0x405] {
+                let mut body = PoseSource {
+                    catalog: Arc::clone(&assets.poses),
+                    pose: assets.poses.body(hero.body).unwrap(),
+                    rest: assets.hitboxes.model_frames(hero.body).unwrap(),
+                    switches: NATIVE_SWITCHES,
+                    hit: hit_rig(&assets.poses, &assets.hitboxes, hero),
+                }
+                .start()
+                .unwrap();
+                for frame in 1000..1040 {
+                    let (mut movement, mut terrain) = crate::model_pose::tests::standing(frame);
+                    movement.last_input_frame = 0;
+                    movement.flags = flags;
+                    terrain.flags = flags;
+                    body.tick(PoseTick {
+                        frame,
+                        movement,
+                        terrain,
+                        scene: None,
+                        events: &[],
+                        categories: [0; 3],
+                    });
+                }
+                let shapes = body.hit_pose().unwrap().shapes();
+                assert_ne!(shapes, Some(&*rest), "{} {flags:#x}", hero.name);
+                if flags == 0 {
+                    let head = shapes
+                        .unwrap()
+                        .iter()
+                        .filter(|shape| shape.critical)
+                        .map(|shape| shape.a[1])
+                        .fold(f64::NEG_INFINITY, f64::max);
+                    let eye = assets.eyes.for_body(hero.body).standing;
+                    assert!((head - eye).abs() < 0.2, "{}: {head} {eye}", hero.name);
+                }
+            }
+        }
+    }
+
     /// Widowmaker's Grappling Hook (`005A` st0, ray profile `0018.097`,
     /// map mask `0x0040` as the client loads it) cast straight up the
     /// Practice Range spawn passes the `0x1B9F` plane at y 11.2633 (a
