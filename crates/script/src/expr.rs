@@ -2217,7 +2217,9 @@ impl Evaluator<'_> {
             // An entity definition (`003`): the health packs' `0216`/`0217`
             // pass their visual (`005F`/`0060`) to `0046` as #1206, which
             // its StateCreateEntity makes (`vm/entities.rs`).
-            "STU_8556841E" => literal_asset(config, class, "m_entityDef", 0x0400)
+            // `STU_43CF7A79` is the same literal (evaluator AA95C30): the
+            // body a hero's is compared with (`25B4` rid3).
+            "STU_8556841E" | "STU_43CF7A79" => literal_asset(config, class, "m_entityDef", 0x0400)
                 .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?,
             // Resource evaluator AA95C30 returns the full identifier. Native
             // attachment reads it with E75540, then stores its low DWORD.
