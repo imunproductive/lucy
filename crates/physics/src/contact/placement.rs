@@ -175,7 +175,7 @@ impl ContactWorld {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contact::{round::Sphere, world::StaticShape};
+    use crate::contact::{math::native_normalize, round::Sphere, world::StaticShape};
 
     fn world() -> ContactWorld {
         ContactWorld::new(vec![
@@ -219,7 +219,8 @@ mod tests {
         assert_eq!(hit.shape, 1);
         assert_eq!(hit.surface, 0x8123_0000);
         assert_eq!(hit.hit.point, [1.5, 0.0, 0.0]);
-        assert_eq!(hit.hit.normal, [-1.0, 0.0, 0.0]);
+        // From the sphere's centre to the hit, normalised on this CPU.
+        assert_eq!(hit.hit.normal, native_normalize([-0.5, 0.0, 0.0]));
     }
 
     #[test]
