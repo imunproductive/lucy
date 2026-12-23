@@ -91,6 +91,7 @@ fn dpk_archive_c32s2_hosted_match_shows_a_hud_text_on_the_mode_entity() {
         sequences: HashSet::new(),
         datagrams: Vec::new(),
         ticks: Vec::new(),
+        alive: BTreeMap::new(),
     };
     pump_until(&mut [&mut watcher], &schemas, "the instance", |watchers| {
         watchers[0]
@@ -365,6 +366,7 @@ fn a_workshop_match_keeps_each_team_in_its_own_spawn_room() {
                 sequences: HashSet::new(),
                 datagrams: Vec::new(),
                 ticks: Vec::new(),
+                alive: BTreeMap::new(),
             }
         })
         .collect();
@@ -835,6 +837,7 @@ fn a_workshop_rule_runs_on_each_player_event() {
                 sequences: HashSet::new(),
                 datagrams: Vec::new(),
                 ticks: Vec::new(),
+                alive: BTreeMap::new(),
             }
         })
         .collect();
@@ -1052,6 +1055,7 @@ fn a_workshop_dummy_bot_joins_and_leaves() {
         sequences: HashSet::new(),
         datagrams: Vec::new(),
         ticks: Vec::new(),
+        alive: BTreeMap::new(),
     };
     pump_until(&mut [&mut watcher], &schemas, "the instance", |watchers| {
         watchers[0]
@@ -1202,6 +1206,7 @@ fn survey_script(path: &std::path::Path) -> Result<String, String> {
         sequences: HashSet::new(),
         datagrams: Vec::new(),
         ticks: Vec::new(),
+        alive: BTreeMap::new(),
     };
     pump_until(&mut [&mut watcher], &schemas, "the instance", |watchers| {
         watchers[0]

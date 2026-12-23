@@ -1,6 +1,7 @@
 use super::*;
 use crate::{instance::RETAIL_QUANTA, scene_assets::SceneAssets};
 use lucy_content::maps::GameMap;
+use lucy_script::weapons::PhysicalImpact;
 
 const SHOOTER: Shooter = Shooter {
     source: 0xa000_0101,
@@ -53,6 +54,7 @@ fn repeated_rifle_hits_kill_and_revive_only_the_hit_bot() {
         shot_frame: 1099,
         reach: 180.0,
         hit: HitDefinition {
+            physical: PhysicalImpact::NONE,
             amount: 20.0,
             loadout: None,
             critical: 2.0,
@@ -714,6 +716,7 @@ fn shooters_hit_other_teams_and_everyone_in_a_free_for_all() {
                     .unwrap()
                     .target;
                 let hit = HitDefinition {
+                    physical: PhysicalImpact::NONE,
                     knockback: None,
                     amount: 1.0,
                     loadout: None,
@@ -922,6 +925,7 @@ fn a_players_shot_on_another_player_carries_its_tags_and_way() {
         shot_frame: 999,
         reach: 100.0,
         hit: HitDefinition {
+            physical: PhysicalImpact::NONE,
             amount: 19.0,
             loadout: None,
             critical: 2.0,
@@ -972,6 +976,7 @@ fn the_biotic_rifle_heals_hurt_allies_and_damages_enemies() {
     use crate::projectile_flight::ProjectileFlight;
 
     const RIFLE: HitDefinition = HitDefinition {
+        physical: PhysicalImpact::NONE,
         amount: 70.0,
         loadout: Some(0x0b90_0000_0000_00e3),
         critical: 1.0,
@@ -1228,6 +1233,7 @@ fn a_projectile_deals_with_the_modifiers_of_its_launch() {
     use lucy_script::vm::CombatMod;
 
     const DART: HitDefinition = HitDefinition {
+        physical: PhysicalImpact::NONE,
         amount: 70.0,
         loadout: Some(0x0b90_0000_0000_00e3),
         critical: 1.0,
@@ -1538,6 +1544,7 @@ fn zero_amount_healing_hits_deliver_aura_without_enemy_damage_or_combat_credit()
         reach: 20.0,
         ray_profile: None,
         hit: HitDefinition {
+            physical: PhysicalImpact::NONE,
             knockback: None,
             amount: 0.0,
             loadout: None,
@@ -1799,6 +1806,7 @@ fn direct_hit_pellets_preserve_damage_and_tags_but_queue_one_enemy_force() {
         [1.0, 0.0, 0.0],
         100.0,
         HitDefinition {
+            physical: PhysicalImpact::NONE,
             amount: 6.0,
             loadout: None,
             critical: 1.0,
@@ -1821,6 +1829,7 @@ fn direct_hit_pellets_preserve_damage_and_tags_but_queue_one_enemy_force() {
     let impact = ray
         .resolve(&[victim], None, |_| true, |_, _, _, _| Ok(None))
         .unwrap()
+        .and_then(ShotContact::body)
         .unwrap();
     let context = ShotContext {
         quanta: RETAIL_QUANTA,

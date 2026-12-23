@@ -1,7 +1,7 @@
 use super::*;
 use lucy_core::bits::{BitReader, BitWriter};
 use lucy_physics::mover::correction::CorrectionHistory;
-use lucy_wire::entity::{MAX_ENTITY_RECORDS, MAX_PAYLOAD, Movement, Operation};
+use lucy_wire::entity::{MAX_ENTITY_RECORDS, MAX_PAYLOAD, MapByte, Movement, Operation};
 use lucy_wire::jam::codec::Schemas;
 use lucy_wire::messages::{Encoded, read_channel};
 
@@ -18,6 +18,7 @@ fn frame_records<'a>(
     FrameRecords {
         tick: 5000,
         clock: 0,
+        map_bits: None,
         queued,
         movements,
         owner_correction: false,
@@ -376,6 +377,7 @@ fn selected_send_advances_ack_only_after_budget_and_transport_succeed() {
         FrameRecords {
             tick: 107,
             clock: 0,
+            map_bits: None,
             queued,
             movements,
             owner_correction: true,
@@ -435,4 +437,213 @@ fn selected_send_advances_ack_only_after_budget_and_transport_succeed() {
     assert!(history.sent(&own));
     assert_eq!(history.corrected(), Some(107));
     assert_eq!(history.command_ack(108, Some(113), None), 109);
+}
+
+fn read_map_bytes(payload: &[u8]) -> Vec<(u8, u8)> {
+    let mut input = BitReader::new(payload);
+    assert_eq!(input.var_a().unwrap(), 5000);
+    assert!(!input.bit().unwrap()); // Empty message channel.
+    assert_eq!(input.var_a().unwrap(), 0);
+    assert_eq!(input.bits(4).unwrap(), 0);
+    assert!(!input.bit().unwrap());
+    assert!(input.bit().unwrap());
+    let mut bytes = Vec::new();
+    while input.bit().unwrap() {
+        bytes.push((input.bits(8).unwrap() as u8, input.bits(8).unwrap() as u8));
+    }
+    assert_eq!(input.bits(7).unwrap(), 0); // Header-only world frame.
+    bytes
+}
+
+fn send_map(
+    egress: &mut GameEgress<()>,
+    map: MapBits<'_>,
+    sequence: u32,
+    expected: &[(u8, u8)],
+) -> SentFrame {
+    egress
+        .send_frame(
+            FrameRecords {
+                map_bits: Some(map),
+                ..frame_records(&[], &[])
+            },
+            |_| 0,
+            |_| unreachable!("map headers have no entity record"),
+            |payload| {
+                assert_eq!(read_map_bytes(&payload), expected);
+                Ok::<_, ()>(sequence)
+            },
+        )
+        .unwrap()
+}
+
+#[test]
+fn map_delivery_retries_current_bytes_and_only_advances_on_arrival() {
+    let mut egress = GameEgress::<()>::default();
+    let mut bytes = [MapByte {
+        value: 0xff,
+        changed: 1,
+    }; 2];
+    // The producer's since is deliberately wrong: egress must use its own
+    // highest ACKed revision, not an observed or last-sent revision.
+    fn map(revision: u64, bytes: &[MapByte]) -> MapBits<'_> {
+        MapBits {
+            revision,
+            since: u64::MAX,
+            bytes,
+        }
+    }
+    let failed = egress.send_frame(
+        FrameRecords {
+            map_bits: Some(map(1, &bytes)),
+            ..frame_records(&[], &[])
+        },
+        |_| 0,
+        |_| unreachable!(),
+        |payload| {
+            assert_eq!(read_map_bytes(&payload), [(0, 0xff), (1, 0xff)]);
+            Err::<u32, _>(())
+        },
+    );
+    assert!(matches!(failed, Err(SendError::Transport(()))));
+    assert!(egress.in_flight.is_empty());
+    assert_eq!(egress.map_acked, 0);
+
+    let sent = send_map(&mut egress, map(1, &bytes), 10, &[(0, 0xff), (1, 0xff)]);
+    assert_eq!(sent.map_revision, Some(1)); // Initial join, even with no entities.
+    assert_eq!(egress.in_flight.len(), 1);
+    assert!(egress.acknowledge(11, 0).packets[0].records.is_empty());
+    assert_eq!(egress.map_acked, 0); // Lost header cannot advance delivery.
+    send_map(&mut egress, map(1, &bytes), 11, &[(0, 0xff), (1, 0xff)]);
+
+    bytes[0] = MapByte {
+        value: 0xfe,
+        changed: 2,
+    };
+    send_map(&mut egress, map(2, &bytes), 12, &[(0, 0xfe), (1, 0xff)]);
+    let report = egress.acknowledge(13, 1); // Old retry lost; newer complete state arrived.
+    assert_eq!(report.packets.len(), 2);
+    assert!(!report.packets[0].arrived);
+    assert!(report.packets[1].arrived);
+    assert_eq!(egress.map_acked, 2);
+    assert!(egress.acknowledge(12, 1).packets.is_empty()); // Out-of-order old ACK.
+    assert_eq!(egress.map_acked, 2);
+    assert_eq!(
+        send_map(&mut egress, map(2, &bytes), 13, &[]).map_revision,
+        None
+    );
+    assert!(egress.in_flight.is_empty());
+
+    bytes[0] = MapByte {
+        value: 0xfc,
+        changed: 3,
+    };
+    assert_eq!(
+        send_map(&mut egress, map(3, &bytes), 14, &[(0, 0xfc)]).map_revision,
+        Some(3)
+    );
+    send_map(&mut egress, map(3, &bytes), 15, &[(0, 0xfc)]);
+    // Send the complete current 0xfc byte, not the last clear's 0x02 mask.
+    egress.acknowledge(15, 1);
+    assert_eq!(egress.map_acked, 3);
+    assert_eq!(
+        send_map(&mut egress, map(3, &bytes), 16, &[]).map_revision,
+        None
+    );
+    egress.acknowledge(16, 1);
+    assert_eq!(egress.map_acked, 3);
+
+    bytes[1] = MapByte {
+        value: 0xfe,
+        changed: 4,
+    };
+    send_map(&mut egress, map(4, &bytes), 17, &[(1, 0xfe)]);
+    egress.reset_map_delivery();
+    egress.acknowledge(18, 1); // An old map's pending ACK cannot ACK the new map.
+    assert_eq!(egress.map_acked, 0);
+    bytes = [MapByte {
+        value: 0xff,
+        changed: 1,
+    }; 2];
+    send_map(&mut egress, map(1, &bytes), 18, &[(0, 0xff), (1, 0xff)]);
+    egress.acknowledge(19, 1);
+    assert_eq!(egress.map_acked, 1);
+
+    let mut late_join = GameEgress::<()>::default();
+    let current = [
+        MapByte {
+            value: 0xfc,
+            changed: 3,
+        },
+        MapByte {
+            value: 0xfe,
+            changed: 4,
+        },
+    ];
+    send_map(&mut late_join, map(4, &current), 0, &[(0, 0xfc), (1, 0xfe)]);
+}
+
+#[test]
+fn a_budget_deferred_map_revision_is_not_acknowledged_with_the_reliable_packet() {
+    let mut egress = GameEgress::<()>::default();
+    // Fits alone with ample header room, but not beside 256 alive bytes.
+    egress
+        .queue_reliable(Encoded::whole(vec![0; MAX_PAYLOAD - 32]))
+        .unwrap();
+    let bytes = [MapByte {
+        value: 0xff,
+        changed: 1,
+    }; 256];
+    let map = MapBits {
+        revision: 1,
+        since: 0,
+        bytes: &bytes,
+    };
+    let sent = egress
+        .send_frame(
+            FrameRecords {
+                map_bits: Some(map),
+                ..frame_records(&[], &[])
+            },
+            |_| 0,
+            |_| unreachable!(),
+            |payload| {
+                assert!(payload.len() <= MAX_PAYLOAD);
+                Ok::<_, ()>(0)
+            },
+        )
+        .unwrap();
+    assert_eq!(sent.map_revision, None);
+    assert_eq!(egress.in_flight[0].map_revision, None);
+    egress.acknowledge(1, 1);
+    assert_eq!(egress.map_acked, 0);
+
+    let expected: Vec<_> = (0..=255).map(|index| (index, 0xff)).collect();
+    assert_eq!(
+        send_map(&mut egress, map, 1, &expected).map_revision,
+        Some(1)
+    );
+    egress.acknowledge(2, 1);
+    assert_eq!(egress.map_acked, 1);
+    assert_eq!(send_map(&mut egress, map, 2, &[]).map_revision, None);
+
+    egress.reset_map_delivery();
+    let sent = egress
+        .send_frame(
+            FrameRecords {
+                map_bits: Some(map),
+                reliable_only: true,
+                ..frame_records(&[], &[])
+            },
+            |_| 0,
+            |_| unreachable!(),
+            |payload| {
+                assert_eq!(read_map_bytes(&payload), []);
+                Ok::<_, ()>(3)
+            },
+        )
+        .unwrap();
+    assert_eq!(sent.map_revision, None);
+    egress.acknowledge(4, 1);
+    assert_eq!(egress.map_acked, 0);
 }
