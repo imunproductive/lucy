@@ -4175,8 +4175,10 @@ fn a_hurt_body_on_a_health_pack_asks_it_for_its_heal() {
 /// Death Blossom and Deadeye put an aura on each enemy in reach whose graph
 /// runs on the shooter (ApplyAura's `m_3273B2AB`): one instance of `0045` or
 /// `01EE` for each enemy, in the shooter's own component, whose shots leave
-/// from him toward that enemy. An enemy who dies takes his instance along,
-/// and the ability's end the rest.
+/// from him toward that enemy. An enemy who leaves the match takes his
+/// instance along. So does one who dies in Death Blossom; Deadeye's search
+/// keeps whom it locked (`m_32AFE9AA` 0), and its graph skips the dead. The
+/// ability's end takes the rest.
 #[test]
 #[ignore = "requires the derived 104319 statescript catalog"]
 fn death_blossom_and_deadeye_run_an_instance_for_each_enemy_on_the_shooter() {
@@ -4194,17 +4196,19 @@ fn death_blossom_and_deadeye_run_an_instance_for_each_enemy_on_the_shooter() {
     )
     .unwrap();
     let hardpoints = hitboxes.hardpoints(TRAINING_BOT).unwrap();
-    // The aura's graph, when the shooter fires (Deadeye locks on first), and
-    // when the first enemy dies.
-    for (hero, graph, fire_at, dies_at) in [
-        (REAPER, 0x0045, None, 80),
-        (CASSIDY, 0x01ee, Some(150), 130),
+    // The aura's graph, when the shooter fires (Deadeye locks on first), when
+    // the first enemy dies or leaves, and whose instances stay.
+    for (hero, graph, fire_at, gone_at, leaves, stay) in [
+        (REAPER, 0x0045, None, 80, false, &[SIDE][..]),
+        (REAPER, 0x0045, None, 80, true, &[SIDE]),
+        (CASSIDY, 0x01ee, Some(150), 130, false, &[NEAR, SIDE]),
+        (CASSIDY, 0x01ee, Some(150), 130, true, &[SIDE]),
     ] {
         let full = Variables::from([(13024, Value::Bool(true))]);
         let (mut runtime, spawn) = hero_body(hero, Some(full), None);
         let [x, y, z] = spawn.pose.position;
         let enemies = [(NEAR, [x + 1.0, y, z + 5.0]), (SIDE, [x - 2.0, y, z + 4.0])];
-        let bodies = |near_dead: bool| {
+        let bodies = |near_gone: bool| {
             let mut bodies = vec![standing(
                 spawn.entity,
                 0,
@@ -4212,17 +4216,20 @@ fn death_blossom_and_deadeye_run_an_instance_for_each_enemy_on_the_shooter() {
                 spawn.pose.position,
             )];
             bodies.extend(enemies.map(|(entity, feet)| TargetCandidate {
-                dead: near_dead && entity == NEAR,
+                dead: near_gone && entity == NEAR,
                 filter: crate::scene::body_filter(
                     lucy_script::vm::BodyRole::Hero,
                     0x100_0000,
-                    near_dead && entity == NEAR,
+                    near_gone && entity == NEAR,
                 ),
                 health: Some(lucy_script::vitals::Vitals::new(600.0, 0.0, 0.0).health_snapshot()),
                 hardpoints: Some(Arc::clone(&hardpoints)),
                 tags: Some(Arc::new(BTreeSet::new())),
                 ..standing(entity, 1, entity & !0xff, feet)
             }));
+            if near_gone && leaves {
+                bodies.retain(|body| body.entity != NEAR);
+            }
             bodies
         };
         runtime.set_target_candidates(&bodies(false));
@@ -4247,7 +4254,7 @@ fn death_blossom_and_deadeye_run_an_instance_for_each_enemy_on_the_shooter() {
         };
         let mut struck = BTreeSet::new();
         for step in 1..=300 {
-            if step == dies_at {
+            if step == gone_at {
                 assert_eq!(
                     running(&runtime),
                     [NEAR, SIDE].map(|enemy| Some(Value::Entity(enemy))),
@@ -4255,12 +4262,12 @@ fn death_blossom_and_deadeye_run_an_instance_for_each_enemy_on_the_shooter() {
                 );
                 runtime.set_target_candidates(&bodies(true));
             }
-            if step == dies_at + 15 {
-                assert_eq!(
-                    running(&runtime),
-                    [Some(Value::Entity(SIDE))],
-                    "{graph:04X}"
-                );
+            if step == gone_at + 15 {
+                let stay: Vec<_> = stay
+                    .iter()
+                    .map(|&enemy| Some(Value::Entity(enemy)))
+                    .collect();
+                assert_eq!(running(&runtime), stay, "{graph:04X}, left {leaves}");
             }
             let buttons = if step == 30 {
                 ABILITY_3

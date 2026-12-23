@@ -295,7 +295,14 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
     /// `m_targets`, off each body that left it.
     pub(super) fn refresh_auras(&mut self, key: StateKey, node: &Node) -> Result<(), InitFault> {
         let id = key.instance;
-        let listed = self.listed_entities(key, node, "m_targets");
+        let mut listed = self.listed_entities(key, node, "m_targets");
+        // A body that left the match takes along the aura it hosts; one that
+        // another entity hosts has to go here (Deadeye's search keeps the
+        // enemies it locked).
+        if !field(&node.fields, "m_3273B2AB").is_null() {
+            let site = self.site(id, node);
+            listed.retain(|&entity| self.world.entity_exists(site, entity) != Some(false));
+        }
         let state = self.state(key).expect("active ApplyAura");
         let source = AuraSource {
             entity: self.machine.snapshot.entity,
