@@ -45,6 +45,9 @@ jobs:
         with:
           tool: just,cargo-nextest
 
+      # Some float results depend on the CPU's rsqrtps estimate (crates/simd), and the runners differ.
+      - run: grep -m1 'model name' /proc/cpuinfo
+
       - run: just fmt-check
       - run: just lint
       - run: just test

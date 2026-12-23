@@ -46,6 +46,9 @@ pub struct WallHit {
     pub distance: f64,
     pub point: Vec3,
     pub normal: Vec3,
+    /// Whose shape it is, and the node it hangs on; 0 and 0 for the map's.
+    pub entity: u32,
+    pub node: u32,
 }
 
 /// Geometry and lower-bound policy of a map query. Native projectile point
@@ -212,8 +215,17 @@ pub(crate) enum FlightEvent {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ContactKind {
-    Body { entity: u32, critical: bool },
-    Map { witness: Vec3, normal: Vec3 },
+    Body {
+        entity: u32,
+        critical: bool,
+    },
+    /// [`WallHit`]'s point, normal, entity and node.
+    Map {
+        witness: Vec3,
+        normal: Vec3,
+        entity: u32,
+        node: u32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -715,6 +727,8 @@ impl ProjectileFlight {
                         Contact::Map { hit, .. } => ContactKind::Map {
                             witness: hit.point,
                             normal: hit.normal,
+                            entity: hit.entity,
+                            node: hit.node,
                         },
                     };
                     let sticking = self.ballistics.stick.is_some_and(|stick| {
@@ -1301,7 +1315,7 @@ mod tests {
     use lucy_physics::collision::index::{SceneTriangle, TriangleIndex};
     use lucy_script::weapons::{
         ActorRadii, BLAST_SIGHT_PROFILE, Blast, DamageFalloff, DamageTags, HitDefinition,
-        Knockback, Stick,
+        Knockback, PhysicalImpact, Stick,
     };
 
     fn enemies(targets: &[(u32, TargetPose)]) -> Vec<ActorTarget> {
@@ -1451,6 +1465,8 @@ mod tests {
                 distance: if radius == 0.0 { 1.0 } else { 0.9 },
                 point: witness,
                 normal: [0.0, 0.0, -1.0],
+                entity: 0,
+                node: 0,
             }))
         };
         let (distance, met) = contact(
@@ -1502,6 +1518,8 @@ mod tests {
                                 }
                             }),
                             point: [0.0, 1.0, f64::from(coordinate)],
+                            entity: 0,
+                            node: 0,
                             normal: [0.0, 0.0, -1.0],
                         }))
                     },
@@ -1551,6 +1569,8 @@ mod tests {
                     distance: 0.0,
                     point: [0.0; 3],
                     normal: [0.0, 1.0, 0.0],
+                    entity: 0,
+                    node: 0,
                 },
                 f64::from(radius),
                 0.0,
@@ -1577,6 +1597,8 @@ mod tests {
             distance: 0.0,
             point: [54.5654296875, 1.0099987983703613, 42.19281768798828],
             normal: [0.0, f64::from(1.000_000_1_f32), 0.0],
+            entity: 0,
+            node: 0,
         };
         // Two actual C87B80 entries at frame4752, after its point hit:
         // ~93.5 mm then ~8 mm, with positive velocity unchanged.
@@ -1904,6 +1926,7 @@ mod tests {
 
     fn hit(amount: f64) -> HitDefinition {
         HitDefinition {
+            physical: PhysicalImpact::NONE,
             amount,
             loadout: Some(LOADOUT),
             critical: 1.0,
@@ -2087,6 +2110,8 @@ mod tests {
                             distance: hit.distance,
                             point: hit.point,
                             normal: hit.normal,
+                            entity: 0,
+                            node: 0,
                         })
                     })
                 }
@@ -2100,6 +2125,8 @@ mod tests {
                                 distance: reach * f64::from(hit.fraction),
                                 point: hit.point.map(f64::from),
                                 normal: hit.normal.map(f64::from),
+                                entity: 0,
+                                node: 0,
                             })
                         })
                 }
@@ -2995,7 +3022,10 @@ mod tests {
             (contact.frame, contact.disposition),
             (1001, ContactDisposition::Stick)
         );
-        let ContactKind::Map { witness, normal } = contact.kind else {
+        let ContactKind::Map {
+            witness, normal, ..
+        } = contact.kind
+        else {
             panic!("floor witness");
         };
         assert_eq!(witness, [0.0; 3]);
@@ -3373,6 +3403,8 @@ mod tests {
                 distance: 0.0,
                 point: [0.0; 3],
                 normal: [0.0, 1.0, 0.0],
+                entity: 0,
+                node: 0,
             },
             0.0,
             0.0,

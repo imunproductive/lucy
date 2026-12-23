@@ -506,7 +506,12 @@ mod tests {
             .unwrap();
         let ground = result.ground.unwrap();
         assert_eq!(ground.y, 3.0);
-        assert_eq!(ground.normal, [0.0, 1.0, 0.0]);
+        // Straight up, as long as this CPU's rsqrtps and one Newton step
+        // make it: an estimate at most 1.5 * 2^-12 off (Intel's manual)
+        // leaves 1.5 * (1.5 * 2^-12)^2, under two float32 epsilons.
+        let [across, up, along] = ground.normal;
+        assert_eq!((across, along), (0.0, 0.0));
+        assert!((up - 1.0).abs() < 2.0 * f64::from(f32::EPSILON), "{up}");
         assert_eq!(ground.mask, 0x1498);
         assert_eq!(result.shape, None);
         assert!(!result.non_ground_under);
@@ -572,6 +577,8 @@ mod tests {
         }
     }
 
+    /// The cache is the Range without its breakable props, which Python's
+    /// had; the digest is the same without them, so no probe finds one.
     #[test]
     #[ignore = "requires a derived 104319 Practice Range movement cache"]
     fn practice_range_ground_probes_match_python() {
