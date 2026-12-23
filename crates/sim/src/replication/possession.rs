@@ -695,6 +695,11 @@ impl<'a> BodyParts<'a> {
             .and_then(|runtime| runtime.vitals())
             .or(self.plain_vitals);
         let pose = mover.pose();
+        let mut target =
+            scene.body_target(body.definition, pose.position, pose.yaw, mover.crouched());
+        if let Some(posed) = runtime.and_then(|runtime| runtime.hit_pose()) {
+            target.shapes = Some(crate::hitscan::HitShapes::posed(posed));
+        }
         Some(PlayerTarget {
             owner,
             possession,
@@ -703,7 +708,7 @@ impl<'a> BodyParts<'a> {
             filter: self.filter_word()?,
             movement_parent: mover.record().parent.map(|parent| parent.entity),
             team,
-            pose: scene.body_target(body.definition, pose.position, pose.yaw, mover.crouched()),
+            pose: target,
             eye_position: scene
                 .body_eyes(body.definition)
                 .and_then(|_| runtime.and_then(|runtime| runtime.eye_position())),

@@ -623,6 +623,27 @@ fn shapes(
         .collect()
 }
 
+/// The body's shapes in the frames of the bones they hang on, in the order
+/// of [`shapes`]: what a hero's live pose moves.
+fn bone_shapes(parts: &[Part]) -> Vec<serde_json::Value> {
+    let place = |point: [f32; 3]| self::point(point.map(f64::from));
+    parts
+        .iter()
+        .map(|part| {
+            let (a, b, radius) = match part.geometry {
+                Geometry::Sphere(centre, radius) => (centre, centre, radius),
+                Geometry::Capsule(a, b, radius) => (a, b, radius),
+            };
+            json!({
+                "bone": part.node,
+                "a": place(a),
+                "b": place(b),
+                "radius": float(f64::from(radius)),
+            })
+        })
+        .collect()
+}
+
 /// The body keys of `data/ai_spawners_174.json`'s bots, when the build
 /// folder has it.
 fn bot_bodies(out: &Path) -> Result<HashSet<String>> {
@@ -711,6 +732,9 @@ pub(crate) fn derive(install: &Install, out: &Path) -> Result<Vec<Output>> {
                 }
                 let zones = zones(install, &asset)?;
                 listed = shapes(&parts, &skeleton, &places, &zones).map_err(failed)?;
+                if !bots.contains(key) {
+                    entry.insert("bone_shapes".into(), json!(bone_shapes(&parts)));
+                }
                 // A hardpoint on a bone the skeleton lacks has no place.
                 for hardpoint in hardpoints {
                     if let Some(index) = skeleton.bone(hardpoint.bone) {

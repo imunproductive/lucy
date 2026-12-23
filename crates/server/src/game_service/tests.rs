@@ -1100,6 +1100,24 @@ fn acting_batch(
     payload.into_bytes()
 }
 
+/// Soldier: 76's and Ana's eyes over their feet, standing
+/// (`game_eyes_174.json`).
+const SOLDIER_EYE: f64 = 1.55;
+const ANA_EYE: f64 = 1.25;
+
+/// The view (yaw, pitch; pitch positive down) from an eye `eye` over the
+/// feet `from` to the middle of a hero standing at `to`. A level shot would
+/// pass over the short ones: a hero is hit in the pose he stands in, and
+/// Ana's head ends 1.46 m over her feet.
+fn aim_at(from: [f64; 3], eye: f64, to: [f64; 3]) -> (i16, i16) {
+    /// Inside every standing hero's hips or belly.
+    const MIDDLE: f64 = 0.9;
+    let turns = |angle: f64| (angle * 32768.0 / std::f64::consts::PI).round() as i32 as i16;
+    let (dx, dz) = (to[0] - from[0], to[2] - from[2]);
+    let down = from[1] + eye - (to[1] + MIDDLE);
+    (turns(dx.atan2(dz)), turns(down.atan2(dx.hypot(dz))))
+}
+
 /// What a client sends after a datagram, as the game does: its commands up
 /// to the frame of the next tick (its command clock a frame ahead of the
 /// packet frame), from `*next` on (more than one after frames it missed),
@@ -2685,14 +2703,13 @@ fn a_player_kills_another_who_respawns_after_the_practice_range_delay() {
         target.pump(&schemas);
     }
 
-    // The shooter holds fire at the target's head height, level, from where
-    // he stands: the Practice Range spawn is both teams', and the enemies'
-    // capsules push them apart. Bodies: the shooter's, then the target's.
-    let yaw = |server: &Lockstep| {
+    // The shooter holds fire at the target from where he stands: the
+    // Practice Range spawn is both teams', and the enemies' capsules push
+    // them apart. Bodies: the shooter's, then the target's.
+    let aim = |server: &Lockstep| {
         let bodies = server.bodies(MATCH).unwrap();
         let [from, to] = [0, 1].map(|slot| bodies[slot].position.unwrap());
-        let (dx, dz) = (to[0] - from[0], to[2] - from[2]);
-        (dx.atan2(dz) * 32768.0 / std::f64::consts::PI).round() as i32 as i16
+        aim_at(from, SOLDIER_EYE, to)
     };
     let messages_of = |watcher: &Watcher, id: u32| -> Vec<(usize, Fields)> {
         watcher
@@ -2719,9 +2736,10 @@ fn a_player_kills_another_who_respawns_after_the_practice_range_delay() {
     while messages_of(target, 25004).is_empty() {
         assert!(server.now() < deadline, "waiting for the kill");
         if frame <= shooter.tick + 8 {
+            let (yaw, pitch) = aim(&server);
             shooter
                 .client
-                .send(ACK, command_batch(frame, 16, yaw(&server), FIRE, false));
+                .send(ACK, aimed_batch(frame, 16, yaw, pitch, FIRE, false));
             frame += 16;
         }
         if idle <= target.tick + 1 {
@@ -5468,11 +5486,10 @@ fn anas_biotic_grenade_shows_to_her_own_client_and_its_aura_hurts_an_enemy_and_h
             .next_back()
     };
     // The way from one body to the other (bodies: Ana's, the Soldier's).
-    let aim = |server: &Lockstep, from: usize, to: usize| {
+    let aim = |server: &Lockstep, from: usize, eye: f64, to: usize| {
         let bodies = server.bodies(MATCH).unwrap();
         let [from, to] = [from, to].map(|index| bodies[index].position.unwrap());
-        ((to[0] - from[0]).atan2(to[2] - from[2]) * 32768.0 / std::f64::consts::PI).round() as i32
-            as i16
+        aim_at(from, eye, to)
     };
     let mut frames = [ana.tick + 1, soldier.tick + 1];
     // Both play on (a body's graphs run at its client's command frames).
@@ -5491,8 +5508,8 @@ fn anas_biotic_grenade_shows_to_her_own_client_and_its_aura_hurts_an_enemy_and_h
     let deadline = server.now() + Duration::from_secs(10);
     while !health(&ana, ana_body).is_some_and(|health| health < FULL) {
         assert!(server.now() < deadline, "waiting for Ana's wound");
-        let toward = aim(&server, 1, 0);
-        send_input(&mut soldier, &mut frames[1], toward, 0, FIRE, false);
+        let (yaw, pitch) = aim(&server, 1, SOLDIER_EYE, 0);
+        send_input(&mut soldier, &mut frames[1], yaw, pitch, FIRE, false);
         send_input(&mut ana, &mut frames[0], 0, 0, 0, false);
         ana.pump(&schemas);
         soldier.pump(&schemas);
@@ -5503,8 +5520,8 @@ fn anas_biotic_grenade_shows_to_her_own_client_and_its_aura_hurts_an_enemy_and_h
 
     // Ana throws at him.
     let thrown = [&ana, &soldier].map(|watcher| watcher.datagrams.len());
-    let toward = aim(&server, 0, 1);
-    send_input(&mut ana, &mut frames[0], toward, 0, ABILITY_2, false);
+    let (toward, pitch) = aim(&server, 0, ANA_EYE, 1);
+    send_input(&mut ana, &mut frames[0], toward, pitch, ABILITY_2, false);
     let grenade = |watcher: &Watcher, from: usize| {
         watcher.datagrams[from..]
             .iter()
@@ -5626,11 +5643,10 @@ fn a_biotic_field_heals_a_wounded_teammate_and_every_client_sees_it() {
         if frame <= enemy.tick + 8 {
             let bodies = server.bodies(MATCH).unwrap();
             let [from, to] = [0, 1].map(|index| bodies[index].position.unwrap());
-            let aim = ((to[0] - from[0]).atan2(to[2] - from[2]) * 32768.0 / std::f64::consts::PI)
-                .round() as i32 as i16;
+            let (yaw, pitch) = aim_at(from, SOLDIER_EYE, to);
             enemy
                 .client
-                .send(ACK, command_batch(frame, 8, aim, FIRE, false));
+                .send(ACK, aimed_batch(frame, 8, yaw, pitch, FIRE, false));
             frame += 8;
         }
         for watcher in [&mut enemy, &mut patient, &mut healer] {
@@ -5956,9 +5972,8 @@ fn moiras_healing_orb_heals_a_wounded_teammate_at_its_rate() {
         assert!(server.now() < deadline, "waiting for the wound");
         let bodies = server.bodies(MATCH).unwrap();
         let [from, to] = [2, 1].map(|index| bodies[index].position.unwrap());
-        let aim = ((to[0] - from[0]).atan2(to[2] - from[2]) * 32768.0 / std::f64::consts::PI)
-            .round() as i32 as i16;
-        send_input(&mut enemy, &mut frames[2], aim, 0, FIRE, false);
+        let (yaw, pitch) = aim_at(from, SOLDIER_EYE, to);
+        send_input(&mut enemy, &mut frames[2], yaw, pitch, FIRE, false);
         send_input(&mut moira, &mut frames[0], 0, 0, 0, false);
         send_input(&mut ally, &mut frames[1], 0, 0, 0, false);
         for watcher in [&mut moira, &mut ally, &mut enemy] {
@@ -6545,7 +6560,7 @@ fn slow_a_practice_vs_ai_match_plays_its_ai_heroes_to_the_end() {
     use lucy_script::vm::Unknowns;
     use lucy_sim::{
         ai::{Difficulty, ROSTER},
-        match_flow::ASSAULT,
+        match_flow::{ASSAULT, Phase},
         scene_assets::SceneAssets,
     };
 
@@ -6674,8 +6689,20 @@ fn slow_a_practice_vs_ai_match_plays_its_ai_heroes_to_the_end() {
     );
 
     // The match: a sample of the bodies every quarter second until the
-    // player's game goes home.
-    let deadline = server.now() + Duration::from_secs(900);
+    // player's game goes home. Without overtime it is over within `0F4A`'s
+    // own times: 30 s to assemble, 45 s of setup, 240 s for A, 180 s more
+    // for B and the match end's cards (56.4 s, below), 551.4 s. Overtime has
+    // no limit of its own: it lasts while an attacker is on the point, whose
+    // areas reach 9.7 m (A) and 11.9 m (B) from its middle, and once none is
+    // its fuse (#6971) burns out in 5 s.
+    const SAMPLE: Duration = Duration::from_millis(250);
+    const FUSE: Duration = Duration::from_secs(5);
+    let points: Vec<_> = map
+        .objectives_of(ObjectiveKind::Point)
+        .map(|point| point.position)
+        .collect();
+    let started = server.now();
+    let (mut overtime, mut unheld) = (Duration::ZERO, Duration::ZERO);
     let mut samples = Vec::new();
     let mut next_sample = server.now();
     let mut home = false;
@@ -6687,12 +6714,38 @@ fn slow_a_practice_vs_ai_match_plays_its_ai_heroes_to_the_end() {
             .is_some_and(|(messages, _)| messages.iter().any(|message| message.id == 20304));
         if server.now() >= next_sample {
             let bodies = server.bodies(MATCH).unwrap();
+            let matches = server.snapshot().unwrap();
+            if let Some(flow) = matches
+                .iter()
+                .find(|playing| playing.id == MATCH)
+                .map(|playing| &playing.flow)
+                .filter(|flow| flow.overtime && flow.phase == Some(Phase::Round))
+            {
+                let point = points[(flow.objective as usize).min(points.len() - 1)];
+                let held = bodies.iter().any(|body| {
+                    Some(body.team) == flow.attackers
+                        && body.position.is_some_and(|feet| flat(feet, point) < 12.0)
+                });
+                overtime += SAMPLE;
+                unheld = if held {
+                    Duration::ZERO
+                } else {
+                    unheld + SAMPLE
+                };
+                assert!(
+                    unheld <= FUSE + SAMPLE,
+                    "overtime with no attacker on the point"
+                );
+            }
             if !bodies.is_empty() {
                 samples.push(bodies);
             }
-            next_sample += Duration::from_millis(250);
+            next_sample += SAMPLE;
         }
-        assert!(server.now() < deadline, "waiting for the end of the match");
+        assert!(
+            server.now() - started < Duration::from_secs(552) + overtime,
+            "waiting for the end of the match, {overtime:?} of it overtime"
+        );
     }
 
     // The AI heroes are other players to the player's game: a card with

@@ -243,6 +243,22 @@ const WRECK_GAPS: [(u32, u16, &str); 5] = [
     (0x0276, 20, "STU_D07EBF01"),
 ];
 
+/// What they pass over while it self-destructs. None decides whom the blast
+/// hits or how hard (`0B2F` pos8 and pos22).
+const SELF_DESTRUCT_GAPS: [(u32, u16, &str); 6] = [
+    // Whom her voice lines address: nobody.
+    (0x01ca, 126, "STU_ED45C5E8"),
+    (0x0b2f, 61, "STU_ED45C5E8"),
+    // Server-only: the blast's place, radius, team and time left, for no
+    // reader Lucy knows (Pulse Bomb `0C1B` has it too).
+    (0x0b2f, 49, "STU_D74BF5C8"),
+    // Server-only, on 23 graphs; it names the mech itself.
+    (0x0b2f, 51, "STU_F08E1453"),
+    (0x0b2f, 52, "STU_F08E1453"),
+    // Pushes loose props about.
+    (0x0b2f, 65, "STUStatescriptStatePhysicsExplosion"),
+];
+
 fn gaps_of(known: &[(u32, u16, &str)]) -> BTreeSet<(u32, Option<u16>, String)> {
     known
         .iter()
@@ -257,23 +273,31 @@ pub(super) fn known_mech_gaps() -> BTreeSet<(u32, Option<u16>, String)> {
 /// D.Va in her mech walks off, self-destructs and calls a new one, all by
 /// her graphs: she comes out where the mech stands, not where it was made
 /// (`026A` st45 hangs her on it); her old mech goes 3.3 s later (`0B2F`
-/// st6 and st4), and its blast fills Call Mech; the next one is another
-/// `0407` that she controls 0.2 + 1.75 s after the press (st6, st43). Her
-/// own body lives through it all and stays her primary one.
+/// st6 and st4), and its blast kills the enemy near it, not her, and fills
+/// Call Mech; the next one is another `0407` that she controls 0.2 + 1.75 s
+/// after the press (st6, st43). Her own body lives through it all and stays
+/// her primary one.
 #[test]
 #[ignore = "requires an Overwatch 1.74 install"]
 fn dva_leaves_her_mech_where_it_stands_and_calls_a_new_one() {
     let rules = rule(
-        "All",
+        "Team 1",
         &(teleport(PLACE) + "Set Ultimate Charge(Event Player, 100);"),
-    );
-    let (mut server, schemas, _, [mut dva]) = workshop_world(&rules, [(0, "D.Va")]);
+    ) + &rule("Team 2", &teleport(AHEAD));
+    let (mut server, schemas, _, [mut dva, mut enemy]) =
+        workshop_world(&rules, [(0, "D.Va"), (1, "Soldier: 76")]);
     let pilot = dva.owner | 1;
     let mut play = Play {
-        schemas,
+        schemas: Arc::clone(&schemas),
         next: dva.tick + 1,
         yaw: yaw(PLACE, AHEAD),
     };
+    let mut idle = Play {
+        schemas,
+        next: enemy.tick + 1,
+        yaw: 0,
+    };
+    let enemy_health = |server: &Lockstep| server.bodies(MATCH).unwrap()[1].health_totals;
     let feet = |server: &Lockstep| server.bodies(MATCH).unwrap()[0].position.unwrap();
     let flat = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).hypot(a[2] - b[2]);
     let in_mech =
@@ -281,11 +305,16 @@ fn dva_leaves_her_mech_where_it_stands_and_calls_a_new_one() {
     play.until(&server, &mut dva, ("her mech", 10.0), in_mech);
     let mech = possessed_bodies(&dva).unwrap()[0];
     assert_eq!(possessed_bodies(&dva), Some([mech, mech, pilot]));
-    play.until(&server, &mut dva, ("her place", 5.0), |server, _| {
-        flat(feet(server), PLACE) < 0.5
-    });
-    play.wait(&server, &mut dva, 0.5);
+    // The enemy's client goes on sending its commands, so that he is placed.
+    let settled = server.now() + Duration::from_secs(5);
+    while server.now() < settled {
+        play.wait(&server, &mut dva, 0.05);
+        idle.wait(&server, &mut enemy, 0.05);
+    }
     let made = feet(&server);
+    assert!(flat(made, PLACE) < 0.5, "she stands at {made:?}");
+    let target = server.bodies(MATCH).unwrap()[1].position.unwrap();
+    assert!(flat(target, AHEAD) < 0.5, "the enemy stands at {target:?}");
     play.hold(&server, &mut dva, 0.8, (0, true), |_, _| false);
     play.wait(&server, &mut dva, 1.0);
     let stood = feet(&server);
@@ -309,9 +338,16 @@ fn dva_leaves_her_mech_where_it_stands_and_calls_a_new_one() {
     // Until just before its blast, which ends it.
     play.wait(&server, &mut dva, 3.0);
     let mut gaps = mech_gaps(&server, mech);
+    assert_eq!(enemy_health(&server), Some([200.0, 200.0]));
     play.until(&server, &mut dva, ("the mech's end", 5.0), |_, dva| {
         destroyed(dva, mech)
     });
+    assert_eq!(enemy_health(&server).map_or(0.0, |[health, _]| health), 0.0);
+    assert_eq!(
+        server.bodies(MATCH).unwrap()[0].health_totals,
+        Some([150.0, 150.0]),
+        "her own blast spares her"
+    );
     let fuse = (server.now() - pressed).as_secs_f64();
     assert!((3.3..3.7).contains(&fuse), "it went after {fuse} s");
 
@@ -336,7 +372,7 @@ fn dva_leaves_her_mech_where_it_stands_and_calls_a_new_one() {
     );
     assert!(!destroyed(&dva, pilot), "her own body lives on");
     gaps.extend(mech_gaps(&server, called[0]));
-    assert_eq!(gaps, known_mech_gaps());
+    assert_eq!(gaps, &known_mech_gaps() | &gaps_of(&SELF_DESTRUCT_GAPS));
     server.stop().unwrap();
 }
 

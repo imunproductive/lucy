@@ -199,7 +199,9 @@ class Watcher(threading.Thread):
         came, gone = {}, set()
         for bucket in range(BUCKETS):
             at, count = struct.unpack_from("<QI", raw, 16 * bucket)
-            if self._counts[bucket] == (at, count):
+            # The same array and count can hold other ids: one left and one came since the last scan. Only the map's
+            # own (C…) stay for the match.
+            if self._counts[bucket] == (at, count) and all(i >> 28 == 0xC for i in self._ids.get(bucket, ())):
                 continue
             self._counts[bucket] = (at, count)
             now = {}

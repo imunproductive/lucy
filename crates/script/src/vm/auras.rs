@@ -51,10 +51,20 @@
 //! own (not an assumption, as `STU_81A9AB10`'s), modelled after the data: while the state
 //! runs, each body its `m_targets` (an entity or an array, mostly a
 //! TrackTargets' output) lists gets the aura `m_A76A8CF6` (`STU_0E766B33`)
-//! once, dealt by `m_3273B2AB` (the owner in its two uses; unset: the
-//! script's entity), with its `m_params` rows (`STU_814D595E`: a `0A4`
-//! identifier and a value, evaluated when the body comes in). The aura's
-//! instance leaves the body when the body leaves the list or the state
+//! once, dealt by the script's entity, with its `m_params` rows
+//! (`STU_814D595E`: a `0A4` identifier and a value, evaluated for each body
+//! when it comes in, with the body as parameter 92).
+//!
+//! The aura's graph runs on the body, or, with `m_3273B2AB` set, on the
+//! entity that names: one instance for each body, which its parameters
+//! name. Both uses name the owner: Death Blossom's `0044` rid5 (`0045`)
+//! and Deadeye's `022F` rid10 (`01EE`), whose volleys fly from their
+//! owner's eye or gun to the body in `#536` and read the shooter's
+//! variables, which holds only on the shooter (`refs/reports/
+//! IDA-questions.md` "Aura instance host"). Assumption: `#40` of such an
+//! instance is the script's entity too; neither graph shows it.
+//!
+//! The aura's instance leaves when the body leaves the list or the state
 //! ends, or earlier by the aura's own rule above. The data supports the
 //! "while listed" part: the auras of 28 uses have 0 s and graphs that never
 //! end (Biotic Field `0258` st7 → `025F` → `0B3C`: a heal rate while the
@@ -68,6 +78,9 @@ use super::*;
 
 /// The game message an aura's graph takes when it comes on a body.
 pub const AURA_APPLIED: u64 = 0x0240_0000_0000_000f;
+
+/// The parameter that names the body an ApplyAura's parameters are for.
+const AURA_TARGET: u32 = 92;
 
 /// The ApplyAura activation that put an aura on a body: its entity,
 /// instance, state and activation.
@@ -86,6 +99,10 @@ pub struct AuraSource {
 pub enum AuraChange {
     Apply {
         source: Option<AuraSource>,
+        /// The entity the aura's graph runs on: `target`, or the one an
+        /// ApplyAura's `m_3273B2AB` names.
+        host: u32,
+        /// The body the aura is on.
         target: u32,
         /// The aura (`053` GUID).
         aura: u64,
@@ -98,27 +115,29 @@ pub enum AuraChange {
     },
     Remove {
         source: AuraSource,
+        host: u32,
         target: u32,
     },
 }
 
 impl AuraChange {
-    /// The body it is for.
-    pub fn target(&self) -> u32 {
+    /// The entity whose component takes it.
+    pub fn host(&self) -> u32 {
         match *self {
-            Self::Apply { target, .. } | Self::Remove { target, .. } => target,
+            Self::Apply { host, .. } | Self::Remove { host, .. } => host,
         }
     }
 }
 
 impl Component {
-    /// Put the aura `aura` (a `053` GUID) on this body, dealt by
-    /// `instigator` for `creator` ([`AuraChange::Apply`]), with the
+    /// Run the aura `aura` (a `053` GUID) that is on `target` here (this
+    /// body's own, or another's it hosts), dealt by `instigator` for `creator` ([`AuraChange::Apply`]), with the
     /// parameters an ApplyAura names (`0A4` GUID and value). Returns the
     /// aura's instance; none when the bundle lacks the aura or its graph.
     pub fn apply_aura(
         &mut self,
         aura: u64,
+        target: u32,
         instigator: u32,
         creator: u32,
         parameters: &[(u64, Value)],
@@ -138,7 +157,7 @@ impl Component {
             .then(|| {
                 self.machine
                     .aura_instances
-                    .get(&aura)
+                    .get(&(aura, target))
                     .copied()
                     .filter(|id| self.machine.snapshot.instances.contains_key(id))
             })
@@ -156,7 +175,7 @@ impl Component {
             }
             applied = true;
             if found.reapply {
-                vm.machine.aura_instances.insert(aura, id);
+                vm.machine.aura_instances.insert((aura, target), id);
                 vm.machine
                     .queues
                     .retain(id, |_, event| !matches!(event, Event::ExitInstance));
@@ -183,20 +202,22 @@ impl Component {
         match change {
             AuraChange::Apply {
                 source,
+                target,
                 aura,
                 instigator,
                 creator,
                 parameters,
                 ..
             } => {
-                let created = self.apply_aura(*aura, *instigator, *creator, parameters, world)?;
+                let created =
+                    self.apply_aura(*aura, *target, *instigator, *creator, parameters, world)?;
                 if let (Some(source), Some(id)) = (source, created) {
-                    self.machine.applied_auras.insert(*source, id);
+                    self.machine.applied_auras.insert((*source, *target), id);
                 }
                 Ok(created.is_some())
             }
-            AuraChange::Remove { source, .. } => {
-                let Some(id) = self.machine.applied_auras.remove(source) else {
+            AuraChange::Remove { source, target, .. } => {
+                let Some(id) = self.machine.applied_auras.remove(&(*source, *target)) else {
                     return Ok(false);
                 };
                 if !self.machine.snapshot.instances.contains_key(&id) {
@@ -274,7 +295,14 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
     /// `m_targets`, off each body that left it.
     pub(super) fn refresh_auras(&mut self, key: StateKey, node: &Node) -> Result<(), InitFault> {
         let id = key.instance;
-        let listed = self.listed_entities(key, node, "m_targets");
+        let mut listed = self.listed_entities(key, node, "m_targets");
+        // A body that left the match takes along the aura it hosts; one that
+        // another entity hosts has to go here (Deadeye's search keeps the
+        // enemies it locked).
+        if !field(&node.fields, "m_3273B2AB").is_null() {
+            let site = self.site(id, node);
+            listed.retain(|&entity| self.world.entity_exists(site, entity) != Some(false));
+        }
         let state = self.state(key).expect("active ApplyAura");
         let source = AuraSource {
             entity: self.machine.snapshot.entity,
@@ -298,22 +326,20 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
         let site = self.site(id, node);
         let mut taken = true;
         for &target in &left {
-            taken &= self
-                .world
-                .change_aura(site, AuraChange::Remove { source, target });
+            taken &= self.remove_aura(site, source, target);
         }
         let mut applied = Vec::new();
         if !came.is_empty()
             && let Some(Value::Asset(aura)) =
                 self.evaluate(id, node, field(&node.fields, "m_A76A8CF6"), Some(key))
         {
-            let instigator = match field(&node.fields, "m_3273B2AB") {
+            let named = match field(&node.fields, "m_3273B2AB") {
                 Json::Null => None,
                 config => self
                     .evaluate(id, node, config, Some(key))
-                    .and_then(|value| expr::to_entity(&value)),
-            }
-            .unwrap_or(source.entity);
+                    .and_then(|value| expr::to_entity(&value))
+                    .filter(|&entity| expr::valid_entity(entity)),
+            };
             let creator = match self.machine.value(VarKey::Instance(id, CREATOR), None) {
                 Value::Null => self.source_of(id),
                 written => expr::to_entity(&written).unwrap_or(0),
@@ -321,28 +347,38 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
             if !field(&node.fields, "m_6D7701B7").is_null() {
                 self.assume(site, "STU_431F3FCC m_6D7701B7", "not read");
             }
-            let mut parameters = Vec::new();
-            for row in array_field(&node.fields, "m_params") {
-                let Some(name) = row.get("m_B5051BCE").and_then(asset_guid) else {
-                    continue;
-                };
-                if let Some(value) = self.evaluate(id, node, field(row, "m_value"), Some(key)) {
-                    parameters.push((name, value));
-                }
-            }
+            let outer = self.parameters.clone();
             for &target in &came {
+                let mut own = outer.as_deref().cloned().unwrap_or_default();
+                own.insert(AURA_TARGET, Value::Entity(target));
+                self.parameters = Some(Arc::new(own));
+                let mut parameters = Vec::new();
+                for row in array_field(&node.fields, "m_params") {
+                    let Some(name) = row.get("m_B5051BCE").and_then(asset_guid) else {
+                        continue;
+                    };
+                    if let Some(value) = self.evaluate(id, node, field(row, "m_value"), Some(key)) {
+                        parameters.push((name, value));
+                    }
+                }
+                let host = named.unwrap_or(target);
+                if host != target {
+                    self.machine.aura_hosts.insert((source, target), host);
+                }
                 taken &= self.world.change_aura(
                     site,
                     AuraChange::Apply {
                         source: Some(source),
+                        host,
                         target,
                         aura,
-                        instigator,
+                        instigator: source.entity,
                         creator,
-                        parameters: parameters.clone(),
+                        parameters,
                     },
                 );
             }
+            self.parameters = outer;
             applied = came;
         }
         if !taken {
@@ -379,8 +415,24 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
             .expect("ApplyAura");
         let site = self.site(key.instance, node);
         for target in targets {
-            self.world
-                .change_aura(site, AuraChange::Remove { source, target });
+            self.remove_aura(site, source, target);
         }
+    }
+
+    /// Takes the aura `source` put on `target` off, where its graph runs.
+    fn remove_aura(&mut self, site: Site, source: AuraSource, target: u32) -> bool {
+        let host = self
+            .machine
+            .aura_hosts
+            .remove(&(source, target))
+            .unwrap_or(target);
+        self.world.change_aura(
+            site,
+            AuraChange::Remove {
+                source,
+                host,
+                target,
+            },
+        )
     }
 }

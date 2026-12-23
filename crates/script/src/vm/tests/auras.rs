@@ -6,6 +6,7 @@ use super::*;
 
 const AURA: u64 = 0x04a0_0000_0000_0001;
 const PARAMETER: u64 = 0x0a40_0000_0000_002a;
+const TARGET_PARAMETER: u64 = 0x0a40_0000_0000_005c;
 
 /// A world that keeps the aura changes its states make.
 #[derive(Default)]
@@ -25,8 +26,9 @@ impl World for Applier {
 }
 
 /// Entry → st0 Wait 1 s, whose subgraph holds st1 ApplyAura of [`AURA`]
-/// on #375e with `0A4:002A` = 7, dealt by the owner.
-fn applier(targets: &[u32], world: &mut Applier) -> Component {
+/// on #375e with `0A4:002A` = 7 and `0A4:005C` = parameter 92; hosted by
+/// the owner (`m_3273B2AB`) or by each body.
+fn applier(targets: &[u32], hosted: bool, world: &mut Applier) -> Component {
     let graphs = store(vec![graph(
         42,
         vec![
@@ -52,8 +54,12 @@ fn applier(targets: &[u32], world: &mut Applier) -> Component {
                         "m_resourceKey":null,"m_EE729DCB":0},
                     "m_targets":var(375, true),
                     "m_params":[{"$":"STU_814D595E","m_B5051BCE":"0x0A4000000000002A",
-                        "m_value":{"$":"STUConfigVarInt","m_value":7}}],
-                    "m_3273B2AB":{"$":"STU_B5A0CAF0"},
+                        "m_value":{"$":"STUConfigVarInt","m_value":7}},
+                        {"$":"STU_814D595E","m_B5051BCE":"0x0A4000000000005C",
+                        "m_value":{"$":"STU_919FD47C","m_expression":{
+                            "$":"STUConfigVarExpressionData","m_opcodes":[13,0,0],
+                            "m_dynamicVars":[var(92, false)]}}}],
+                    "m_3273B2AB":if hosted { json!({"$":"STU_B5A0CAF0"}) } else { Json::Null },
                 }),
             ),
         ],
@@ -82,48 +88,60 @@ fn applier(targets: &[u32], world: &mut Applier) -> Component {
     .unwrap()
 }
 
+/// The aura's graph runs on each body, or with `m_3273B2AB` set once for
+/// each body on the entity it names (Death Blossom, Deadeye).
 #[test]
 fn an_apply_aura_puts_its_aura_on_each_listed_body_while_listed() {
-    let mut world = Applier::default();
-    let mut component = applier(&[ALLY, ENEMY], &mut world);
-    let source = AuraSource {
-        entity: SEARCHER,
-        instance: 1,
-        state: 1,
-        activation: 1,
-    };
-    let apply = |target| AuraChange::Apply {
-        source: Some(source),
-        target,
-        aura: AURA,
-        instigator: SEARCHER,
-        creator: SEARCHER,
-        parameters: vec![(PARAMETER, Value::Integer(7))],
-    };
-    let remove = |target| AuraChange::Remove { source, target };
-    assert_eq!(world.changes, [apply(ALLY), apply(ENEMY)]);
-    world.changes.clear();
-    // The ally leaves the list and a second enemy comes in; the enemy
-    // still listed gets nothing new.
-    component
-        .set_entity_variable(
-            375,
-            Value::Array(vec![Value::Entity(ENEMY), Value::Entity(SECOND_ENEMY)]),
-            &mut world,
-        )
-        .unwrap();
-    component.advance_frame(1, &mut world).unwrap();
-    assert_eq!(world.changes, [remove(ALLY), apply(SECOND_ENEMY)]);
-    world.changes.clear();
-    // The wait ends after 1 s (63 frames of 16 ms) and takes the state
-    // with it: its auras come off.
-    for frame in 2..=63 {
-        component.advance_frame(frame, &mut world).unwrap();
+    for hosted in [false, true] {
+        let mut world = Applier::default();
+        let mut component = applier(&[ALLY, ENEMY], hosted, &mut world);
+        let source = AuraSource {
+            entity: SEARCHER,
+            instance: 1,
+            state: 1,
+            activation: 1,
+        };
+        let apply = |target| AuraChange::Apply {
+            source: Some(source),
+            host: if hosted { SEARCHER } else { target },
+            target,
+            aura: AURA,
+            instigator: SEARCHER,
+            creator: SEARCHER,
+            parameters: vec![
+                (PARAMETER, Value::Integer(7)),
+                (TARGET_PARAMETER, Value::Entity(target)),
+            ],
+        };
+        let remove = |target| AuraChange::Remove {
+            source,
+            host: if hosted { SEARCHER } else { target },
+            target,
+        };
+        assert_eq!(world.changes, [apply(ALLY), apply(ENEMY)]);
+        world.changes.clear();
+        // The ally leaves the list and a second enemy comes in; the enemy
+        // still listed gets nothing new.
+        component
+            .set_entity_variable(
+                375,
+                Value::Array(vec![Value::Entity(ENEMY), Value::Entity(SECOND_ENEMY)]),
+                &mut world,
+            )
+            .unwrap();
+        component.advance_frame(1, &mut world).unwrap();
+        assert_eq!(world.changes, [remove(ALLY), apply(SECOND_ENEMY)]);
+        world.changes.clear();
+        // The wait ends after 1 s (63 frames of 16 ms) and takes the state
+        // with it: its auras come off.
+        for frame in 2..=63 {
+            component.advance_frame(frame, &mut world).unwrap();
+        }
+        assert_eq!(world.changes, [remove(ENEMY), remove(SECOND_ENEMY)]);
+        // ApplyAura is server-only: its rule is the server's own, not an
+        // assumption (`vm/auras.rs`).
+        assert!(component.snapshot().unwrap().assumptions.is_empty());
     }
-    assert_eq!(world.changes, [remove(ENEMY), remove(SECOND_ENEMY)]);
-    // ApplyAura is server-only: its rule is the server's own, not an
-    // assumption (`vm/auras.rs`).
-    assert!(component.snapshot().unwrap().assumptions.is_empty());
 }
 
 #[test]
@@ -188,6 +206,7 @@ fn a_body_runs_an_applied_aura_until_its_applier_takes_it_off() {
     };
     let apply = |activation| AuraChange::Apply {
         source: Some(source(activation)),
+        host: ENEMY,
         target: ENEMY,
         aura: AURA,
         instigator: SEARCHER,
@@ -215,6 +234,7 @@ fn a_body_runs_an_applied_aura_until_its_applier_takes_it_off() {
     );
     let remove = AuraChange::Remove {
         source: source(1),
+        host: ENEMY,
         target: ENEMY,
     };
     assert!(component.change_aura(&remove, &mut world).unwrap());
@@ -297,14 +317,14 @@ fn reapplying_an_aura_keeps_its_meter_and_refreshes_expiry_but_repeats_its_entry
         )
         .unwrap();
         let first = component
-            .apply_aura(AURA, SEARCHER, SEARCHER, &[], &mut EmptyWorld)
+            .apply_aura(AURA, ENEMY, SEARCHER, SEARCHER, &[], &mut EmptyWorld)
             .unwrap()
             .unwrap();
         for frame in 0..=4 {
             component.advance_frame(frame, &mut EmptyWorld).unwrap();
         }
         let second = component
-            .apply_aura(AURA, SEARCHER, SEARCHER, &[], &mut EmptyWorld)
+            .apply_aura(AURA, ENEMY, SEARCHER, SEARCHER, &[], &mut EmptyWorld)
             .unwrap()
             .unwrap();
         assert_eq!(first == second, mode == 2);
