@@ -207,6 +207,8 @@ pub(crate) struct ViewerReadiness<'a> {
     pub mode_ready: bool,
     pub own_body: Option<u32>,
     pub created: Option<&'a HashSet<u32>>,
+    /// The viewer is in the match since then (`WorldDelivery`).
+    pub watched_from_ms: u64,
 }
 
 impl ViewerReadiness<'_> {
@@ -1031,9 +1033,20 @@ impl Others {
             let Some(projected) = script.projected() else {
                 return;
             };
+            watch.stream.watch_from(readiness.watched_from_ms);
+            // A body that died before its first frame: its pulse waits as
+            // in a delta.
+            let projected = match kill_feed {
+                Some(allowed) => Cow::Owned(projected.clone().gate_kill_feed(
+                    script.encoder.graphs(),
+                    &watch.stream,
+                    allowed,
+                )),
+                None => Cow::Borrowed(projected),
+            };
             script
                 .encoder
-                .queue_full(&mut watch.stream, projected)
+                .queue_full(&mut watch.stream, &projected)
                 .map(Some)
         } else {
             let Some((_, base)) = watch.stream.base() else {

@@ -4278,7 +4278,7 @@ fn a_shockwave_finishes_once_its_wave_reaches_its_radius() {
 }
 
 #[test]
-fn pulser_counts_every_begin_and_marks_pulses_after_the_first_frame_fresh() {
+fn pulser_counts_every_begin_and_stamps_each_pulse() {
     let graphs = Arc::new(store(vec![graph(
         42,
         vec![
@@ -4296,7 +4296,7 @@ fn pulser_counts_every_begin_and_marks_pulses_after_the_first_frame_fresh() {
         kind(&component),
         StateKind::Pulser {
             pulses: 1,
-            pulsed_ms: None
+            pulsed_ms: frame_start(100)
         }
     );
     component.advance_frame(101, &mut EmptyWorld).unwrap();
@@ -4306,7 +4306,7 @@ fn pulser_counts_every_begin_and_marks_pulses_after_the_first_frame_fresh() {
         kind(&component),
         StateKind::Pulser {
             pulses: 2,
-            pulsed_ms: Some(pulsed)
+            pulsed_ms: pulsed
         }
     );
     // The count carries over to the next activation.
@@ -4318,7 +4318,7 @@ fn pulser_counts_every_begin_and_marks_pulses_after_the_first_frame_fresh() {
         state.kind,
         StateKind::Pulser {
             pulses: 3,
-            pulsed_ms: Some(pulsed)
+            pulsed_ms: pulsed
         }
     );
 }

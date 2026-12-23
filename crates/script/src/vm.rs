@@ -1944,10 +1944,10 @@ pub enum StateKind {
     /// the ticks (`Defer` in `ow174/game/script/nodes.py`).
     Defer,
     /// A client-only pulse counter (`ClientOnlyPulser`): pulses so far (mod
-    /// 256) and when the last one after the instance's first frame came.
+    /// 256) and when the last one came.
     Pulser {
         pulses: u8,
-        pulsed_ms: Option<u64>,
+        pulsed_ms: u64,
     },
     /// Blocks the entity's logical buttons with this id while active
     /// (`DisableLogicalButton`).
@@ -2997,6 +2997,18 @@ impl Component {
             assumed: Vec::new(),
         };
         evaluate(node, &mut context)
+    }
+
+    /// Entity variable `id` as the asset it holds (a category, an alias), as
+    /// its links resolve it now; 0 when it holds none.
+    pub fn entity_asset(&self, id: u32) -> u64 {
+        if self.halted {
+            return 0;
+        }
+        match &*self.machine.value_ref(VarKey::Entity(id), None) {
+            Value::Asset(asset) => *asset,
+            _ => 0,
+        }
     }
 
     pub fn resolved_variable(&self, instance: u16, variable: Variable) -> Option<Value> {

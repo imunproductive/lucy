@@ -58,7 +58,7 @@ use lucy_script::{
     ai_definitions::AiControl,
     bot::{CONTACT, DAMAGE_AMOUNT, DAMAGE_DIRECTION, DAMAGE_SOURCE, DAMAGE_TAGS, DAMAGED, DIED},
     ultimate::Dealt,
-    vitals::{Death, HealthScope, HealthSnapshot, Vitals},
+    vitals::{Death, HealedPools, HealthScope, HealthSnapshot, Vitals},
     vm::{
         ASSIST_DEFENSIVE, ASSIST_OFFENSIVE, AssistLink, AuraChange, BodyEffects, CombatMod,
         DAMAGE_DEALT, DAMAGE_TAKEN, GameMessage, HEALING_DEALT, HEALING_TAKEN, HEALTH_PACK,
@@ -590,6 +590,8 @@ pub struct PlayerHit {
     pub world_tick: Option<u32>,
     /// An ally's heal of `amount` (combat.py `_heal`), not damage.
     pub heal: bool,
+    /// The pools a heal fills.
+    pub pools: HealedPools,
     /// The health change's damage tags, for the body's damage message
     /// ([`damage_message`]).
     pub tags: DamageTags,
@@ -1098,6 +1100,7 @@ impl Combat {
             frame: tick,
             world_tick: Some(tick),
             heal: false,
+            pools: HealedPools::ALL,
             tags: DamageTags::NONE,
             direction: None,
             environment: true,
@@ -1442,6 +1445,7 @@ impl Combat {
                 frame: change.frame,
                 world_tick: None,
                 heal: change.heal,
+                pools: change.pools,
                 tags,
                 direction,
                 environment: false,
@@ -1473,6 +1477,7 @@ impl Combat {
             loadout: change.loadout,
             tags: change.tags,
             heal: if change.heal { change.amount } else { 0.0 },
+            pools: change.pools,
             knockback: None,
         };
         if self.apply_actor_impact(
@@ -2052,6 +2057,7 @@ impl Combat {
                 frame: context.tick,
                 world_tick: Some(context.tick),
                 heal: false,
+                pools: HealedPools::ALL,
                 tags,
                 direction: Some(own.direction),
                 environment: false,
@@ -2184,6 +2190,7 @@ impl Combat {
                     frame: shot_frame,
                     world_tick,
                     heal,
+                    pools: impact.pools,
                     tags,
                     direction,
                     environment: false,
@@ -2376,7 +2383,7 @@ impl Combat {
                 .vitals
                 .lock()
                 .expect("bot vitals poisoned")
-                .heal(amount);
+                .heal_pools(amount, impact.pools);
             let hit = (given > 0.0).then(|| healed_bot(bot, target, given, tags, shooter.source));
             // A player healer's Healing Done counts what the pools took.
             if hit.is_some() && !shooter.bot {

@@ -1583,13 +1583,17 @@ fn a_body_that_dies_raises_its_dead_flag() {
 /// sender in #40 (the body's own here; the match gives it to every other
 /// body): the sender is its own ally (rid16 `STU_AC829876`), so it raises
 /// `0724` on itself for itself to hear (rid48/rid56, BotVoice.md). Nothing
-/// in the path is unsupported.
+/// in the path is unsupported. The Voice Line's pulse comes in the frame
+/// `05AD` plays `0686`, so it is that state's first read on every client:
+/// the frame after the one a client acknowledged carries it fresh (the
+/// line plays), and once the client holds it, it is old (it doesn't play
+/// again): one pulse, one line.
 #[test]
 #[ignore = "requires the derived 104319 statescript catalog"]
 fn wheel_choices_run_the_callout_graph() {
     use lucy_content::maps::GameMap;
     use lucy_core::tick::FIRST_TICK;
-    use lucy_script::vm::StateKind;
+    use lucy_script::{snapshot::Seen, vm::StateKind};
     use lucy_wire::{
         jam::codec::{Fields, Value as Field},
         messages::Message,
@@ -1640,6 +1644,18 @@ fn wheel_choices_run_the_callout_graph() {
         )
         .unwrap();
         component.advance_frame(FIRST_TICK, &mut world).unwrap();
+        let codecs = lucy_script::codecs::CodecTable::client();
+        let encoder = lucy_script::snapshot::SnapshotEncoder::new(&graphs, &codecs)
+            .with_unknowns(lucy_script::vm::Unknowns::Tolerate);
+        let observer = |component: &Component| {
+            encoder
+                .project(
+                    component.snapshot().unwrap(),
+                    lucy_script::snapshot::View::Observer,
+                )
+                .unwrap()
+        };
+        let acknowledged = observer(&component);
         let mut choice = Fields::new();
         choice.insert(0x78, Field::Unsigned(0x0a90_0000_0000_0000 | action));
         choice.insert(0x80, Field::Bool(false));
@@ -1713,10 +1729,30 @@ fn wheel_choices_run_the_callout_graph() {
             Some(node) => assert_eq!(ran, [node], "{action:X}"),
             None => {
                 assert!(ran.is_empty());
-                assert!(matches!(
-                    instance.states[&13].kind,
-                    StateKind::Pulser { pulses: 1, .. }
-                ));
+                let StateKind::Pulser { pulses, pulsed_ms } = instance.states[&13].kind else {
+                    panic!("0686 st13 is no pulser");
+                };
+                assert_eq!(pulses, 1);
+                assert_eq!(
+                    pulsed_ms / lucy_script::timeline::FRAME_MS,
+                    instance.start_ms / lucy_script::timeline::FRAME_MS,
+                    "the pulse comes in 0686's first frame"
+                );
+                let later = observer(&component);
+                let on_wire = |fresh| {
+                    Some(lucy_script::codecs::StatePayload::from([
+                        ("count".into(), Value::Integer(1)),
+                        ("fresh".into(), Value::Bool(fresh)),
+                    ]))
+                };
+                assert_eq!(
+                    later.state_payload_on_wire(callouts, 13, Seen::Base(&acknowledged)),
+                    on_wire(true)
+                );
+                assert_eq!(
+                    later.state_payload_on_wire(callouts, 13, Seen::Base(&later)),
+                    on_wire(false)
+                );
             }
         }
     }
@@ -2383,6 +2419,17 @@ fn hero_body(
     generation: Option<Variables>,
     difficulty: Option<u64>,
 ) -> (PlayerBodyRuntime, OwnerBodySpawn) {
+    hero_body_posed(hero, generation, difficulty, false)
+}
+
+/// [`hero_body`], with the body's live pose from the derived pose pack when
+/// `posed` (as `SceneAssets` gives it in a match).
+fn hero_body_posed(
+    hero: u64,
+    generation: Option<Variables>,
+    difficulty: Option<u64>,
+    posed: bool,
+) -> (PlayerBodyRuntime, OwnerBodySpawn) {
     use lucy_content::{heroes::HeroCatalog, maps::GameMap};
     use lucy_core::tick::FIRST_TICK;
 
@@ -2431,7 +2478,22 @@ fn hero_body(
                 standing: 1.55,
                 crouched: 1.085,
             },
-            pose: None,
+            pose: posed.then(|| {
+                use crate::model_pose::body::{NATIVE_SWITCHES, PACK, PoseCatalog, PoseSource};
+                let body = heroes.get(hero).unwrap().body;
+                let catalog = Arc::new(PoseCatalog::load(root.join("data").join(PACK)).unwrap());
+                Arc::new(PoseSource {
+                    pose: catalog.body(body).unwrap(),
+                    rest: crate::hitboxes::HitboxCatalog::load(
+                        root.join("data/game_hitboxes_174.json"),
+                    )
+                    .unwrap()
+                    .model_frames(body)
+                    .unwrap(),
+                    catalog,
+                    switches: NATIVE_SWITCHES,
+                })
+            }),
         },
         Unknowns::Tolerate,
         generation,
@@ -4251,6 +4313,122 @@ fn death_blossom_and_deadeye_run_an_instance_for_each_enemy_on_the_shooter() {
     }
 }
 
+/// `0033` regenerates shields 3 s after the last hit, not the first: each
+/// damage message (`0011.025`) passes rid6 (`#1764e > 0`) and ends the
+/// delayed switch rid52, whose end begins it, and its wait, again. That
+/// holds with the shields already empty. Then st2 fills the shields alone,
+/// 30 a second; health stays hurt. Temporary shields (Sound Barrier's) are
+/// not refilled, and don't turn it into a heal of the health under them.
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog"]
+fn shields_regenerate_three_seconds_after_the_last_hit() {
+    use lucy_content::heroes::SOLDIER;
+    use lucy_script::{
+        vitals::{Death, PoolKind},
+        weapons::DamageTags,
+    };
+
+    const ZARYA: u64 = 0x02e0_0000_0000_0068;
+    const ENEMY: u32 = 0xa000_0301;
+    let mover = |spawn: &OwnerBodySpawn| {
+        Mover::new(
+            MoverSettings::default(),
+            Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+            spawn.pose.position,
+            0,
+            0x18,
+        )
+        .unwrap()
+    };
+    // The match's part of a hit: the pools, their variables, the message.
+    let hit = |runtime: &mut PlayerBodyRuntime, amount: f64| {
+        let source = Death {
+            time: 0.0,
+            frame: 0,
+            killer: ENEMY,
+        };
+        let damage = runtime.vitals_mut().unwrap().damage(amount, source);
+        assert_eq!(damage.dealt, amount);
+        runtime.health_changed().unwrap();
+        let (message, parameters) =
+            crate::combat::damage_message(ENEMY, damage.dealt, DamageTags::NONE, None);
+        runtime.receive_message(0, message, parameters).unwrap();
+    };
+    // Runs `frames` frames, applying the body's heals as the match does:
+    // the frames (from 1) that filled a pool, and by how much in all.
+    let run = |runtime: &mut PlayerBodyRuntime, mover: &Mover, frame: &mut u32, frames: u32| {
+        let mut healed = Vec::new();
+        for step in 1..=frames {
+            let mut filled = 0.0;
+            *frame += 1;
+            runtime
+                .advance(
+                    Command {
+                        frame: *frame,
+                        ..Command::default()
+                    },
+                    mover,
+                    BodyStep::Posed,
+                )
+                .unwrap();
+            for change in runtime.world.take_health_changes() {
+                assert!(change.heal, "{change:?}");
+                let vitals = runtime.vitals_mut().unwrap();
+                let given = vitals.heal_pools(change.amount, change.pools);
+                if given > 0.0 {
+                    filled += given;
+                    runtime.health_changed().unwrap();
+                }
+            }
+            if filled > 0.0 {
+                healed.push((step, filled));
+            }
+        }
+        healed
+    };
+    let pools = |runtime: &PlayerBodyRuntime| {
+        [PoolKind::Health, PoolKind::Shields]
+            .map(|kind| runtime.vitals().unwrap().amount(Some(kind), false))
+    };
+
+    let (mut runtime, spawn) = hero_body(ZARYA, None, None);
+    let zarya = mover(&spawn);
+    let mut frame = spawn.frame;
+    run(&mut runtime, &zarya, &mut frame, 10);
+    hit(&mut runtime, 250.0);
+    assert_eq!(pools(&runtime), [150.0, 0.0]);
+    // 125 frames of 16 ms: 2 s.
+    assert_eq!(run(&mut runtime, &zarya, &mut frame, 125), []);
+    hit(&mut runtime, 10.0);
+    // 3 s are 187.5 frames: the wait ends halfway through the 188th, whose
+    // last 8 ms give 30 × 0.008, and each later frame gives 30 × 0.016.
+    let healed = run(&mut runtime, &zarya, &mut frame, 190);
+    let frames: Vec<_> = healed.iter().map(|&(step, _)| step).collect();
+    assert_eq!(frames, [188, 189, 190]);
+    for (given, expected) in healed
+        .iter()
+        .map(|&(_, given)| given)
+        .zip([0.24, 0.48, 0.48])
+    {
+        assert!((given - expected).abs() < 1e-6, "{healed:?}");
+    }
+    let [health, shields] = pools(&runtime);
+    assert_eq!(health, 140.0);
+    assert!((shields - 1.2).abs() < 1e-6, "{shields}");
+
+    let (mut runtime, spawn) = hero_body(SOLDIER, None, None);
+    let soldier = mover(&spawn);
+    let mut frame = spawn.frame;
+    hit(&mut runtime, 50.0);
+    let vitals = runtime.vitals_mut().unwrap();
+    vitals
+        .add_temporary_pool(PoolKind::Shields, 750.0, 700.0, None)
+        .unwrap();
+    runtime.health_changed().unwrap();
+    assert_eq!(run(&mut runtime, &soldier, &mut frame, 250), []);
+    assert_eq!(pools(&runtime), [150.0, 700.0]);
+}
+
 /// Soldier: 76's Tactical Visor aims his rifle on the server as on his
 /// client: with a full meter, ABILITY_3 begins `0259`'s ultimate, whose
 /// search st7 (a 45° cone, 45 m, hostile heroes and bots) puts the enemy
@@ -4334,4 +4512,65 @@ fn tactical_visor_shots_leave_toward_the_target_s_chest() {
             );
         }
     }
+}
+
+/// Brigitte's barrier: `0EE3` st26 holds `#1273` = `00CA` while the barrier
+/// is up and `0EE3` rid36 sets it empty when it goes down. The category is
+/// the pose's key 229 (comp39's auxiliary category slot 1, `B26A00`) for as
+/// long as the graph holds it, from the frame the state begins, and 0 again
+/// once it ends (release check, 2026-12-22: with it her bone 44 holds the
+/// shield where the client draws it, within 2-3 cm).
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog and pose pack"]
+fn brigittes_held_barrier_category_stays_in_her_pose_cells() {
+    const BRIGITTE: u64 = 0x02e0_0000_0000_0195;
+    const BARRIER: u64 = 0x0280_0000_0000_00ca;
+    let (mut runtime, spawn) = hero_body_posed(BRIGITTE, None, None, true);
+    let mover = Mover::new(
+        MoverSettings::default(),
+        Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+        spawn.pose.position,
+        0,
+        0x18,
+    )
+    .unwrap();
+    let key229 = |runtime: &PlayerBodyRuntime| {
+        let pose = runtime.pose.as_ref().unwrap();
+        let declarations = &pose.set().compiled.as_ref().unwrap().parameters;
+        let index = declarations
+            .iter()
+            .position(|key| key & 0x7fff_ffff == 229)
+            .unwrap();
+        pose.cells()[index]
+    };
+    let mut frame = spawn.frame;
+    let mut run = |runtime: &mut PlayerBodyRuntime, frames: u32, buttons: u32| {
+        let mut cells = Vec::new();
+        for _ in 0..frames {
+            frame += 1;
+            runtime
+                .advance(
+                    Command {
+                        frame,
+                        buttons,
+                        ..Command::default()
+                    },
+                    &mover,
+                    BodyStep::Posed,
+                )
+                .unwrap();
+            cells.push(key229(runtime));
+        }
+        cells
+    };
+    let idle = run(&mut runtime, 120, 0);
+    assert!(idle.iter().all(|&cell| cell == Some(0)));
+    // From the first frame the button is down, for the whole hold.
+    let held = run(&mut runtime, 180, lucy_wire::commands::SECONDARY);
+    assert!(held.iter().all(|&cell| cell == Some(BARRIER)));
+    // Six frames after the release (the lowering states begin six frames
+    // late on the client too), then never again.
+    let lowered = run(&mut runtime, 120, 0);
+    assert!(lowered[..6].iter().all(|&cell| cell == Some(BARRIER)));
+    assert!(lowered[6..].iter().all(|&cell| cell == Some(0)));
 }
