@@ -933,9 +933,7 @@ impl World for PlayerWorld {
         if entity == self.entity {
             return Some(self.velocity);
         }
-        self.listed(entity)?
-            .velocity
-            .map(|velocity| velocity.stored)
+        self.listed(entity).map(TargetCandidate::stored_velocity)
     }
 
     /// Native own or listed stance eye, never inferred from capsule height.
