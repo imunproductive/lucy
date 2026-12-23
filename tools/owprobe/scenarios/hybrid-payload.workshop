@@ -56,7 +56,7 @@ rule("1: onto point A")
 		Set Facing(Event Player, Vector(0, 0, -1), To World);
 	}
 }
-rule("2: onto the payload at its barrier")
+rule("2: away from the payload while it drives itself")
 {
 	event
 	{
@@ -67,6 +67,24 @@ rule("2: onto the payload at its barrier")
 	conditions
 	{
 		Global Variable(A) == 2;
+	}
+	actions
+	{
+		Teleport(Event Player, Vector(-27.11, 0.8, -25.67));
+		Set Facing(Event Player, Vector(0.6, 0, -0.8), To World);
+	}
+}
+rule("3: onto the payload at its barrier")
+{
+	event
+	{
+		Ongoing - Each Player;
+		All;
+		All;
+	}
+	conditions
+	{
+		Global Variable(A) == 3;
 	}
 	actions
 	{
