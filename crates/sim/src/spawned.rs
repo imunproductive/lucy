@@ -890,6 +890,56 @@ mod tests {
         }
     }
 
+    /// Moira's Fade leaves entity `1ED3` behind to say its line, whose graph
+    /// `1154` waits 0.1 s, says stimulus `08D6` (rid1, line `A2A6`, 581 ms),
+    /// waits 1 s after the line and removes the entity (rid3): at 1681 ms,
+    /// in frame 105.
+    #[test]
+    #[ignore = "requires the derived 104319 data"]
+    fn fades_voice_entity_goes_a_second_after_its_line() {
+        const MOIRA: u32 = 0xa000_0101;
+        const FADE: u32 = 0x8f00_0043;
+        let data = lucy_testkit::runtime_dir().join("data");
+        let graphs = Arc::new(GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap());
+        let mut candidates = vec![body(MOIRA, 0, [0.0; 3])];
+        let mut actor = Actor::start(
+            graphs,
+            FADE,
+            Site {
+                entity: MOIRA,
+                instance: 1,
+                graph: 0x0f7c,
+                node: None,
+            },
+            EntityCreation {
+                definition: 0x0400_0000_0000_1ed3,
+                position: Some([0.0; 3]),
+                ..EntityCreation::default()
+            },
+            0,
+            0,
+            MOIRA & !0xff,
+            0,
+            0,
+            0,
+            0.0,
+            None,
+            &Arc::from([]),
+            0,
+            false,
+            &mut candidates,
+        )
+        .unwrap();
+        let gone = (1..1000).find(|&frame| {
+            actor.advance_frame(frame, &mut candidates).unwrap();
+            actor
+                .world
+                .take_entity_changes()
+                .contains(&EntityChange::Destroy(FADE))
+        });
+        assert_eq!(gone, Some(105));
+    }
+
     /// An attached actor (`STU_72DDE005`) stands where its parent takes it,
     /// whatever its definition. Its create gives the client a movement state
     /// only for an entity with component 28: with one for another entity the

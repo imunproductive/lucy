@@ -87,7 +87,8 @@ fn conversations_and_their_lines_name_each_other() {
 /// The Practice Range bots share voice set `011D`, whose stimulus `0004`
 /// ("PnSvr") answers criteria `0609` with ten lines, each "not `191E`";
 /// Soldier: 76's `0056` answers the wheel's Hello (`0AEB`) with three lines,
-/// heard within 35 m and with no cooldown.
+/// heard within 35 m and with no cooldown. The entity Moira's Fade makes
+/// (`1ED3`) has her voice, the mode entity (`16B2`) the announcer's.
 #[test]
 #[ignore = "requires an Overwatch 1.74 install (just test-game <install>)"]
 fn bodies_name_their_voice_sets_and_the_sets_their_lines() {
@@ -103,6 +104,14 @@ fn bodies_name_their_voice_sets_and_the_sets_their_lines() {
     assert_eq!(
         sets["bodies"]["0x04000000000003CF"],
         json!("0x07A0000000000056")
+    );
+    assert_eq!(
+        sets["bodies"]["0x0400000000001ED3"],
+        sets["bodies"]["0x0400000000001C46"]
+    );
+    assert_eq!(
+        sets["bodies"]["0x04000000000016B2"],
+        json!("0x07A000000000001D")
     );
     let severe = &sets["sets"][bots]["0x0EE0000000000004"];
     assert_eq!(
@@ -153,9 +162,9 @@ fn bodies_name_their_voice_sets_and_the_sets_their_lines() {
             "cooldown_max": 0.0,
             "radius": 35.0,
             "lines": [
-                {"key": "0x0760000000006F78"},
-                {"key": "0x0760000000007F02"},
-                {"key": "0x0760000000007F03"},
+                {"key": "0x0760000000006F78", "ms": 746},
+                {"key": "0x0760000000007F02", "ms": 872},
+                {"key": "0x0760000000007F03", "ms": 947},
             ],
         })
     );

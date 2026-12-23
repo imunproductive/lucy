@@ -20,6 +20,7 @@ mod move_to;
 mod placement;
 mod rays;
 mod track;
+mod voice;
 
 /// Quick Draw's actual emote pose channels drive `023A`'s Watch nodes,
 /// which send `17E9`/`17EA` to the existing `01D2` weapon graph. No test

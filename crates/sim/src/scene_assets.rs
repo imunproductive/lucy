@@ -47,7 +47,6 @@ use lucy_content::{
     heroes::{EyeCatalog, Hero, HeroCatalog, SOLDIER},
     maps::{GameMap, GameModes, MODES_FILE, SpawnChoice},
     stats::{BoardStats, PlayerStats, StatRules, StatsCatalog, initial_on_fire},
-    voice_sets::VoiceCatalog,
 };
 use lucy_core::{bits::BitWriter, guid::parse_guid, tick::TICK_PERIOD};
 use lucy_physics::{
@@ -74,6 +73,7 @@ use lucy_script::{
         GameMessage, Hardpoints, MapRays, MessageEnd, ParentWrite, ScopeChange, ScopeSource,
         TargetCandidate, Unknowns,
     },
+    voice_lines::VoiceLine,
     wire::Variables,
 };
 use lucy_wire::{
@@ -195,8 +195,6 @@ pub struct SceneAssets {
     bots: BotCatalog,
     movers: Arc<MoverCatalog>,
     eyes: Arc<EyeCatalog>,
-    /// Each body's voice set (`game_voice_sets_174.json`).
-    voice_sets: Arc<VoiceCatalog>,
     /// Each body's hit shapes (`game_hitboxes_174.json`).
     hitboxes: Arc<HitboxCatalog>,
     /// The bot bodies' rigs (`game_bot_animation_174.json`).
@@ -294,7 +292,6 @@ pub struct PreparedScene {
     script_anims: Arc<ScriptAnims>,
     movers: Arc<MoverCatalog>,
     eyes: Arc<EyeCatalog>,
-    voice_sets: Arc<VoiceCatalog>,
     hitboxes: Arc<HitboxCatalog>,
     /// The mode's respawn time for heroes.
     respawn: Duration,
@@ -429,7 +426,6 @@ impl SceneAssets {
                     fallback,
                 )?),
                 eyes: Arc::new(EyeCatalog::load(data.join("game_eyes_174.json"), fallback)?),
-                voice_sets: Arc::new(VoiceCatalog::load(data.join("game_voice_sets_174.json"))?),
                 hitboxes: Arc::new(HitboxCatalog::load(data.join("game_hitboxes_174.json"))?),
                 bot_rigs: BotRigCatalog::load(data.join("game_bot_animation_174.json"))?,
                 poses: Arc::new(joined(poses)?),
@@ -680,7 +676,6 @@ impl SceneAssets {
                 .clone()
                 .unwrap_or_else(|| Arc::new(CodecTable::client())),
             self.bot_unknowns,
-            Arc::clone(&self.voice_sets),
             &map,
             &bots,
             Arc::clone(&map_rays),
@@ -777,7 +772,6 @@ impl SceneAssets {
             script_anims: Arc::clone(&scripts.script_anims),
             movers: Arc::clone(&self.movers),
             eyes: Arc::clone(&self.eyes),
-            voice_sets: Arc::clone(&self.voice_sets),
             hitboxes: Arc::clone(&self.hitboxes),
             heroes: Arc::clone(&self.heroes),
             pools: Arc::clone(&scripts.pools),
@@ -1151,11 +1145,6 @@ impl PreparedScene {
 
     pub fn heroes(&self) -> &HeroCatalog {
         &self.heroes
-    }
-
-    /// Each body's voice set ([`crate::voice_lines`]).
-    pub fn voice_sets(&self) -> &VoiceCatalog {
-        &self.voice_sets
     }
 
     /// The mode's respawn time for heroes (combat.py `respawn_seconds`).
@@ -2023,8 +2012,8 @@ impl PreparedScene {
 
     /// The voice lines the bots said since the last call, each with where
     /// its bot stood, for the clients that hear it
-    /// ([`crate::voice_lines::VoiceLine::heard`]).
-    pub fn take_bot_voices(&mut self) -> Vec<(crate::voice_lines::VoiceLine, [f64; 3])> {
+    /// ([`VoiceLine::heard`]).
+    pub fn take_bot_voices(&mut self) -> Vec<(VoiceLine, [f64; 3])> {
         self.bot_scripts.take_voices()
     }
 

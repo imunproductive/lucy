@@ -27,12 +27,8 @@ use crate::{
     },
     replication::kill_feed_fresh,
     scene::target_tags_component,
-    voice_lines::{VoiceLine, VoiceState, is_death_cry},
 };
-use lucy_content::{
-    maps::{GameMap, PRACTICE_RANGE_MAP, PRACTICE_RANGE_MODE},
-    voice_sets::VoiceCatalog,
-};
+use lucy_content::maps::{GameMap, PRACTICE_RANGE_MAP, PRACTICE_RANGE_MODE};
 use lucy_physics::mover::modifiers::MovementModifiers;
 use lucy_script::{
     bot::{BotBody, BotSpawn as ScriptSpawn, RANGE_BOT, practice_nameplate},
@@ -47,6 +43,7 @@ use lucy_script::{
         MapRays, MessageEnd, Motion, PlayRequest, RevivePlacement, Scaled, ShotEvent, Snapshot,
         TargetCandidate, Unknowns,
     },
+    voice_lines::{VoiceLine, is_death_cry},
     weapons::{
         ActorRadii, DamageTags, HitDefinition, ProjectileBallistics, authored_number,
         contact_map_radius, launch_lift, ray_profile,
@@ -142,8 +139,6 @@ struct BotScript {
     /// The world tick of the death and the killer's entity
     /// (`Vitals.death_tick`, `Vitals.killer`).
     death: Option<(u32, u32)>,
-    /// The lifetime's voice lines ([`crate::voice_lines`]).
-    voice: VoiceState,
     /// Its target tags as component 76, at a revision of
     /// [`BotScripts::tag_revision`], once its states touched one.
     tags: Option<(u64, Component)>,
@@ -165,8 +160,6 @@ pub struct BotScripts {
     /// The bodies the target searches can find, as the match last placed
     /// them; a new script starts with them.
     targets: Vec<TargetCandidate>,
-    /// The bodies' voice sets.
-    voice_sets: Arc<VoiceCatalog>,
     /// The lines the bots said since the match last looked.
     voices: Vec<(VoiceLine, [f64; 3])>,
     /// The health changes the bots' graphs made (their auras' heals and
@@ -185,7 +178,6 @@ impl BotScripts {
         graphs: Option<Arc<GraphStore>>,
         codecs: Arc<CodecTable>,
         unknowns: Unknowns,
-        voice_sets: Arc<VoiceCatalog>,
         map: &GameMap,
         bots: &[Bot],
         map_rays: Arc<dyn MapRays>,
@@ -209,7 +201,6 @@ impl BotScripts {
             events: Vec::new(),
             weapons_tick: 0,
             targets: Vec::new(),
-            voice_sets,
             voices: Vec::new(),
             health_changes: Vec::new(),
             map_rays,
@@ -324,7 +315,6 @@ impl BotScripts {
                     initial,
                     body,
                     death: None,
-                    voice: VoiceState::default(),
                     tags: None,
                 })
             });
@@ -947,7 +937,7 @@ impl BotScripts {
     /// and pain waits): a bot the weapons didn't run this tick runs the
     /// tick when something is due, and its changed frame goes out. Then the
     /// criteria every bot raised become its voice lines
-    /// ([`crate::voice_lines`]).
+    /// ([`lucy_script::voice_lines`]).
     pub(crate) fn advance_live(&mut self, bots: &[Bot], tick: u32) {
         for (slot, bot) in bots.iter().enumerate() {
             let Some(script) = self.slots[slot].as_mut() else {
@@ -979,8 +969,7 @@ impl BotScripts {
                 if bot.dead && !is_death_cry(criteria.identifier) {
                     continue;
                 }
-                let set = self.voice_sets.for_body(bot.spawn.body);
-                if let Some(voice) = script.voice.answer(set, script.entity, criteria, tick) {
+                if let Some(voice) = script.body.answer_criteria(criteria, tick) {
                     self.voices.push((voice, bot.position));
                 }
             }

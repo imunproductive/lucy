@@ -23,6 +23,7 @@ pub mod track;
 pub mod ultimate;
 pub mod vitals;
 pub mod vm;
+pub mod voice_lines;
 pub mod weapons;
 pub mod wheel;
 pub mod wire;

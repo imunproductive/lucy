@@ -35,6 +35,7 @@ use crate::{
         SeenBodies, SeenBody, Site, TargetCandidate, TargetTagEffect, TrackedStat, Unknowns,
         VoiceRequest, World,
     },
+    voice_lines::{VoiceLine, VoiceState},
     wheel::{Cosmetic, Cosmetics},
     wire::{Value, Variables},
 };
@@ -209,8 +210,10 @@ pub struct PlayerWorld {
     /// The criteria the body's graphs raised on it or its controller, for
     /// the match to answer with the body's voice lines.
     criteria: Vec<RaisedCriteria>,
-    /// The voice stimuli the body's server-only states asked to say.
-    voices: Vec<VoiceRequest>,
+    /// The body's voice: its stimuli's cooldowns and its lines' turns.
+    voice: VoiceState,
+    /// The lines the body's server-only voice stimulus states said.
+    voices: Vec<VoiceLine>,
     /// The health changes the body's graphs made, for the match to apply.
     health_changes: Vec<HealthChange>,
     /// The auras the body's ApplyAura states put on bodies or took off,
@@ -395,21 +398,38 @@ impl World for PlayerWorld {
         }
     }
 
-    /// A server-only voice stimulus of the hero's reactions
-    /// ([`REACTION_GRAPHS`]: `01CA`'s elimination lines) aimed at the body or
-    /// its controller: the body says it.
-    fn voice_stimulus(&mut self, site: Site, request: VoiceRequest) -> bool {
-        if site.entity != self.entity
-            || !REACTION_GRAPHS.contains(&site.graph)
-            || !request
-                .targets
-                .iter()
-                .any(|&target| self.speaks_for(target))
-        {
-            return false;
+    /// A voice stimulus aimed at the body or its controller: the body says a
+    /// server-only one of the hero's reactions ([`REACTION_GRAPHS`]: `01CA`'s
+    /// elimination lines); of the others only the length counts. One aimed
+    /// at another body (the Supercharger's `0CCC` at Orisa) takes that
+    /// body's voice set.
+    fn voice_stimulus(&mut self, site: Site, request: VoiceRequest) -> Option<f64> {
+        if site.entity != self.entity {
+            return None;
         }
-        self.voices.push(request);
-        true
+        if !request
+            .targets
+            .iter()
+            .any(|&target| self.speaks_for(target))
+        {
+            let other = self.targets.iter().flatten().find(|body| {
+                let spoken_for = [Some(body.entity), body.controller, body.player];
+                request
+                    .targets
+                    .iter()
+                    .any(|&target| spoken_for.contains(&Some(target)))
+            })?;
+            let set = self.graphs.hero_voice_set(other.published_hero??);
+            return VoiceState::default().length(set, &request);
+        }
+        let set = self.graphs.voice_sets().for_body(self.body?);
+        if !request.server_only || !REACTION_GRAPHS.contains(&site.graph) {
+            return self.voice.length(set, &request);
+        }
+        let line = self.voice.say(set, self.entity, request)?;
+        let seconds = line.seconds;
+        self.voices.push(line);
+        Some(seconds)
     }
 
     /// The body's own health changes wait for the match, which applies
@@ -1343,6 +1363,7 @@ impl PlayerWorld {
             ends: Vec::new(),
             updates: Vec::new(),
             criteria: Vec::new(),
+            voice: VoiceState::default(),
             voices: Vec::new(),
             health_changes: Vec::new(),
             aura_changes: Vec::new(),
@@ -1463,8 +1484,15 @@ impl PlayerWorld {
         std::mem::take(&mut self.criteria)
     }
 
-    /// The voice stimuli the body's graphs asked to say since the last call.
-    pub fn take_voices(&mut self) -> Vec<VoiceRequest> {
+    /// The line the body says at world tick `tick` for a criteria its graphs
+    /// raised ([`Self::take_criteria`]), if its voice set answers it now.
+    pub fn answer_criteria(&mut self, raised: RaisedCriteria, tick: u32) -> Option<VoiceLine> {
+        let set = self.graphs.voice_sets().for_body(self.body?);
+        self.voice.answer(set, self.entity, raised, tick)
+    }
+
+    /// The lines the body's voice stimulus states said since the last call.
+    pub fn take_voices(&mut self) -> Vec<VoiceLine> {
         std::mem::take(&mut self.voices)
     }
 
@@ -2546,8 +2574,10 @@ mod tests {
     /// The hero's own lines from `01CA`. An elimination (`0093.025` with
     /// the final blow) of a Training Bot waits 0.7 s (the 44th 16 ms frame),
     /// then begins the server-only `VoiceStimulus` st46: his elimination
-    /// line `0008.078`, said 0.5 s later; a melee kill (tag `0302` in
-    /// `0355`) begins st45 instead: `0032.078`. The revive message
+    /// line `0008.078`, said 0.5 s later (the 75th); a melee kill (tag
+    /// `0302` in `0355`) begins st45 instead: `0032.078`. A kill while he
+    /// speaks says nothing, one past the stimulus's 20 s cooldown his next
+    /// line: the state finished with the first. The revive message
     /// (`0013.025`, `00C6` on) raises the respawn line `05D8` on his
     /// controller 1.5 s later (the 94th frame). Nothing in the paths is
     /// unsupported.
@@ -2556,7 +2586,7 @@ mod tests {
     fn the_hero_says_his_elimination_and_respawn_lines() {
         use crate::bot::RESET;
         use crate::controller::ELIMINATION;
-        use crate::vm::{Component, MAX_INIT_WORK, RaisedCriteria, VoiceRequest};
+        use crate::vm::{Component, MAX_INIT_WORK, RaisedCriteria};
         use lucy_content::{heroes::SOLDIER, maps::PRACTICE_RANGE_MODE};
 
         const FIRST: u32 = 1000;
@@ -2579,6 +2609,7 @@ mod tests {
                 SOLDIER,
             );
             world.pool_types_known = true;
+            world.body = Some(0x0400_0000_0000_03cf);
             world.target_tags = soldier.target_tags.clone();
             world.targets = Some(vec![
                 body(BODY, Some(0), [0.0; 3]),
@@ -2606,9 +2637,9 @@ mod tests {
                 .unwrap();
             (world, component)
         };
-        // The frames after `message` at which the body asked for a voice
-        // stimulus or raised a criteria.
-        type Said = (Vec<(u32, VoiceRequest)>, Vec<(u32, RaisedCriteria)>);
+        // The frames after `message` at which the body said a line (its
+        // stimulus and key) or raised a criteria.
+        type Said = (Vec<(u32, u64, u64)>, Vec<(u32, RaisedCriteria)>);
         let said = |message: u64, parameters: Variables| -> Said {
             let (mut world, mut component) = start();
             world.victim_tags = Some((BOT, BTreeSet::from([TRAINING_BOT_TAG])));
@@ -2621,7 +2652,12 @@ mod tests {
             let (mut voices, mut criteria) = (Vec::new(), Vec::new());
             for frame in FIRST + 1..FIRST + 120 {
                 component.advance_frame(frame, &mut world).unwrap();
-                voices.extend(world.take_voices().into_iter().map(|v| (frame - FIRST, v)));
+                voices.extend(
+                    world
+                        .take_voices()
+                        .into_iter()
+                        .map(|said| (frame - FIRST, said.stimulus, said.line)),
+                );
                 criteria.extend(
                     world
                         .take_criteria()
@@ -2646,37 +2682,43 @@ mod tests {
                 (0x355, tags.to_value()),
             ])
         };
-        let line = |stimulus: u64| VoiceRequest {
-            stimulus,
-            targets: vec![BODY],
-            delay: 0.5,
-            audience: None,
-        };
         let bullet = tags(&[0x03bf, 0x09a2, 0x1e1e, 0x2d2f, 0x4d29]);
         assert_eq!(
             said(ELIMINATION, kill(bullet)),
-            (vec![(44, line(0x0ee0_0000_0000_0008))], Vec::new())
+            (
+                vec![(75, 0x0ee0_0000_0000_0008, 0x0760_0000_0000_702d)],
+                Vec::new()
+            )
         );
         let melee = tags(&[0x0302]);
         assert_eq!(
             said(ELIMINATION, kill(melee)),
-            (vec![(44, line(0x0ee0_0000_0000_0032))], Vec::new())
+            (
+                vec![(75, 0x0ee0_0000_0000_0032, 0x0760_0000_0000_7033)],
+                Vec::new()
+            )
         );
-        // A second kill asks again: the state finished after the first
-        // (a state left on would ignore the begin; game check 2026-11-17).
         let (mut world, mut component) = start();
         world.victim_tags = Some((BOT, BTreeSet::from([TRAINING_BOT_TAG])));
-        let mut asked = Vec::new();
-        for kill_frame in [FIRST + 1, FIRST + 61] {
-            component
-                .receive_message(0, ELIMINATION, kill(bullet), &mut world)
-                .unwrap();
-            for frame in kill_frame..kill_frame + 60 {
-                component.advance_frame(frame, &mut world).unwrap();
-                asked.extend(world.take_voices().into_iter().map(|v| v.stimulus));
+        let mut said_lines = Vec::new();
+        for frame in 1..1400 {
+            if matches!(frame, 1 | 61 | 1261) {
+                component
+                    .receive_message(0, ELIMINATION, kill(bullet), &mut world)
+                    .unwrap();
             }
+            component.advance_frame(FIRST + frame, &mut world).unwrap();
+            said_lines.extend(
+                world
+                    .take_voices()
+                    .into_iter()
+                    .map(|said| (frame, said.line)),
+            );
         }
-        assert_eq!(asked, [0x0ee0_0000_0000_0008; 2]);
+        assert_eq!(
+            said_lines,
+            [(75, 0x0760_0000_0000_702d), (1335, 0x0760_0000_0000_702f)]
+        );
         let respawn = Variables::from([(0xc6, Value::Bool(true))]);
         assert_eq!(
             said(RESET, respawn),
