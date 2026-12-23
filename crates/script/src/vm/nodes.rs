@@ -1289,9 +1289,10 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             "STU_B9898052" => match self.state(key).map(|state| state.kind) {
                 // The pulse count carries over from earlier activations.
                 Some(kind @ StateKind::Pulser { .. }) => kind,
+                // The begin pulses it at once.
                 _ => StateKind::Pulser {
                     pulses: 0,
-                    pulsed_ms: None,
+                    pulsed_ms: self.machine.now_ms,
                 },
             },
             "STU_E4A30BCF" => StateKind::DisableButton { button: 0 },

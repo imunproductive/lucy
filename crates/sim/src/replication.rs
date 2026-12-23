@@ -71,6 +71,7 @@ use lucy_script::{
     placed::{DummyChange, NextDummy},
     snapshot::{ProjectedSnapshot, ProjectionCache, SnapshotEncoder, View},
     stream::{BodyStream, ChangeKey, DeltaKind, ScriptChunk},
+    timeline::FRAME_MS,
     vitals::{Death, Vitals},
     vm::{
         AssistLink, AuraChange, BodyEffects, BodyMove, BodyRole, DAMAGE_DEALT, DAMAGE_TAKEN,
@@ -3245,6 +3246,14 @@ impl WorldDelivery {
         self.started.is_some()
     }
 
+    /// When this client came to the match, as the scripts' clock has it
+    /// (the start of its world's first tick): a pulse from then on is new
+    /// to it, an older one isn't ([`lucy_script::snapshot::Seen`]).
+    fn watched_from_ms(&self) -> u64 {
+        self.started
+            .map_or(u64::MAX, |tick| u64::from(tick) * FRAME_MS)
+    }
+
     pub fn identity_ready(&self, entity: u32) -> bool {
         self.world_started() && self.created.contains(&entity)
     }
@@ -3384,10 +3393,12 @@ impl WorldDelivery {
             self.remove_stale();
         }
         let created = |entity| self.created.contains(&entity);
-        let chunks = match self
-            .placed_views
-            .update(scene.placed_scripts().frames(), created)
-        {
+        let watched_from_ms = self.watched_from_ms();
+        let chunks = match self.placed_views.update(
+            scene.placed_scripts().frames(),
+            created,
+            watched_from_ms,
+        ) {
             Ok(chunks) => chunks,
             Err(error) => {
                 eprintln!("a placed entity's frame failed ({error})");
@@ -3512,7 +3523,8 @@ impl WorldDelivery {
         let frames = made
             .iter()
             .filter_map(|made| Some((made.entity, made.frame?)));
-        let chunks = match self.placed_views.update(frames, created) {
+        let watched_from_ms = self.watched_from_ms();
+        let chunks = match self.placed_views.update(frames, created, watched_from_ms) {
             Ok(chunks) => chunks,
             Err(error) => {
                 eprintln!("a made entity's frame failed ({error})");
@@ -3546,6 +3558,7 @@ impl WorldDelivery {
             mode_ready: self.mode_ready(),
             identity: &identity,
             live: &live,
+            watched_from_ms: self.watched_from_ms(),
         };
         let chunks = views.update(scene.bot_scripts(), events, &context);
         // A bot registered after its create already arrived (a fast
@@ -4312,6 +4325,7 @@ impl WorldDelivery {
         }
         self.started = Some(tick);
         self.controller.reset_owner();
+        self.controller.watch_from(self.watched_from_ms());
         // The player's controller graph runs from the world's start: hero
         // select, the multikills.
         self.controller_script = scene
@@ -4435,7 +4449,12 @@ impl WorldDelivery {
         if !self.created.contains(&GAME_MODE_ENTITY) {
             return Ok(false);
         }
-        if let Some(chunk) = self.mode.queue(frame, tick).map_err(invalid)? {
+        let watched_from_ms = self.watched_from_ms();
+        if let Some(chunk) = self
+            .mode
+            .queue(frame, tick, watched_from_ms)
+            .map_err(invalid)?
+        {
             let last = chunk.last;
             self.push(Record::new(chunk.update, Delivery::Mode { last }));
             self.remove_stale();
@@ -5151,6 +5170,7 @@ impl WorldDelivery {
             mode_ready: self.mode_ready(),
             own_body: self.current_body(),
             created: Some(&self.created),
+            watched_from_ms: self.watched_from_ms(),
         }
     }
 
@@ -5414,7 +5434,7 @@ impl WorldDelivery {
                 let Some(vitals) = script.runtime.vitals_mut() else {
                     return 0.0;
                 };
-                let given = vitals.heal(amount);
+                let given = vitals.heal_pools(amount, hit.pools);
                 if given > 0.0 {
                     failure = script.runtime.health_changed().err();
                 }
@@ -5423,7 +5443,7 @@ impl WorldDelivery {
             None => self
                 .plain_vitals
                 .get_or_insert_with(|| hero_vitals(scene, current.hero))
-                .heal(amount),
+                .heal_pools(amount, hit.pools),
         };
         if given > 0.0 {
             self.body_health += 1;
