@@ -16,7 +16,7 @@
 //! ray first comes within the body's reach, once for all the shots that see
 //! that tick.
 
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, Once, OnceLock, PoisonError};
 
 use crate::{
     bot_animation::Transform,
@@ -31,6 +31,8 @@ use super::{
 
 /// A hero's hit list on the bones of his compiled skeleton.
 pub struct HitRig {
+    /// Whose, for the log.
+    hero: Box<str>,
     pose: Arc<PoseSet>,
     catalog: Arc<PoseCatalog>,
     switches: NativeSwitches,
@@ -44,19 +46,27 @@ pub struct HitRig {
     reach: f64,
     /// Its buffers, shared by the bodies of this kind.
     evaluator: Mutex<Evaluator>,
+    /// The first pose that could not be evaluated is logged.
+    reported: Once,
 }
 
 impl HitRig {
-    /// None without a compiled set, or when its skeleton lacks a bone a
-    /// shape hangs on.
+    /// Fails without a compiled set, or when its skeleton lacks a bone a
+    /// shape hangs on: the body keeps its static shapes.
     pub fn new(
+        hero: &str,
         pose: Arc<PoseSet>,
         catalog: Arc<PoseCatalog>,
         switches: NativeSwitches,
         shapes: &[BoneShape],
         rest: Arc<[HitShape]>,
-    ) -> Option<Self> {
-        let skeleton = &pose.set.compiled.as_ref()?.skeleton;
+    ) -> Result<Self, String> {
+        let skeleton = &pose
+            .set
+            .compiled
+            .as_ref()
+            .ok_or("no compiled animation set")?
+            .skeleton;
         let bones = skeleton.bones.len();
         let length = |[x, y, z]: [f64; 3]| (x * x + y * y + z * z).sqrt();
         let mut chains: Vec<f64> = Vec::with_capacity(bones);
@@ -72,13 +82,16 @@ impl HitRig {
                 let row = skeleton
                     .bones
                     .iter()
-                    .position(|&id| u32::try_from(id) == Ok(bone))?;
+                    .position(|&id| u32::try_from(id) == Ok(bone))
+                    .ok_or_else(|| format!("bone {bone} is not in its compiled skeleton"))?;
                 reach =
                     reach.max(chains[row] + length(shape.a).max(length(shape.b)) + shape.radius);
-                Some((row, shape))
+                Ok((row, shape))
             })
-            .collect::<Option<Box<[_]>>>()?;
-        (!shapes.is_empty()).then_some(Self {
+            .collect::<Result<Box<[_]>, String>>()?;
+        Ok(Self {
+            hero: hero.into(),
+            reported: Once::new(),
             pose,
             catalog,
             switches,
@@ -101,7 +114,13 @@ impl HitRig {
         let bones = evaluator
             .evaluate(&self.pose.set, &inputs, self.switches)
             .inspect_err(|error| {
-                tracing::warn!(target: "lucy::model_pose", "hit pose: {error}; the rest shapes stay");
+                self.reported.call_once(|| {
+                    tracing::warn!(
+                        target: "lucy::model_pose",
+                        "{}: no hit pose ({error}); shots meet the rest shapes, crouched the capsule",
+                        self.hero
+                    );
+                });
             })
             .ok()?;
         Some(
@@ -136,24 +155,28 @@ pub struct HitPose {
     rig: Arc<HitRig>,
     /// The compiled set's parameters as the client's hit test resolves them.
     cells: Box<[Option<u64>]>,
+    crouched: bool,
     placed: OnceLock<Option<Box<[HitShape]>>>,
 }
 
 impl HitPose {
-    pub(super) fn new(rig: Arc<HitRig>, cells: Box<[Option<u64>]>) -> Self {
+    pub(super) fn new(rig: Arc<HitRig>, cells: Box<[Option<u64>]>, crouched: bool) -> Self {
         Self {
             rig,
             cells,
+            crouched,
             placed: OnceLock::new(),
         }
     }
 
-    /// The hit list in the body's frame, evaluated on the first call.
-    pub fn shapes(&self) -> &[HitShape] {
+    /// The hit list in the body's frame, evaluated on the first call. A
+    /// pose the server cannot evaluate gives the rest shapes, and None
+    /// crouched, which they cannot follow: the body is its capsule then.
+    pub fn shapes(&self) -> Option<&[HitShape]> {
         self.placed
             .get_or_init(|| self.rig.place(&self.cells))
             .as_deref()
-            .unwrap_or(&self.rig.rest)
+            .or_else(|| (!self.crouched).then_some(&*self.rig.rest))
     }
 
     /// How far from the feet a shape can be.
@@ -262,6 +285,7 @@ mod tests {
         for case in cases {
             let pose = catalog.body(case.body).unwrap();
             let rig = HitRig::new(
+                case.what,
                 Arc::clone(&pose),
                 Arc::clone(&catalog),
                 NATIVE_SWITCHES,
@@ -316,7 +340,7 @@ mod tests {
                     ticks.push(bones.to_vec());
                     drop(evaluator);
                     // The reach a ray is turned away by holds every shape.
-                    for shape in hit.shapes() {
+                    for shape in hit.shapes().unwrap() {
                         for end in [shape.a, shape.b] {
                             let far = end.iter().map(|x| x * x).sum::<f64>().sqrt() + shape.radius;
                             assert!(far < hit.reach(), "{}: {far}", case.what);
@@ -338,5 +362,56 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A pose without a value for a parameter it reads: standing, shots meet
+    /// the rest shapes; crouched, the capsule, not a standing man's shapes.
+    #[test]
+    #[ignore = "requires derived 104319 game data"]
+    fn a_pose_that_cannot_be_evaluated_leaves_the_rest_shapes_or_the_capsule() {
+        use crate::hitscan::{HitShapes, TargetPose};
+
+        const ROADHOG: u64 = 0x0400_0000_0000_028F;
+        let data = lucy_testkit::runtime_dir().join("data");
+        let catalog = Arc::new(PoseCatalog::load(data.join(PACK)).unwrap());
+        let hitboxes =
+            crate::hitboxes::HitboxCatalog::load(data.join("game_hitboxes_174.json")).unwrap();
+        let pose = catalog.body(ROADHOG).unwrap();
+        let cells = pose.set.compiled.as_ref().unwrap().parameters.len();
+        let rest = hitboxes.for_body(ROADHOG).unwrap();
+        let rig = Arc::new(
+            HitRig::new(
+                "Roadhog",
+                pose,
+                catalog,
+                NATIVE_SWITCHES,
+                hitboxes.on_bones(ROADHOG).unwrap(),
+                Arc::clone(&rest),
+            )
+            .unwrap(),
+        );
+        let target = |crouched, height, shapes: Option<HitShapes>| TargetPose {
+            feet: [0.0; 3],
+            height,
+            radius: 0.5,
+            eye: height - 0.2,
+            yaw: 0.0,
+            shapes: shapes.or_else(|| {
+                let cells = vec![None; cells].into_boxed_slice();
+                let failed = Arc::new(HitPose::new(Arc::clone(&rig), cells, crouched));
+                Some(HitShapes::posed(&failed))
+            }),
+        };
+        let level =
+            |target: &TargetPose, y| target.entry([0.0, y, 5.0], [0.0, 0.0, -1.0], 10.0, 0.0);
+        let standing = target(false, 2.0, None);
+        let at_rest = target(false, 2.0, Some(HitShapes::Placed(rest)));
+        for y in [0.5, 1.0, 1.5, 2.2] {
+            assert!(level(&standing, y).is_some(), "{y}");
+            assert_eq!(level(&standing, y), level(&at_rest, y), "{y}");
+        }
+        let crouched = target(true, 1.2, None);
+        assert_eq!(level(&crouched, 0.6), Some((4.5, None)));
+        assert_eq!(level(&crouched, 1.5), None);
     }
 }

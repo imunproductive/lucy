@@ -96,20 +96,34 @@ fn mover_category(map: &GameMap, team: u8) -> u16 {
     }
 }
 
-/// The body's hit list on its live pose; None without a pose set or without
-/// shapes on bones, and the body keeps its static ones.
+/// The hero's hit list on his live pose; None, logged, when it cannot hang
+/// there: he keeps his static shapes.
 fn hit_rig(
     poses: &Arc<crate::model_pose::body::PoseCatalog>,
     hitboxes: &HitboxCatalog,
-    body: u64,
+    hero: &Hero,
 ) -> Option<Arc<crate::model_pose::hit::HitRig>> {
-    crate::model_pose::hit::HitRig::new(
-        poses.body(body)?,
-        Arc::clone(poses),
-        crate::model_pose::body::NATIVE_SWITCHES,
-        hitboxes.on_bones(body)?,
-        hitboxes.for_body(body)?,
-    )
+    use crate::model_pose::{body::NATIVE_SWITCHES, hit::HitRig};
+    let pose = poses.body(hero.body)?;
+    let rig = match (hitboxes.on_bones(hero.body), hitboxes.for_body(hero.body)) {
+        (Some(shapes), Some(rest)) => HitRig::new(
+            &hero.name,
+            pose,
+            Arc::clone(poses),
+            NATIVE_SWITCHES,
+            shapes,
+            rest,
+        ),
+        _ => Err("no shapes on bones".to_owned()),
+    };
+    rig.inspect_err(|reason| {
+        tracing::warn!(
+            target: "lucy::model_pose",
+            "{}: no hit pose ({reason}); shots meet the rest shapes, crouched the capsule",
+            hero.name
+        );
+    })
+    .ok()
     .map(Arc::new)
 }
 
@@ -1017,13 +1031,14 @@ impl SceneAssets {
         let ult_generation = self.ult_generation.clone();
         let poses = Arc::clone(&self.poses);
         let hitboxes = Arc::clone(&self.hitboxes);
-        let pose_source = move |body: u64| {
+        let pose_source = move |hero: &Hero| {
+            let body = hero.body;
             Some(Arc::new(crate::model_pose::body::PoseSource {
                 pose: poses.body(body)?,
                 rest: hitboxes.model_frames(body)?,
                 catalog: Arc::clone(&poses),
                 switches: crate::model_pose::body::NATIVE_SWITCHES,
-                hit: hit_rig(&poses, &hitboxes, body),
+                hit: hit_rig(&poses, &hitboxes, hero),
             }))
         };
         let mode = scene.map.mode_guid;
@@ -1078,7 +1093,7 @@ impl SceneAssets {
                         on_fire,
                         BodyCombat {
                             eyes: eyes.for_body(hero.body),
-                            pose: pose_source(hero.body),
+                            pose: pose_source(hero),
                         },
                         player_unknowns,
                         ult_generation.clone(),
