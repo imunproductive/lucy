@@ -873,6 +873,7 @@ mod tests {
                     clock: 0,
                     reliable: &[],
                     unreliable: &[],
+                    map_bits: None,
                     queued: remaining,
                     movements: &[],
                     owner_correction: false,

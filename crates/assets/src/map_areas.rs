@@ -673,7 +673,7 @@ fn server_placeables(
 /// The definition's receiver GUID, or zero without the component or a
 /// receiver reference. Native placement filtering reads this same
 /// component-map key and its `m_raycastReceiver` at +16.
-fn raycast_receiver(install: &Install, definition: u64) -> Result<u64> {
+pub(crate) fn raycast_receiver(install: &Install, definition: u64) -> Result<u64> {
     let asset = install.stu(definition)?;
     let Some(Stu::Map(entries)) = asset.root().and_then(|root| root.get("m_componentMap")) else {
         return Ok(0);
@@ -806,10 +806,13 @@ fn placeable_shapes(
         return Ok(!found.is_null());
     }
     let queried = props::definition_query_shapes(install, definition, u16::MAX, look)?;
-    let Some((model, query_parts)) = queried else {
+    let Some((model, mut query_parts)) = queried else {
         models.shapes.insert(key, Json::Null);
         return Ok(false);
     };
+    // Not modelled for the placeables the server makes: their mover shapes
+    // are the static model's.
+    query_parts.retain(|part| part.stands != props::Stands::OnceBroken);
     let physical = props::definition_shapes(install, definition, props::MOVER, look)?;
     let parts = physical.map_or_else(Vec::new, |(_, parts)| parts);
     if parts.is_empty() && query_parts.is_empty() {
@@ -835,20 +838,9 @@ fn placeable_shapes(
         .or(door.as_ref())
         .map(|(skeleton, _)| skeleton);
     let serialize = |part: &props::ModelPart| {
-        let mut json = shape_json(&part.shape);
-        let category = match part.category {
-            1 if state_placed && !posed => ANIMATED,
-            category => category,
-        };
-        json["category"] = json!(category);
-        if let Some(node) = part.node {
-            json["node"] = json!(node);
-        }
-        if let Some((translation, rotation)) = part.node_place {
-            json["node_place"] = json!({
-                "translation": translation.map(short),
-                "rotation": rotation.map(short),
-            });
+        let mut json = part_json(part);
+        if part.category == 1 && state_placed && !posed {
+            json["category"] = json!(ANIMATED);
         }
         let bone = skeleton
             .zip(part.node)
@@ -978,6 +970,29 @@ fn idle_animation(
     let mut json = bot_animation::idle_rig(&skeleton, &animation);
     json["frames"] = json!(frames);
     Ok(Some((skeleton, json)))
+}
+
+/// A model part as the server reads it: its shape ([`shape_json`]), the
+/// category the client files it under, when it stands (left out: until its
+/// breakable zone breaks), and its node with that node's place.
+pub(crate) fn part_json(part: &props::ModelPart) -> Json {
+    let mut json = shape_json(&part.shape);
+    json["category"] = json!(part.category);
+    match part.stands {
+        props::Stands::UntilBroken => {}
+        props::Stands::Always => json["stands"] = json!("always"),
+        props::Stands::OnceBroken => json["stands"] = json!("once_broken"),
+    }
+    if let Some(node) = part.node {
+        json["node"] = json!(node);
+    }
+    if let Some((translation, rotation)) = part.node_place {
+        json["node_place"] = json!({
+            "translation": translation.map(short),
+            "rotation": rotation.map(short),
+        });
+    }
+    json
 }
 
 /// One model-space physics shape (`crate::props`), as the server reads it

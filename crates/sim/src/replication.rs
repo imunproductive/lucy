@@ -88,7 +88,7 @@ use lucy_wire::{
     commands::{Command, CommandQueue, FRAME_HALF, SUBFRAME, frame_distance},
     entity::{
         CLOCK_FASTER, CLOCK_SLOWER, CLOCK_STRONGER, Component as WorldComponent, Create,
-        EntityUpdate, GAME_MODE_ENTITY, Movement, Operation, SkinTheme,
+        EntityUpdate, GAME_MODE_ENTITY, MapBits, Movement, Operation, SkinTheme,
     },
     link::delivery,
     messages::Message,
@@ -4021,6 +4021,7 @@ impl WorldDelivery {
         tick: u32,
         mut movements: Vec<EntityUpdate>,
         reliable_only: bool,
+        map_bits: Option<MapBits<'_>>,
         egress: &mut GameEgress<Arc<Record>>,
         send: impl FnOnce(Vec<u8>) -> Result<u32, E>,
     ) -> Result<SentFrame, SendError<E>> {
@@ -4069,6 +4070,7 @@ impl WorldDelivery {
             FrameRecords {
                 tick,
                 clock: self.input.clock,
+                map_bits: map_bits.filter(|_| self.world_started()),
                 queued: &queued,
                 movements: &movements,
                 owner_correction: owner_index.is_some(),

@@ -87,6 +87,7 @@ fn the_host_sets_the_time_pauses_kicks_declares_a_winner_and_stops_an_assault_ma
                 sequences: HashSet::new(),
                 datagrams: Vec::new(),
                 ticks: Vec::new(),
+                alive: BTreeMap::new(),
             }
         })
         .collect();
