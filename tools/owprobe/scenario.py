@@ -143,8 +143,9 @@ def _point(row):
 def summarize(events, server_log):
     """What a scenario's trace (events.jsonl) and server log (play.log) say:
     - frames: frame samples; lost: records the probe's ring dropped before they were read;
-    - correction_returns: returns of the movement correction gate (`0x7FF78970F660`), accepted_corrections:
-      those that took a server record differing from the prediction (`rax & 0xFF == 1`);
+    - correction_returns: returns of the movement correction gate (`0x7FF78970F660`), compared_records: the server
+      records it compared with the prediction (`0x7FF789B73E00`), accepted_corrections: those it took, as they
+      differed (`rax & 0xFF == 1`). Without compared records, no correction says nothing: only `position` does;
     - position: the body's feet, client (its mover after the frame) against server (`lucy::pose`) at the same
       command frame: the first and last frame both have, the farthest apart, and how many frames both have;
     - hooks: hits of each --hook, with how often each set of reads came;
@@ -178,6 +179,8 @@ def summarize(events, server_log):
         "frames": sum(1 for r in records if r.get("kind") == "frame"),
         "lost": sum(r.get("count", 0) for r in records if r.get("kind") == "lost"),
         "correction_returns": len(returns),
+        "compared_records": sum(1 for r in records
+                                if r.get("kind") == "hit" and names.get(r.get("hook")) == "comparison"),
         "accepted_corrections": sum(1 for r in returns if r.get("rax", 0) & 0xFF == 1),
         "position": position,
         "hooks": {name: {"hits": e["hits"], "reads": dict(e["reads"].most_common(10))} for name, e in hooks.items()},

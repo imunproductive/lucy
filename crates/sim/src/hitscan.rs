@@ -37,7 +37,7 @@ use lucy_physics::{
 };
 use lucy_script::{
     expr::EntityTransform,
-    vitals::HealedPools,
+    vitals::PoolKinds,
     vm::{MapHit, MapRays},
     weapons::{ActorRadii, DamageTags, HitDefinition},
 };
@@ -72,6 +72,10 @@ pub const DEFAULT_BODY_MASK: u16 = 0x1081;
 /// bodies' hit shapes ([`RayProfiles::meets_bodies`]).
 pub const DEFAULT_MEETS_BODIES: bool = true;
 
+/// Profile `0001`'s deny mask: a dead entity and one with a status
+/// ([`crate::scene::DEAD`], [`crate::scene::SHIELDED`]).
+pub const DEFAULT_DENY_MASK: u64 = crate::scene::DEAD | crate::scene::SHIELDED;
+
 /// What a ray of each ray profile (`097`, `STU_8EFC337B`) meets
 /// (`lucy_assets` `ray_profiles`):
 /// - the map: a map triangle or prop shape stops a shot or projectile of
@@ -97,6 +101,7 @@ struct RayProfile {
     map: u16,
     body: u16,
     hit_shapes: bool,
+    deny: u64,
 }
 
 #[derive(Deserialize)]
@@ -154,6 +159,16 @@ impl RayProfiles {
     pub fn meets_bodies(&self, profile: Option<u64>) -> bool {
         self.profile(profile)
             .map_or(DEFAULT_MEETS_BODIES, |profile| profile.hit_shapes)
+    }
+
+    /// The filter word bits (component 26) of the entities a ray of the
+    /// profile passes (`m_5CE47069`; the client's entity walk
+    /// `0x7FF789B83200`). Seventeen profiles have none and meet every
+    /// entity. Not modelled: the client also admits an entity that the query
+    /// itself lists.
+    pub fn deny_mask(&self, profile: Option<u64>) -> u64 {
+        self.profile(profile)
+            .map_or(DEFAULT_DENY_MASK, |profile| profile.deny)
     }
 }
 
@@ -1348,7 +1363,7 @@ pub struct Impact {
     /// ([`HitDefinition::ally_heal`]); 0: an ally takes nothing.
     pub heal: f64,
     /// The pools a heal fills.
-    pub pools: HealedPools,
+    pub pools: PoolKinds,
     /// The direct ModifyHealth force, not an explosion's separately handled push.
     pub knockback: Option<std::sync::Arc<lucy_script::weapons::DirectHitForce>>,
 }
@@ -1423,7 +1438,7 @@ impl HitscanShot {
             loadout: self.hit.loadout,
             tags: self.hit.tags,
             heal: self.hit.ally_heal(),
-            pools: HealedPools::ALL,
+            pools: PoolKinds::ALL,
             knockback: self.hit.knockback.clone(),
         }))
     }
@@ -1549,7 +1564,7 @@ mod tests {
                 loadout: RIFLE.loadout,
                 tags: RIFLE.tags,
                 heal: 0.0,
-                pools: HealedPools::ALL,
+                pools: PoolKinds::ALL,
                 knockback: None,
             }
         );
@@ -3145,6 +3160,7 @@ mod tests {
                             map: 0x40,
                             body: 0x1081,
                             hit_shapes: false,
+                            deny: 0,
                         },
                     ),
                     (
@@ -3153,6 +3169,7 @@ mod tests {
                             map: 0x40,
                             body: 0x81,
                             hit_shapes: false,
+                            deny: 0,
                         },
                     ),
                 ]),

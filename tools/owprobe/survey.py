@@ -259,6 +259,8 @@ class Watcher(threading.Thread):
     def poll(self):
         from . import statescript as ss
         now = round(time.monotonic() - self.t0, 3)
+        # The client moves a living entity's components: an address found once goes stale.
+        self._parts.clear()
         came, gone = self.scan()
         for ident in gone:
             if ident not in self.entities:
@@ -268,8 +270,6 @@ class Watcher(threading.Thread):
             # The server's entities only: the map's own are C…, the client's effects count up from 1.
             if ident >> 28 not in (8, 9, 0xA):
                 continue
-            for kind in (1, 4, 51, 47):
-                self._parts.pop((ident, kind), None)
             self.entities_at[ident] = address
             self.entities[ident] = {"definition": self._definition(address), "came": 0.0 if self._first else now,
                                     "place": None if self._first and ident >> 24 == 0x80 else self._place(ident),
@@ -644,8 +644,8 @@ def _shot(pid, path):
 
 def brief(name, r):
     """One ability's result in a few lines."""
-    lines = [f"== {name}: {r['frames']} frames, lost {r['lost']}, corrections {r['accepted_corrections']}/"
-             f"{r['correction_returns']}" + (f", VOID: {r['void']}" if "void" in r else "")]
+    lines = [f"== {name}: {r['frames']} frames, lost {r['lost']}, corrections {r['accepted_corrections']} of "
+             f"{r['compared_records']} compared records" + (f", VOID: {r['void']}" if "void" in r else "")]
     if r["position"]:
         first, last, far = r["position"]["first"], r["position"]["last"], r["position"]["max"]
         lines.append(f"   feet: {[round(v, 2) for v in first['client']]} -> client {[round(v, 2) for v in last['client']]}"

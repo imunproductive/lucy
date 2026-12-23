@@ -14,8 +14,16 @@
 //!   - `lines`: its active lines (`m_voiceLineInstances[].m_voiceLineRuntime`,
 //!     `m_active` set), in the set's order: `key`, the line's entry in the
 //!     set's `m_voiceLineGuids` (`076`, the same index), which is what
-//!     ClientInVoice 27500 names, and `criteria`, the line's own, when it has
-//!     some.
+//!     ClientInVoice 27500 names; `criteria`, the line's own, when it has
+//!     some; `conversations`, those it belongs to (`m_BD1B6F64`), when there
+//!     are any; and `weight` (`m_weight`), when it isn't 1.
+//! - `conversations`: every voice conversation of the install (`0D0`,
+//!   `STUVoiceConversation`), whether or not a set above names it: its
+//!   `stimulus`, its `lines` (`m_90D76F17`: `key`, the line, `076`, and
+//!   `turn`, `m_B4D405A1`), and `criteria` and `weight` as a line's. The
+//!   turn is read from the data: every list counts from 1 in order, and the
+//!   lines of one turn are one speaker's alternatives (all but 6 of the
+//!   2,052 turns).
 //!
 //! A criteria tree (`STUCriteriaContainer`) becomes:
 //! - `{"statescript": identifier, "not": bool}` for `STUCriteria_Statescript`
@@ -43,6 +51,8 @@ use crate::{
 };
 
 const ENTITY: u16 = 0x003;
+/// `STUVoiceConversation`.
+const CONVERSATION: u16 = 0x0D0;
 const INDEX: u64 = 0xFFFF_FFFF_FFFF;
 /// `STUVoiceSetComponent`.
 const VOICE_SET_COMPONENT: &str = "STUVoiceSetComponent";
@@ -59,8 +69,9 @@ pub(crate) fn derive(install: &Install, out: &Path) -> Result<Vec<Output>> {
     )])
 }
 
-/// `{"bodies": {body: set}, "sets": {set: {stimulus: {…}}}}`, sorted by
-/// GUID; a body without an asset or a voice set is left out.
+/// `{"bodies": {body: set}, "sets": {set: {stimulus: {…}}},
+/// "conversations": {conversation: {…}}}`, sorted by GUID; a body without an
+/// asset or a voice set is left out.
 fn voice_sets(install: &Install, out: &Path) -> Result<Json> {
     let entities = Assets::of(install, ENTITY);
     let mut bodies = BTreeMap::new();
@@ -115,9 +126,10 @@ fn voice_sets(install: &Install, out: &Path) -> Result<Json> {
                     .entry(guid_hex(line.stimulus))
                     .or_insert_with(|| record.clone());
                 let mut item = json!({"key": guid_hex(line.key)});
-                if let Some(criteria) = line.criteria {
-                    item["criteria"] = criteria;
+                if !line.conversations.is_empty() {
+                    item["conversations"] = line.conversations.into_iter().map(guid_hex).collect();
                 }
+                conditions(&mut item, line.criteria, line.weight);
                 entry["lines"]
                     .as_array_mut()
                     .expect("a stimulus record has lines")
@@ -130,7 +142,72 @@ fn voice_sets(install: &Install, out: &Path) -> Result<Json> {
         .into_iter()
         .map(|(body, set)| (body, Json::String(guid_hex(set))))
         .collect::<Map<_, _>>();
-    Ok(json!({"bodies": bodies, "sets": sets}))
+    let conversations = install
+        .stu_all(&install.guids(CONVERSATION))
+        .into_iter()
+        .map(|(guid, asset)| Ok((guid_hex(guid), conversation(&asset?, guid)?)))
+        .collect::<Result<BTreeMap<_, _>>>()?
+        .into_iter()
+        .collect::<Map<_, _>>();
+    Ok(json!({"bodies": bodies, "sets": sets, "conversations": conversations}))
+}
+
+/// The criteria and the weight of a line or a conversation, each only when
+/// it says something.
+fn conditions(item: &mut Json, criteria: Option<Json>, weight: Json) {
+    if let Some(criteria) = criteria {
+        item["criteria"] = criteria;
+    }
+    if weight != json!(1.0) {
+        item["weight"] = weight;
+    }
+}
+
+/// `m_weight` (1 by default).
+fn weight(object: &Object) -> Json {
+    match field(object, "m_weight") {
+        Some(Value::Float(weight)) => float(*weight),
+        _ => json!(1.0),
+    }
+}
+
+/// A conversation's record (module documentation).
+fn conversation(asset: &Asset, guid: u64) -> Result<Json> {
+    let root = asset
+        .root()
+        .ok_or_else(|| asset_error(format!("voice conversation {guid:016X} is empty")))?;
+    let lines = match field(root, "m_90D76F17") {
+        Some(Value::Array(lines)) => lines
+            .iter()
+            .map(|line| {
+                let line = asset.resolve(line).ok_or_else(|| {
+                    asset_error(format!("voice conversation {guid:016X}: {line:?}"))
+                })?;
+                let Some(Value::Guid(key)) = field(line, "m_E295B99C") else {
+                    return Err(asset_error(format!(
+                        "voice conversation {guid:016X}: a line without a key"
+                    )));
+                };
+                let turn = match field(line, "m_B4D405A1") {
+                    Some(Value::UInt(turn)) => *turn,
+                    _ => 0,
+                };
+                Ok(json!({"key": guid_hex(canonical(*key)), "turn": turn}))
+            })
+            .collect::<Result<Vec<_>>>()?,
+        _ => Vec::new(),
+    };
+    let stimulus = match field(root, "m_stimulus") {
+        Some(Value::Guid(stimulus)) if *stimulus != 0 => json!(guid_hex(canonical(*stimulus))),
+        _ => Json::Null,
+    };
+    let mut item = json!({"stimulus": stimulus, "lines": lines});
+    conditions(
+        &mut item,
+        criteria(asset, field(root, "m_criteria")),
+        weight(root),
+    );
+    Ok(item)
 }
 
 /// One active line of a voice set.
@@ -138,6 +215,8 @@ struct Line {
     key: u64,
     stimulus: u64,
     criteria: Option<Json>,
+    conversations: Vec<u64>,
+    weight: Json,
 }
 
 /// A voice set's active lines with a stimulus, in its order.
@@ -183,6 +262,19 @@ fn lines(asset: &Asset, set: u64) -> Result<Vec<Line>> {
             key: *key,
             stimulus: canonical(*stimulus),
             criteria: criteria(asset, field(line, "m_criteria")),
+            conversations: match field(line, "m_BD1B6F64") {
+                Some(Value::Array(conversations)) => conversations
+                    .iter()
+                    .filter_map(|conversation| match conversation {
+                        Value::Guid(conversation) if *conversation != 0 => {
+                            Some(canonical(*conversation))
+                        }
+                        _ => None,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            },
+            weight: weight(line),
         });
     }
     Ok(lines)
