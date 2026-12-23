@@ -267,13 +267,14 @@ fn players(actors: &[Actor]) -> Vec<ModePlayer> {
 pub(super) fn candidate(slot: usize, actor: &Actor) -> TargetCandidate {
     let mut vitals = Vitals::empty();
     vitals.add_pool(PoolKind::Health, 200.0, actor.health);
+    let dead = actor.health == 0.0;
     TargetCandidate {
         published_hero: None,
         entity: controller(slot) + 1,
         velocity: None,
         team: Some(actor.team),
-        dead: actor.health == 0.0,
-        filter: body_filter(BodyRole::Hero, 0x80_0000 << actor.team, false),
+        dead,
+        filter: body_filter(BodyRole::Hero, 0x80_0000 << actor.team, dead),
         controller: Some(controller(slot)),
         player: Some(controller(slot)),
         ai: false,
