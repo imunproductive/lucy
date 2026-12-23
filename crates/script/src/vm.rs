@@ -105,7 +105,9 @@ use lucy_wire::{commands::Command, entity::MAX_MOVEMENT_AXIS};
 
 pub const MAX_INIT_WORK: usize = 100_000;
 const MAX_PLUG_DEPTH: usize = 64;
-const MAX_EVENTS_PER_UPDATE: usize = 1000;
+/// The events of one due time an instance runs before the client stops it
+/// as a runaway (`0x7FF78AAA21F0`, below [`Vm::drain`]).
+const RUNAWAY_EVENTS: usize = 1000;
 /// Drain, tick and deferred rounds of one instance in one update
 /// (`MAX_INSTANCE_UPDATES` in `ow174/game/script/runtime.py`).
 const MAX_INSTANCE_UPDATES: usize = 1000;
@@ -2609,9 +2611,6 @@ pub enum InitFault {
         limit: usize,
         operation: &'static str,
     },
-    EventBudget {
-        instance: u16,
-    },
     PendingEvents {
         limit: usize,
     },
@@ -2665,12 +2664,6 @@ impl fmt::Display for InitFault {
                 write!(
                     f,
                     "statescript initialization work budget {limit} exhausted during {operation}"
-                )
-            }
-            Self::EventBudget { instance } => {
-                write!(
-                    f,
-                    "statescript initialization event budget exhausted in instance {instance}"
                 )
             }
             Self::PendingEvents { limit } => {
@@ -3908,7 +3901,83 @@ enum Event {
     },
 }
 
+/// One event an instance ran, for the runaway line ([`Vm::drain`]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct EventTrace {
+    kind: &'static str,
+    /// The state index, or the entry's node position for an entry or a
+    /// message; 0 for the rest.
+    id: u16,
+    /// A message's identifier; 0 for the rest.
+    message: u64,
+}
+
+impl fmt::Display for EventTrace {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.kind {
+            "message" => write!(f, "message {:016X} at node {}", self.message, self.id),
+            "entry" => write!(f, "entry node {}", self.id),
+            "exit" | "button" => f.write_str(self.kind),
+            kind => write!(f, "{kind} st{}", self.id),
+        }
+    }
+}
+
+/// How many of a runaway's last events its line names.
+const EVENT_TRACE: usize = 24;
+
+/// A runaway's last events, oldest first, a run of the same event once
+/// with its count, so a loop shows as its cycle.
+struct EventCycle<'a>(&'a [EventTrace]);
+
+impl fmt::Display for EventCycle<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let events = self.0;
+        let mut index = 0;
+        while index < events.len() {
+            let run = events[index..]
+                .iter()
+                .take_while(|event| **event == events[index])
+                .count();
+            if index != 0 {
+                f.write_str(", ")?;
+            }
+            write!(f, "{}", events[index])?;
+            if run > 1 {
+                write!(f, " x{run}")?;
+            }
+            index += run;
+        }
+        Ok(())
+    }
+}
+
 impl Event {
+    fn trace(&self) -> EventTrace {
+        let (kind, id, message) = match *self {
+            Self::Entry(position) => ("entry", position, 0),
+            Self::ExitInstance => ("exit", 0, 0),
+            Self::Begin(state) => ("begin", state, 0),
+            Self::Finish(state) => ("finish", state, 0),
+            Self::Abort(state) => ("abort", state, 0),
+            Self::Changed(state) => ("changed", state, 0),
+            Self::Reevaluate(state) => ("reevaluate", state, 0),
+            Self::Timer(state, _) => ("timer", state, 0),
+            Self::Button(_) => ("button", 0, 0),
+            Self::AbilityCheck(state) => ("ability check", state, 0),
+            Self::Check(state) => ("check", state, 0),
+            Self::ChaseReached(state) => ("chase reached", state, 0),
+            Self::AiMoveArrived(state) => ("ai move arrived", state, 0),
+            Self::Interception(state) => ("interception", state, 0),
+            Self::WatchChanged(state) => ("watch changed", state, 0),
+            Self::Rescope(state) => ("rescope", state, 0),
+            Self::Message {
+                position, message, ..
+            } => ("message", position, message),
+        };
+        EventTrace { kind, id, message }
+    }
+
     fn state(&self) -> Option<u16> {
         match *self {
             Self::Entry(_) | Self::ExitInstance | Self::Message { .. } | Self::Button(_) => None,
@@ -4272,12 +4341,26 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         Ok(())
     }
 
+    /// Run the instance's due events in order. The client
+    /// (`0x7FF78AAA21F0`) counts the events of one due time: past
+    /// [`RUNAWAY_EVENTS`] it says "Stopping runaway script" and exits the
+    /// instance (its vt+368, `0x7FF78AAA5240`: every state aborted, the
+    /// instance gone), and the rest of the component goes on. The line
+    /// here names the last events, so one session shows the loop.
     fn drain(&mut self, id: u16) -> Result<(), InitFault> {
+        let mut due = None;
         let mut events = 0;
-        while let Some(event) = self.machine.queues.pop_due(id, self.machine.now_ms) {
-            if events == MAX_EVENTS_PER_UPDATE {
-                return Err(InitFault::EventBudget { instance: id });
+        let mut recent = [EventTrace {
+            kind: "",
+            id: 0,
+            message: 0,
+        }; EVENT_TRACE];
+        while let Some((due_ms, event)) = self.machine.queues.pop_due(id, self.machine.now_ms) {
+            if due != Some(due_ms) {
+                due = Some(due_ms);
+                events = 0;
             }
+            recent[events % EVENT_TRACE] = event.trace();
             events += 1;
             self.spend("event dispatch")?;
             let key = |raw| StateKey { instance: id, raw };
@@ -4320,6 +4403,35 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 } => {
                     self.deliver(id, position, message, sender, parameters)?;
                 }
+            }
+            if events > RUNAWAY_EVENTS {
+                let Some(instance) = self.machine.snapshot.instances.get(&id) else {
+                    break;
+                };
+                let start = events % EVENT_TRACE;
+                let recent: Vec<_> = recent[start..]
+                    .iter()
+                    .chain(&recent[..start])
+                    .copied()
+                    .collect();
+                let mut states: Vec<_> = recent
+                    .iter()
+                    .filter(|event| !matches!(event.kind, "entry" | "message" | "exit" | "button"))
+                    .map(|event| event.id)
+                    .collect();
+                states.sort_unstable();
+                states.dedup();
+                tracing::warn!(
+                    target: "lucy::script",
+                    "stopping runaway script: entity {:08X} instance {id} (graph {:04X}) ran \
+                     more than {RUNAWAY_EVENTS} events at {due_ms} ms, in states {states:?}; \
+                     the last: {}",
+                    self.machine.snapshot.entity,
+                    instance.graph,
+                    EventCycle(&recent),
+                );
+                self.exit_instance(id)?;
+                break;
             }
         }
         Ok(())
