@@ -145,10 +145,12 @@ impl<E> Timeline<E> {
             .min()
     }
 
-    pub fn pop_due(&mut self, instance: u16, now_ms: u64) -> Option<E> {
+    /// The instance's first event due by `now_ms`, with its due time.
+    pub fn pop_due(&mut self, instance: u16, now_ms: u64) -> Option<(u64, E)> {
         let events = self.instances.get_mut(&instance)?;
         let mut next = events.first_entry()?;
-        if *next.key() > now_ms {
+        let due_ms = *next.key();
+        if due_ms > now_ms {
             return None;
         }
         let event = next.get_mut().pop_front().expect("populated timestamp");
@@ -159,7 +161,7 @@ impl<E> Timeline<E> {
             self.instances.remove(&instance);
         }
         self.pending -= 1;
-        Some(event)
+        Some((due_ms, event))
     }
 
     pub fn retain(&mut self, instance: u16, mut keep: impl FnMut(u64, &E) -> bool) {
@@ -239,15 +241,15 @@ mod tests {
         }
         assert_eq!(timeline.next_due(), Some(16));
         assert_eq!(timeline.pop_due(2, 16), None);
-        assert_eq!(timeline.pop_due(1, 16), Some('e'));
-        assert_eq!(timeline.pop_due(2, 17), Some('c'));
+        assert_eq!(timeline.pop_due(1, 16), Some((16, 'e')));
+        assert_eq!(timeline.pop_due(2, 17), Some((17, 'c')));
         timeline.push(2, 17, 'f').unwrap();
-        assert_eq!(timeline.pop_due(2, 17), Some('d'));
-        assert_eq!(timeline.pop_due(2, 17), Some('f'));
+        assert_eq!(timeline.pop_due(2, 17), Some((17, 'd')));
+        assert_eq!(timeline.pop_due(2, 17), Some((17, 'f')));
         assert_eq!(timeline.pop_due(2, 17), None);
-        assert_eq!(timeline.pop_due(1, 17), Some('b'));
+        assert_eq!(timeline.pop_due(1, 17), Some((17, 'b')));
         assert_eq!(timeline.next_due(), Some(18));
-        assert_eq!(timeline.pop_due(2, 18), Some('a'));
+        assert_eq!(timeline.pop_due(2, 18), Some((18, 'a')));
         assert_eq!(timeline.next_due(), None);
         assert_eq!(frame_start(u32::MAX), u64::from(u32::MAX) * 16);
     }
