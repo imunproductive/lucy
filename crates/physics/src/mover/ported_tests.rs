@@ -20,7 +20,9 @@ use super::{
 };
 use crate::{
     collision::{
-        cache::{HalfEdge, Hull, Mesh, Triangle, read_movement_cache},
+        cache::{
+            HalfEdge, Hull, Mesh, RayCacheIdentity, Triangle, read_movement_cache, read_ray_cache,
+        },
         index::{GroundHit, SceneTriangle, TriangleIndex},
         scene::CollisionScene,
     },
@@ -1877,6 +1879,24 @@ fn flight_rows_preserve_hook_propagation_and_settle_the_default_spring() {
     assert_eq!(f64::from(climbing.posture.spring_speed()), -7.854_492_187_5);
 }
 
+/// The world a match gives its movers (`SceneAssets::prepare`): the map's
+/// full ray geometry. The movement cache lacks the surfaces only other
+/// categories meet, such as those Blink's clearance cast asks for (0x40).
+fn match_world(map_guid: u64) -> Arc<ContactWorld> {
+    let folder = lucy_testkit::runtime_dir().join("collision");
+    let index = map_guid as u32;
+    let open = |name: String| File::open(folder.join(name)).unwrap();
+    let movement = read_movement_cache(open(format!("{index:04X}.col"))).unwrap();
+    let identity = RayCacheIdentity {
+        map_guid,
+        collision_ckey: movement.header.source["ckey"].as_str().unwrap(),
+        placement_ckey: None,
+        prop_records_sha256: None,
+    };
+    let rays = read_ray_cache(open(format!("{index:04X}.rays.col")), identity).unwrap();
+    Arc::new(ContactWorld::from_full_ray_cache(rays, &BTreeSet::new(), identity).unwrap())
+}
+
 /// Raw B61930 entry/return lanes from the locked Tracer native capture.
 /// Includes the identical rollback replay, jumping, a short wall result,
 /// and a diagonal ground result. These are native float bits, not a
@@ -1884,7 +1904,7 @@ fn flight_rows_preserve_hook_propagation_and_settle_the_default_spring() {
 #[test]
 #[ignore = "requires derived 104319 Practice Range movement collision and AI cells"]
 fn tracer_blink_solver_matches_the_captured_native_float_lanes() {
-    let map = Map::practice_range();
+    let world = match_world(0x0800_0000_0000_0688);
     let cells = crate::ai_cells::AiCells::load(crate::ai_cells::file(
         &lucy_testkit::runtime_dir(),
         0x0800_0000_0000_0688,
@@ -1934,7 +1954,7 @@ fn tracer_blink_solver_matches_the_captured_native_float_lanes() {
     ];
     for (origin, feet, forward, throttle, flags, expected) in cases {
         let body = CharacterBody::new(
-            Arc::clone(&map.contacts),
+            Arc::clone(&world),
             CapsulePose {
                 position: origin.map(f32::from_bits),
                 radius: 0.5,
