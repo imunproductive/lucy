@@ -75,6 +75,24 @@
     1.0,
     2.0
    ]
+  },
+  {
+   "name": "EMP on a barrier",
+   "input": "wait 500ms; ultimate 100ms; wait 3s",
+   "seconds": 5,
+   "bots": [
+    "Roadhog; 24,0.1,1; team 2; slot 5",
+    "Zenyatta; 26,0.1,-2; team 2; slot 4",
+    "Reinhardt; 22,0.1,1; team 2; slot 3"
+   ],
+   "actions": [
+    "Start Holding Button(Players In Slot(3, Team 2), Secondary Fire);"
+   ],
+   "shots": [
+    0.4,
+    1.5,
+    3.0
+   ]
   }
  ]
 }

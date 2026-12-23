@@ -5272,10 +5272,12 @@ impl WorldDelivery {
             .filter(|script| script.id == body.id)
         {
             Some(script) => {
-                let result = script
-                    .runtime
-                    .vitals_mut()?
-                    .damage_with_floor(amount, source, unkillable);
+                let result = script.runtime.vitals_mut()?.damage_with_floor(
+                    amount,
+                    source,
+                    unkillable,
+                    tags.pools(),
+                );
                 if result.dealt > 0.0 {
                     failure = script.runtime.health_changed().err();
                 }
@@ -5284,7 +5286,7 @@ impl WorldDelivery {
             None => self
                 .plain_vitals
                 .get_or_insert_with(|| hero_vitals(scene, body.hero))
-                .damage_with_floor(amount, source, unkillable),
+                .damage_with_floor(amount, source, unkillable, tags.pools()),
         };
         if result.dealt <= 0.0 {
             self.send_contact(hit, tags, amount);

@@ -1598,7 +1598,9 @@ mod tests {
     /// forwards blocked damage as `0055.025`: rid19 → rid20 takes it from
     /// the barrier itself. Its own damage (`0011.025`) goes to Zarya (#27)
     /// as `0146.025` (rid9 → rid10: her energy, `0242`). At zero it dies
-    /// natively, rid2 sends `0053` to #40 and rid7 removes it.
+    /// natively, rid2 sends `0053` to #40 and rid7 removes it. Sombra's EMP
+    /// (`0B32`) takes its rid2 on it, as on every entity with tag `003A`: a
+    /// kill of the whole barrier, not the shields-only damage of a body.
     #[test]
     #[ignore = "requires the derived 104319 data"]
     fn zaryas_projected_barrier_holds_the_ally_converts_damage_and_breaks() {
@@ -1724,15 +1726,45 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         spawned.damage_actor(BARRIER, death, 30.0, tags, None, None, |vitals| {
-            vitals.damage_with_floor(30.0, death, None)
+            vitals.damage_with_floor(30.0, death, None, tags.pools())
         });
         assert_eq!(energy(&mut spawned), [(ZARYA, Some(Value::Float(30.0)))]);
         assert_eq!(spawned.actors().next().unwrap().world.vitals.total(), 170.0);
 
+        assert!(spawned.play_script(
+            &PlayRequest {
+                target: BARRIER,
+                graph: 0x0b32,
+                variables: Variables::new(),
+                parameters: vec![(0x0a40_0000_0000_002b, Value::Integer(5))],
+                creator: ENEMY,
+                caller: ENEMY,
+                policy: 3,
+                site,
+            },
+            1
+        ));
+        let changes: Vec<_> = spawned
+            .take_health_changes()
+            .into_iter()
+            .map(|change| {
+                (
+                    change.target,
+                    change.amount,
+                    change.kill,
+                    change.tags.pools(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            changes,
+            [(BARRIER, 10_000.0, true, lucy_script::vitals::PoolKinds::ALL)]
+        );
+
         // The rest breaks it: native death, 0053 to its owner, removal.
         let broken = spawned
             .damage_actor(BARRIER, death, 170.0, tags, None, None, |vitals| {
-                vitals.damage_with_floor(170.0, death, None)
+                vitals.damage_with_floor(170.0, death, None, tags.pools())
             })
             .unwrap();
         assert!(broken.killed);
