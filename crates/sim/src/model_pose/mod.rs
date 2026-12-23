@@ -11,6 +11,7 @@ pub mod biped;
 pub mod body;
 pub mod eval;
 pub mod frames;
+pub mod hit;
 pub mod input;
 pub mod math;
 pub mod requests;
@@ -18,4 +19,4 @@ pub mod source;
 pub mod terrain;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

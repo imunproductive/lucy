@@ -738,6 +738,10 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         self.pose.as_ref().map(|pose| Arc::clone(pose.frames()))
     }
 
+    fn hit_pose(&self) -> Option<&Arc<crate::model_pose::hit::HitPose>> {
+        self.pose.as_ref()?.hit_pose()
+    }
+
     fn frame_ms(&self) -> u32 {
         FRAME_MS as u32
     }

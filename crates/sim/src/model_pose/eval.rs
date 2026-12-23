@@ -11,6 +11,8 @@
 //! (`ctx+160` null, span scale `ctx+172` zero), no alias slots (`ctx+184`) and
 //! elapsed time `ctx+80` zero, so the history histogram `E5F5A0` always
 //! returns its empty result and selectors evaluate their current choice.
+//! The client's hit test (`ADEFC0`) does supply one ([`History`]): there a
+//! selector crossfades over what it chose in the last ticks.
 
 use super::math::{
     self, DefaultMaskBlend, Mask, MaskedBlend, MathError, NativeTrig, Quaternion, Sqt,
@@ -258,6 +260,56 @@ pub struct Inputs<'a> {
     /// `B1B570` resolved it; None: no server producer for that key.
     pub parameters: &'a [Option<u64>],
     pub catalog: &'a Catalog,
+    /// `ctx+160`: None on the gameplay publication's path.
+    pub history: Option<&'a History>,
+}
+
+/// The ticks an authored span can reach back: the longest shipped span is 8,
+/// at [`History::SCALE`] 17 ticks before the evaluated one.
+pub const HISTORY_ROWS: usize = 18;
+
+/// The movement records a body's updater kept (`B221E0` → `E5F490`), as the
+/// hit test's context reads them: one row a tick, newest (the evaluated
+/// tick) first.
+#[derive(Clone, Copy, Debug)]
+pub struct History {
+    rows: [HistoryRow; HISTORY_ROWS],
+    len: usize,
+}
+
+/// The kept keys a shipped selector reads, as whole cells.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HistoryRow {
+    /// Key 9, the input heading.
+    pub heading: u64,
+    /// Key 24, the movement category.
+    pub category: u64,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self {
+            rows: [HistoryRow::default(); HISTORY_ROWS],
+            len: 0,
+        }
+    }
+}
+
+impl History {
+    /// `ADEFC0`: 33333.336 over the tick quantum, ticks per authored unit.
+    const SCALE: f32 = 33_333.336 / super::body::TICK_QUANTUM_US as f32;
+
+    /// The next tick's row; the oldest falls out.
+    pub fn push(&mut self, row: HistoryRow) {
+        self.rows.copy_within(..HISTORY_ROWS - 1, 1);
+        self.rows[0] = row;
+        self.len = (self.len + 1).min(HISTORY_ROWS);
+    }
+
+    /// `E5D550`'s and `E5DDC0`'s window: half away from zero, then cut.
+    fn window(span: u8) -> usize {
+        (f32::from(span) * Self::SCALE + 0.5) as usize
+    }
 }
 
 /// Reusable per-body evaluator storage: the stream, the native pose stack
@@ -302,6 +354,13 @@ struct Frame {
     budget: u16,
     /// `ctx+212`.
     depth: u16,
+}
+
+/// See [`Emit::kept`].
+#[derive(Clone, Copy)]
+enum Kept {
+    Heading,
+    Category,
 }
 
 struct Emit<'a> {
@@ -860,27 +919,40 @@ impl Emit<'_> {
             NodeKind::Tag {
                 tags,
                 children,
+                spans,
+                transitions,
                 parameter,
-                ..
             } => {
-                // E5F040 without slots, E61450, then the no-history path.
+                // E5F040 without slots, E61450, then the histogram.
                 let actual = if *parameter != 0 {
                     self.cell(frame, *parameter)?
                 } else {
                     0
                 };
                 let selected = self.tag(tags, children, actual);
-                self.child(stream, frame, selected, additive)?
+                if self.inputs.history.is_some() && !transitions.is_empty() {
+                    return Err(EvalError::Failed("authored tag transitions"));
+                }
+                let span = children
+                    .iter()
+                    .position(|&child| i32::from(child) == selected)
+                    .and_then(|index| spans.get(index).copied())
+                    .unwrap_or(0);
+                self.crossfade(stream, frame, additive, selected, *parameter, span, |cell| {
+                    self.tag(tags, children, cell)
+                })?
             }
             NodeKind::Quantized {
                 intervals,
                 children,
                 parameter,
-                ..
+                span,
             } => {
                 let value = self.scalar(frame, *parameter)?;
                 let selected = quantized(intervals, children, value);
-                self.child(stream, frame, selected, additive)?
+                self.crossfade(stream, frame, additive, selected, *parameter, *span, |cell| {
+                    quantized(intervals, children, f32::from_bits(cell as u32))
+                })?
             }
             NodeKind::Direction {
                 selected,
@@ -1127,6 +1199,89 @@ impl Emit<'_> {
             return Ok(false);
         }
         self.blend_child(stream, frame, upper_child, additive, w)
+    }
+
+    /// `E5F5A0` and its callers' loop: the choices a selector made over the
+    /// `span` before the evaluated tick, in the order the walk back meets
+    /// them, each blended over the ones before it by its share of the
+    /// window. `choose` is the choice a kept row gives; None: the history
+    /// does not keep the node's key, so nothing is known (the callbacks'
+    /// -1) and `selected` stands alone.
+    #[expect(clippy::too_many_arguments, reason = "the two node handlers' context")]
+    fn crossfade(
+        &self,
+        stream: &mut Stream,
+        frame: Frame,
+        additive: bool,
+        selected: i32,
+        parameter: u8,
+        span: u8,
+        choose: impl Fn(u64) -> i32,
+    ) -> Result<bool, EvalError> {
+        let window = History::window(span);
+        let (Some(history), Some(key)) = (self.inputs.history, self.kept(frame, parameter)) else {
+            return self.child(stream, frame, selected, additive);
+        };
+        if window == 0 {
+            return self.child(stream, frame, selected, additive);
+        }
+        // Native keeps eight entries and drops the counts of any further.
+        let mut entries = [(-1, 0_usize); 8];
+        let mut used = 0;
+        let mut add = |choice: i32| {
+            if choice < 0 {
+                return;
+            }
+            if let Some(entry) = entries[..used].iter_mut().find(|entry| entry.0 == choice) {
+                entry.1 += 1;
+            } else if let Some(entry) = entries.get_mut(used) {
+                *entry = (choice, 1);
+                used += 1;
+            }
+        };
+        add(selected);
+        let mut last = selected;
+        for back in 1..=window {
+            // Before the first kept row the oldest known choice stands.
+            if let Some(row) = history.rows[..history.len].get(back) {
+                let choice = choose(match key {
+                    Kept::Heading => row.heading,
+                    Kept::Category => row.category,
+                });
+                if choice >= 0 {
+                    last = choice;
+                }
+            }
+            add(last);
+        }
+        if used <= 1 {
+            return self.child(stream, frame, selected, additive);
+        }
+        for (index, &(choice, count)) in entries[..used].iter().enumerate() {
+            let drawn = if index == 0 {
+                self.child(stream, frame, choice, additive)?
+            } else {
+                let share = count as f32 / window as f32;
+                self.blend_child(stream, frame, choice, additive, share)?
+            };
+            if !drawn {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Which kept key a node's parameter is (`E5FF50` against the
+    /// history's own list `[0x80000009, 24, 229, 0x800005DA]`; no shipped
+    /// selector with a span reads the other two).
+    fn kept(&self, frame: Frame, index: u8) -> Option<Kept> {
+        let program = &self.compiled.programs[frame.program];
+        let global = *program.parameters.get(usize::from(index).checked_sub(1)?)?;
+        match self.compiled.parameters[usize::try_from(global).ok()?] {
+            0x8000_0009 => Some(Kept::Heading),
+            24 => Some(Kept::Category),
+            _ => None,
+        }
     }
 
     /// Push; evaluate; Pop(mode1, w), removing an empty pair (`B19040`).

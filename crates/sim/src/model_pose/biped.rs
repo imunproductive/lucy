@@ -2151,31 +2151,56 @@ pub struct RecordParameters {
     /// E600F0 keys [0x80000009,24,229,0x800005DA], exact u64 cells.
     pub values: [u64; 4],
 }
+/// `B1EB10` as `B221E0` calls it: the base fields of one movement record on
+/// their own, with its key 9 cell.
+fn record_base<A: NativeAngles>(
+    movement: &MovementInput,
+    tick_quantum_us: u64,
+    angles: &mut A,
+) -> Result<(BaseFrame, u64), BipedError> {
+    if tick_quantum_us == 0 {
+        return Err(BipedError::InvalidTickQuantum);
+    }
+    let mut base = BaseFrame::new(0.0);
+    base.update(
+        movement,
+        0.0,
+        false,
+        false,
+        true,
+        u32::MAX,
+        tick_quantum_us,
+        angles,
+    )?;
+    let mut heading = 0;
+    base.lookup(9, tick_quantum_us, &mut heading);
+    Ok((base, heading))
+}
+
+/// What the record history keeps of one movement record without an animation
+/// block, for the hit test's crossfades.
+pub fn history_row<A: NativeAngles>(
+    movement: &MovementInput,
+    tick_quantum_us: u64,
+    angles: &mut A,
+) -> Result<super::eval::HistoryRow, BipedError> {
+    let (base, heading) = record_base(movement, tick_quantum_us, angles)?;
+    Ok(super::eval::HistoryRow {
+        heading,
+        category: base.category,
+    })
+}
+
 impl Biped {
     pub fn ingest_record<A: NativeAngles>(
         &mut self,
         input: RecordInput<'_>,
         angles: &mut A,
     ) -> Result<RecordParameters, BipedError> {
-        if input.tick_quantum_us == 0 {
-            return Err(BipedError::InvalidTickQuantum);
-        }
-        let mut base = BaseFrame::new(0.0);
-        base.update(
-            input.movement,
-            0.0,
-            false,
-            false,
-            true,
-            u32::MAX,
-            input.tick_quantum_us,
-            angles,
-        )?;
+        let (base, heading) = record_base(input.movement, input.tick_quantum_us, angles)?;
         if input.replace_current_base {
             self.current.base = base;
         }
-        let mut heading = 0;
-        base.lookup(9, input.tick_quantum_us, &mut heading);
         let yaw = input.normalized_yaw.unwrap_or(f32::MAX);
         self.history.push(RecordedYaw {
             frame: input.movement.frame,

@@ -27,7 +27,9 @@ use crate::{
     combat::{BodyCombat, BotDeath, RespawnTimes},
     controller::Controller,
     hitboxes::HitboxCatalog,
-    hitscan::{ModelQueryPart, PlaceableRays, RAY_PROFILES_FILE, RayProfiles, SceneRays},
+    hitscan::{
+        HitShapes, ModelQueryPart, PlaceableRays, RAY_PROFILES_FILE, RayProfiles, SceneRays,
+    },
     map_areas::{self, DamageArea, MapAreaData, PlacedScript, SpawnRoom},
     match_flow::{MatchFlow, Mode, Timers},
     messages::Bots,
@@ -89,6 +91,23 @@ fn mover_category(map: &GameMap, team: u8) -> u16 {
         (false, 1) => 0x10,
         _ => MOVER_CATEGORY,
     }
+}
+
+/// The body's hit list on its live pose; None without a pose set or without
+/// shapes on bones, and the body keeps its static ones.
+fn hit_rig(
+    poses: &Arc<crate::model_pose::body::PoseCatalog>,
+    hitboxes: &HitboxCatalog,
+    body: u64,
+) -> Option<Arc<crate::model_pose::hit::HitRig>> {
+    crate::model_pose::hit::HitRig::new(
+        poses.body(body)?,
+        Arc::clone(poses),
+        crate::model_pose::body::NATIVE_SWITCHES,
+        hitboxes.on_bones(body)?,
+        hitboxes.for_body(body)?,
+    )
+    .map(Arc::new)
 }
 
 /// Append native physics parts omitted by the mover subset, without changing
@@ -909,6 +928,7 @@ impl SceneAssets {
                 rest: hitboxes.model_frames(body)?,
                 catalog: Arc::clone(&poses),
                 switches: crate::model_pose::body::NATIVE_SWITCHES,
+                hit: hit_rig(&poses, &hitboxes, body),
             }))
         };
         let mode = scene.map.mode_guid;
@@ -1544,7 +1564,8 @@ impl PreparedScene {
             yaw: bot.facing(),
             shapes: bot
                 .posed_shapes()
-                .or_else(|| hitboxes.for_body(bot.spawn.body)),
+                .or_else(|| hitboxes.for_body(bot.spawn.body))
+                .map(HitShapes::Placed),
         }
     }
 
@@ -1599,7 +1620,8 @@ impl PreparedScene {
             yaw: f64::from(yaw) * std::f64::consts::TAU / 65_536.0,
             shapes: (!crouched)
                 .then(|| self.hitboxes.for_body(hero.body))
-                .flatten(),
+                .flatten()
+                .map(HitShapes::Placed),
         }
     }
 

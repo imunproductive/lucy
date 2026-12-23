@@ -29,7 +29,7 @@ fn reinhardt() -> BodyPose {
 }
 
 /// Standing still at the origin facing +Z, as the Range spawn stands.
-fn standing(frame: u32) -> (biped::MovementInput, terrain::MovementInput) {
+pub(crate) fn standing(frame: u32) -> (biped::MovementInput, terrain::MovementInput) {
     let rotation = [0.0, 0.0, 0.0, 1.0];
     let zero = [0.0; 4];
     (
@@ -244,6 +244,7 @@ fn evaluate(
     let inputs = Inputs {
         parameters: &parameters,
         catalog: &catalog.catalog,
+        history: None,
     };
     let composed = evaluator
         .evaluate_with(&pose.set, &inputs, NATIVE_SWITCHES, rules)
@@ -347,6 +348,7 @@ fn brigitte_bone_44(catalog: &PoseCatalog, cells: &[u64; 31]) -> super::math::Sq
     let inputs = Inputs {
         parameters: &parameters,
         catalog: &catalog.catalog,
+        history: None,
     };
     let composed = evaluator
         .evaluate(&pose.set, &inputs, NATIVE_SWITCHES)

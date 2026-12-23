@@ -23,8 +23,9 @@ use super::{
         LocomotionCommand, LocomotionEvaluation, MovementInput, NativeAngles, ParameterView,
         SelectedRequest, SelectedRequests, UpdateInput, WorldProduced, WorldProducer,
     },
-    eval::{EvalError, Evaluator, Inputs, NativeSwitches, Op, RenderRules},
+    eval::{EvalError, Evaluator, History, Inputs, NativeSwitches, Op, RenderRules},
     frames::{FramePool, PoseKey},
+    hit::{HitPose, HitRig},
     requests::{
         self, AliasKind, RequestBank, RequestInputs, RequestResources, ResolvedAlias,
         ResolvedMetadata, StateAnimActivation, StateAnimParams, StateAnimPlayback,
@@ -280,6 +281,7 @@ impl<'a> LocomotionEvaluation for Locomotion<'a> {
         let inputs = Inputs {
             parameters: self.cells,
             catalog: self.catalog,
+            history: None,
         };
         let ops = match self.evaluator.emit(&pose.set, &inputs, self.switches) {
             Ok(ops) => ops,
@@ -420,6 +422,12 @@ pub struct BodyPose {
     rows: RequestInputs,
     switches: NativeSwitches,
     published: Arc<ModelFrames>,
+    /// The body's hit list; None: it keeps its static shapes.
+    hit_rig: Option<Arc<HitRig>>,
+    /// The movement categories and headings of the last ticks.
+    history: History,
+    /// The pose shots at this command frame meet ([`super::hit`]).
+    hit: Option<Arc<HitPose>>,
     /// The first failure is logged; later ones of the same kind are not.
     reported: bool,
 }
@@ -431,6 +439,7 @@ pub struct PoseSource {
     pub pose: Arc<PoseSet>,
     pub rest: Arc<ModelFrames>,
     pub switches: NativeSwitches,
+    pub hit: Option<Arc<HitRig>>,
 }
 
 impl std::fmt::Debug for PoseSource {
@@ -453,6 +462,10 @@ impl PoseSource {
             RETAINED_FRAMES,
             self.switches,
         )
+        .map(|mut pose| {
+            pose.hit_rig.clone_from(&self.hit);
+            pose
+        })
     }
 }
 
@@ -529,6 +542,9 @@ impl BodyPose {
             rows: RequestInputs::default(),
             switches,
             published: Arc::clone(rest),
+            hit_rig: None,
+            history: History::default(),
+            hit: None,
             reported: false,
             pose,
             catalog,
@@ -556,6 +572,60 @@ impl BodyPose {
     /// path's held request: what the client's compiled hit test evaluates.
     pub fn native_request_rows(&self) -> &RequestInputs {
         self.requests.inputs()
+    }
+
+    /// The pose shots at the last command frame meet ([`super::hit`]).
+    pub fn hit_pose(&self) -> Option<&Arc<HitPose>> {
+        self.hit.as_ref()
+    }
+
+    /// `ADED50` → `B21CC0`: the updater's record block rebuilt from the
+    /// tick's movement record alone, with no elapsed time, and the request
+    /// table the hit test decodes from it. Both would take the record's
+    /// animation block (`+384`), which this server does not send
+    /// (`lucy_wire::entity::write_movement`): the requests stay empty and
+    /// what only the block or the live update writes stays 0 (the landing
+    /// impact 43, the turn residual 182, the gait phases 429/705, the
+    /// graph-held categories 228/229/1411).
+    fn hit_pose_of(&mut self, movement: &MovementInput) -> Option<Arc<HitPose>> {
+        let rig = Arc::clone(self.hit_rig.as_ref()?);
+        let input = UpdateInput {
+            movement,
+            requests: None,
+            dt: 0.0,
+            tick_quantum_us: TICK_QUANTUM_US,
+            stop_detection: false,
+            frozen: false,
+            has_compiled_set: true,
+            bypass_base: false,
+            disable_air_category: false,
+        };
+        let row = self
+            .biped
+            .reconstruct_record(&input, &mut Angles)
+            .and_then(|()| biped::history_row(movement, TICK_QUANTUM_US, &mut Angles));
+        match row {
+            Ok(row) => self.history.push(row),
+            Err(error) => {
+                self.report(format_args!("hit pose record: {error:?}"));
+                return None;
+            }
+        }
+        let compiled = self.pose.set.compiled.as_ref().expect("checked at new");
+        let biped = &self.biped;
+        let mut cells = Vec::with_capacity(compiled.parameters.len());
+        resolve(
+            &mut cells,
+            &compiled.parameters,
+            |key, out| biped.lookup(key, FrameSelector::Record, out),
+            &RequestInputs::default(),
+            &AuxRows::default(),
+        );
+        Some(Arc::new(HitPose::new(
+            rig,
+            cells.into_boxed_slice(),
+            self.history,
+        )))
     }
 
     /// The parameter cells of the last publication, by compiled declaration.
@@ -647,6 +717,7 @@ impl BodyPose {
             self.report(format_args!("pose updater: {failure}"));
             return Arc::clone(&self.published);
         }
+        self.hit = self.hit_pose_of(&tick.movement);
         let compiled = self.pose.set.compiled.as_ref().expect("checked at new");
         let biped = &self.biped;
         resolve(
@@ -659,6 +730,7 @@ impl BodyPose {
         let inputs = Inputs {
             parameters: &self.cells,
             catalog: &self.catalog.catalog,
+            history: None,
         };
         match self.evaluator.evaluate_with(
             &self.pose.set,

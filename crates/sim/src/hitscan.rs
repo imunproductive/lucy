@@ -44,7 +44,7 @@ use lucy_script::{
 use lucy_wire::commands::Command;
 use serde::Deserialize;
 
-use crate::{bot_animation::rotate, hitboxes::HitShape};
+use crate::{bot_animation::rotate, hitboxes::HitShape, model_pose::hit::HitPose};
 
 pub const DEFAULT_REACH: f64 = 200.0;
 const HISTORY: usize = 64;
@@ -987,7 +987,76 @@ pub struct TargetPose {
     pub yaw: f64,
     /// The body's hit shapes in its frame; `None`: the capsule from the
     /// feet to `height`, critical from `eye` less 0.2 m up.
-    pub shapes: Option<Arc<[HitShape]>>,
+    pub shapes: Option<HitShapes>,
+}
+
+impl PartialEq for HitShapes {
+    fn eq(&self, other: &Self) -> bool {
+        self.iter().eq(other.iter())
+    }
+}
+
+/// A body's hit shapes in its frame at one time.
+#[derive(Clone, Debug)]
+pub enum HitShapes {
+    Placed(Arc<[HitShape]>),
+    /// A hero's at a view between two command frames, `share` of the way
+    /// from the first to the second. The client blends the two ticks' bones
+    /// (`0x7FF789AE04B0`) and this the shapes on them; over one tick that is
+    /// the same to a fraction of a millimetre.
+    Posed {
+        ticks: [Arc<HitPose>; 2],
+        share: f64,
+    },
+}
+
+impl HitShapes {
+    /// A hero's shapes at a command frame.
+    pub fn posed(pose: &Arc<HitPose>) -> Self {
+        Self::Posed {
+            ticks: [Arc::clone(pose), Arc::clone(pose)],
+            share: 0.0,
+        }
+    }
+
+    /// The shapes `share` of the way from `earlier` to `later`: a hero's
+    /// blended, any other body's those of the nearer one.
+    fn between(earlier: &Self, later: &Self, share: f64) -> Self {
+        match (earlier, later) {
+            (Self::Posed { ticks: [a, _], .. }, Self::Posed { ticks: [b, _], .. }) => Self::Posed {
+                ticks: [Arc::clone(a), Arc::clone(b)],
+                share,
+            },
+            _ if share < 0.5 => earlier.clone(),
+            _ => later.clone(),
+        }
+    }
+
+    /// How far from the feet the shapes can be, where that is known without
+    /// posing them.
+    fn reach(&self) -> Option<f64> {
+        match self {
+            Self::Placed(_) => None,
+            Self::Posed { ticks, .. } => Some(ticks[0].reach().max(ticks[1].reach())),
+        }
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = HitShape> + '_ {
+        let (from, to, share): (&[HitShape], &[HitShape], f64) = match self {
+            Self::Placed(shapes) => (shapes, shapes, 0.0),
+            Self::Posed { ticks, share } if *share == 0.0 => {
+                (ticks[0].shapes(), ticks[0].shapes(), 0.0)
+            }
+            Self::Posed { ticks, share } => (ticks[0].shapes(), ticks[1].shapes(), *share),
+        };
+        let mix = move |a: f64, b: f64| a + (b - a) * share;
+        from.iter().zip(to).map(move |(from, to)| HitShape {
+            a: std::array::from_fn(|axis| mix(from.a[axis], to.a[axis])),
+            b: std::array::from_fn(|axis| mix(from.b[axis], to.b[axis])),
+            radius: mix(from.radius, to.radius),
+            ..*from
+        })
+    }
 }
 
 impl TargetPose {
@@ -1012,7 +1081,7 @@ impl TargetPose {
     fn placed(&self) -> impl Iterator<Item = (Vec3, Vec3, f64, bool, bool)> + '_ {
         self.shapes
             .iter()
-            .flat_map(|shapes| shapes.iter())
+            .flat_map(HitShapes::iter)
             .map(|shape| {
                 (
                     self.place(shape.a),
@@ -1052,6 +1121,13 @@ impl TargetPose {
             let [a, b] = self.segment();
             return capsule_entry_distance(origin, direction, length, a, b, self.radius + size)
                 .map(|distance| (distance, None));
+        }
+        // Only a hero the ray can touch is posed.
+        if let Some(reach) = self.shapes.as_ref().and_then(HitShapes::reach) {
+            let end = std::array::from_fn(|k| origin[k] + direction[k] * length);
+            if segment_distance(self.feet, origin, end) > reach + size {
+                return None;
+            }
         }
         self.placed()
             .filter_map(|(a, b, radius, critical, fixed)| {
@@ -1157,8 +1233,10 @@ impl TargetHistory {
     }
 
     /// The body as a view saw it: its feet and facing between the two
-    /// retained poses around the view's time, the posture (height, eye) and
-    /// shapes of the nearer one (a bot's shapes are posed each tick,
+    /// retained poses around the view's time, a hero's hit shapes too
+    /// ([`HitShapes::Posed`]: each retained tick keeps its pose's inputs, so
+    /// a rewound shot meets the pose of its own time), the posture (height,
+    /// eye) of the nearer one and a bot's shapes (posed each tick,
     /// [`crate::bot_animation`]), the radius of the body now.
     pub fn at(&self, view: ViewFrame, current: TargetPose) -> Option<TargetPose> {
         if self
@@ -1185,7 +1263,12 @@ impl TargetHistory {
                     height: posture.height,
                     eye: posture.eye,
                     yaw: turned(earlier.yaw, later.yaw, share),
-                    shapes: posture.shapes.clone(),
+                    shapes: match (&earlier.shapes, &later.shapes) {
+                        (Some(earlier), Some(later)) => {
+                            Some(HitShapes::between(earlier, later, share))
+                        }
+                        _ => posture.shapes.clone(),
+                    },
                     ..current
                 }
             }
@@ -1439,6 +1522,7 @@ pub(crate) fn aim_direction(command: &Command) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model_pose::hit::HitRig;
     use lucy_physics::collision::index::{SceneTriangle, TriangleIndex};
     use lucy_script::weapons::DamageFalloff;
     use lucy_wire::commands::Click;
@@ -1871,11 +1955,15 @@ mod tests {
         }
     }
 
+    fn listed(target: &TargetPose) -> Vec<HitShape> {
+        target.shapes.as_ref().unwrap().iter().collect()
+    }
+
     fn shaped(feet: Vec3, yaw: f64, shapes: &[HitShape]) -> TargetPose {
         TargetPose {
             feet,
             yaw,
-            shapes: Some(shapes.into()),
+            shapes: Some(HitShapes::Placed(shapes.into())),
             ..standing(0.0, 0.0)
         }
     }
@@ -2016,9 +2104,123 @@ mod tests {
             "{}",
             middle.yaw
         );
-        assert_eq!(middle.shapes.as_deref(), Some(&body[..]));
+        assert_eq!(listed(&middle), body);
         assert_eq!(seen(10).yaw, 3.0);
         assert_eq!(seen(20).yaw, -3.0);
+    }
+
+    /// Two bursts of a 104319 client's Soldier: 76 at a Roadhog standing 9 m
+    /// off, as his hit test recorded them (refs evidence
+    /// `SoldierSpread/sync1`): command, rewind to the view in ticks,
+    /// direction, and where the round met Roadhog; None: it passed over him
+    /// to the wall. The hits are on his chin and face, the recoil's climb
+    /// carries the rest over his head. The pose follows from the clock alone:
+    /// he has stood since before his first command.
+    #[test]
+    #[ignore = "requires derived 104319 game data"]
+    fn a_clients_burst_meets_roadhog_where_it_did_for_him() {
+        use crate::model_pose::body::{NATIVE_SWITCHES, PACK, PoseCatalog, PoseSource, PoseTick};
+
+        type Shot = (u32, f64, Vec3, Option<Vec3>);
+        #[expect(clippy::excessive_precision, reason = "the client's own f32 values")]
+        const SHOTS: [Shot; 19] = [
+            (2538, 6.375, [0.3137727975845337, 0.0, 0.9494981169700623], Some([8.348848342895508, 1.5500304698944092, 5.542686939239502])),
+            (2544, 6.375, [0.31413647532463074, 0.0016298539703711867, 0.9493764638900757], Some([8.347381591796875, 1.5648034811019897, 5.527169704437256])),
+            (2551, 6.375, [0.31449905037879944, 0.00345145002938807, 0.9492515325546265], Some([8.34882640838623, 1.581294298171997, 5.520476341247559])),
+            (2558, 6.375, [0.3132084906101227, 0.01073765940964222, 0.949623703956604], Some([8.367328643798828, 1.6483302116394043, 5.615390300750732])),
+            (2565, 6.375, [0.3113325536251068, 0.021569931879639626, 0.9500561952590942], None),
+            (2572, 6.4375, [0.31028982996940613, 0.036232367157936096, 0.9499512910842896], None),
+            (2579, 6.4375, [0.3129313290119171, 0.04964222013950348, 0.948477566242218], None),
+            (2586, 6.5, [0.31223616003990173, 0.06323449313640594, 0.9478976726531982], None),
+            (2593, 6.5, [0.3096511662006378, 0.07748416066169739, 0.9476879239082336], None),
+            (2664, 6.375, [0.3137727975845337, 0.0, 0.9494981169700623], Some([8.341754913330078, 1.5500304698944092, 5.521224021911621])),
+            (2670, 6.375, [0.3136812746524811, 0.0016298539703711867, 0.9495269656181335], Some([8.344367980957031, 1.5648093223571777, 5.531902313232422])),
+            (2677, 6.375, [0.31358882784843445, 0.00345145002938807, 0.949552595615387], Some([8.351330757141113, 1.5814123153686523, 5.555755615234375])),
+            (2684, 6.3125, [0.3132064938545227, 0.011312867514789104, 0.9496176242828369], Some([8.429783821105957, 1.655852198600769, 5.804750442504883])),
+            (2691, 6.3125, [0.31342869997024536, 0.02128237672150135, 0.949373185634613], None),
+            (2698, 6.3125, [0.3135775327682495, 0.035274237394332886, 0.948907196521759], None),
+            (2705, 6.3125, [0.3107539415359497, 0.04925919324159622, 0.9492130875587463], None),
+            (2712, 6.375, [0.31178367137908936, 0.06313880532979965, 0.9480529427528381], None),
+            (2719, 6.375, [0.3127409815788269, 0.07738857716321945, 0.9466805458068848], None),
+            (2726, 6.375, [0.3152838945388794, 0.09085876494646072, 0.9446378946304321], None),
+        ];
+        const ROADHOG: u64 = 0x0400_0000_0000_028F;
+        const ORIGIN: Vec3 = [5.5, 1.550_030_469_894_409_2, -3.078_125];
+        // His feet and facing in the server's log: turned to the shooter.
+        let feet = [8.5, -0.162_109_375, 6.0];
+        let yaw = (ORIGIN[0] - feet[0]).atan2(ORIGIN[2] - feet[2]);
+
+        let data = lucy_testkit::runtime_dir().join("data");
+        let catalog = Arc::new(PoseCatalog::load(data.join(PACK)).unwrap());
+        let hitboxes =
+            crate::hitboxes::HitboxCatalog::load(data.join("game_hitboxes_174.json")).unwrap();
+        let pose = catalog.body(ROADHOG).unwrap();
+        let rig = HitRig::new(
+            Arc::clone(&pose),
+            Arc::clone(&catalog),
+            NATIVE_SWITCHES,
+            hitboxes.on_bones(ROADHOG).unwrap(),
+            hitboxes.for_body(ROADHOG).unwrap(),
+        )
+        .unwrap();
+        let mut body = PoseSource {
+            catalog,
+            pose,
+            rest: hitboxes.model_frames(ROADHOG).unwrap(),
+            switches: NATIVE_SWITCHES,
+            hit: Some(Arc::new(rig)),
+        }
+        .start()
+        .unwrap();
+
+        let mut history = TargetHistory::new(None);
+        let mut shots = SHOTS.iter().peekable();
+        let mut moved = 0.0_f64;
+        for frame in SHOTS[0].0 - 40..=SHOTS[SHOTS.len() - 1].0 {
+            let (mut movement, terrain) = crate::model_pose::tests::standing(frame);
+            movement.last_input_frame = 0;
+            body.tick(PoseTick {
+                frame,
+                movement,
+                terrain,
+                scene: None,
+                events: &[],
+                categories: [0; 3],
+            });
+            let now = TargetPose {
+                feet,
+                yaw,
+                shapes: Some(HitShapes::posed(body.hit_pose().unwrap())),
+                ..standing(0.0, 0.0)
+            };
+            history.record(frame, now.clone());
+            while let Some((_, rewind, direction, met)) = shots.next_if(|shot| shot.0 == frame) {
+                let view = ViewFrame {
+                    command: frame,
+                    rewind: *rewind,
+                };
+                let seen = history.at(view, now.clone()).unwrap();
+                let entered = seen.entry(ORIGIN, *direction, 12.0, 0.0);
+                let Some(met) = met else {
+                    assert_eq!(entered, None, "{frame}: the client's round passed him");
+                    continue;
+                };
+                let along = (0..3)
+                    .map(|k| (met[k] - ORIGIN[k]) * direction[k])
+                    .sum::<f64>();
+                let (distance, critical) = entered.expect("the client's round met him");
+                assert!(
+                    (distance - along).abs() < 0.002,
+                    "{frame}: {distance} m, the client's {along} m"
+                );
+                assert_eq!(critical, Some(true), "{frame}");
+                let present = now.entry(ORIGIN, *direction, 12.0, 0.0);
+                moved = moved.max(present.map_or(1.0, |(now, _)| (now - along).abs()));
+            }
+        }
+        assert!(shots.next().is_none());
+        // The rewound pose is what agrees, not the pose of the command.
+        assert!(moved > 0.01, "{moved}");
     }
 
     /// A bot's shapes are posed each tick; a rewound shot meets the pose
@@ -2040,9 +2242,9 @@ mod tests {
                 .at(ViewFrame::from_command(&command, 16_000), current.clone())
                 .unwrap()
         };
-        assert_eq!(seen(10).shapes.as_deref(), Some(&low[..]));
-        assert_eq!(seen(12).shapes.as_deref(), Some(&high[..]));
-        assert_eq!(seen(20).shapes.as_deref(), Some(&high[..]));
+        assert_eq!(listed(&seen(10)), low);
+        assert_eq!(listed(&seen(12)), high);
+        assert_eq!(listed(&seen(20)), high);
         let at = |height: f64, frame| {
             first(
                 &level([0.0, height, -5.0], [0.0, 0.0, 1.0]),
@@ -2138,7 +2340,7 @@ mod tests {
             .unwrap();
         let bot = scene.bots().iter().find(|bot| bot.spawn.team == 1).unwrap();
         let target = scene.bot_target(bot);
-        let shapes = target.shapes.clone().unwrap();
+        let shapes = listed(&target);
         assert_eq!(shapes.len(), 14);
         assert_eq!(shapes.iter().filter(|shape| shape.fixed).count(), 7);
         let (sin, cos) = target.yaw.sin_cos();
