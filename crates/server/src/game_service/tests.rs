@@ -8,7 +8,7 @@ use lucy_wire::{
     link::{ACK, FIN, KIND_CONTROL, KIND_FRAME, Packet, SYN},
     messages::{encode, read_channel, write_channel},
 };
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 
 const MATCH: MatchId = [5, 8];
 /// The match tests' scene seed (`SceneAssets::with_seed`): the same mode
@@ -3311,7 +3311,7 @@ fn dva_spawn_possesses_the_graph_created_mech_without_destroying_her_pilot() {
             .any(|record| { record.entity == pilot && record.operation == Some(3) }),
         "a possession hold must not retire the healthy pilot"
     );
-    assert_eq!(mech_gaps(&server, mech), known_mech_gaps());
+    assert_eq!(forms::mech_gaps(&server, mech), forms::known_mech_gaps());
     let body = &server.bodies(MATCH).unwrap()[0];
     assert!(body.scripted, "the mech retains the live actor VM");
     assert_eq!(
@@ -3343,276 +3343,6 @@ fn possessed_bodies(watcher: &Watcher) -> Option<[u32; 3]> {
             };
             (*index == 44).then_some([*current, *view, *primary])
         })
-}
-
-/// What the graphs of D.Va's mech `mech` leave open now, each as (graph,
-/// node, class or issue).
-fn mech_gaps(server: &Lockstep, mech: u32) -> BTreeSet<(u32, Option<u16>, String)> {
-    server.bodies(MATCH).unwrap()[0]
-        .content_gaps
-        .iter()
-        .filter(|(body, ..)| *body == mech)
-        .map(|(_, graph, node, what)| (*graph, *node, what.clone()))
-        .collect()
-}
-
-/// The gaps the D.Va tests pass over in her mech, whole: another one fails
-/// them. None decides who she controls, where she comes out or her health.
-const MECH_GAPS: [(u32, u16, &str); 3] = [
-    // The Unkillable floor's `m_69603948` (true; `m_source` is unset here):
-    // unread, true too on the floors of the barriers and of Echo's copy.
-    // `a_wrecked_mech_puts_dva_out_with_her_own_health` holds the floor to
-    // what it must do.
-    (0x0276, 22, "STU_61FE0F01"),
-    // Server-only, on every deployable; no known effect.
-    (0x0276, 44, "UnsupportedAction(\"STU_A90C5991\")"),
-    // The voice set her lines in the mech come from.
-    (0x0276, 50, "UnsupportedState(\"STU_353AF1A9\")"),
-];
-
-fn known_mech_gaps() -> BTreeSet<(u32, Option<u16>, String)> {
-    MECH_GAPS
-        .iter()
-        .map(|&(graph, node, what)| (graph, Some(node), what.to_owned()))
-        .collect()
-}
-
-/// D.Va in her mech walks off, self-destructs and calls a new one, all by
-/// her graphs: she comes out where the mech stands, not where it was made
-/// (`026A` st45 hangs her on it); her old mech goes 3.3 s later (`0B2F`
-/// st6 and st4), and its blast fills Call Mech; the next one is another
-/// `0407` that she controls 0.2 + 1.75 s after the press (st6, st43). Her
-/// own body lives through it all and stays her primary one.
-#[test]
-#[ignore = "requires an Overwatch 1.74 install"]
-fn dva_leaves_her_mech_where_it_stands_and_calls_a_new_one() {
-    use lucy_script::vm::Unknowns;
-    use lucy_sim::scene_assets::SceneAssets;
-
-    const ULTIMATE: u32 = 0x20;
-    const CHARGE: &str = r#"
-rule("Charge")
-{
-	event
-	{
-		Ongoing - Each Player;
-		All;
-		All;
-	}
-
-	conditions
-	{
-		Has Spawned(Event Player) == True;
-	}
-
-	actions
-	{
-		Wait(3.000, Ignore Condition);
-		Set Ultimate Charge(Event Player, 100);
-	}
-}
-"#;
-    let runtime = lucy_testkit::runtime_dir();
-    let catalog = Arc::new(lucy_workshop::Catalog::load(&runtime.join("data")).unwrap());
-    let logic = Arc::new(lucy_workshop::parse(CHARGE, &catalog).unwrap().logic);
-    let mut assets = SceneAssets::load(runtime).unwrap();
-    assets.set_player_unknowns(Unknowns::Tolerate);
-    assets.set_bot_unknowns(Unknowns::Tolerate);
-    let (mut server, schemas, [mut dva], [spawn]) =
-        practice_world([("Dva#1111", 0, "D.Va")], &assets, |_| {});
-    assert!(server.attach_workshop(MATCH, logic, catalog).unwrap());
-    let pilot = dva.owner | 1;
-    let facing = GameMap::practice_range().spawn_point(0, 0).unwrap().1;
-    let yaw = (facing * 65536.0 / 360.0).round() as i32 as i16;
-    let mut next = dva.tick + 1;
-    // Sends her input for `seconds`, or until `done`.
-    let mut play = |dva: &mut Watcher,
-                    server: &Lockstep,
-                    seconds: f64,
-                    buttons: u32,
-                    forward: bool,
-                    done: &dyn Fn(&Watcher) -> bool| {
-        let end = server.now() + Duration::from_secs_f64(seconds);
-        while server.now() < end {
-            if done(dva) {
-                return true;
-            }
-            send_input(dva, &mut next, yaw, 0, buttons, forward);
-            dva.pump(&schemas);
-        }
-        false
-    };
-    let feet = |server: &Lockstep| server.bodies(MATCH).unwrap()[0].position.unwrap();
-    let in_mech = |dva: &Watcher| possessed_bodies(dva).is_some_and(|[body, ..]| body != pilot);
-    assert!(play(&mut dva, &server, 5.0, 0, false, &in_mech), "no mech");
-    let mech = possessed_bodies(&dva).unwrap()[0];
-    assert_eq!(possessed_bodies(&dva), Some([mech, mech, pilot]));
-    let mut gaps = BTreeSet::new();
-    play(&mut dva, &server, 1.0, 0, true, &|_| false);
-    play(&mut dva, &server, 3.0, 0, false, &|_| false);
-    let stood = feet(&server);
-    assert!(
-        (stood[0] - spawn[0]).hypot(stood[2] - spawn[2]) > 3.0,
-        "the mech walked from {spawn:?} to {stood:?}"
-    );
-
-    // Self-Destruct.
-    let out = |dva: &Watcher| possessed_bodies(dva) == Some([pilot; 3]);
-    let pressed = server.now();
-    assert!(
-        play(&mut dva, &server, 1.0, ULTIMATE, false, &out),
-        "she stayed in the mech"
-    );
-    let left = feet(&server);
-    let away = (left[0] - stood[0]).hypot(left[2] - stood[2]);
-    assert!(away < 0.05, "she left at {left:?}, the mech at {stood:?}");
-    // Until just before its blast, which ends it.
-    play(&mut dva, &server, 3.0, 0, false, &|_| false);
-    gaps.extend(mech_gaps(&server, mech));
-    let gone = |dva: &Watcher| {
-        dva.find(0, |record| {
-            record.entity == mech && record.operation == Some(3)
-        })
-        .is_some()
-    };
-    assert!(
-        play(&mut dva, &server, 5.0, 0, false, &gone),
-        "the mech stayed"
-    );
-    let fuse = (server.now() - pressed).as_secs_f64();
-    assert!((3.3..3.7).contains(&fuse), "it went after {fuse} s");
-
-    // Call Mech.
-    play(&mut dva, &server, 0.5, 0, false, &|_| false);
-    let pressed = server.now();
-    play(&mut dva, &server, 0.1, ULTIMATE, false, &|_| false);
-    assert!(
-        play(&mut dva, &server, 4.0, 0, false, &in_mech),
-        "no new mech"
-    );
-    let boarding = (server.now() - pressed).as_secs_f64();
-    assert!(
-        (1.95..2.35).contains(&boarding),
-        "she boarded after {boarding} s"
-    );
-    let called = possessed_bodies(&dva).unwrap();
-    assert_eq!(called, [called[0], called[0], pilot]);
-    assert_ne!(called[0], mech, "the new mech is another entity");
-    assert!(
-        dva.find(0, |record| {
-            record.entity == called[0] && record.is_create() && record.definition == Some(0x0407)
-        })
-        .is_some()
-    );
-    assert!(
-        dva.find(0, |record| {
-            record.entity == pilot && record.operation == Some(3)
-        })
-        .is_none(),
-        "her own body lives on"
-    );
-    gaps.extend(mech_gaps(&server, called[0]));
-    assert_eq!(gaps, known_mech_gaps());
-    server.stop().unwrap();
-}
-
-/// More damage than her mech holds wrecks it and puts D.Va out of it alive
-/// (`0276` st13's floor, `016C`'s eject): her own 150 health is whole.
-/// Neither the rest of that damage follows her nor a second such hit in
-/// the same tick, which the mech takes too; the next hit after she is out
-/// is hers. The wreck goes.
-#[test]
-#[ignore = "requires an Overwatch 1.74 install"]
-fn a_wrecked_mech_puts_dva_out_with_her_own_health() {
-    use lucy_script::vm::Unknowns;
-    use lucy_sim::scene_assets::SceneAssets;
-
-    const WRECK: &str = r#"
-rule("Wreck")
-{
-	event
-	{
-		Ongoing - Each Player;
-		All;
-		All;
-	}
-
-	conditions
-	{
-		Has Spawned(Event Player) == True;
-	}
-
-	actions
-	{
-		Wait(4.000, Ignore Condition);
-		Damage(Event Player, Null, 5000);
-		Damage(Event Player, Null, 5000);
-		Wait(1.500, Ignore Condition);
-		Damage(Event Player, Null, 50);
-	}
-}
-
-rule("Count the hits")
-{
-	event
-	{
-		Player Took Damage;
-		All;
-		All;
-	}
-
-	actions
-	{
-		Modify Player Variable(Event Player, B, Add, 1);
-	}
-}
-"#;
-    let runtime = lucy_testkit::runtime_dir();
-    let catalog = Arc::new(lucy_workshop::Catalog::load(&runtime.join("data")).unwrap());
-    let logic = Arc::new(lucy_workshop::parse(WRECK, &catalog).unwrap().logic);
-    let mut assets = SceneAssets::load(runtime).unwrap();
-    assets.set_player_unknowns(Unknowns::Tolerate);
-    assets.set_bot_unknowns(Unknowns::Tolerate);
-    let (mut server, schemas, [mut dva], _) =
-        practice_world([("Dva#1111", 0, "D.Va")], &assets, |_| {});
-    assert!(server.attach_workshop(MATCH, logic, catalog).unwrap());
-    let pilot = dva.owner | 1;
-    pump_until(&mut [&mut dva], &schemas, "her mech", |watchers| {
-        possessed_bodies(watchers[0]).is_some_and(|[body, ..]| body != pilot)
-    });
-    let mech = possessed_bodies(&dva).unwrap()[0];
-    let health = |server: &Lockstep| server.bodies(MATCH).unwrap()[0].health_totals;
-    assert_eq!(health(&server), Some([600.0, 600.0]));
-    pump_until(&mut [&mut dva], &schemas, "the eject", |watchers| {
-        possessed_bodies(watchers[0]) == Some([pilot; 3])
-    });
-    assert_eq!(health(&server), Some([150.0, 150.0]));
-    let hits = |server: &Lockstep| server.bodies(MATCH).unwrap()[0].workshop[1].clone();
-    let count = lucy_script::wire::Value::Float;
-    assert_eq!(hits(&server), count(2.0), "the mech took both");
-    assert_eq!(mech_gaps(&server, mech), known_mech_gaps());
-    pump_until(&mut [&mut dva], &schemas, "the wreck's end", |watchers| {
-        watchers[0]
-            .find(0, |record| {
-                record.entity == mech && record.operation == Some(3)
-            })
-            .is_some()
-    });
-    let hurt = server.now() + Duration::from_secs(3);
-    while health(&server) == Some([150.0, 150.0]) {
-        assert!(server.now() < hurt, "the hit after the eject was lost");
-        dva.pump(&schemas);
-    }
-    assert_eq!(health(&server), Some([100.0, 150.0]));
-    assert_eq!(hits(&server), count(3.0));
-    assert!(
-        dva.find(0, |record| {
-            record.entity == pilot && record.operation == Some(3)
-        })
-        .is_none(),
-        "her own body lives on"
-    );
-    server.stop().unwrap();
 }
 
 /// A hero change in the Practice Range and back (the user's report of
@@ -8037,6 +7767,7 @@ fn a_firing_practice_bot_shoots_the_player() {
 
 mod assault;
 mod collision_ready;
+mod forms;
 mod host;
 mod load;
 mod rooms;

@@ -1,0 +1,373 @@
+//! Heroes who control another body (`STU_5AFB02C7`), played over the wire
+//! in a Hanamura Skirmish whose Workshop rules put them outside their spawn
+//! room and give them what the test needs. The Practice Range has no match
+//! flow, so no rule starts there.
+
+use super::*;
+use lucy_content::{
+    maps::{GameModes, MODES_FILE, MapCatalog},
+    parameters::PICK_HERO,
+};
+use lucy_script::vm::Unknowns;
+use lucy_sim::scene_assets::SceneAssets;
+use std::collections::BTreeSet;
+
+const ULTIMATE: u32 = 0x20;
+
+/// On the walkway in front of point A, the way to walk from it, and the
+/// ground 9.5 m that way (docs/dev/testing.md, "Game checks").
+const PLACE: [f64; 3] = [5.5, 0.0, -3.078];
+const AHEAD: [f64; 3] = [8.5, 1.156, 6.0];
+
+/// A rule that runs `actions` once for each player of `team` (`Team 1`,
+/// `All`) whose body is there.
+fn rule(team: &str, actions: &str) -> String {
+    format!(
+        "rule(\"{team}\")\n{{\n\tevent\n\t{{\n\t\tOngoing - Each Player;\n\t\t{team};\n\t\tAll;\n\t}}\n\n\
+         \tconditions\n\t{{\n\t\tHas Spawned(Event Player) == True;\n\t}}\n\n\
+         \tactions\n\t{{\n{actions}\n\t}}\n}}\n"
+    )
+}
+
+fn teleport([x, y, z]: [f64; 3]) -> String {
+    format!("Wait(1, Ignore Condition);\nTeleport(Event Player, Vector({x}, {y}, {z}));\n")
+}
+
+/// The yaw from `from` to `to`, as a command has it.
+fn yaw(from: [f64; 3], to: [f64; 3]) -> i16 {
+    let turn = (to[0] - from[0]).atan2(to[2] - from[2]);
+    (turn * 32768.0 / std::f64::consts::PI).round() as i32 as i16
+}
+
+/// The players (team, hero name) in the match, each with his hero picked.
+fn workshop_world<const N: usize>(
+    rules: &str,
+    players: [(u8, &str); N],
+) -> (Lockstep, Arc<Schemas>, Arc<SceneAssets>, [Watcher; N]) {
+    let runtime = lucy_testkit::runtime_dir();
+    let data = runtime.join("data");
+    let catalog = Arc::new(lucy_workshop::Catalog::load(&data).unwrap());
+    let logic = Arc::new(lucy_workshop::parse(rules, &catalog).unwrap().logic);
+    let maps = MapCatalog::load(&data)
+        .unwrap()
+        .with_modes(GameModes::load(data.join(MODES_FILE)).unwrap());
+    let hanamura = maps
+        .map_catalog()
+        .into_iter()
+        .find(|listing| listing.name == "Hanamura")
+        .unwrap();
+    let map = maps
+        .game_map(
+            hanamura.guid,
+            lucy_sim::match_flow::SKIRMISH,
+            "Assault",
+            false,
+            &[1, 1],
+        )
+        .expect("Hanamura in Assault");
+    let mut assets = SceneAssets::load(&runtime)
+        .unwrap()
+        .with_collision_build(collision_build(lucy_testkit::game_dir()));
+    assets.set_player_unknowns(Unknowns::Tolerate);
+    let assets = Arc::new(assets);
+    let schemas = Arc::new(Schemas::game(&runtime).unwrap());
+    let mut server = Lockstep::new(Arc::clone(&schemas)).unwrap();
+    let prepare = {
+        let (assets, map) = (Arc::clone(&assets), map.clone());
+        Box::new(move || assets.prepare(map))
+    };
+    let members = players
+        .iter()
+        .enumerate()
+        .map(|(slot, &(team, _))| WorldPlayer {
+            player: MatchPlayer {
+                name: format!("player{slot}#1111"),
+                team,
+                tournament: false,
+                ranked: false,
+            },
+            card: PlayerCard::default(),
+            hero: 0,
+        })
+        .collect();
+    let tickets = server
+        .open_world(MATCH, map, members, None, prepare)
+        .unwrap();
+    assert!(server.attach_workshop(MATCH, logic, catalog).unwrap());
+    server.await_scenes();
+    let mut watchers: [Watcher; N] = std::array::from_fn(|slot| {
+        let mut client = Client::new(&server, &tickets[slot]);
+        client.handshake();
+        Watcher {
+            client,
+            owner: player_entity(slot),
+            tick: 0,
+            sequences: HashSet::new(),
+            datagrams: Vec::new(),
+            ticks: Vec::new(),
+        }
+    });
+    let mut all: Vec<&mut Watcher> = watchers.iter_mut().collect();
+    pump_until(&mut all, &schemas, "the instances", |watchers| {
+        watchers.iter().all(|watcher| {
+            watcher
+                .datagrams
+                .iter()
+                .any(|(messages, _)| messages.iter().any(|message| message.id == 20300))
+        })
+    });
+    for watcher in &mut all {
+        let loaded = encode(&schemas, 21602, &Fields::new()).unwrap();
+        let mut payload = BitWriter::new();
+        write_channel(&mut payload, &[(0, loaded)], &[]).unwrap();
+        watcher.client.send(ACK, payload.into_bytes());
+    }
+    // Skirmish has no assembly or setup: they pick once the world settled.
+    let world = all[0].client.now();
+    pump_within(
+        &mut all,
+        &schemas,
+        "the round",
+        Duration::from_secs(6),
+        |watchers| watchers[0].client.now() >= world + Duration::from_secs(4),
+    );
+    for (watcher, (_, name)) in all.iter_mut().zip(players) {
+        let hero = assets.heroes().find_hero(name).unwrap().guid;
+        let owner = watcher.owner;
+        send_player_message(
+            &mut watcher.client,
+            &schemas,
+            owner,
+            1,
+            PICK_HERO,
+            hero.to_le_bytes().to_vec(),
+        );
+    }
+    (server, schemas, assets, watchers)
+}
+
+/// The first player's input: his client's next command frame.
+struct Play {
+    schemas: Arc<Schemas>,
+    next: u32,
+    yaw: i16,
+}
+
+impl Play {
+    /// Hold `buttons` for `seconds`, or until `done`; whether it was.
+    fn hold(
+        &mut self,
+        server: &Lockstep,
+        player: &mut Watcher,
+        seconds: f64,
+        (buttons, forward): (u32, bool),
+        done: impl Fn(&Lockstep, &Watcher) -> bool,
+    ) -> bool {
+        let end = server.now() + Duration::from_secs_f64(seconds);
+        while server.now() < end {
+            if done(server, player) {
+                return true;
+            }
+            send_input(player, &mut self.next, self.yaw, 0, buttons, forward);
+            player.pump(&self.schemas);
+        }
+        false
+    }
+
+    fn wait(&mut self, server: &Lockstep, player: &mut Watcher, seconds: f64) {
+        self.hold(server, player, seconds, (0, false), |_, _| false);
+    }
+
+    fn until(
+        &mut self,
+        server: &Lockstep,
+        player: &mut Watcher,
+        (what, seconds): (&str, f64),
+        done: impl Fn(&Lockstep, &Watcher) -> bool,
+    ) {
+        assert!(
+            self.hold(server, player, seconds, (0, false), done),
+            "waiting for {what}: {:?}, {:?}",
+            possessed_bodies(player),
+            server.workshop_report(MATCH),
+        );
+    }
+}
+
+fn destroyed(watcher: &Watcher, entity: u32) -> bool {
+    watcher
+        .find(0, |record| {
+            record.entity == entity && record.operation == Some(3)
+        })
+        .is_some()
+}
+
+/// What the graphs of D.Va's mech `mech` leave open now, each as (graph,
+/// node, class or issue).
+pub(super) fn mech_gaps(server: &Lockstep, mech: u32) -> BTreeSet<(u32, Option<u16>, String)> {
+    server.bodies(MATCH).unwrap()[0]
+        .content_gaps
+        .iter()
+        .filter(|(body, ..)| *body == mech)
+        .map(|(_, graph, node, what)| (*graph, *node, what.clone()))
+        .collect()
+}
+
+/// The gaps the D.Va tests pass over in her mech, whole: another one fails
+/// them. None decides who she controls, where she comes out or her health.
+const MECH_GAPS: [(u32, u16, &str); 4] = [
+    // The Unkillable floor's `m_69603948` (true; `m_source` is unset here):
+    // unread, true too on the floors of the barriers and of Echo's copy.
+    // `a_wrecked_mech_puts_dva_out_with_her_own_health` holds the floor to
+    // what it must do.
+    (0x0276, 22, "STU_61FE0F01"),
+    // Server-only, on every deployable; no known effect.
+    (0x0276, 44, "STU_A90C5991"),
+    // The voice set her lines in the mech come from.
+    (0x0276, 50, "STU_353AF1A9"),
+    // Names an identifier on her controller, for no reader Lucy knows.
+    (0x0276, 88, "STU_E9485CAF"),
+];
+
+pub(super) fn known_mech_gaps() -> BTreeSet<(u32, Option<u16>, String)> {
+    MECH_GAPS
+        .iter()
+        .map(|&(graph, node, what)| (graph, Some(node), what.to_owned()))
+        .collect()
+}
+
+/// D.Va in her mech walks off, self-destructs and calls a new one, all by
+/// her graphs: she comes out where the mech stands, not where it was made
+/// (`026A` st45 hangs her on it); her old mech goes 3.3 s later (`0B2F`
+/// st6 and st4), and its blast fills Call Mech; the next one is another
+/// `0407` that she controls 0.2 + 1.75 s after the press (st6, st43). Her
+/// own body lives through it all and stays her primary one.
+#[test]
+#[ignore = "requires an Overwatch 1.74 install"]
+fn dva_leaves_her_mech_where_it_stands_and_calls_a_new_one() {
+    let rules = rule(
+        "All",
+        &(teleport(PLACE) + "Set Ultimate Charge(Event Player, 100);"),
+    );
+    let (mut server, schemas, _, [mut dva]) = workshop_world(&rules, [(0, "D.Va")]);
+    let pilot = dva.owner | 1;
+    let mut play = Play {
+        schemas,
+        next: dva.tick + 1,
+        yaw: yaw(PLACE, AHEAD),
+    };
+    let feet = |server: &Lockstep| server.bodies(MATCH).unwrap()[0].position.unwrap();
+    let flat = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).hypot(a[2] - b[2]);
+    let in_mech =
+        |_: &Lockstep, dva: &Watcher| possessed_bodies(dva).is_some_and(|[body, ..]| body != pilot);
+    play.until(&server, &mut dva, ("her mech", 10.0), in_mech);
+    let mech = possessed_bodies(&dva).unwrap()[0];
+    assert_eq!(possessed_bodies(&dva), Some([mech, mech, pilot]));
+    play.until(&server, &mut dva, ("her place", 5.0), |server, _| {
+        flat(feet(server), PLACE) < 0.5
+    });
+    play.wait(&server, &mut dva, 0.5);
+    let made = feet(&server);
+    play.hold(&server, &mut dva, 0.8, (0, true), |_, _| false);
+    play.wait(&server, &mut dva, 1.0);
+    let stood = feet(&server);
+    assert!(
+        flat(stood, made) > 3.0,
+        "the mech walked from {made:?} to {stood:?}"
+    );
+
+    // Self-Destruct.
+    let out = |_: &Lockstep, dva: &Watcher| possessed_bodies(dva) == Some([pilot; 3]);
+    let pressed = server.now();
+    assert!(
+        play.hold(&server, &mut dva, 1.0, (ULTIMATE, false), out),
+        "she stayed in the mech"
+    );
+    let left = feet(&server);
+    assert!(
+        flat(left, stood) < 0.05,
+        "she left at {left:?}, the mech at {stood:?}"
+    );
+    // Until just before its blast, which ends it.
+    play.wait(&server, &mut dva, 3.0);
+    let mut gaps = mech_gaps(&server, mech);
+    play.until(&server, &mut dva, ("the mech's end", 5.0), |_, dva| {
+        destroyed(dva, mech)
+    });
+    let fuse = (server.now() - pressed).as_secs_f64();
+    assert!((3.3..3.7).contains(&fuse), "it went after {fuse} s");
+
+    // Call Mech.
+    play.wait(&server, &mut dva, 0.5);
+    let pressed = server.now();
+    play.hold(&server, &mut dva, 0.1, (ULTIMATE, false), |_, _| false);
+    play.until(&server, &mut dva, ("a new mech", 4.0), in_mech);
+    let boarding = (server.now() - pressed).as_secs_f64();
+    assert!(
+        (1.95..2.35).contains(&boarding),
+        "she boarded after {boarding} s"
+    );
+    let called = possessed_bodies(&dva).unwrap();
+    assert_eq!(called, [called[0], called[0], pilot]);
+    assert_ne!(called[0], mech, "the new mech is another entity");
+    assert!(
+        dva.find(0, |record| {
+            record.entity == called[0] && record.is_create() && record.definition == Some(0x0407)
+        })
+        .is_some()
+    );
+    assert!(!destroyed(&dva, pilot), "her own body lives on");
+    gaps.extend(mech_gaps(&server, called[0]));
+    assert_eq!(gaps, known_mech_gaps());
+    server.stop().unwrap();
+}
+
+/// More damage than her mech holds wrecks it and puts D.Va out of it alive
+/// (`0276` st13's floor, `016C`'s eject): her own 150 health is whole.
+/// Neither the rest of that damage follows her nor a second such hit in
+/// the same tick, which the mech takes too; the next hit after she is out
+/// is hers. The wreck goes.
+#[test]
+#[ignore = "requires an Overwatch 1.74 install"]
+fn a_wrecked_mech_puts_dva_out_with_her_own_health() {
+    let wreck = teleport(PLACE)
+        + "Wait(1, Ignore Condition);\n\
+           Damage(Event Player, Null, 5000);\n\
+           Damage(Event Player, Null, 5000);\n\
+           Wait(1.5, Ignore Condition);\n\
+           Damage(Event Player, Null, 50);";
+    let count = "rule(\"hits\")\n{\n\tevent\n\t{\n\t\tPlayer Took Damage;\n\t\tAll;\n\t\tAll;\n\t}\n\n\
+                 \tactions\n\t{\n\t\tModify Player Variable(Event Player, B, Add, 1);\n\t}\n}\n";
+    let rules = rule("All", &wreck) + count;
+    let (mut server, schemas, _, [mut dva]) = workshop_world(&rules, [(0, "D.Va")]);
+    let pilot = dva.owner | 1;
+    let mut play = Play {
+        schemas,
+        next: dva.tick + 1,
+        yaw: yaw(PLACE, AHEAD),
+    };
+    let health = |server: &Lockstep| server.bodies(MATCH).unwrap()[0].health_totals;
+    let hits = |server: &Lockstep| server.bodies(MATCH).unwrap()[0].workshop[1].clone();
+    let count = lucy_script::wire::Value::Float;
+    play.until(&server, &mut dva, ("her mech", 10.0), |_, dva| {
+        possessed_bodies(dva).is_some_and(|[body, ..]| body != pilot)
+    });
+    let mech = possessed_bodies(&dva).unwrap()[0];
+    assert_eq!(health(&server), Some([600.0, 600.0]));
+    play.until(&server, &mut dva, ("the eject", 6.0), |_, dva| {
+        possessed_bodies(dva) == Some([pilot; 3])
+    });
+    assert_eq!(health(&server), Some([150.0, 150.0]));
+    assert_eq!(hits(&server), count(2.0), "the mech took both");
+    assert_eq!(mech_gaps(&server, mech), known_mech_gaps());
+    play.until(&server, &mut dva, ("the next hit", 3.0), |server, _| {
+        health(server) != Some([150.0, 150.0])
+    });
+    assert_eq!(health(&server), Some([100.0, 150.0]));
+    assert_eq!(hits(&server), count(3.0));
+    play.until(&server, &mut dva, ("the wreck's end", 10.0), |_, dva| {
+        destroyed(dva, mech)
+    });
+    assert!(!destroyed(&dva, pilot), "her own body lives on");
+    server.stop().unwrap();
+}

@@ -1171,9 +1171,18 @@ impl World for PlayerWorld {
             };
         }
         // A spawned actor's retained caster controller does not possess
-        // that actor. Foreign relations come from the published bodies.
+        // that actor. Foreign relations come from the published bodies,
+        // its controller's from its own once a player has taken it over.
         if self.actor_owner.is_some() && entity != self.entity {
-            return crate::vm::listed_relation(self.targets.as_deref()?, relation, entity);
+            return match (relation, self.bodies) {
+                (EntityRelation::PossessedBody, Some(bodies)) if entity == self.controller => {
+                    Some(bodies.primary().unwrap_or(0))
+                }
+                (EntityRelation::CurrentBody, Some(bodies)) if entity == self.controller => {
+                    Some(bodies.current().unwrap_or(0))
+                }
+                _ => crate::vm::listed_relation(self.targets.as_deref()?, relation, entity),
+            };
         }
         if entity == self.entity && self.actor_owner.is_some() {
             return match relation {
@@ -1774,6 +1783,12 @@ mod tests {
             Some(0)
         );
         world.bodies = Some(BodyPossession::new(Some(MECH), Some(BODY)));
+        // With no body listed yet, as on the frame it is taken over.
+        assert_eq!(
+            [EntityRelation::PossessedBody, EntityRelation::CurrentBody]
+                .map(|relation| world.related_entity(site, relation, CONTROLLER)),
+            [Some(BODY), Some(MECH)]
+        );
         assert_eq!(
             world.related_entity(site, EntityRelation::Controller, BODY),
             Some(CONTROLLER)

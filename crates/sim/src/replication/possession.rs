@@ -359,10 +359,12 @@ impl WorldDelivery {
                 return Ok(None);
             }
             if !self.owns_body(entity) {
-                let actor = actor.ok_or_else(|| invalid("possession body is not live"))?;
+                let mut actor = actor.ok_or_else(|| invalid("possession body is not live"))?;
                 if actor.entity != entity {
                     return Err(invalid("possession actor has the wrong identity"));
                 }
+                // Its graphs may run a frame before it is the current one.
+                actor.world.bodies = Some(self.possessions.bodies);
                 let definition = actor.creation.definition;
                 let selected = self.selected_hero().unwrap_or(current.hero);
                 let hero_guid = scene.owner_body_hero(definition, selected)?;
