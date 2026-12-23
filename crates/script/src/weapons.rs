@@ -921,8 +921,9 @@ pub struct Blast {
     /// The aura its ModifyHealth puts on each body it reaches
     /// (`m_277A4ECA`): Biotic Grenade's (`0B97` st0) names `0267`, whose
     /// graphs deal its damage (60, `0C72`) and its heal (100, `0B99`).
-    /// Assumption: an explosion with an aura deals none of its own amount
-    /// (the grenade's 50), as those are the public numbers; it reaches
+    /// An explosion with an aura deals none of its own amount (the
+    /// grenade's 50): the aura takes it ([`crate::graph::Aura`]
+    /// `takes_amount`), and no other explosion has one. It reaches
     /// every living body in its rings, allies, enemies and its shooter.
     pub aura: Option<u64>,
     /// The ray profile of the sight test that decides whether the explosion
