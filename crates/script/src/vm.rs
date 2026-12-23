@@ -600,7 +600,11 @@ pub fn listed_relation(
         EntityRelation::CurrentPossessor => {
             bodies.iter().find(|body| body.entity == entity)?.controller
         }
-        EntityRelation::PossessedBody => by_controller().map(|body| body.entity),
+        // A body has no component 44, so it possesses none (0AC15F78's
+        // evaluator 0x7FF789BFDBD0: BotRespawn.md, "Collapsed AI-host").
+        EntityRelation::PossessedBody => by_controller()
+            .map(|body| body.entity)
+            .or_else(|| bodies.iter().any(|body| body.entity == entity).then_some(0)),
         EntityRelation::Owner => owner_of()?.0.controller,
         EntityRelation::Shooter => match owner_of() {
             Some((body, true)) => Some(body.entity),

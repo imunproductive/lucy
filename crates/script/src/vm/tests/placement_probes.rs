@@ -168,7 +168,7 @@ fn successful_probe_input_latches_before_scope_end_but_cancel_does_not() {
                         "STUStatescriptState",
                         Some(0),
                         json!({
-                            "m_subgraphPlug":plug(&[(2,"m_beginPlug")],&[]),
+                            "m_subgraphPlug":plug(&[(2,"m_beginPlug")],&[1]),
                             "m_onEndPlug":plug(&[(5,"m_inPlug")],&[]),
                         }),
                     ),

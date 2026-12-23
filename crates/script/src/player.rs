@@ -1666,6 +1666,12 @@ mod tests {
                 world.related_entity(site, EntityRelation::CurrentPossessor, CASTER_BODY),
                 Some(CASTER_CONTROLLER),
             );
+            // A body has no component 44; whether another entity has one is
+            // unknown.
+            assert_eq!(
+                world.related_entity(site, EntityRelation::PossessedBody, CASTER_BODY),
+                Some(0)
+            );
             assert_eq!(
                 world.related_entity(site, EntityRelation::PossessedBody, UNLISTED),
                 None

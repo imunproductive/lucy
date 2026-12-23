@@ -214,6 +214,9 @@ impl PlacementPlayer {
             }
             self.scene.play_on_bot(&request, self.frame);
         }
+        for body_move in self.world.take_body_moves() {
+            self.world.apply_body_move(&body_move);
+        }
     }
 
     fn snapshot(&self) -> &Snapshot {
@@ -259,7 +262,10 @@ impl PlacementPlayer {
                 .as_mut()
                 .unwrap()
                 .runtime
-                .set_entity_variables(&ScriptVariables::from([(0x342e, ScriptValue::Float(cost))]))
+                .set_entity_variables(&ScriptVariables::from([(
+                    lucy_script::ultimate::ULT_CHARGE,
+                    ScriptValue::Float(cost),
+                )]))
                 .unwrap();
         }
         self.press(button);
@@ -273,8 +279,48 @@ impl PlacementPlayer {
         }
         assert!(
             self.selecting(graph, raw),
-            "{graph:04X} st{raw} is selecting"
+            "{graph:04X} st{raw} is selecting: {}",
+            self.describe(graph)
         );
+        // Nobody clicks in the frame the preview opens (1571's own lead-in,
+        // st7, is 0.2 s).
+        self.idle(16);
+    }
+
+    /// What `graph` is doing, for a failure's message.
+    fn describe(&self, graph: u32) -> String {
+        let snapshot = self.snapshot();
+        let mut text = String::new();
+        for (id, instance) in &snapshot.instances {
+            if instance.graph != graph {
+                continue;
+            }
+            let active: Vec<_> = instance
+                .states
+                .iter()
+                .filter(|(_, state)| state.active)
+                .map(|(raw, _)| raw)
+                .collect();
+            text += &format!(
+                "\ninstance {id}: active states {active:?}\nvariables {:?}",
+                instance.variables
+            );
+        }
+        let here: Vec<_> = snapshot
+            .diagnostics
+            .iter()
+            .filter(|item| item.site.graph == graph)
+            .collect();
+        let assumed: Vec<_> = snapshot
+            .assumptions
+            .iter()
+            .filter(|item| item.site.graph == graph)
+            .map(|item| (item.site.node, &item.class, item.answer))
+            .collect();
+        text + &format!(
+            "\ndiagnostics {here:?}\nassumptions {assumed:?}\ncreated {:X?}",
+            self.created
+        )
     }
 
     fn actor_ids(&mut self, definition: u64) -> BTreeSet<u32> {
@@ -336,7 +382,8 @@ impl PlacementPlayer {
         }
         assert!(
             self.actors_ready(expected),
-            "the confirmed actors run their authored graphs"
+            "the confirmed actors run their authored graphs: {}",
+            self.describe(graph)
         );
         assert_eq!(
             self.shots, shots,
@@ -484,7 +531,8 @@ fn reaper_shadow_step_confirmation_moves_the_existing_body() {
     let to = player.position();
     assert!(
         (to[0] - from[0]).hypot(to[2] - from[2]) > 1.0,
-        "Shadow Step moved {from:?} -> {to:?}"
+        "Shadow Step moved {from:?} -> {to:?}: {}",
+        player.describe(0x00f2)
     );
     assert!(
         (to[0] - destination[0]).hypot(to[2] - destination[2]) < 0.01,

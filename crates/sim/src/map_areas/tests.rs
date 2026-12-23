@@ -149,10 +149,15 @@ fn the_area_file_reads_rooms_damage_areas_placeables_kill_volumes_and_failures()
     // The blocker flag forbids placement, a damage of 0 included; the damage
     // alone doesn't, and an area with an identifier needs its mode.
     let regions = data.placement_regions(&map, &BTreeSet::new()).unwrap();
-    assert_eq!(
-        regions.intersect([0.0, 2.0, 0.0], [0.0, -2.0, 0.0]),
-        Some([0.0, 1.0, 0.0])
-    );
+    // The box's top is 1. The client's slab divides by the hardware's
+    // reciprocal estimate (relative error e, at most 1.5 * 2^-12) after one
+    // Newton step, which leaves e^2 = 1.34e-7 of the 1 m to it, and rounds
+    // the sum to a float (6e-8 at 1): under 2^-22.
+    let [x, top, z] = regions
+        .intersect([0.0, 2.0, 0.0], [0.0, -2.0, 0.0])
+        .unwrap();
+    assert_eq!([x, z], [0.0; 2]);
+    assert!((top - 1.0).abs() < 2.0_f32.powi(-22), "{top}");
     assert_eq!(
         regions.intersect([8.0, -16.0, 0.0], [8.0, -24.0, 0.0]),
         None
