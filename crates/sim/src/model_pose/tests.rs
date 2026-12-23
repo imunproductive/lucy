@@ -75,6 +75,7 @@ fn tick(pose: &mut BodyPose, frame: u32, events: &[AnimationEvent]) {
         terrain,
         scene: None,
         events,
+        categories: [0; 3],
     });
 }
 
@@ -296,5 +297,93 @@ fn the_render_rule_keeps_the_held_request_s_prefix() {
     assert_eq!(
         evaluate(&catalog, &HOLD_LEVEL, RenderRules::NATIVE).1,
         evaluate(&catalog, &HOLD_LEVEL, keep).1
+    );
+}
+
+const BRIGITTE_BODY: u64 = 0x0400_0000_0000_1B1B;
+
+/// Brigitte's pose cells the server published holding her barrier (release
+/// Range run, 2026-12-22, frame 4323): key 229 (cell 3) holds `0EE3`'s
+/// `#1273` = `00CA`.
+const BRIGITTE_HOLD: [u64; 31] = [
+    3176906752,
+    1065717940,
+    2147483648,
+    0x0280_0000_0000_00CA,
+    0,
+    0,
+    0,
+    0,
+    180143985094819849,
+    2147483648,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    1116362244,
+    0,
+    1065353216,
+    1116362244,
+    0,
+    0,
+    0,
+    0,
+    0,
+    180143985094819944,
+    1065353216,
+    0,
+    0,
+];
+
+fn brigitte_bone_44(catalog: &PoseCatalog, cells: &[u64; 31]) -> super::math::Sqt {
+    let pose = catalog.body(BRIGITTE_BODY).unwrap();
+    let compiled = pose.set.compiled.as_ref().unwrap();
+    let parameters: Vec<_> = cells.iter().map(|&cell| Some(cell)).collect();
+    let mut evaluator = Evaluator::new(compiled.skeleton.bones.len());
+    let inputs = Inputs {
+        parameters: &parameters,
+        catalog: &catalog.catalog,
+    };
+    let composed = evaluator
+        .evaluate(&pose.set, &inputs, NATIVE_SWITCHES)
+        .unwrap();
+    let index = compiled
+        .skeleton
+        .bones
+        .iter()
+        .position(|&bone| bone == 44)
+        .unwrap();
+    composed[index]
+}
+
+/// The held category moves Brigitte's shield bone 44 from the idle arm
+/// beside her to in front of her chest. In the game (frame 4323, 1 s into
+/// the hold) the client's `B71FD0` bone 44 was (54.4298, 2.1817, 41.2953)
+/// and the server's, from these cells, (54.4196, 2.2026, 41.2820): 2.7 cm.
+/// Without the category the server's arm stayed at the idle pose.
+#[test]
+#[ignore = "requires a derived 104319 pose pack"]
+fn the_held_barrier_category_raises_brigittes_shield_bone() {
+    let catalog = pack();
+    let held = brigitte_bone_44(&catalog, &BRIGITTE_HOLD);
+    let mut idle_cells = BRIGITTE_HOLD;
+    idle_cells[3] = 0;
+    let idle = brigitte_bone_44(&catalog, &idle_cells);
+    assert_eq!(
+        held.translation,
+        [-0.0014510378, 1.2026314, 0.87765735, 0.0]
+    );
+    assert_eq!(
+        held.rotation,
+        [0.00037589713, 0.0032177158, 0.0021728005, 0.9999924]
+    );
+    assert_eq!(idle.translation, [0.41028455, 1.1058547, 0.33660653, 0.0]);
+    assert_eq!(
+        idle.rotation,
+        [0.101109326, 0.45308018, 0.19735807, 0.8634495]
     );
 }

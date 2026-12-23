@@ -1204,7 +1204,35 @@ fn body_record(asset: &Asset, hero: Json, name: Json) -> Result<(Map<String, Jso
         "pet".into(),
         component(asset, "STUPetComponent")?.is_some().into(),
     );
+    record.insert("movement".into(), has_movement(asset)?.into());
     Ok((record, used.into_iter().collect()))
+}
+
+/// The data classes whose component is 28, the movement state's, or brings
+/// it along: components 28, 31, 32, 33, 34, 39, 53, 86 and 121 in order.
+/// Of the client's 143 components no other one requires 28 (the table
+/// `0x7FF78A7478C0` and `0x7FF78A7480A0` build and `0x7FF78A736BD0` closes;
+/// refs `ClientLeaves.md`).
+const MOVEMENT_COMPONENTS: [&str; 9] = [
+    "STU_E272A026",
+    "STUCharacterMoverComponent",
+    "STU_50BA775C",
+    "STU_AF1D443B",
+    "STU_6235CCE1",
+    "STU_496257B5",
+    "STU_8B86477D",
+    "STU_15971773",
+    "STU_AB1003EF",
+];
+
+/// Whether an entity of this definition has component 28.
+fn has_movement(asset: &Asset) -> Result<bool> {
+    for class in MOVEMENT_COMPONENTS {
+        if component(asset, class)?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Keep the complete definition record of an entity created by a graph,
@@ -1705,15 +1733,34 @@ mod tests {
 
     #[test]
     #[ignore = "requires an Overwatch 1.74 install"]
-    fn native_pet_capability_comes_from_the_definition_component_map() {
+    fn native_capabilities_come_from_the_definition_component_map() {
         let install = Install::open(&lucy_testkit::game_dir(), "enUS").unwrap();
         let assets = Assets::new(&install);
         // The Shadow Step anchor has no native72; bubble/lamp do. Read
-        // only these three definitions, not the complete graph catalog.
-        for (index, expected) in [(0x1f0e, false), (0x01c3, true), (0x29a9, true)] {
+        // only these definitions, not the complete graph catalog.
+        for (index, pet, movement) in [
+            (0x1f0e, false, true),
+            (0x01c3, true, true),
+            (0x29a9, true, true),
+            (0x15f5, false, true),
+            (0x25c3, true, true),
+            // Fade's voice entity.
+            (0x1ed3, true, false),
+            (0x02ba, true, false),
+            (0x1732, false, false),
+            (0x1ea7, false, false),
+            (0x1f02, false, false),
+            // The Workshop's effects and icons.
+            (0x304a, false, false),
+            (0x304b, false, false),
+        ] {
             let asset = assets.entity(index).unwrap();
             let (record, _) = body_record(&asset, Json::Null, Json::Null).unwrap();
-            assert_eq!(record["pet"], Json::Bool(expected), "{index:04X}");
+            assert_eq!(
+                (&record["pet"], &record["movement"]),
+                (&Json::Bool(pet), &Json::Bool(movement)),
+                "{index:04X}"
+            );
         }
     }
 }

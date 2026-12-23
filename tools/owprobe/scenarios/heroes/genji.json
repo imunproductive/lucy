@@ -1,0 +1,76 @@
+{
+ "hero": "Genji",
+ "graphs": [
+  "0304",
+  "0157",
+  "0317",
+  "01DB",
+  "03A3"
+ ],
+ "abilities": [
+  {
+   "name": "Shuriken",
+   "input": "wait 500ms; fire 1s",
+   "seconds": 3,
+   "bots": [
+    "Roadhog; 24,0.1,1; team 2; slot 5"
+   ],
+   "shots": [
+    1.0
+   ]
+  },
+  {
+   "name": "Shuriken fan",
+   "input": "wait 500ms; fire2 1s",
+   "seconds": 3,
+   "bots": [
+    "Roadhog; 24,0.1,-2; team 2; slot 5"
+   ],
+   "shots": [
+    1.0
+   ]
+  },
+  {
+   "name": "Double jump",
+   "input": "wait 300ms; walk+jump 50ms; wait 350ms; jump 50ms; wait 1500ms",
+   "seconds": 3,
+   "shots": [
+    1.0
+   ]
+  },
+  {
+   "name": "Swift Strike",
+   "input": "wait 500ms; ability1 100ms; wait 1500ms",
+   "seconds": 3,
+   "bots": [
+    "Roadhog; 24,0.1,-1; team 2; slot 5"
+   ],
+   "shots": [
+    0.8
+   ]
+  },
+  {
+   "name": "Deflect",
+   "input": "wait 500ms; ability2 100ms; wait 2500ms",
+   "seconds": 4,
+   "bots": [
+    "Soldier: 76; 24,0.1,2; team 2; slot 5; fire"
+   ],
+   "shots": [
+    1.2
+   ]
+  },
+  {
+   "name": "Dragonblade",
+   "input": "wait 300ms; ultimate 100ms; wait 1200ms; fire 2s; wait 4s",
+   "seconds": 9,
+   "bots": [
+    "Roadhog; 24,0.1,-4; team 2; slot 5"
+   ],
+   "shots": [
+    1.5,
+    2.5
+   ]
+  }
+ ]
+}
