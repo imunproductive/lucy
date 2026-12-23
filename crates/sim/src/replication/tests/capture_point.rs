@@ -189,7 +189,7 @@ impl Match {
             world.set_target_candidates(&candidates);
             world.set_map_variables(&variables);
             for change in &auras {
-                if world.current_body() == Some(change.target()) {
+                if world.current_body() == Some(change.host()) {
                     world.change_aura(change);
                 }
             }
