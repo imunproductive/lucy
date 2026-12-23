@@ -467,6 +467,13 @@ impl TargetCandidate {
         (self.yaw * TURN_UNITS / std::f64::consts::TAU).round() as i64 as i32
     }
 
+    /// The velocity its movement state stores ([`BodyVelocity::stored`]);
+    /// zero for a body without component 28, as the client answers
+    /// (`0x7FF789C302E4`).
+    pub fn stored_velocity(&self) -> [f64; 3] {
+        self.velocity.map_or([0.0; 3], |velocity| velocity.stored)
+    }
+
     /// Where its model hardpoint `hardpoint` is in the world, with its feet
     /// at `feet` facing `yaw` (radians): on its model store's bone this
     /// command frame (`A9F6120` through the one shared store, the body's
@@ -1039,13 +1046,13 @@ pub trait World {
     }
 
     /// `STU_309B0570`: the velocity a listed body's movement state stores
-    /// ([`BodyVelocity::stored`]). None: unknown, not standing still.
+    /// ([`TargetCandidate::stored_velocity`]). None: an entity this world
+    /// doesn't know.
     fn stored_velocity(&self, site: Site, entity: u32) -> Option<[f64; 3]> {
         self.target_candidates(site)?
             .iter()
-            .find(|body| body.entity == entity)?
-            .velocity
-            .map(|velocity| velocity.stored)
+            .find(|body| body.entity == entity)
+            .map(TargetCandidate::stored_velocity)
     }
 
     /// Where a body's eye is (its feet and eye height) and its yaw and
