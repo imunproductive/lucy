@@ -407,19 +407,6 @@ fn slow_a_payload_waits_rolls_back_heals_and_is_contested() {
     assert!((bench.payload_value(BEST) - best).abs() < 1e-3);
 }
 
-/// TEMPORARY: the gap at tick 3675 of the old bench run, past checkpoint 1.
-#[test]
-#[ignore = "temporary"]
-fn slow_an_escort_match_temporary_gap() {
-    let mut bench = Bench::start(GIBRALTAR, ESCORT, &[ATTACKERS, DEFENDERS]);
-    bench.reach_round();
-    let took = bench.until("past checkpoint 1", 120.0, |bench| {
-        bench.beside_payload(0);
-        bench.distance() > 92.0
-    });
-    println!("past checkpoint 1 in {took} s, tick {}", bench.tick);
-}
-
 /// A lone attacker's push along a map's track whose factor is `factor`, in
 /// a match that drew `random` (`1225` rid4: `#7779 · min(2, 1.5 + 0.25
 /// (attackers - 1)) · ((1 - 0.1) + 2 · 0.1 · draw) · #9671`).
@@ -790,73 +777,62 @@ rule("Place {index}")
         }
     }
 
-    /// The payload's records in the attacker's datagrams while it moved
-    /// from `from` to `to` metres: the longest time without a movement
-    /// record and without a frame of its script, in server ticks.
-    fn longest_gaps(&self, from: f64, to: f64) -> [u32; 2] {
+    /// The attacker's datagrams while the payload went from `from` to `to`
+    /// metres: each one's server tick, the payload's distance then, and its
+    /// records in it.
+    fn datagrams(
+        &self,
+        from: f64,
+        to: f64,
+    ) -> impl Iterator<Item = (u32, f64, impl Iterator<Item = &WorldRecord>)> {
         let watcher = &self.watchers[1];
-        let (start, end) = (self.reached(from).time, self.reached(to).time);
-        let tick = |time: f64| tick_at(Duration::from_secs_f64(time));
-        let (first, last) = (tick(start), tick(end));
-        let mut gaps = [0; 2];
-        let mut seen = [first; 2];
-        for (index, &tick) in watcher.ticks.iter().enumerate() {
-            if !(first..=last).contains(&tick) {
-                continue;
-            }
-            for record in &watcher.datagrams[index].1 {
-                if record.entity != self.payload {
-                    continue;
-                }
-                for (kind, here) in [(0, record.movement), (1, record.script.is_some())] {
-                    if here {
-                        gaps[kind] = gaps[kind].max(tick.saturating_sub(seen[kind]));
-                        seen[kind] = tick;
-                    }
-                }
-            }
-        }
-        for kind in 0..2 {
-            gaps[kind] = gaps[kind].max(last.saturating_sub(seen[kind]));
-        }
-        // TEMPORARY
-        for (index, &tick) in watcher.ticks.iter().enumerate() {
-            let records = &watcher.datagrams[index].1;
-            if (first..=last).contains(&tick)
-                && !records
+        let tick = |sample: &Sample| tick_at(Duration::from_secs_f64(sample.time));
+        let (first, last) = (tick(self.reached(from)), tick(self.reached(to)));
+        let distances: BTreeMap<u32, f64> = self
+            .samples
+            .iter()
+            .map(|sample| (tick(sample), sample.payload.distance))
+            .collect();
+        watcher
+            .ticks
+            .iter()
+            .zip(&watcher.datagrams)
+            .filter(move |(tick, _)| (first..=last).contains(*tick))
+            .filter_map(move |(&tick, (_, records))| {
+                let records = records
                     .iter()
-                    .any(|record| record.entity == self.payload && record.movement)
-            {
-                let at = self
-                    .samples
-                    .iter()
-                    .find(|sample| tick_at(Duration::from_secs_f64(sample.time)) >= tick)
-                    .map_or(0.0, |sample| sample.payload.distance);
-                println!(
-                    "no movement at tick {tick}, {at} m: {:?}, messages {:?}",
-                    records
-                        .iter()
-                        .map(|record| format!(
-                            "{:08X}{}{}{}",
-                            record.entity,
-                            if record.is_create() { " create" } else { "" },
-                            if record.script.is_some() {
-                                " script"
-                            } else {
-                                ""
-                            },
-                            if record.movement { " movement" } else { "" }
-                        ))
-                        .collect::<Vec<_>>(),
-                    watcher.datagrams[index]
-                        .0
-                        .iter()
-                        .map(|message| message.id)
-                        .collect::<Vec<_>>()
-                );
+                    .filter(|record| record.entity == self.payload);
+                Some((tick, *distances.get(&tick)?, records))
+            })
+    }
+
+    /// Every datagram carried the payload's movement but for a few while it
+    /// stood at one of its `stops`, when the mode's and the placeables'
+    /// frames of the new objective filled them.
+    fn shown_moving(&self, from: f64, to: f64, stops: &[(f64, f64)]) {
+        let mut datagrams = 0;
+        for (tick, at, mut records) in self.datagrams(from, to) {
+            datagrams += 1;
+            assert!(
+                records.any(|record| record.movement) || stops.iter().any(|&(stop, _)| stop == at),
+                "tick {tick}, {at} m: no movement record"
+            );
+        }
+        assert!(datagrams > 1000, "{datagrams} datagrams");
+    }
+
+    /// The most ticks between two frames of the payload's script in the
+    /// attacker's datagrams from `from` to `to` metres.
+    fn longest_wait_for_a_frame(&self, from: f64, to: f64) -> u32 {
+        let (mut longest, mut seen) = (0, None);
+        for (tick, _, mut records) in self.datagrams(from, to) {
+            let since = *seen.get_or_insert(tick);
+            longest = longest.max(tick - since);
+            if records.any(|record| record.script.is_some()) {
+                seen = Some(tick);
             }
         }
-        gaps
+        longest
     }
 }
 
@@ -932,21 +908,20 @@ fn slow_an_escort_match_runs_to_the_delivery_on_its_graphs() {
     let speed = push_speed(1.1, played.random);
     played.moved_at(speed, 0.0, goal, 15.0);
     let stops = played.stops(1.0, goal - 0.1);
-    println!("stops {stops:?}, gaps {:?}", played.longest_gaps(1.0, goal));
+    println!("stops {stops:?}");
     assert_eq!(stops.len(), 2, "{stops:?}");
-    for ((at, seconds), distance) in stops.into_iter().zip([first, second]) {
+    for (&(at, seconds), distance) in stops.iter().zip([first, second]) {
         assert!((at - distance).abs() < 0.1, "stopped at {at} m");
         assert!((seconds - 7.5).abs() < 0.1, "for {seconds} s");
     }
     played.checkpoint(0, first, 180.0);
     played.checkpoint(1, second, 120.0);
     played.rode(1.0, goal);
-    // Over the first checkpoint: a movement record every tick, a frame of
-    // its script whenever it changes (its distance does while it moves).
-    let [movement, _] = played.longest_gaps(first - 5.0, first + 5.0);
-    assert!(movement <= 2, "{movement} ticks without a movement record");
-    let [_, before] = played.longest_gaps(first - 5.0, first - 0.1);
-    let [_, after] = played.longest_gaps(first + 0.5, first + 5.0);
+    // His game sees it all: a movement record every tick it moves, and
+    // frames of its script, whose distance changes while it does.
+    played.shown_moving(1.0, goal, &stops);
+    let before = played.longest_wait_for_a_frame(first - 5.0, first - 0.1);
+    let after = played.longest_wait_for_a_frame(first + 0.5, first + 5.0);
     assert!(
         before.max(after) <= 30,
         "{before}, {after} ticks without a frame"
@@ -1001,12 +976,13 @@ fn slow_a_hybrid_match_runs_to_the_delivery_on_its_graphs() {
     let checkpoint = played.track.checkpoint(1).unwrap().distance;
     assert!((checkpoint - 114.7).abs() < 0.1, "{checkpoint}");
     let speed = push_speed(1.0, played.random);
-    played.moved_at(speed, barrier + 0.1, goal, 6.0);
     let stops = played.stops(barrier + 0.1, goal - 0.1);
-    println!("stops {stops:?}, gaps {:?}", played.longest_gaps(9.0, goal));
+    println!("stops {stops:?}");
+    played.moved_at(speed, barrier + 0.1, goal, 6.0);
     assert_eq!(stops.len(), 1, "{stops:?}");
     assert!((stops[0].0 - checkpoint).abs() < 0.1, "{stops:?}");
     assert!((stops[0].1 - 6.0).abs() < 0.1, "{stops:?}");
+    played.shown_moving(barrier + 0.1, goal, &stops);
     played.checkpoint(1, checkpoint, 120.0);
     played.rode(barrier + 1.0, goal);
 }

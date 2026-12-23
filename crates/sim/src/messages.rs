@@ -168,7 +168,7 @@ pub fn deliver_held(
 pub fn deliver(
     backlog: &mut Backlog,
     messages: Vec<GameMessage>,
-    ends: Vec<MessageEnd>,
+    mut ends: Vec<MessageEnd>,
     recipients: &mut [&mut dyn Recipients],
 ) {
     let mut queue = std::mem::take(&mut backlog.messages);
@@ -177,23 +177,22 @@ pub fn deliver(
         message.target == EVERY_ENTITY || recipients.iter().any(|group| group.runs(message.target))
     });
     // A persistent send that ended this tick while another of the same
-    // sender, target and message waits to be delivered (`0F4A` holds `079E`
-    // to its objective in setup, and again from the round's state as the
-    // setup's ends) ends first, so the receiver takes the new one, even when
-    // the new one waits past the cap. [Assumption: a send that began and
-    // ended within one tick while another like it began is not met.]
-    let (first, later): (Vec<MessageEnd>, Vec<MessageEnd>) = ends.into_iter().partition(|end| {
-        queue.iter().any(|message| {
+    // sender, target and message waits to be delivered only gives way to it:
+    // a client's receiver looks its message up once a frame, finds the same
+    // sender and takes the new parameters without going idle or running its
+    // receive plug again (C614B0, refs/orpheus-upstream
+    // `docs/MESSAGE_RECEIVER.txt`). `0F4A` lets `0919` to the payload go and
+    // sends it again as each objective starts; a payload that took it anew
+    // would unlock again on King's Row, and drive itself to the goal.
+    // [Assumption: a send that began and ended within one tick while another
+    // like it began is not met.]
+    ends.retain(|end| {
+        !queue.iter().any(|message| {
             (message.sender, message.target, message.message)
                 == (end.sender, end.target, end.message)
         })
     });
-    for end in first {
-        if let Some(group) = recipients.iter_mut().find(|group| group.runs(end.target)) {
-            group.end(&end);
-        }
-    }
-    backlog.ends.extend(later);
+    backlog.ends.extend(ends);
     if queue.len() > MAX_MESSAGES {
         backlog.messages = queue.split_off(MAX_MESSAGES);
         eprintln!(
@@ -537,6 +536,28 @@ mod tests {
         assert_eq!(bots.taken, to_bots);
         assert_eq!(players.ended, [(2, 9)]);
         assert!(bots.ended.is_empty() && mode.ended.is_empty());
+    }
+
+    /// A send that ends in the tick its sender sends the like again gives
+    /// way to it: its end goes nowhere, and the new one waits its turn. A
+    /// send of another message, or to another entity, ends.
+    #[test]
+    fn a_send_begun_again_in_the_tick_it_ended_does_not_end() {
+        let mut placed = Group::new(&[1, 2]);
+        let mut backlog = Backlog::default();
+        let end = |target, message| MessageEnd {
+            sender: 0x20,
+            target,
+            message,
+        };
+        deliver(
+            &mut backlog,
+            vec![mail(0x20, 1, 0x0919)],
+            vec![end(1, 0x0919), end(2, 0x0919), end(1, 0x079e)],
+            &mut [&mut placed],
+        );
+        assert_eq!(placed.taken, [(1, 0x0919)]);
+        assert_eq!(placed.ended, [(2, 0x0919), (1, 0x079e)]);
     }
 
     /// A sender's new parameters go to the entity that holds its message;
