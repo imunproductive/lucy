@@ -325,6 +325,7 @@ fn slow_a_practice_vs_ai_escort_match_pushes_the_payload_to_the_end() {
         sequences: HashSet::new(),
         datagrams: Vec::new(),
         ticks: Vec::new(),
+        alive: BTreeMap::new(),
     };
     watcher.client.handshake();
     pump_until(&mut [&mut watcher], &schemas, "the instance", |watchers| {

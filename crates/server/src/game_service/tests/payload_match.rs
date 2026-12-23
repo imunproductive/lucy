@@ -557,6 +557,7 @@ rule("Place {index}")
                     sequences: HashSet::new(),
                     datagrams: Vec::new(),
                     ticks: Vec::new(),
+                    alive: BTreeMap::new(),
                 }
             })
             .collect();
