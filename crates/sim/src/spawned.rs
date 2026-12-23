@@ -13,7 +13,7 @@ use lucy_script::{
     snapshot::SnapshotEncoder,
     vm::{
         AuraChange, EntityCreation, GameMessage, HealthChange, MapRays, MessageEnd, OwnedEntity,
-        PlayRequest, Site, TargetCandidate, TrackedStat, Unknowns,
+        PlayRequest, ScopeChange, ScopeSource, Site, TargetCandidate, TrackedStat, Unknowns,
     },
     wire::{Value, Variables},
 };
@@ -99,6 +99,9 @@ pub struct SpawnedEntities {
     stats: Vec<TrackedStat>,
     health_changes: Vec<HealthChange>,
     plays: Vec<PlayRequest>,
+    /// The scope instances the actors' graphs open or close on other
+    /// entities ([`Self::take_scope_changes`]).
+    scopes: Vec<ScopeChange>,
     foreign_variables: Arc<[(u32, lucy_script::wire::Variables)]>,
     health_updates: Vec<lucy_wire::entity::EntityUpdate>,
 }
@@ -133,6 +136,7 @@ impl SpawnedEntities {
             stats: Vec::new(),
             health_changes: Vec::new(),
             plays: Vec::new(),
+            scopes: Vec::new(),
             foreign_variables: Arc::from([]),
             health_updates: Vec::new(),
         }
@@ -586,6 +590,7 @@ impl SpawnedEntities {
         self.health_changes
             .extend(actor.world.take_health_changes());
         self.plays.extend(actor.world.take_play_requests());
+        self.scopes.extend(actor.world.take_scope_changes());
     }
 
     fn remove(&mut self, index: usize) {
@@ -620,6 +625,7 @@ impl SpawnedEntities {
                 self.health_changes
                     .extend(item.actor.world.take_health_changes());
                 self.plays.extend(item.actor.world.take_play_requests());
+                self.scopes.extend(item.actor.world.take_scope_changes());
             }
             if changes.is_empty() {
                 break;
@@ -684,6 +690,30 @@ impl SpawnedEntities {
             self.plays.extend(item.actor.world.take_play_requests());
         }
         std::mem::take(&mut self.plays)
+    }
+
+    /// The scope instances the actors' scope states opened or closed on
+    /// other entities since the last call, for the match to open or close
+    /// in the target's scripts: the Immortality Field's `1762` pos14
+    /// (`STU_CB4905E9`) plays `1763` (its health floor, `STU_61FE0F01`) on
+    /// every body its search lists. A removed actor's closes come too.
+    pub fn take_scope_changes(&mut self) -> Vec<ScopeChange> {
+        for item in &mut self.spawned {
+            self.scopes.extend(item.actor.world.take_scope_changes());
+        }
+        std::mem::take(&mut self.scopes)
+    }
+
+    /// The instance a scope change opened on its target, back to the
+    /// actor's scope state that asked for it.
+    pub fn scope_opened(&mut self, source: ScopeSource, target: u32, instance: u16) {
+        if let Some(item) = self
+            .spawned
+            .iter_mut()
+            .find(|item| item.actor.entity == source.entity)
+        {
+            item.actor.component.scope_opened(source, target, instance);
+        }
     }
 
     /// Dispatch onto the existing target component, including actors
@@ -1245,6 +1275,94 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The Immortality Field's lamp plays its floor graph `1763` on the
+    /// body in it (`1762` pos14 `STU_CB4905E9`, a scope change the match
+    /// routes), and closes every one it opened when it goes at the end of
+    /// its 5 s (`1762` pos16 Wait), or when it is destroyed.
+    #[test]
+    #[ignore = "requires the derived 104319 data"]
+    fn the_lamp_opens_its_floor_on_the_body_in_it_and_closes_it_when_it_goes() {
+        use lucy_script::{
+            expr::{EmptyContext, evaluate},
+            weapons::ProjectileImpactSpawn,
+        };
+        const BAPTISTE: u32 = 0xa000_0101;
+        let graphs = installed_graphs();
+        let (mut spawned, flight) = contact_actor_in(0x0400_0000_0000_29a8, Arc::clone(&graphs));
+        let node = graphs.graph(0x1761).unwrap().by_rid(19).unwrap();
+        let source = Site {
+            entity: BAPTISTE,
+            instance: 1,
+            graph: 0x1761,
+            node: Some(node.pos),
+        };
+        let mut context = EmptyContext;
+        let recipe = ProjectileImpactSpawn::from_authored(
+            node.field("m_49CBA3BC").unwrap(),
+            source,
+            |field| evaluate(field, &mut context),
+        )
+        .unwrap()
+        .unwrap();
+        let [mut contact, end] = terminal_contact(flight, FLOOR);
+        contact.impact_spawn = Some(ProjectileImpactCreation {
+            recipe: Arc::new(recipe),
+            hero: flight.hero,
+            team: 1,
+            owner: flight.owner,
+        });
+        spawned.receive_projectile_events(0, [contact, end]);
+        let lamp = spawned
+            .replicated_actors()
+            .find(|actor| actor.creation.definition == 0x0400_0000_0000_29a9)
+            .unwrap()
+            .entity;
+        let mut changes = Vec::new();
+        let mut tick = 1;
+        while spawned.runs(lamp) && tick < 1000 {
+            spawned.advance(tick, vec![body(BAPTISTE, 1, flight.position)], [], &[]);
+            for change in spawned.take_scope_changes() {
+                // The match opens it on the body and tells the lamp
+                // (`game_service::messages` `change_scopes`).
+                if let ScopeChange::Open { source, target, .. } = &change {
+                    spawned.scope_opened(*source, *target, 7);
+                }
+                changes.push(change);
+            }
+            tick += 1;
+        }
+        // Its 5 s (pos16 Wait), then 0.5 s (pos51 Wait) before pos1 removes
+        // it: 5.5 s, the 344th frame of 16 ms.
+        assert_eq!(tick - 1, 344);
+        assert!(!spawned.runs(lamp));
+        let opened: Vec<_> = changes
+            .iter()
+            .filter_map(|change| match change {
+                ScopeChange::Open {
+                    source,
+                    target: BAPTISTE,
+                    graph: 0x1763,
+                    played: Some(_),
+                    ..
+                } => Some(*source),
+                _ => None,
+            })
+            .collect();
+        let closed: Vec<_> = changes
+            .iter()
+            .filter_map(|change| match change {
+                ScopeChange::Close {
+                    source,
+                    target: BAPTISTE,
+                } => Some(*source),
+                _ => None,
+            })
+            .collect();
+        assert!(!opened.is_empty(), "{changes:?}");
+        assert!(opened.iter().all(|source| source.entity == lamp));
+        assert_eq!(closed, opened, "{changes:?}");
     }
 
     #[test]

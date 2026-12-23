@@ -7698,6 +7698,19 @@ fn an_aura_runs_its_graph_on_the_body_until_its_instance_ends() {
     assert_eq!(world.effects.unkillable(), None);
     assert_eq!(world.effects.invincible_targets().count(), 0);
     assert!(component.snapshot().unwrap().initialization_complete());
+    // Destroyed from outside before its wait ends (a closed scope's
+    // instance), its states let go all the same.
+    let id = component
+        .apply_aura(AURA, ENEMY, ENEMY, &[], &mut world)
+        .unwrap()
+        .unwrap();
+    assert_eq!(world.effects.unkillable(), Some(f64::from(0.1_f32)));
+    component.destroy_instance(id, &mut world).unwrap();
+    assert!(!component.snapshot().unwrap().instances.contains_key(&id));
+    assert!(!world.effects.invulnerable());
+    assert_eq!(healing(&world.effects), 1.0);
+    assert_eq!(world.effects.unkillable(), None);
+    assert_eq!(world.effects.invincible_targets().count(), 0);
 }
 
 /// Alias `0C8:0001` of [`Animations`].

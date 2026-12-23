@@ -360,6 +360,40 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                     .motions
                     .push(Motion::EndRewind { finished: false });
             }
+            // What its live states hold on the world lets go, as when they
+            // end ([`Self::end`]): a scope instance closed from outside
+            // (the Immortality Field's floor `1763` on a body, when the
+            // lamp goes) is destroyed without ending its states.
+            let effects: Vec<_> = self.machine.snapshot.instances[&id]
+                .states
+                .iter()
+                .filter(|(_, state)| {
+                    state.active
+                        && matches!(
+                            state.kind,
+                            StateKind::Status
+                                | StateKind::Unkillable
+                                | StateKind::Invincible
+                                | StateKind::ProjectileSpeed
+                                | StateKind::CombatMod
+                        )
+                })
+                .map(|(&raw, state)| (raw, state.kind))
+                .collect();
+            for (raw, kind) in effects {
+                let node = self
+                    .graph(id)
+                    .state(usize::from(raw))
+                    .expect("effect state");
+                let site = self.site(id, node);
+                match kind {
+                    StateKind::Status => self.world.set_status(site, None),
+                    StateKind::Unkillable => self.world.set_unkillable(site, None),
+                    StateKind::Invincible => self.world.set_invincible(site, None),
+                    StateKind::ProjectileSpeed => self.world.set_projectile_speed(site, None),
+                    _ => self.world.combat_mod(site, None),
+                };
+            }
             // Its persistent senders let their message go
             // ([`Self::end_send_state`]).
             let senders: Vec<u16> = self.machine.snapshot.instances[&id]
