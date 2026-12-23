@@ -527,6 +527,7 @@ impl RoomState {
                 position: None,
                 health: None,
                 health_totals: None,
+                debug: String::new(),
                 spawn_room: None,
                 room_heal: false,
                 room_hurt: false,
@@ -551,6 +552,9 @@ impl RoomState {
             body.position = peer.world.body_position();
             body.health = peer.world.health_share();
             body.health_totals = peer.world.health_totals();
+            body.debug = peer.world.debug_body(&[
+                342, 338, 7145, 7605, 38, 536, 22319, 6868, 478, 9806, 9737, 375, 699, 13408, 33688,
+            ]);
             body.spawn_room = peer.world.in_spawn_room();
             body.room_heal = peer.world.body_state_active(0x0c8e, 13);
             body.room_hurt = peer.world.body_state_active(0x0c8e, 45);
@@ -654,6 +658,7 @@ pub(crate) struct BodyState {
     /// Its health as a share of its most, and both.
     pub health: Option<f64>,
     pub health_totals: Option<[f64; 2]>,
+    pub debug: String,
     /// His living body stands in his team's spawn room (the server's
     /// component 74 field 6 flag), if the map has one.
     pub spawn_room: Option<bool>,

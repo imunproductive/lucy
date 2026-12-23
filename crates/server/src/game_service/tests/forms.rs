@@ -187,9 +187,10 @@ impl Play {
     ) {
         assert!(
             self.hold(server, player, seconds, (0, false), done),
-            "waiting for {what}: {:?}, {:?}",
+            "waiting for {what}: {:?}, {:?}, {}",
             possessed_bodies(player),
             server.workshop_report(MATCH),
+            server.bodies(MATCH).unwrap()[0].debug,
         );
     }
 }
@@ -299,6 +300,10 @@ fn dva_leaves_her_mech_where_it_stands_and_calls_a_new_one() {
 
     // Call Mech.
     play.wait(&server, &mut dva, 0.5);
+    eprintln!(
+        "SCRATCH before: {}",
+        server.bodies(MATCH).unwrap()[0].debug
+    );
     let pressed = server.now();
     play.hold(&server, &mut dva, 0.1, (ULTIMATE, false), |_, _| false);
     play.until(&server, &mut dva, ("a new mech", 4.0), in_mech);
@@ -325,8 +330,8 @@ fn dva_leaves_her_mech_where_it_stands_and_calls_a_new_one() {
 /// More damage than her mech holds wrecks it and puts D.Va out of it alive
 /// (`0276` st13's floor, `016C`'s eject): her own 150 health is whole.
 /// Neither the rest of that damage follows her nor a second such hit in
-/// the same tick, which the mech takes too; the next hit after she is out
-/// is hers. The wreck goes.
+/// the same tick, which finds the mech at its floor of 1 and deals nothing;
+/// the next hit after she is out is hers. The wreck goes.
 #[test]
 #[ignore = "requires an Overwatch 1.74 install"]
 fn a_wrecked_mech_puts_dva_out_with_her_own_health() {
@@ -337,7 +342,8 @@ fn a_wrecked_mech_puts_dva_out_with_her_own_health() {
            Wait(1.5, Ignore Condition);\n\
            Damage(Event Player, Null, 50);";
     let count = "rule(\"hits\")\n{\n\tevent\n\t{\n\t\tPlayer Took Damage;\n\t\tAll;\n\t\tAll;\n\t}\n\n\
-                 \tactions\n\t{\n\t\tModify Player Variable(Event Player, B, Add, 1);\n\t}\n}\n";
+                 \tactions\n\t{\n\t\tModify Player Variable(Event Player, B, Add, 1);\n\
+                 \t\tModify Player Variable(Event Player, C, Add, Event Damage);\n\t}\n}\n";
     let rules = rule("All", &wreck) + count;
     let (mut server, schemas, _, [mut dva]) = workshop_world(&rules, [(0, "D.Va")]);
     let pilot = dva.owner | 1;
@@ -347,8 +353,9 @@ fn a_wrecked_mech_puts_dva_out_with_her_own_health() {
         yaw: yaw(PLACE, AHEAD),
     };
     let health = |server: &Lockstep| server.bodies(MATCH).unwrap()[0].health_totals;
-    let hits = |server: &Lockstep| server.bodies(MATCH).unwrap()[0].workshop[1].clone();
-    let count = lucy_script::wire::Value::Float;
+    // Damage events so far, and what they dealt.
+    let hits = |server: &Lockstep| server.bodies(MATCH).unwrap()[0].workshop[1..3].to_vec();
+    let count = |hits, dealt| [hits, dealt].map(lucy_script::wire::Value::Float).to_vec();
     play.until(&server, &mut dva, ("her mech", 10.0), |_, dva| {
         possessed_bodies(dva).is_some_and(|[body, ..]| body != pilot)
     });
@@ -358,13 +365,13 @@ fn a_wrecked_mech_puts_dva_out_with_her_own_health() {
         possessed_bodies(dva) == Some([pilot; 3])
     });
     assert_eq!(health(&server), Some([150.0, 150.0]));
-    assert_eq!(hits(&server), count(2.0), "the mech took both");
+    assert_eq!(hits(&server), count(1.0, 599.0));
     assert_eq!(mech_gaps(&server, mech), known_mech_gaps());
     play.until(&server, &mut dva, ("the next hit", 3.0), |server, _| {
         health(server) != Some([150.0, 150.0])
     });
     assert_eq!(health(&server), Some([100.0, 150.0]));
-    assert_eq!(hits(&server), count(3.0));
+    assert_eq!(hits(&server), count(2.0, 649.0));
     play.until(&server, &mut dva, ("the wreck's end", 10.0), |_, dva| {
         destroyed(dva, mech)
     });
