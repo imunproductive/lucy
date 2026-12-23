@@ -477,7 +477,7 @@ mod tests {
         collision::cache::{Mesh, Triangle, read_movement_cache},
         collision::index::SceneTriangle,
         collision::scene::CollisionScene,
-        contact::{math::native_normalize, mesh::ContactMesh},
+        contact::mesh::ContactMesh,
     };
 
     #[test]
@@ -505,11 +505,12 @@ mod tests {
             .unwrap();
         let ground = result.ground.unwrap();
         assert_eq!(ground.y, 3.0);
-        // From the capsule's end to its top, normalised on this CPU.
-        assert_eq!(
-            ground.normal,
-            native_normalize([0.0, 0.5, 0.0]).map(f64::from)
-        );
+        // Straight up, as long as this CPU's rsqrtps and one Newton step
+        // make it: an estimate at most 1.5 * 2^-12 off (Intel's manual)
+        // leaves 1.5 * (1.5 * 2^-12)^2, under two float32 epsilons.
+        let [across, up, along] = ground.normal;
+        assert_eq!((across, along), (0.0, 0.0));
+        assert!((up - 1.0).abs() < 2.0 * f64::from(f32::EPSILON), "{up}");
         assert_eq!(ground.mask, 0x1498);
         assert_eq!(result.shape, None);
         assert!(!result.non_ground_under);

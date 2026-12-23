@@ -219,8 +219,17 @@ mod tests {
         assert_eq!(hit.shape, 1);
         assert_eq!(hit.surface, 0x8123_0000);
         assert_eq!(hit.hit.point, [1.5, 0.0, 0.0]);
-        // From the sphere's centre to the hit, normalised on this CPU.
-        assert_eq!(hit.hit.normal, native_normalize([-0.5, 0.0, 0.0]));
+        // On this CPU: the ray's direction, normalised, first misses the
+        // sphere's centre by a rounding, then the normal is normalised from
+        // the centre to the point it reached.
+        let direction = native_normalize([6.0, 0.0, 0.0])[0];
+        let closest = 4.0 * direction;
+        let miss = direction * closest - 4.0;
+        let distance = closest - (0.25 - miss * miss).sqrt();
+        assert_eq!(
+            hit.hit.normal,
+            native_normalize([direction * distance - 4.0, 0.0, 0.0])
+        );
     }
 
     #[test]
