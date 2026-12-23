@@ -1707,19 +1707,15 @@ impl PreparedScene {
         self.ray_profiles.deny_mask(profile)
     }
 
-    /// A player's body as a target (combat.py `_targets`): standing, the
-    /// hero's own hit shapes (`game_hitboxes_174.json`, the model's rest
-    /// pose: the arms down and out, the head where the client's is) turned
-    /// by the body's yaw (movement units, 65536 a turn), as the client hits
-    /// it by its model's shapes (HitPredict.md, `0x7FF78AA3E2E0`); crouched,
-    /// or a hero without shapes, a capsule from the feet with the mover's
-    /// standing radius (the rest pose cannot follow a crouch). The capsule
-    /// alone was 1 m wide on most heroes (radius 0.5, Reinhardt's 0.7), so
-    /// shots a body's width beside Tracer struck her, and critical from
-    /// the eye less 0.2 m (a Mercy's chest from 1.25 m, a Reinhardt's
-    /// shoulders). Assumption: the rest pose stands for the client's
-    /// animated one (the idle holds the arms forward; the torso, head and
-    /// legs barely move).
+    /// A player's body as a target (combat.py `_targets`), with the shapes
+    /// of a body the server does not pose: standing, the hero's own hit
+    /// shapes in the model's rest pose (`game_hitboxes_174.json`), turned by
+    /// the body's yaw (movement units, 65536 a turn); crouched, or a hero
+    /// without shapes, a capsule from the feet with the mover's standing
+    /// radius (the rest pose cannot follow a crouch), critical from the eye
+    /// less 0.2 m. A hero with a live pose gets his posed shapes instead
+    /// ([`crate::replication::WorldDelivery::combat_target`],
+    /// [`crate::model_pose::hit`]).
     pub(crate) fn player_target(
         &self,
         hero: &Hero,
