@@ -8,6 +8,7 @@ use serde_json::Value as Json;
 use crate::{
     expr::{EvalError, to_float, truthy},
     graph::{Node, asset_guid, field_at},
+    vitals::PoolKinds,
     wire::Value,
 };
 
@@ -52,6 +53,14 @@ pub struct HitDefinition {
 
 /// The most damage tags an authored health change lists in build 104319.
 const MAX_DAMAGE_TAGS: usize = 8;
+
+/// The tag of damage that reaches shields alone. [INFERENCE] One node lists
+/// it, Sombra's EMP on a body (`0B32` rid8, 10000), which empties shields
+/// and leaves health and armour (`RulesNotes.md` 137). No graph tests it and
+/// the client has no code for it, so only the retail server can have read
+/// it; the node's other tags have readers of their own (refs report
+/// `EmpDamage.md`).
+const SHIELDS_ONLY: u64 = 0x0d80_0000_0000_2910;
 
 /// The damage tags of an authored health change (`STUStatescriptModifyHealth`
 /// `m_148F3152`, each an `STUStatescriptModifyHealthTag` whose `m_EE3055BD`
@@ -109,6 +118,16 @@ impl DamageTags {
 
     pub fn is_empty(&self) -> bool {
         self.len == 0
+    }
+
+    /// The kinds of pool damage with these tags reaches: every one, or the
+    /// shields alone with [`SHIELDS_ONLY`].
+    pub fn pools(&self) -> PoolKinds {
+        if self.iter().any(|tag| tag == SHIELDS_ONLY) {
+            PoolKinds::SHIELDS
+        } else {
+            PoolKinds::ALL
+        }
     }
 
     /// As a message parameter: an array of identifiers.

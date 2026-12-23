@@ -31,12 +31,13 @@ pub enum PoolKind {
     Shields = SHIELDS_POOL,
 }
 
-/// The pools a heal may fill, by [`PoolKind`].
+/// The kinds of pool a health change reaches, by [`PoolKind`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct HealedPools(pub [bool; 3]);
+pub struct PoolKinds(pub [bool; 3]);
 
-impl HealedPools {
+impl PoolKinds {
     pub const ALL: Self = Self([true; 3]);
+    pub const SHIELDS: Self = Self([false, false, true]);
 }
 
 /// The entity variables that hold an entity's pools: which pools (none:
@@ -374,9 +375,9 @@ impl Vitals {
         self.death
     }
 
-    /// Damage the pools, taking at most `most` in all, without declaring
-    /// the entity dead.
-    fn take(&mut self, amount: f64, most: f64) -> Damage {
+    /// Damage the kinds of pool `pools` names, taking at most `most` in all,
+    /// without declaring the entity dead.
+    fn take(&mut self, amount: f64, most: f64, pools: PoolKinds) -> Damage {
         if self.death.is_some() || !amount.is_finite() || amount <= 0.0 {
             return Damage::default();
         }
@@ -386,6 +387,9 @@ impl Vitals {
         let mut reduce_armour = true;
         'damage: for temporary in [true, false] {
             for kind in DAMAGE_ORDER {
+                if !pools.0[kind as usize] {
+                    continue;
+                }
                 for pool in self.pools.iter_mut().filter(|pool| {
                     pool.kind() == kind as usize && pool.flags.temporary == temporary
                 }) {
@@ -426,8 +430,13 @@ impl Vitals {
         (fraction * self.scoped_amount(HealthScope::Normal, None, true)).max(1.0)
     }
 
+    /// Damage to every pool, which kills when it leaves no health.
     pub fn damage(&mut self, amount: f64, source: Death) -> Damage {
-        let mut damage = self.take(amount, f64::INFINITY);
+        self.damage_pools(amount, source, PoolKinds::ALL)
+    }
+
+    fn damage_pools(&mut self, amount: f64, source: Death, pools: PoolKinds) -> Damage {
+        let mut damage = self.take(amount, f64::INFINITY, pools);
         if damage.dealt > 0.0 && self.amount(Some(PoolKind::Health), false) <= DEATH_EPSILON {
             for pool in self
                 .pools
@@ -445,7 +454,8 @@ impl Vitals {
         damage
     }
 
-    /// [`Self::damage`], or while an Unkillable state (`STU_61FE0F01`,
+    /// [`Self::damage`] to the kinds of pool `pools` names, or while an
+    /// Unkillable state (`STU_61FE0F01`,
     /// [`crate::vm::BodyEffects::unkillable`]) holds the entity with
     /// `unkillable` its fraction, damage that can't take the pools' total
     /// below [`Self::floor`]: no death latches, and a total already at or
@@ -455,13 +465,14 @@ impl Vitals {
         amount: f64,
         source: Death,
         unkillable: Option<f64>,
+        pools: PoolKinds,
     ) -> Damage {
         match unkillable {
             Some(fraction) => {
                 let most = (self.total() - self.floor(fraction)).max(0.0);
-                self.take(amount, most)
+                self.take(amount, most, pools)
             }
-            None => self.damage(amount, source),
+            None => self.damage_pools(amount, source, pools),
         }
     }
 
@@ -478,13 +489,13 @@ impl Vitals {
     }
 
     pub fn heal(&mut self, amount: f64) -> f64 {
-        self.heal_pools(amount, HealedPools::ALL)
+        self.heal_pools(amount, PoolKinds::ALL)
     }
 
     /// Heals the kinds of pool `pools` names: health, then armour, then
     /// shields (`RulesNotes.md` 137), never a temporary one. Returns what
     /// they took.
-    pub fn heal_pools(&mut self, amount: f64, pools: HealedPools) -> f64 {
+    pub fn heal_pools(&mut self, amount: f64, pools: PoolKinds) -> f64 {
         if self.death.is_some() || !amount.is_finite() || amount <= 0.0 {
             return 0.0;
         }
@@ -725,7 +736,7 @@ mod tests {
         assert_eq!(currents(&vitals), [200.0, 1.5, 0.0]);
         // A heal of the shields alone (`0033`'s regeneration) passes the
         // injured armour, and takes no more than they lack.
-        let shields = HealedPools([false, false, true]);
+        let shields = PoolKinds::SHIELDS;
         assert_eq!(vitals.heal_pools(5.0, shields), 5.0);
         assert_eq!(currents(&vitals), [200.0, 1.5, 5.0]);
         assert_eq!(vitals.heal_pools(1000.0, shields), 20.0);
@@ -908,6 +919,39 @@ mod tests {
         assert_eq!(vitals.pool_current(3), Some(0.0));
     }
 
+    /// EMP's damage to a body reaches its shields alone, temporary ones
+    /// first: health and armour stay whole and nobody dies, also under an
+    /// Unkillable state. A body without shields takes nothing.
+    #[test]
+    fn damage_to_the_shields_leaves_health_and_armour() {
+        let emptied = |mut vitals: Vitals, unkillable| {
+            let damage = vitals.damage_with_floor(10_000.0, HIT, unkillable, PoolKinds::SHIELDS);
+            assert!(!damage.killed);
+            assert_eq!(vitals.death(), None);
+            let left = [PoolKind::Health, PoolKind::Armour, PoolKind::Shields]
+                .map(|kind| vitals.amount(Some(kind), false));
+            (damage.dealt, left)
+        };
+        for unkillable in [None, Some(0.0)] {
+            // Roadhog, a hero with armour, Zenyatta.
+            for (pools, dealt, left) in [
+                ([600.0, 0.0, 0.0], 0.0, [600.0, 0.0, 0.0]),
+                ([300.0, 200.0, 0.0], 0.0, [300.0, 200.0, 0.0]),
+                ([50.0, 0.0, 150.0], 150.0, [50.0, 0.0, 0.0]),
+            ] {
+                let [health, armour, shields] = pools;
+                let vitals = Vitals::new(health, armour, shields);
+                assert_eq!(emptied(vitals, unkillable), (dealt, left));
+            }
+            // Sound Barrier's temporary 750 over health, armour and shields.
+            let mut vitals = Vitals::new(200.0, 50.0, 25.0);
+            vitals
+                .add_temporary_pool(PoolKind::Shields, 750.0, 700.0, None)
+                .unwrap();
+            assert_eq!(emptied(vitals, unkillable), (725.0, [200.0, 50.0, 0.0]));
+        }
+    }
+
     /// An Unkillable state's floor (`STU_61FE0F01`): Brigitte's barrier
     /// `0EE4` rid0 tests its total `== 1.0` once emptied, and regenerates
     /// from there (rid38); without the state the same pool dies at zero.
@@ -917,14 +961,14 @@ mod tests {
         let id = vitals.add_pool(PoolKind::Health, 200.0, 175.0).unwrap();
         assert_eq!(id, 1);
         // No fraction (Brigitte's, Sigma's): the floor is 1.
-        let damage = vitals.damage_with_floor(250.0, HIT, Some(0.0));
+        let damage = vitals.damage_with_floor(250.0, HIT, Some(0.0), PoolKinds::ALL);
         assert_eq!(damage.dealt, 174.0);
         assert!(!damage.killed);
         assert_eq!(vitals.death(), None);
         assert_eq!(vitals.pool_current(id), Some(1.0));
         // At the floor nothing more is taken.
         assert_eq!(
-            vitals.damage_with_floor(10.0, HIT, Some(0.0)),
+            vitals.damage_with_floor(10.0, HIT, Some(0.0), PoolKinds::ALL),
             Damage::default()
         );
         assert_eq!(vitals.heal(40.0), 40.0);
@@ -935,10 +979,19 @@ mod tests {
         );
         // Baptiste's fraction 0.1 of the normal maximum 200: the floor is
         // 20, so 30 takes 41 - 20.
-        assert_eq!(vitals.damage_with_floor(30.0, HIT, Some(0.1)).dealt, 21.0);
+        assert_eq!(
+            vitals
+                .damage_with_floor(30.0, HIT, Some(0.1), PoolKinds::ALL)
+                .dealt,
+            21.0
+        );
         assert_eq!(vitals.pool_current(id), Some(20.0));
         // Without the state: the native death and its attribution.
-        assert!(vitals.damage_with_floor(40.0, HIT, None).killed);
+        assert!(
+            vitals
+                .damage_with_floor(40.0, HIT, None, PoolKinds::ALL)
+                .killed
+        );
         assert_eq!(vitals.death(), Some(HIT));
         assert_eq!(vitals.heal(40.0), 0.0);
     }
