@@ -175,12 +175,23 @@ const ASSUMED_NO_OPS: &[&str] = &[
     "STU_7947FBE4",
     "STU_5B025A5D",
     "STU_8A8255AF",
+    // Server-only (no registration of its own): three numbers
+    // (`m_2B82763B`, `m_22248C37`, `m_5C22817C`) for `m_targets`, always
+    // itself. On the deployables, the RIP-Tire and D.Va's mech, mostly from
+    // their entry; the first two grow with Torbjörn's turret's level
+    // (`1688` rid70/rid72/rid73: 0.25/0.4, 0.5/0.6, 1/1). Meaning unknown.
+    "STU_A90C5991",
 ];
 
 /// Melee's states (graph 0043): knockback and three unnamed ones. The client
 /// reads them as on/off only ("none" codec); the server doesn't run their
 /// effect yet, like the Python VM.
 const ASSUMED_INERT_STATES: &[&str] = &[
+    // Both Teleporter ends' test for solid geometry in the actor's body
+    // (`157D` rid52, `158E` rid53): server-only (no registration of its
+    // own), and it never fires here. docs/dev/loose-ends.md, "Deployables
+    // aren't crushed by moving geometry".
+    "STU_57BDCAB6",
     "STU_23A00A53",
     "STU_0A6BE10E",
     "STUStatescriptStatePhysicsExplosion",
