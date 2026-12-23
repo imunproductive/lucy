@@ -474,6 +474,11 @@ pub struct Body {
     /// The definition explicitly contains STUPetComponent (native72).
     #[serde(default)]
     pub pet: bool,
+    /// The definition's entities have native component 28, which holds a
+    /// movement state; the client leaves the match at a create that gives
+    /// one to an entity without it.
+    #[serde(default)]
+    pub movement: bool,
     #[serde(default)]
     pub ai_weapon_buttons: Map<String, Value>,
     /// An omitted list means the source definition was unavailable.

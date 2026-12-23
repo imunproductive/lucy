@@ -1583,13 +1583,17 @@ fn a_body_that_dies_raises_its_dead_flag() {
 /// sender in #40 (the body's own here; the match gives it to every other
 /// body): the sender is its own ally (rid16 `STU_AC829876`), so it raises
 /// `0724` on itself for itself to hear (rid48/rid56, BotVoice.md). Nothing
-/// in the path is unsupported.
+/// in the path is unsupported. The Voice Line's pulse comes in the frame
+/// `05AD` plays `0686`, so it is that state's first read on every client:
+/// the frame after the one a client acknowledged carries it fresh (the
+/// line plays), and once the client holds it, it is old (it doesn't play
+/// again): one pulse, one line.
 #[test]
 #[ignore = "requires the derived 104319 statescript catalog"]
 fn wheel_choices_run_the_callout_graph() {
     use lucy_content::maps::GameMap;
     use lucy_core::tick::FIRST_TICK;
-    use lucy_script::vm::StateKind;
+    use lucy_script::{snapshot::Seen, vm::StateKind};
     use lucy_wire::{
         jam::codec::{Fields, Value as Field},
         messages::Message,
@@ -1640,6 +1644,18 @@ fn wheel_choices_run_the_callout_graph() {
         )
         .unwrap();
         component.advance_frame(FIRST_TICK, &mut world).unwrap();
+        let codecs = lucy_script::codecs::CodecTable::client();
+        let encoder = lucy_script::snapshot::SnapshotEncoder::new(&graphs, &codecs)
+            .with_unknowns(lucy_script::vm::Unknowns::Tolerate);
+        let observer = |component: &Component| {
+            encoder
+                .project(
+                    component.snapshot().unwrap(),
+                    lucy_script::snapshot::View::Observer,
+                )
+                .unwrap()
+        };
+        let acknowledged = observer(&component);
         let mut choice = Fields::new();
         choice.insert(0x78, Field::Unsigned(0x0a90_0000_0000_0000 | action));
         choice.insert(0x80, Field::Bool(false));
@@ -1713,10 +1729,30 @@ fn wheel_choices_run_the_callout_graph() {
             Some(node) => assert_eq!(ran, [node], "{action:X}"),
             None => {
                 assert!(ran.is_empty());
-                assert!(matches!(
-                    instance.states[&13].kind,
-                    StateKind::Pulser { pulses: 1, .. }
-                ));
+                let StateKind::Pulser { pulses, pulsed_ms } = instance.states[&13].kind else {
+                    panic!("0686 st13 is no pulser");
+                };
+                assert_eq!(pulses, 1);
+                assert_eq!(
+                    pulsed_ms / lucy_script::timeline::FRAME_MS,
+                    instance.start_ms / lucy_script::timeline::FRAME_MS,
+                    "the pulse comes in 0686's first frame"
+                );
+                let later = observer(&component);
+                let on_wire = |fresh| {
+                    Some(lucy_script::codecs::StatePayload::from([
+                        ("count".into(), Value::Integer(1)),
+                        ("fresh".into(), Value::Bool(fresh)),
+                    ]))
+                };
+                assert_eq!(
+                    later.state_payload_on_wire(callouts, 13, Seen::Base(&acknowledged)),
+                    on_wire(true)
+                );
+                assert_eq!(
+                    later.state_payload_on_wire(callouts, 13, Seen::Base(&later)),
+                    on_wire(false)
+                );
             }
         }
     }
@@ -2383,6 +2419,17 @@ fn hero_body(
     generation: Option<Variables>,
     difficulty: Option<u64>,
 ) -> (PlayerBodyRuntime, OwnerBodySpawn) {
+    hero_body_posed(hero, generation, difficulty, false)
+}
+
+/// [`hero_body`], with the body's live pose from the derived pose pack when
+/// `posed` (as `SceneAssets` gives it in a match).
+fn hero_body_posed(
+    hero: u64,
+    generation: Option<Variables>,
+    difficulty: Option<u64>,
+    posed: bool,
+) -> (PlayerBodyRuntime, OwnerBodySpawn) {
     use lucy_content::{heroes::HeroCatalog, maps::GameMap};
     use lucy_core::tick::FIRST_TICK;
 
@@ -2431,7 +2478,22 @@ fn hero_body(
                 standing: 1.55,
                 crouched: 1.085,
             },
-            pose: None,
+            pose: posed.then(|| {
+                use crate::model_pose::body::{NATIVE_SWITCHES, PACK, PoseCatalog, PoseSource};
+                let body = heroes.get(hero).unwrap().body;
+                let catalog = Arc::new(PoseCatalog::load(root.join("data").join(PACK)).unwrap());
+                Arc::new(PoseSource {
+                    pose: catalog.body(body).unwrap(),
+                    rest: crate::hitboxes::HitboxCatalog::load(
+                        root.join("data/game_hitboxes_174.json"),
+                    )
+                    .unwrap()
+                    .model_frames(body)
+                    .unwrap(),
+                    catalog,
+                    switches: NATIVE_SWITCHES,
+                })
+            }),
         },
         Unknowns::Tolerate,
         generation,
@@ -4360,4 +4422,65 @@ fn tactical_visor_shots_leave_toward_the_target_s_chest() {
             );
         }
     }
+}
+
+/// Brigitte's barrier: `0EE3` st26 holds `#1273` = `00CA` while the barrier
+/// is up and `0EE3` rid36 sets it empty when it goes down. The category is
+/// the pose's key 229 (comp39's auxiliary category slot 1, `B26A00`) for as
+/// long as the graph holds it, from the frame the state begins, and 0 again
+/// once it ends (release check, 2026-12-22: with it her bone 44 holds the
+/// shield where the client draws it, within 2-3 cm).
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog and pose pack"]
+fn brigittes_held_barrier_category_stays_in_her_pose_cells() {
+    const BRIGITTE: u64 = 0x02e0_0000_0000_0195;
+    const BARRIER: u64 = 0x0280_0000_0000_00ca;
+    let (mut runtime, spawn) = hero_body_posed(BRIGITTE, None, None, true);
+    let mover = Mover::new(
+        MoverSettings::default(),
+        Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+        spawn.pose.position,
+        0,
+        0x18,
+    )
+    .unwrap();
+    let key229 = |runtime: &PlayerBodyRuntime| {
+        let pose = runtime.pose.as_ref().unwrap();
+        let declarations = &pose.set().compiled.as_ref().unwrap().parameters;
+        let index = declarations
+            .iter()
+            .position(|key| key & 0x7fff_ffff == 229)
+            .unwrap();
+        pose.cells()[index]
+    };
+    let mut frame = spawn.frame;
+    let mut run = |runtime: &mut PlayerBodyRuntime, frames: u32, buttons: u32| {
+        let mut cells = Vec::new();
+        for _ in 0..frames {
+            frame += 1;
+            runtime
+                .advance(
+                    Command {
+                        frame,
+                        buttons,
+                        ..Command::default()
+                    },
+                    &mover,
+                    BodyStep::Posed,
+                )
+                .unwrap();
+            cells.push(key229(runtime));
+        }
+        cells
+    };
+    let idle = run(&mut runtime, 120, 0);
+    assert!(idle.iter().all(|&cell| cell == Some(0)));
+    // From the first frame the button is down, for the whole hold.
+    let held = run(&mut runtime, 180, lucy_wire::commands::SECONDARY);
+    assert!(held.iter().all(|&cell| cell == Some(BARRIER)));
+    // Six frames after the release (the lowering states begin six frames
+    // late on the client too), then never again.
+    let lowered = run(&mut runtime, 120, 0);
+    assert!(lowered[..6].iter().all(|&cell| cell == Some(BARRIER)));
+    assert!(lowered[6..].iter().all(|&cell| cell == Some(0)));
 }
