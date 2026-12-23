@@ -72,7 +72,7 @@
 //! state without effect, as before (recorded).
 
 use super::{targets::is_set, *};
-use crate::vitals::HealedPools;
+use crate::vitals::PoolKinds;
 use crate::weapons::{DamageTags, Knockback};
 
 /// A health change for the match to apply ([`World::modify_health`]).
@@ -93,7 +93,7 @@ pub struct HealthChange {
     /// A heal, not damage (`m_93CDFD2F` 0).
     pub heal: bool,
     /// The pools a heal fills.
-    pub pools: HealedPools,
+    pub pools: PoolKinds,
     pub tags: DamageTags,
     pub loadout: Option<u64>,
     /// The aura it applies to the body it reaches (`m_277A4ECA`).
@@ -369,7 +369,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 .ok_or(EvalError::MalformedConfig("damage tag"))
         });
         let heal = field(change, "m_93CDFD2F").as_i64() == Some(0);
-        let pools = HealedPools(POOL_FLAGS.map(|name| !field(&node.fields, name).is_null()));
+        let pools = PoolKinds(POOL_FLAGS.map(|name| !field(&node.fields, name).is_null()));
         let kill = self
             .evaluate_set(id, node, field(change, "m_F8EA2036"))
             .is_some_and(|value| expr::truthy(&value));

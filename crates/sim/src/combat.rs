@@ -58,7 +58,7 @@ use lucy_script::{
     ai_definitions::AiControl,
     bot::{CONTACT, DAMAGE_AMOUNT, DAMAGE_DIRECTION, DAMAGE_SOURCE, DAMAGE_TAGS, DAMAGED, DIED},
     ultimate::Dealt,
-    vitals::{Death, HealedPools, HealthScope, HealthSnapshot, Vitals},
+    vitals::{Death, HealthScope, HealthSnapshot, PoolKinds, Vitals},
     vm::{
         ASSIST_DEFENSIVE, ASSIST_OFFENSIVE, AssistLink, AuraChange, BodyEffects, CombatMod,
         DAMAGE_DEALT, DAMAGE_TAKEN, GameMessage, HEALING_DEALT, HEALING_TAKEN, HEALTH_PACK,
@@ -591,7 +591,7 @@ pub struct PlayerHit {
     /// An ally's heal of `amount` (combat.py `_heal`), not damage.
     pub heal: bool,
     /// The pools a heal fills.
-    pub pools: HealedPools,
+    pub pools: PoolKinds,
     /// The health change's damage tags, for the body's damage message
     /// ([`damage_message`]).
     pub tags: DamageTags,
@@ -1100,7 +1100,7 @@ impl Combat {
             frame: tick,
             world_tick: Some(tick),
             heal: false,
-            pools: HealedPools::ALL,
+            pools: PoolKinds::ALL,
             tags: DamageTags::NONE,
             direction: None,
             environment: true,
@@ -2057,7 +2057,7 @@ impl Combat {
                 frame: context.tick,
                 world_tick: Some(context.tick),
                 heal: false,
-                pools: HealedPools::ALL,
+                pools: PoolKinds::ALL,
                 tags,
                 direction: Some(own.direction),
                 environment: false,
@@ -2404,6 +2404,7 @@ impl Combat {
                 killer: shooter.source,
             },
             unkillable,
+            tags.pools(),
         );
         if result.dealt == 0.0 {
             drop(vitals);
