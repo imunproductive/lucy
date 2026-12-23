@@ -137,8 +137,7 @@ impl Sprinter {
             .advance(command, &self.mover, BodyStep::Posed)
             .unwrap();
         let mods = self.runtime.movement_modifiers().unwrap();
-        self.mover.track_modifiers(frame, &mods.scalars);
-        self.mover.track_vectors(frame, &mods.vectors);
+        self.mover.track(frame, mods);
         let [vx, _, vz] = self.mover.pose().velocity;
         vx.hypot(vz)
     }
@@ -521,7 +520,7 @@ fn query_only_native_parts_follow_original_groups_and_model_lifecycle() {
     std::fs::write(
         &profiles_path,
         br#"{"profiles": {
-        "0x0000000000000001": {"map": 64, "body": 0, "hit_shapes": false}
+        "0x0000000000000001": {"map": 64, "body": 0, "hit_shapes": false, "deny": 0}
     }}"#,
     )
     .unwrap();

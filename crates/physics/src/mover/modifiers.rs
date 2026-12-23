@@ -56,7 +56,7 @@ use std::{cmp::Ordering, collections::BTreeMap};
 mod vectors;
 pub use vectors::{ActiveVectorModifiers, VectorModifier, VectorModifierTimeline};
 
-use crate::mover::settings::MoverSettings;
+use crate::mover::{profiles::ProfileOverride, settings::MoverSettings};
 use lucy_wire::commands::{Command, FRAME_HALF, frame_distance};
 
 pub const JUMP_INTENT: u8 = 20;
@@ -255,7 +255,8 @@ pub struct Modifier {
 }
 
 /// The scalar and vector lists projected together from active graph states,
-/// with the view limits of the active `STU_9935FBC8` states.
+/// with the view limits of the active `STU_9935FBC8` states and the whole
+/// mover profiles of the active `STU_ED2B22BD` entries.
 #[derive(Debug, Default)]
 pub struct MovementModifiers {
     pub scalars: BTreeMap<ModifierKey, Modifier>,
@@ -263,11 +264,15 @@ pub struct MovementModifiers {
     /// The merged block of the active view limits, none while no view
     /// limits state is on.
     pub view_limits: Option<ViewLimits>,
+    pub profiles: BTreeMap<ModifierKey, ProfileOverride>,
 }
 
 impl MovementModifiers {
     pub fn is_empty(&self) -> bool {
-        self.scalars.is_empty() && self.vectors.is_empty() && self.view_limits.is_none()
+        self.scalars.is_empty()
+            && self.vectors.is_empty()
+            && self.view_limits.is_none()
+            && self.profiles.is_empty()
     }
 }
 

@@ -554,6 +554,15 @@ impl BodyEffects {
         }
     }
 
+    /// Whether a type 0 status (Phased Out) runs. On a spawned entity it
+    /// is the filter bit 0x4, which lets shots pass; for type 1 (Sigma's
+    /// recalled barrier `1A2A` rid45) no client evidence names that bit.
+    pub fn phased_out(&self) -> bool {
+        self.statuses
+            .iter()
+            .any(|&(_, status)| status == PHASED_OUT)
+    }
+
     /// [`World::set_unkillable`]: an Unkillable state's floor fraction
     /// (Some, itself `None` when unset) or its end (None).
     pub fn set_unkillable(&mut self, site: Site, fraction: Option<Option<f64>>) -> bool {

@@ -80,6 +80,32 @@ fn player_natives_follow_the_verified_owner_and_override_shapes() {
     assert_eq!(evaluate(&mut runtime, &branch), Ok(Value::Bool(false)));
     runtime.world.mode = lucy_content::maps::TUTORIAL_MODE;
     assert_eq!(evaluate(&mut runtime, &branch), Ok(Value::Bool(true)));
+
+    // The velocity follows the mover on a tick that keeps the last movement
+    // record too; the feet are Cassidy's as his Roll began (F6272,
+    // RollMovement.md), whose height the server took for his speed.
+    let owner = json!({"$":"STU_B5A0CAF0"});
+    let velocity = json!({"$":"STU_309B0570","m_entity":owner});
+    let position = json!({"$":"STU_8CBDD81C","m_entity":owner});
+    let pose = Movement {
+        position: [55.166_992_187_5, 0.584_960_937_5, 18.678_710_937_5],
+        ..Movement::default()
+    };
+    runtime.placed(pose);
+    assert_eq!(
+        evaluate(&mut runtime, &velocity),
+        Ok(Value::Vector([0.0; 3]))
+    );
+    assert_eq!(
+        evaluate(&mut runtime, &position),
+        Ok(Value::Vector(pose.position))
+    );
+    runtime.positioned(pose, [1.0, -2.0, 3.0], None, false);
+    assert_eq!(
+        evaluate(&mut runtime, &velocity),
+        Ok(Value::Vector([1.0, -2.0, 3.0]))
+    );
+    assert_eq!(runtime.world.movement.velocity, [0.0; 3]);
 }
 
 #[test]
@@ -1570,6 +1596,81 @@ fn a_body_that_dies_raises_its_dead_flag() {
     assert!(runtime.component.owner_dead());
 }
 
+/// Death ends Moira's Coalescence (`1007` rid2) and not Lúcio's Sound
+/// Barrier (`073A` rid22, `m_E9420655` true) once he has landed: the only
+/// one of the game's 115 abilities that goes on. In his leap (st3, 0.66 s)
+/// his graph ends it itself: the death takes `#33`, and st3 stops the
+/// ability when it is no longer the top there (rid5 -> rid3).
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog"]
+fn death_stops_a_running_ability_but_not_sound_barrier() {
+    use lucy_script::{
+        ultimate::{ULT_CHARGE, ULT_COST},
+        vitals::Death,
+        vm::StateKind,
+    };
+
+    const LUCIO: u64 = 0x02e0_0000_0000_0079;
+    for (hero, graph, dies_after, goes_on) in [
+        (0x02e0_0000_0000_01a2, 0x1007, 2, false),
+        (LUCIO, 0x073a, 2, false),
+        (LUCIO, 0x073a, 45, true),
+    ] {
+        let (mut runtime, spawn) = hero_body(hero, None, None);
+        run_frames(&mut runtime, spawn, 60);
+        let cost = runtime.snapshot().unwrap().variables[&ULT_COST].clone();
+        runtime
+            .component
+            .set_entity_variable(ULT_CHARGE, cost, &mut runtime.world)
+            .unwrap();
+        let mover = Mover::new(
+            MoverSettings::default(),
+            Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+            spawn.pose.position,
+            0,
+            0x18,
+        )
+        .unwrap();
+        let mut frame = spawn.frame + 60;
+        let mut run = |runtime: &mut PlayerBodyRuntime, frames| {
+            for _ in 0..frames {
+                frame += 1;
+                let command = Command {
+                    frame,
+                    buttons: 0x20,
+                    ..Command::default()
+                };
+                runtime.advance(command, &mover, BodyStep::Posed).unwrap();
+            }
+        };
+        let running = |runtime: &PlayerBodyRuntime| {
+            let snapshot = runtime.snapshot().unwrap();
+            snapshot.instances.values().any(|instance| {
+                instance.graph == graph
+                    && instance.states.values().any(|state| {
+                        matches!(state.kind, StateKind::Ability { flags } if flags & 1 != 0)
+                    })
+            })
+        };
+        run(&mut runtime, dies_after);
+        assert!(running(&runtime), "{graph:04X} runs");
+        let source = Death {
+            time: 1.0,
+            frame: spawn.frame + 60 + dies_after,
+            killer: 0xa000_0201,
+        };
+        let total = runtime.vitals().unwrap().total();
+        assert!(runtime.vitals_mut().unwrap().damage(total, source).killed);
+        runtime.health_changed().unwrap();
+        run(&mut runtime, 2);
+        assert_eq!(
+            running(&runtime),
+            goes_on,
+            "{graph:04X} dead after {dies_after} frames"
+        );
+    }
+}
+
 /// The communication wheel on Soldier: 76's own graphs
 /// ([`crate::wheel`]): a choice reaches `05AD` as `02A3`, which plays
 /// `0686`. Need Healing sends effect 40 (remote 8), Hello its callout 27
@@ -2682,6 +2783,58 @@ fn charge_requests_owner_records_from_its_first_ability_frame_without_a_collisio
             .unwrap();
         assert!(runtime.owner_needs_records(), "wind-up frame {offset}");
     }
+}
+
+/// Wrecking Ball's Roll `1203` takes a whole mover component
+/// (`STU_ED2B22BD`), not a speed scale, and gives the body's own back.
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog"]
+fn wrecking_balls_roll_selects_and_releases_its_authored_mover_profile() {
+    const BALL: u64 = 0x02e0_0000_0000_01ca;
+    let (mut runtime, spawn) = charge_body(BALL, None);
+    let mover = Mover::new(
+        MoverSettings::default(),
+        Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+        spawn.pose.position,
+        0,
+        0x18,
+    )
+    .unwrap();
+    // Shift (command bit 8) toggles Roll on its press.
+    let press = |runtime: &mut PlayerBodyRuntime, frames: std::ops::RangeInclusive<u32>| {
+        for offset in frames.clone() {
+            runtime
+                .advance(
+                    Command {
+                        frame: spawn.frame + offset,
+                        buttons: if offset == *frames.start() { 8 } else { 0 },
+                        ..Command::default()
+                    },
+                    &mover,
+                    BodyStep::Posed,
+                )
+                .unwrap();
+        }
+    };
+    run_frames(&mut runtime, spawn, 64);
+    assert!(runtime.movement_modifiers().unwrap().profiles.is_empty());
+    press(&mut runtime, 65..=160);
+    let profiles = &runtime.movement_modifiers().unwrap().profiles;
+    assert_eq!(profiles.len(), 1, "Roll must hold exactly one profile");
+    let settings = profiles.values().next().unwrap().profile.settings();
+    assert_eq!(settings.run_forward, 10.0);
+    assert_eq!(settings.run_backward, 10.0);
+    assert_eq!(settings.run_strafe, 10.0);
+    assert_eq!(settings.stand_radius, 0.5);
+    // 0x7FF789ACF400 raises the authored 2.0 to radius * 2.1 + pogo in
+    // float32.
+    assert_eq!(settings.stand_height, f64::from(0.5_f32 * 2.1_f32 + 1.0));
+    assert_eq!(settings.stand_pogo, 1.0);
+    assert_eq!(settings.accel_ground, 4.0);
+    assert_eq!(settings.accel_air, 2.0);
+    assert_eq!(settings.decel_air_base, 0.0);
+    press(&mut runtime, 161..=256);
+    assert!(runtime.movement_modifiers().unwrap().profiles.is_empty());
 }
 
 /// Storm Bow `00B9` st7 chases #677 toward 1 at 1.375/s; release captures
