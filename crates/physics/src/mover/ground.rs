@@ -577,6 +577,8 @@ mod tests {
         }
     }
 
+    /// The cache is the Range without its breakable props, which Python's
+    /// had; the digest is the same without them, so no probe finds one.
     #[test]
     #[ignore = "requires a derived 104319 Practice Range movement cache"]
     fn practice_range_ground_probes_match_python() {

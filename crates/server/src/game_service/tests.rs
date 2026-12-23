@@ -8,7 +8,7 @@ use lucy_wire::{
     link::{ACK, FIN, KIND_CONTROL, KIND_FRAME, Packet, SYN},
     messages::{encode, read_channel, write_channel},
 };
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 const MATCH: MatchId = [5, 8];
 /// The match tests' scene seed (`SceneAssets::with_seed`): the same mode
@@ -750,14 +750,25 @@ impl WorldRecord {
     }
 }
 
-fn world_records(schemas: &Schemas, packet: &Packet) -> Vec<WorldRecord> {
+/// The new alive bytes of the map's breakable props (ch5), by index, and
+/// the reader at the world records.
+fn alive_bytes<'a>(schemas: &Schemas, packet: &'a Packet) -> (Vec<(u8, u8)>, BitReader<'a>) {
     let mut reader = BitReader::new(&packet.payload);
     reader.var_a().unwrap();
     read_channel(&mut reader, schemas).unwrap();
     reader.var_a().unwrap();
-    // The ch3 clock flags (any), then no ping, keep ch4, an empty ch5.
+    // The ch3 clock flags (any), then no ping, keep ch4.
     reader.bits(4).unwrap();
-    assert_eq!(reader.bits(3).unwrap(), 0b010);
+    assert_eq!(reader.bits(2).unwrap(), 0b10);
+    let mut bytes = Vec::new();
+    while reader.bit().unwrap() {
+        bytes.push((reader.bits(8).unwrap() as u8, reader.bits(8).unwrap() as u8));
+    }
+    (bytes, reader)
+}
+
+fn world_records(schemas: &Schemas, packet: &Packet) -> Vec<WorldRecord> {
+    let (_, mut reader) = alive_bytes(schemas, packet);
     let count = reader.bits(7).unwrap();
     (0..count)
         .map(|_| {
@@ -2024,6 +2035,8 @@ struct Watcher {
     datagrams: Vec<(Vec<lucy_wire::messages::Message>, Vec<WorldRecord>)>,
     /// The server tick of each datagram.
     ticks: Vec<u32>,
+    /// The map's alive bytes as the client has them, by index.
+    alive: BTreeMap<u8, u8>,
 }
 
 impl Watcher {
@@ -2044,6 +2057,7 @@ impl Watcher {
             .map(|item| item.message)
             .collect();
         let records = world_records(schemas, packet);
+        self.alive.extend(alive_bytes(schemas, packet).0);
         self.client.window.accept(packet.seq);
         self.client.send(ACK, Vec::new());
         self.datagrams.push((messages, records));
@@ -2151,6 +2165,83 @@ fn pump_within(
     }
 }
 
+/// Soldier: 76's rifle breaks the Range's prop `C0000053` (bit 15,
+/// durability 15) at the second shot (`0254` authors magnitude 10, severity
+/// 2), and his client gets its byte. A player who joins afterwards gets the
+/// whole map's bytes as they are then.
+#[test]
+#[ignore = "requires the derived 104319 data"]
+fn a_late_joiner_gets_the_props_a_rifle_broke() {
+    use lucy_wire::commands::FIRE;
+
+    let assets = lucy_sim::scene_assets::SceneAssets::load(lucy_testkit::runtime_dir()).unwrap();
+    let map = GameMap {
+        spawns: vec![lucy_content::maps::Spawn {
+            team: None,
+            position: [45.769, 7.02, 33.69],
+            yaw: 99.657,
+        }],
+        ..GameMap::practice_range()
+    };
+    let yaw = (map.spawns[0].yaw * 65536.0 / 360.0).round() as i32 as i16;
+    let (mut server, schemas, [mut soldier], _) =
+        practice_world_on(map, [("soldier#1111", 0, "Soldier: 76")], &assets, |_| {});
+    let mut next = soldier.tick + 1;
+    let mut play = |soldier: &mut Watcher, buttons, ticks| {
+        for tick in 0..ticks {
+            let buttons = if tick == 0 { buttons } else { 0 };
+            send_input(soldier, &mut next, yaw, 0, buttons, false);
+            soldier.pump(&schemas);
+        }
+    };
+    play(&mut soldier, 0, 60);
+    let whole: BTreeMap<u8, u8> = (0..soldier.alive.len() as u8).map(|k| (k, 0xFF)).collect();
+    assert!(soldier.alive.len() > 1);
+    assert_eq!(soldier.alive, whole);
+    play(&mut soldier, FIRE, 60);
+    assert_eq!(soldier.alive, whole, "one shot takes 10 of its 15");
+    play(&mut soldier, FIRE, 60);
+    let broken = BTreeMap::from_iter(whole.into_iter().chain([(1, 0x7F)]));
+    assert_eq!(soldier.alive, broken);
+
+    let joiner = WorldPlayer {
+        player: player().pop().unwrap(),
+        card: PlayerCard::default(),
+        hero: 0,
+    };
+    let joined = server.join_match(MATCH, vec![joiner]).unwrap().unwrap();
+    let mut client = Client::new(&server, &joined[0]);
+    client.handshake();
+    let mut late = Watcher {
+        client,
+        owner: player_entity(1),
+        tick: 0,
+        sequences: HashSet::new(),
+        datagrams: Vec::new(),
+        ticks: Vec::new(),
+        alive: BTreeMap::new(),
+    };
+    let both = &mut [&mut soldier, &mut late];
+    pump_until(both, &schemas, "his instance", |watchers| {
+        watchers[1].datagrams.iter().any(|(messages, _)| {
+            messages.iter().any(|message| {
+                message.id == 20300 && message.fields[&0x80] != Value::Struct(Fields::new())
+            })
+        })
+    });
+    // Nothing before his client has the map.
+    assert!(both[1].alive.is_empty());
+    let loaded = encode(&schemas, 21602, &Fields::new()).unwrap();
+    let mut payload = BitWriter::new();
+    write_channel(&mut payload, &[(0, loaded)], &[]).unwrap();
+    both[1].client.send(ACK, payload.into_bytes());
+    pump_until(both, &schemas, "the map's bytes", |watchers| {
+        !watchers[1].alive.is_empty()
+    });
+    assert_eq!(late.alive, broken);
+    server.stop().unwrap();
+}
+
 /// Two clients in one Practice Range see each other, in the order of
 /// ow174/game/match.py: the other's card and controller entity, his team
 /// list entry once the entity arrived, his body, his possession once the
@@ -2206,6 +2297,7 @@ fn two_players_in_one_practice_range_see_each_other() {
                 sequences: HashSet::new(),
                 datagrams: Vec::new(),
                 ticks: Vec::new(),
+                alive: BTreeMap::new(),
             }
         })
         .collect();
@@ -2522,6 +2614,7 @@ fn a_player_kills_another_who_respawns_after_the_practice_range_delay() {
                 sequences: HashSet::new(),
                 datagrams: Vec::new(),
                 ticks: Vec::new(),
+                alive: BTreeMap::new(),
             }
         })
         .collect();
@@ -3011,6 +3104,7 @@ fn walking_out_of_the_spawn_room_clears_the_hero_select_flag() {
         sequences: HashSet::new(),
         datagrams: Vec::new(),
         ticks: Vec::new(),
+        alive: BTreeMap::new(),
     };
     let owner = walker.owner;
     pump_until(&mut [&mut walker], &schemas, "the instance", |watchers| {
@@ -3120,13 +3214,23 @@ fn practice_world<const N: usize>(
     assets: &lucy_sim::scene_assets::SceneAssets,
     arrange: impl FnOnce(&mut lucy_sim::scene_assets::PreparedScene),
 ) -> (Lockstep, Arc<Schemas>, [Watcher; N], [[f64; 3]; N]) {
-    use lucy_content::{heroes::SOLDIER, parameters::PICK_HERO};
-
     let map = if players.iter().any(|&(_, team, _)| team != 0) {
         two_team_range()
     } else {
         GameMap::practice_range()
     };
+    practice_world_on(map, players, assets, arrange)
+}
+
+/// [`practice_world`] on `map`, the Practice Range with its own spawns.
+fn practice_world_on<const N: usize>(
+    map: GameMap,
+    players: [(&str, u8, &str); N],
+    assets: &lucy_sim::scene_assets::SceneAssets,
+    arrange: impl FnOnce(&mut lucy_sim::scene_assets::PreparedScene),
+) -> (Lockstep, Arc<Schemas>, [Watcher; N], [[f64; 3]; N]) {
+    use lucy_content::{heroes::SOLDIER, parameters::PICK_HERO};
+
     let mut scene = assets.prepare(map).unwrap();
     arrange(&mut scene);
     let heroes = players.map(|(_, _, name)| assets.heroes().find_hero(name).unwrap().guid);
@@ -3174,6 +3278,7 @@ fn practice_world<const N: usize>(
                 sequences: HashSet::new(),
                 datagrams: Vec::new(),
                 ticks: Vec::new(),
+                alive: BTreeMap::new(),
             }
         })
         .collect::<Vec<_>>()
@@ -5968,6 +6073,7 @@ fn a_skirmish_match_on_another_map_plays_at_once_and_takes_a_third_player() {
             sequences: HashSet::new(),
             datagrams: Vec::new(),
             ticks: Vec::new(),
+            alive: BTreeMap::new(),
         }
     };
     let instance = |watcher: &Watcher| {
@@ -6273,6 +6379,7 @@ fn slow_an_assault_match_on_anubis_captures_a_and_b_and_sends_the_players_home()
                 sequences: HashSet::new(),
                 datagrams: Vec::new(),
                 ticks: Vec::new(),
+                alive: BTreeMap::new(),
             }
         })
         .collect();
@@ -6529,6 +6636,7 @@ fn slow_a_practice_vs_ai_match_plays_its_ai_heroes_to_the_end() {
         sequences: HashSet::new(),
         datagrams: Vec::new(),
         ticks: Vec::new(),
+        alive: BTreeMap::new(),
     };
     watcher.client.handshake();
     pump_until(&mut [&mut watcher], &schemas, "the instance", |watchers| {
@@ -6824,6 +6932,7 @@ fn slow_a_competitive_assault_on_anubis_swaps_sides_and_spawn_rooms() {
                 sequences: HashSet::new(),
                 datagrams: Vec::new(),
                 ticks: Vec::new(),
+                alive: BTreeMap::new(),
             }
         })
         .collect();
@@ -7018,6 +7127,7 @@ fn practice_bots_run_their_scripts_for_a_client() {
         sequences: HashSet::new(),
         datagrams: Vec::new(),
         ticks: Vec::new(),
+        alive: BTreeMap::new(),
     };
     pump_until(&mut [&mut watcher], &schemas, "the instance", |watchers| {
         watchers[0]
@@ -7415,6 +7525,7 @@ fn the_range_mode_frames_leave_room_for_every_movement_record() {
         sequences: HashSet::new(),
         datagrams: Vec::new(),
         ticks: Vec::new(),
+        alive: BTreeMap::new(),
     };
     pump_until(&mut [&mut watcher], &schemas, "the instance", |watchers| {
         watchers[0]
@@ -7583,6 +7694,7 @@ fn a_firing_practice_bot_shoots_the_player() {
         sequences: HashSet::new(),
         datagrams: Vec::new(),
         ticks: Vec::new(),
+        alive: BTreeMap::new(),
     };
     pump_until(&mut [&mut watcher], &schemas, "the instance", |watchers| {
         watchers[0]

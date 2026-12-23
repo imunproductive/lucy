@@ -26,7 +26,7 @@ const TICK: f64 = 0.016;
 /// An endless floor at y = 1: the stand-in world of a mover without a map
 /// (`flat_world` in `ow174/game/collision.py`), as the probe's triangles and
 /// the engine's mesh.
-fn flat_floor() -> (TriangleIndex, Arc<ContactWorld>) {
+pub(super) fn flat_floor() -> (TriangleIndex, Arc<ContactWorld>) {
     let (low, high, y) = (-5000.0, 5000.0, 1.0);
     let corners = [
         [low, y, low],

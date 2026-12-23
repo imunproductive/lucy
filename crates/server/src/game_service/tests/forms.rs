@@ -105,6 +105,7 @@ fn workshop_world<const N: usize>(
             sequences: HashSet::new(),
             datagrams: Vec::new(),
             ticks: Vec::new(),
+            alive: BTreeMap::new(),
         }
     });
     let mut all: Vec<&mut Watcher> = watchers.iter_mut().collect();

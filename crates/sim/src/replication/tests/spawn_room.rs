@@ -510,8 +510,11 @@ fn blasted(
     tick: &mut u32,
 ) -> f64 {
     use crate::combat::apply_player_pushes;
-    use lucy_script::weapons::{Blast, DamageTags, HitDefinition, Knockback, ProjectileBallistics};
+    use lucy_script::weapons::{
+        Blast, DamageTags, HitDefinition, Knockback, PhysicalImpact, ProjectileBallistics,
+    };
     let hit = |amount| HitDefinition {
+        physical: PhysicalImpact::NONE,
         amount,
         loadout: None,
         critical: 1.0,

@@ -115,27 +115,37 @@ fn strike_player(hero: &str, buttons: u32, hold: Duration, victim: u16) -> (f64,
 
 /// Doomfist's tapped Rocket Punch (Secondary Fire held 0.3 s) on the enemy
 /// beside him: his `0D06` finds him (the cylinder search, `vm/targets.rs`)
-/// and plays `0D07` on his body, whose velocity action throws him metres
-/// away; his own client gets the instance in his body's frames.
+/// and plays `0D07` on his body, whose velocity action throws him away; his
+/// own client gets the instance in his body's frames.
+///
+/// The distance is the server's own, not yet compared with a recording of
+/// the client. He starts at (34.27, 23.84) (x, z), flies along -x at
+/// 16.3 m/s, glances off a slanted wall at x = 32.1 and slides along it at
+/// about 13.5 m/s. `0D07` st20 (`STU_FBFF5DE7`) tries a move of 0.6 m along
+/// his velocity (`STU_309B0570`) in every update and ends the throw when a
+/// wall turns that move by more than 46°: at (31.49, 23.35), before the
+/// corner the slide leads into. With his position read as that velocity
+/// the check looked elsewhere, and he slid on to (31.01, 23.01), 3.36 m.
 #[test]
 #[ignore = "requires a prepared 104319 Practice Range scene"]
 fn doomfists_punch_plays_its_victim_graph_on_the_enemy_and_throws_him() {
     let (distance, listed) =
         strike_player("Doomfist", SECONDARY, Duration::from_millis(300), PUNCHED);
     assert!(listed, "no 0D07 in the punched body's frames");
-    assert!(distance > 3.0, "thrown {distance} m");
+    assert_eq!(distance, 2.816904645568707, "metres thrown");
 }
 
 /// Lúcio's Soundwave (Secondary Fire) on the enemy beside him: its
 /// ModifyHealth's push vector (`0776` rid28, 17 m/s along his aim) throws
-/// him, and `0776` plays `0ECA` on his body.
+/// him, and `0776` plays `0ECA` on his body. The distance is the server's
+/// own, not yet compared with a recording of the client.
 #[test]
 #[ignore = "requires a prepared 104319 Practice Range scene"]
 fn lucios_soundwave_plays_its_victim_graph_on_the_enemy_and_pushes_him() {
     let (distance, listed) =
         strike_player("Lúcio", SECONDARY, Duration::from_millis(50), SOUNDWAVED);
     assert!(listed, "no 0ECA in the struck body's frames");
-    assert!(distance > 1.0, "pushed {distance} m");
+    assert_eq!(distance, 12.87692561147381, "metres pushed");
 }
 
 /// Doomfist's tapped Rocket Punch on an enemy Training Bot 2 m ahead: `0D07`

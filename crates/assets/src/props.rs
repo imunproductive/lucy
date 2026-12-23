@@ -129,6 +129,10 @@ const PARENT: u32 = 0xFF59_2924;
 const TRANSLATION: u32 = 0x7DC1_550F;
 const ROTATION: u32 = 0xAF9D_3A0C;
 const STATIC: u32 = 0xB4D8_D9BB;
+/// `STU_E62A2EFC`'s motion type once the node's breakable zone broke, as its
+/// `m_E5FB1A8B` before: 0 no body, 1 loose debris (the class's default,
+/// `0x7FF78A284D50`), 2 animated, 3 fixed.
+const BROKEN_MOTION: u32 = 0x4846_2362;
 const SENSOR: u32 = 0x8BE6_9838;
 /// By motion type: the holder class its builder reads, the holder's enum
 /// that makes the part (0: none, default 3), m_B4D8D9BB's default in that
@@ -224,6 +228,10 @@ type MeshRecords = (Vec<[f32; 3]>, Vec<Record>, Vec<u8>);
 /// mover's bits ([`MOVER`]). `native_flags` packs holder masks as the
 /// client does (`0x7FF78A6B8FC0`), else in the movement cache's historical
 /// packing.
+///
+/// A prop with breakable zones is left out, unless it breaks on each client
+/// by itself ([`BreakableModel::client_only`]): its shapes go when its zones
+/// break, so the server's scene owns them (`crate::map_breakables`).
 pub(crate) fn map_shapes(
     install: &Install,
     map: u64,
@@ -236,7 +244,9 @@ pub(crate) fn map_shapes(
     let mut models: Vec<ModelShapes> = Vec::new();
     // Geometry is shared only by an identical model and effective look.
     let mut index: HashMap<(u64, u64), Option<usize>> = HashMap::new();
-    let mut roots: HashMap<u64, Option<(u64, u64)>> = HashMap::new();
+    // Each definition's root model, its look, and whether that is the model
+    // whose zones break.
+    let mut roots: HashMap<u64, Option<(u64, u64, bool)>> = HashMap::new();
     let mut placed = Vec::new();
     for entity in entities(&data)? {
         if entity.client_id == 0 {
@@ -245,12 +255,24 @@ pub(crate) fn map_shapes(
         let model = match roots.get(&entity.definition) {
             Some(model) => *model,
             None => {
-                let model = root_model(install, entity.definition);
+                let model = match root_model(install, entity.definition) {
+                    Some((model, look)) => {
+                        let first = breakable_model(install, entity.definition)?;
+                        let breaks = first.is_some_and(|first| !first.client_only);
+                        Some((model, look, breaks))
+                    }
+                    None => None,
+                };
                 roots.insert(entity.definition, model);
                 model
             }
         };
-        let Some((model, look)) = model else { continue };
+        let Some((model, look, breaks)) = model else {
+            continue;
+        };
+        if breaks && entity.zone_count != 0 {
+            continue;
+        }
         let look = model_look_override(&entity).unwrap_or(look);
         let number = match index.get(&(model, look)) {
             Some(number) => *number,
@@ -298,31 +320,60 @@ pub(crate) fn map_shapes(
 /// models without static shapes (see the collision test).
 fn root_model(install: &Install, definition: u64) -> Option<(u64, u64)> {
     let asset = install.stu(definition).ok()?;
-    first_model(&asset, false)
+    let found = component_models(&asset).find(|found| !found.client_only)?;
+    Some((found.model, found.look))
 }
 
-fn first_model(asset: &Asset, include_client_only: bool) -> Option<(u64, u64)> {
-    let Stu::Map(entries) = asset.root()?.get("m_componentMap")? else {
-        return None;
+/// A model component's model and look, and its inline `STUBreakableConfig`:
+/// whether each client breaks it by itself (`m_clientOnly`) and whether its
+/// zones can't break (`06CC8602`); both false when the asset leaves the
+/// config out (the class's defaults, `0x7FF78A368C10`).
+#[derive(Clone, Copy)]
+pub(crate) struct BreakableModel {
+    pub model: u64,
+    pub look: u64,
+    pub client_only: bool,
+    pub invulnerable: bool,
+}
+
+/// The model a definition's breakable zones belong to: its first model
+/// component's, client-only or not.
+pub(crate) fn breakable_model(
+    install: &Install,
+    definition: u64,
+) -> Result<Option<BreakableModel>> {
+    Ok(component_models(&install.stu(definition)?).next())
+}
+
+/// The definition's model components that name a model, in component map
+/// order.
+fn component_models(asset: &Asset) -> impl Iterator<Item = BreakableModel> + '_ {
+    let entries = match asset.root().and_then(|root| root.get("m_componentMap")) {
+        Some(Stu::Map(entries)) => entries.as_slice(),
+        _ => &[],
     };
     entries
         .iter()
         .filter_map(|(_, index)| asset.instances.get((*index)?)?.as_ref())
         .filter(|object| object.class == MODEL_COMPONENT)
-        .find_map(|component| {
+        .filter_map(|component| {
             let Some(Stu::Guid(model)) = component.get("m_model") else {
                 return None;
             };
-            let client_only = component
+            let config = component
                 .get("m_breakableConfig")
-                .and_then(|config| asset.resolve(config))
-                .and_then(|config| config.get("m_clientOnly"))
-                .is_some_and(|value| matches!(value, Stu::Int(1) | Stu::UInt(1)));
+                .and_then(|config| asset.resolve(config));
+            let set = |value: Option<&Stu>| matches!(value, Some(Stu::Int(1) | Stu::UInt(1)));
             let look = match component.get("m_look") {
                 Some(Stu::Guid(look)) => *look,
                 _ => 0,
             };
-            (*model != 0 && (include_client_only || !client_only)).then_some((*model, look))
+            (*model != 0).then_some(BreakableModel {
+                model: *model,
+                look,
+                client_only: set(config.and_then(|config| config.get("m_clientOnly"))),
+                invulnerable: set(config.and_then(|config| config.stored(0x06CC_8602))),
+            })
         })
 }
 
@@ -338,12 +389,21 @@ pub(crate) fn model_look_override(entity: &Entity<'_>) -> Option<u64> {
     })
 }
 
+/// When a shape stands, by the breakable zone of its node.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Stands {
+    UntilBroken,
+    Always,
+    OnceBroken,
+}
+
 /// One static physics shape of a server placeable's model: the category
 /// the client files it under ([`Structured::query_category`]), the model
 /// node it hangs on and that node's place in the model (translation,
 /// rotation x y z w), and the shape in model space.
 pub(crate) struct ModelPart {
     pub category: u16,
+    pub stands: Stands,
     pub node: Option<u32>,
     pub node_place: Option<([f32; 3], [f32; 4])>,
     pub shape: Shape,
@@ -372,24 +432,12 @@ pub(crate) fn definition_shapes(
         true,
     )
     .map_err(|reason| asset_error(format!("{}: {reason}", guid_name(model))))?;
-    let parts = read
-        .categories
-        .into_iter()
-        .zip(read.nodes)
-        .zip(read.places)
-        .zip(read.shapes)
-        .map(|(((category, node), node_place), shape)| ModelPart {
-            category,
-            node,
-            node_place,
-            shape,
-        })
-        .collect();
-    Ok(Some((model, parts)))
+    Ok(Some((model, read.into_parts())))
 }
 
 /// Every physics query shape of the definition's first model, including
-/// dynamic props (0x100), sensors (0x800) and client-only breakables.
+/// dynamic props (0x100), sensors (0x800), client-only breakables and what
+/// a broken zone puts in its place ([`Stands::OnceBroken`]).
 /// Mover/cache callers keep using `definition_shapes`' static-only rule.
 pub(crate) fn definition_query_shapes(
     install: &Install,
@@ -397,8 +445,7 @@ pub(crate) fn definition_query_shapes(
     mask: u16,
     look_override: Option<u64>,
 ) -> Result<Option<(u64, Vec<ModelPart>)>> {
-    let asset = install.stu(definition)?;
-    let Some((model, look)) = first_model(&asset, true) else {
+    let Some(BreakableModel { model, look, .. }) = breakable_model(install, definition)? else {
         return Ok(None);
     };
     let read = read_model_parts(
@@ -410,43 +457,14 @@ pub(crate) fn definition_query_shapes(
         true,
     )
     .map_err(|reason| asset_error(format!("{}: {reason}", guid_name(model))))?;
-    let parts = read
-        .categories
-        .into_iter()
-        .zip(read.nodes)
-        .zip(read.places)
-        .zip(read.shapes)
-        .map(|(((category, node), node_place), shape)| ModelPart {
-            category,
-            node,
-            node_place,
-            shape,
-        })
-        .collect();
-    Ok(Some((model, parts)))
+    Ok(Some((model, read.into_parts())))
 }
 
 /// The entity's STUModelComponent models and whether each is a client-only
 /// breakable (m_breakableConfig m_clientOnly = 1), in component map order.
 pub(crate) fn model_components(asset: &Asset) -> Vec<(u64, bool)> {
-    let Some(Stu::Map(entries)) = asset.root().and_then(|root| root.get("m_componentMap")) else {
-        return Vec::new();
-    };
-    entries
-        .iter()
-        .filter_map(|(_, index)| asset.instances.get((*index)?)?.as_ref())
-        .filter(|object| object.class == MODEL_COMPONENT)
-        .filter_map(|object| {
-            let Some(Stu::Guid(model)) = object.get("m_model") else {
-                return None;
-            };
-            let client_only = object
-                .get("m_breakableConfig")
-                .and_then(|config| asset.resolve(config))
-                .and_then(|config| config.get("m_clientOnly"))
-                .is_some_and(|value| matches!(value, Stu::Int(1) | Stu::UInt(1)));
-            (*model != 0).then_some((*model, client_only))
-        })
+    component_models(asset)
+        .map(|found| (found.model, found.client_only))
         .collect()
 }
 
@@ -725,6 +743,48 @@ impl<'a> Structured<'a> {
         })
     }
 
+    /// Each node's motion type once its breakable zone broke: the highest of
+    /// its physics shapes' ([`BROKEN_MOTION`], node +105,
+    /// `0x7FF78A9CC460`).
+    fn broken_motions(&self, wrappers: &[usize]) -> HashMap<Option<u32>, u8> {
+        let mut out = HashMap::new();
+        for &wrapper in wrappers {
+            if let Some(holder) = self.breakable_holder(wrapper) {
+                let motion = self.byte(&self.fields[holder], BROKEN_MOTION, 1);
+                let node = out.entry(self.node(wrapper)).or_insert(0);
+                *node = motion.max(*node);
+            }
+        }
+        out
+    }
+
+    /// Whether the shape is static once its zone broke: the zone's break
+    /// (`0x7FF78A9D01B0`) removes the node's shapes and, where the game runs
+    /// the physics (bodyset +5848 bit 0), makes them again only on a node of
+    /// motion 3, with `m_B4D8D9BB`, as category 0x80.
+    fn stands_broken(&self, wrapper: usize, broken: &HashMap<Option<u32>, u8>) -> bool {
+        self.breakable_holder(wrapper).is_some_and(|holder| {
+            let fields = &self.fields[holder];
+            broken.get(&self.node(wrapper)) == Some(&3)
+                && self.byte(fields, BROKEN_MOTION, 1) != 0
+                && self.byte(fields, STATIC, 1) != 0
+        })
+    }
+
+    /// The holder of a shape of motion type 2, the bodies that can break.
+    fn breakable_holder(&self, wrapper: usize) -> Option<usize> {
+        (self.byte(&self.fields[wrapper], MOTION, 0) == 2)
+            .then(|| self.reference(wrapper, HOLDER))?
+            .filter(|&holder| self.hashes[holder] == 0xE62A_2EFC)
+    }
+
+    /// The label of the node a shape hangs on, when it names one.
+    fn node(&self, wrapper: usize) -> Option<u32> {
+        self.instance_raw(wrapper, NODE)
+            .filter(|node| node.len() >= 4)
+            .map(|node| u32_at(node, 0).expect("4 bytes"))
+    }
+
     /// The model's nodes: number -> (translation, rotation xyzw, parent).
     fn nodes(&self) -> Result<HashMap<u32, Node>, String> {
         let mut out = HashMap::new();
@@ -897,6 +957,7 @@ struct Model {
     shapes: Vec<Shape>,
     /// Each shape's category ([`Structured::query_category`]).
     categories: Vec<u16>,
+    stands: Vec<Stands>,
     /// The model node each shape hangs on (`m_30F925F4`), when it names one.
     nodes: Vec<Option<u32>>,
     /// That node's place in the model, when the model's node table has it.
@@ -906,6 +967,27 @@ struct Model {
     /// list entry whose motion type isn't 2 has a polytope, capsule or
     /// sphere, or a mesh triangle with a team proxy bit.
     catalogued: bool,
+}
+
+impl Model {
+    fn into_parts(self) -> Vec<ModelPart> {
+        self.categories
+            .into_iter()
+            .zip(self.stands)
+            .zip(self.nodes)
+            .zip(self.places)
+            .zip(self.shapes)
+            .map(
+                |((((category, stands), node), node_place), shape)| ModelPart {
+                    category,
+                    stands,
+                    node,
+                    node_place,
+                    shape,
+                },
+            )
+            .collect()
+    }
 }
 
 /// A6BB550 copies this MDLC table to runtime model+96.
@@ -1053,6 +1135,7 @@ fn read_model_parts(
     let mut model = Model {
         shapes: Vec::new(),
         categories: Vec::new(),
+        stands: Vec::new(),
         nodes: Vec::new(),
         places: Vec::new(),
         catalogued: false,
@@ -1080,14 +1163,17 @@ fn read_model_parts(
         properties: HashMap::new(),
         slots: HashMap::new(),
     };
+    let mut wrappers = Vec::new();
     for item in stu.array(0, SHAPES, 8)? {
         let wrapper = i32_at(item, 0)?;
-        let Some(wrapper) = usize::try_from(wrapper)
-            .ok()
-            .filter(|w| *w < stu.hashes.len())
-        else {
-            continue;
-        };
+        wrappers.extend(
+            usize::try_from(wrapper)
+                .ok()
+                .filter(|w| *w < stu.hashes.len()),
+        );
+    }
+    let broken = stu.broken_motions(&wrappers);
+    for wrapper in wrappers {
         let Some(shape) = stu.reference(wrapper, SHAPE) else {
             continue;
         };
@@ -1103,16 +1189,17 @@ fn read_model_parts(
                 _ => false,
             };
         }
-        let Some(shape_category) = stu.query_category(wrapper, holder) else {
-            continue;
+        let stands_broken = stu.stands_broken(wrapper, &broken);
+        let (shape_category, stands) = match stu.query_category(wrapper, holder) {
+            Some(category) if stands_broken => (category, Stands::Always),
+            Some(category) => (category, Stands::UntilBroken),
+            None if stands_broken && !static_only => (0x80, Stands::OnceBroken),
+            None => continue,
         };
         if static_only && shape_category & 0x1081 == 0 {
             continue;
         }
-        let node = stu
-            .instance_raw(wrapper, NODE)
-            .filter(|node| node.len() >= 4)
-            .map(|node| u32_at(node, 0).expect("4 bytes"));
+        let node = stu.node(wrapper);
         let frame = node.and_then(|node| node_frame(&table, Some(node)));
         let mask = if static_only && !native_flags {
             stu.mask(holder)?
@@ -1205,6 +1292,7 @@ fn read_model_parts(
                 _ => mask & MOVER != 0,
             };
             model.categories.push(shape_category);
+            model.stands.push(stands);
             model.nodes.push(node);
             model.places.push(frame);
             model.shapes.push(match frame {
