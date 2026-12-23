@@ -1358,9 +1358,13 @@ impl Combat {
                 instigator: shooter.source,
             });
         }
-        let hit = self.apply_impact(
-            scene, shooter, shot_frame, world_tick, context, &impact, None,
-        );
+        let hit = if self.aura_makes_change(scene, ray.hit.aura, impact.entity) {
+            None
+        } else {
+            self.apply_impact(
+                scene, shooter, shot_frame, world_tick, context, &impact, None,
+            )
+        };
         self.apply_direct_force(scene, shooter, &impact, direct_volley, context.tick);
         Ok(hit)
     }
@@ -1951,15 +1955,22 @@ impl Combat {
             if impact.damage > 0.0 && self.enemy_of(scene, shooter, impact.entity) {
                 flight.strike(impact.critical);
             }
-            hits.extend(self.apply_impact(
-                scene,
-                shooter,
-                context.tick,
-                Some(context.tick),
-                context,
-                impact,
-                flight.launch_modifiers(),
-            ));
+            let aura = step
+                .direct_auras
+                .iter()
+                .find(|(body, _)| *body == impact.entity)
+                .map(|&(_, aura)| aura);
+            if !self.aura_makes_change(scene, aura, impact.entity) {
+                hits.extend(self.apply_impact(
+                    scene,
+                    shooter,
+                    context.tick,
+                    Some(context.tick),
+                    context,
+                    impact,
+                    flight.launch_modifiers(),
+                ));
+            }
             self.apply_direct_force(scene, shooter, impact, flight.direct_volley(), context.tick);
         }
         if let Some(end) = &step.end {
@@ -2238,6 +2249,18 @@ impl Combat {
         self.apply_bot_impact(
             scene, shooter, shot_frame, world_tick, context, impact, launched,
         )
+    }
+
+    /// Whether the aura a direct hit puts on the body `entity` makes the
+    /// hit's health change itself ([`lucy_script::graph::Aura`]
+    /// `takes_amount`: Ana's darts, whose `0B95` deals or heals the 70 over
+    /// half a second). Auras run on bodies only, so a barrier or a turret
+    /// takes the hit's own amount.
+    fn aura_makes_change(&self, scene: &PreparedScene, aura: Option<u64>, entity: u32) -> bool {
+        aura.and_then(|aura| scene.graphs().aura(aura))
+            .is_some_and(|aura| aura.takes_amount)
+            && (self.players.iter().any(|slot| slot.target.body == entity)
+                || scene.bots().iter().any(|bot| bot.entity == entity))
     }
 
     fn apply_direct_force(
