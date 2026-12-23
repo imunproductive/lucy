@@ -818,6 +818,43 @@ rule("Place {index}")
         for kind in 0..2 {
             gaps[kind] = gaps[kind].max(last.saturating_sub(seen[kind]));
         }
+        // TEMPORARY
+        for (index, &tick) in watcher.ticks.iter().enumerate() {
+            let records = &watcher.datagrams[index].1;
+            if (first..=last).contains(&tick)
+                && !records
+                    .iter()
+                    .any(|record| record.entity == self.payload && record.movement)
+            {
+                let at = self
+                    .samples
+                    .iter()
+                    .find(|sample| tick_at(Duration::from_secs_f64(sample.time)) >= tick)
+                    .map_or(0.0, |sample| sample.payload.distance);
+                println!(
+                    "no movement at tick {tick}, {at} m: {:?}, messages {:?}",
+                    records
+                        .iter()
+                        .map(|record| format!(
+                            "{:08X}{}{}{}",
+                            record.entity,
+                            if record.is_create() { " create" } else { "" },
+                            if record.script.is_some() {
+                                " script"
+                            } else {
+                                ""
+                            },
+                            if record.movement { " movement" } else { "" }
+                        ))
+                        .collect::<Vec<_>>(),
+                    watcher.datagrams[index]
+                        .0
+                        .iter()
+                        .map(|message| message.id)
+                        .collect::<Vec<_>>()
+                );
+            }
+        }
         gaps
     }
 }
@@ -925,10 +962,12 @@ fn slow_an_escort_match_runs_to_the_delivery_on_its_graphs() {
 #[ignore = "slow: a whole Hybrid match on the virtual clock with two bodies; requires an Overwatch 1.74 install (LUCY_GAME_DIR)"]
 fn slow_a_hybrid_match_runs_to_the_delivery_on_its_graphs() {
     const BARRIER: f64 = 8.1;
+    const AWAY: f64 = 60.0;
     let mut played = Played::start(KINGS_ROW, HYBRID, |map, track| {
         let point = map.objectives_of(ObjectiveKind::Point).next().unwrap();
         let [x, y, z] = point.position;
-        vec![[x, y + 0.3, z], above(track, BARRIER)]
+        // Off the payload's 7 m while it drives itself, then onto it.
+        vec![[x, y + 0.3, z], above(track, AWAY), above(track, BARRIER)]
     });
     played.press();
     let on_point = played.server.now().as_secs_f64();
@@ -943,6 +982,7 @@ fn slow_a_hybrid_match_runs_to_the_delivery_on_its_graphs() {
         captured - on_point
     );
     played.checkpoint(0, 0.0, 180.0);
+    played.press();
     played.until("the barrier", 30.0, |played| {
         let samples = &played.samples;
         let at = samples.last().unwrap().payload.distance;

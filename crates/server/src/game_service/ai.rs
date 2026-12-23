@@ -539,49 +539,6 @@ impl RoomState {
         let placed = world.entity(0x8000_0000 | payload.placeable)?;
         let variables = placed.entity_variables();
         let value = |id: u32| variables.get(&id).map_or(0.0, to_float);
-        // TEMPORARY TRACE
-        if let Some(snapshot) = placed.snapshot() {
-            use std::sync::Mutex;
-            static LAST: Mutex<String> = Mutex::new(String::new());
-            let mut line = format!(
-                "e {:?} ",
-                [699u32, 10548, 435].map(|id| variables.get(&id).cloned())
-            );
-            for item in snapshot
-                .instances
-                .values()
-                .filter(|item| item.graph == 0x1225)
-            {
-                line += &format!(
-                    "{:?} ",
-                    [
-                        953u32, 3573, 13185, 1362, 2190, 10548, 3572, 2446, 1975, 687, 12580, 12582
-                    ]
-                    .map(|id| item.variables.get(&id).cloned())
-                );
-            }
-            for waypoint in [1538u32, 1289] {
-                if let Some(at) = world.entity(0x8000_0000 | waypoint) {
-                    line += &format!(
-                        "| {waypoint} {} {} {:?} {:?} {:?}",
-                        at.running(),
-                        at.complete(),
-                        at.fault(),
-                        at.entity_variables(),
-                        at.snapshot().map(|snapshot| snapshot
-                            .instances
-                            .values()
-                            .map(|item| (item.graph, item.variables.clone()))
-                            .collect::<Vec<_>>())
-                    );
-                }
-            }
-            let mut last = LAST.lock().unwrap();
-            if *last != line {
-                println!("TRACE {} m: {line}", value(479));
-                *last = line;
-            }
-        }
         Some(super::PayloadSample {
             position: placed.position,
             distance: value(479),
