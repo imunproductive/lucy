@@ -159,18 +159,20 @@ impl Controller {
 
     /// Start `0C90` on the player's controller entity `entity` at world
     /// tick `tick` ([`lucy_script::controller`]): the player of team
-    /// `team` who may play the catalog's `heroes`.
+    /// `team`, an AI or not, who may play the catalog's `heroes`.
     pub fn start_script(
         &self,
         graphs: Arc<GraphStore>,
         entity: u32,
         team: u8,
+        ai: bool,
         heroes: &HeroCatalog,
         tick: u32,
     ) -> Result<ControllerScript, InitFault> {
         let mut world = ControllerWorld::new(graphs, self.mode, entity, self.unknowns);
         world.ruleset = self.ruleset;
         world.team = Some(i64::from(team));
+        world.ai = ai;
         world.heroes = heroes
             .heroes()
             .map(|hero| PlayableHero {

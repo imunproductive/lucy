@@ -110,9 +110,7 @@ use crate::{
         ModifierTimeline, MovementModifiers, TAKE_OFF, VectorModifier, VectorModifierTimeline,
         VelocityChange, VelocityElement, ViewLimitTimeline, hold_view, narrow,
     },
-    mover::posture::{
-        CROUCHED, IN_AIR, JUMPED, NOT_GROUND_UNDER, Posture, PostureStep, TOUCHING, snap,
-    },
+    mover::posture::{IN_AIR, JUMPED, NOT_GROUND_UNDER, Posture, PostureStep, TOUCHING, snap},
     mover::profiles::{Profile, ProfileTimeline},
     mover::settings::MoverSettings,
     nav::Navigation,
@@ -124,6 +122,7 @@ use lucy_wire::{
 };
 pub use move_to::{MoveEnd, MoveKey, MoveTo, Speed};
 pub use path_walk::PathWalk;
+pub use posture::CROUCHED;
 pub use rise::{DeathZones, Rise};
 pub use turn::Turn;
 

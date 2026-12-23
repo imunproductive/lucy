@@ -20,7 +20,7 @@
 //!   difficulty profile of the body's AI entity
 //!   (`lucy_script::ai_definitions`; Soldier: 76's rifle 4, 10 and 20
 //!   against the player's 20);
-//! - rule 124: the AI heroes are Roadhog, Zarya, Bastion, McCree (Cassidy),
+//! - rule 124: the AI heroes are Roadhog, Zarya, Bastion, Cassidy,
 //!   Mei, Reaper, Soldier: 76, Sombra, Torbjörn, Ana, Lúcio and Zenyatta
 //!   (ow1-preservation's 2018 list has nine of them; the twelve are used);
 //! - rule 127: bots jump only to get around and use no movement abilities
@@ -47,21 +47,37 @@ pub const ABILITY_2: u32 = 0x10;
 /// The angle units of a command: a turn is 65536.
 const ANGLE_UNITS: f64 = 65536.0 / TAU;
 
-/// Rule 124: the heroes the AI plays, by their 1.74 names.
-pub const ROSTER: [&str; 12] = [
-    "Roadhog",
-    "Zarya",
-    "Bastion",
-    "McCree",
-    "Mei",
-    "Reaper",
-    "Soldier: 76",
-    "Sombra",
-    "Torbjörn",
-    "Ana",
-    "Lúcio",
-    "Zenyatta",
-];
+/// A hero the AI plays: his `075` GUID and his name in 1.74.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RosterHero {
+    pub guid: u64,
+    pub name: &'static str,
+}
+
+/// Rule 124: the heroes the AI plays, those whose `STUHero.m_906C3711` is
+/// above 0.
+pub const ROSTER: [RosterHero; 12] = {
+    const fn hero(index: u64, name: &'static str) -> RosterHero {
+        RosterHero {
+            guid: 0x02e0_0000_0000_0000 | index,
+            name,
+        }
+    }
+    [
+        hero(0x40, "Roadhog"),
+        hero(0x68, "Zarya"),
+        hero(0x15, "Bastion"),
+        hero(0x42, "Cassidy"),
+        hero(0xdd, "Mei"),
+        hero(0x02, "Reaper"),
+        hero(0x6e, "Soldier: 76"),
+        hero(0x12e, "Sombra"),
+        hero(0x06, "Torbjörn"),
+        hero(0x13b, "Ana"),
+        hero(0x79, "Lúcio"),
+        hero(0x20, "Zenyatta"),
+    ]
+};
 
 /// ow1-preservation: each AI of a team leaves its spawn 1.5 s after the one
 /// before.
@@ -213,15 +229,12 @@ impl Random {
 }
 
 /// The heroes of `count` AIs of a team: roster heroes in a random order,
-/// each once (Quick Play's limit of one per hero and team) and none a
-/// player of the team already plays (`taken`), again from the start of the
-/// roster when the team needs more.
-pub fn pick_heroes(count: usize, taken: &[&str], random: &mut Random) -> Vec<&'static str> {
-    let mut free: Vec<&'static str> = ROSTER
-        .iter()
-        .copied()
-        .filter(|hero| !taken.contains(hero))
-        .collect();
+/// each once, again from the start of the roster when the team needs more.
+/// A player may play the hero of an AI beside him: the controller graph's
+/// hero limit leaves the AIs out (`lucy_script::controller`,
+/// `ControllerWorld::ai`).
+pub fn pick_heroes(count: usize, random: &mut Random) -> Vec<RosterHero> {
+    let mut free = ROSTER.to_vec();
     let mut picks = Vec::with_capacity(count);
     while picks.len() < count {
         if free.is_empty() {
