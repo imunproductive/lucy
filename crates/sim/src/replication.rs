@@ -484,7 +484,9 @@ pub trait OwnerBodyRuntime: Send {
     /// A native revival places the mover before its health/death watches
     /// and revive-message actions run. Their position/heading reads must
     /// see that pose, not the corpse's last scripted command.
-    fn placed(&mut self, _pose: Movement) {}
+    fn placed(&mut self, _pose: Movement) -> io::Result<()> {
+        Ok(())
+    }
 
     /// An aura comes on the body or goes off it (`vm/auras.rs` in
     /// `lucy_script`): a hit's, or an ApplyAura's.
@@ -6280,13 +6282,11 @@ impl WorldDelivery {
         self.respawn_hero = None;
         let pose = self.mover.as_ref().map(Mover::pose);
         if let Some(script) = &mut self.body_script {
-            if let Some(pose) = pose {
-                script.runtime.placed(pose);
-            }
+            let placed = pose.map_or(Ok(()), |pose| script.runtime.placed(pose));
             if let Some(vitals) = script.runtime.vitals_mut() {
                 vitals.revive();
             }
-            if let Err(error) = script.runtime.health_changed() {
+            if let Err(error) = placed.and_then(|()| script.runtime.health_changed()) {
                 self.drop_failed_script(&error.to_string());
             }
         } else if let Some(vitals) = &mut self.plain_vitals {
@@ -6336,6 +6336,24 @@ impl WorldDelivery {
             && let Some(script) = self.body_script.as_mut()
         {
             ends.extend(script.runtime.take_message_ends());
+        }
+        ends
+    }
+
+    /// Whether his body's script holds the message `end` names to its
+    /// target now ([`OwnerBodyRuntime::held_sends`]).
+    pub fn holds_send(&self, end: &MessageEnd) -> bool {
+        self.body_script.as_ref().is_some_and(|script| {
+            script.id.entity == end.sender && script.runtime.held_sends().contains(end)
+        })
+    }
+
+    /// The ends of what he holds as he leaves the match: his body goes, and
+    /// its sends with it (his `08AE` to the capture point he stands on).
+    pub fn end_sends(&mut self) -> Vec<MessageEnd> {
+        let mut ends = self.take_message_ends();
+        if let Some(script) = &self.body_script {
+            ends.extend(script.runtime.held_sends());
         }
         ends
     }

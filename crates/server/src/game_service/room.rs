@@ -695,13 +695,21 @@ impl RoomState {
 
     fn retire(&mut self, connection: u32) {
         self.homeward.remove(&connection);
-        self.peers.shift_remove(&connection);
+        self.remove_peer(connection);
         if let Some(slot) = self.seats.remove(&connection) {
             self.room.players[slot].gone = true;
             self.room.remaining -= 1;
             if self.room.closed() {
                 self.close();
             }
+        }
+    }
+
+    /// A player's bodies go with him, and what they held to other entities
+    /// ends.
+    pub(super) fn remove_peer(&mut self, connection: u32) {
+        if let Some(mut peer) = self.peers.shift_remove(&connection) {
+            self.room.backlog.end(peer.world.end_sends());
         }
     }
 

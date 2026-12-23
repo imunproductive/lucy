@@ -3245,6 +3245,12 @@ impl Component {
         })
     }
 
+    /// The match placed the body (a revival at its spawn): its area
+    /// residencies are where it stands now (`vm/residency.rs`).
+    pub fn placed(&mut self, world: &mut impl World) -> Result<(), InitFault> {
+        self.run(erase(world), |vm| vm.refresh_area_residencies())
+    }
+
     /// Native current/maximum and per-kind pool reads changed in this world.
     pub fn health_changed(&mut self, world: &mut impl World) -> Result<(), InitFault> {
         self.natives_changed(HEALTH_NATIVE_READS, world)

@@ -546,6 +546,14 @@ impl ModeRunner {
         }
     }
 
+    /// Whether the graph holds the message `end` names to its target now.
+    pub fn holds_send(&self, end: &MessageEnd) -> bool {
+        match self {
+            Self::Graph { script, .. } => script.holds_send(end),
+            Self::HandBuilt { .. } => false,
+        }
+    }
+
     /// The new parameters of the graph's persistent sends that other
     /// entities still hold, since the last call, for the match to route
     /// after its messages ([`crate::messages::deliver_updates`]).

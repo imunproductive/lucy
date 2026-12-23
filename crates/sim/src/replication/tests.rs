@@ -3656,6 +3656,7 @@ fn the_script_settings_are_the_hero_settings_server_nodes_read() {
     assert_eq!(table, expected);
 }
 
+mod capture_point;
 mod hero_moves;
 mod hero_select;
 mod hero_switch;

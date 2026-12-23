@@ -1476,6 +1476,12 @@ impl ModeScript {
         ends
     }
 
+    /// Whether the mode entity's graphs hold the message `end` names to its
+    /// target now ([`Component::held_sends`]).
+    pub fn holds_send(&self, end: &MessageEnd) -> bool {
+        self.component.held_sends().contains(end)
+    }
+
     /// The new parameters of the graphs' persistent sends that other
     /// entities still hold ([`World::update_message`]), for the match to
     /// route. The entities the mode entity made get none.

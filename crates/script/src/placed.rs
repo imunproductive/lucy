@@ -238,6 +238,14 @@ impl PlacedEntity {
         self.component.as_ref()?.snapshot()
     }
 
+    /// Whether its graphs hold the message `end` names to its target now
+    /// ([`Component::held_sends`]).
+    pub fn holds_send(&self, end: &MessageEnd) -> bool {
+        self.component
+            .as_ref()
+            .is_some_and(|component| component.held_sends().contains(end))
+    }
+
     /// Its entity variables as other entities read them (`#E.id(N)`): the
     /// stored ones with the stacked ones over them.
     pub fn entity_variables(&self) -> Variables {

@@ -523,7 +523,7 @@ impl RoomState {
             .map(|(&connection, _)| connection);
         if let Some(connection) = seated {
             self.seats.remove(&connection);
-            self.peers.shift_remove(&connection);
+            self.remove_peer(connection);
         }
     }
 
