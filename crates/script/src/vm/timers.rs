@@ -223,6 +223,10 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                         let node = self.graph(id).state(usize::from(raw)).expect("selector");
                         self.update_placement(key, node)?;
                     }
+                    Some(StateKind::FreePlace(found)) => {
+                        let node = self.graph(id).state(usize::from(raw)).expect("search");
+                        self.update_free_place(key, node, found)?;
+                    }
                     Some(StateKind::Shockwave) => self.update_shockwave(key)?,
                     Some(StateKind::FilterArray) => self.refresh_filter_array(key)?,
                     Some(StateKind::Hover) => {
@@ -983,6 +987,11 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         }
         if kind == StateKind::Anim && parameter == 1 {
             self.follow(key.instance, node, "m_A3B86BB0", Some(key), 0)?;
+        }
+        if let StateKind::Teleport(teleport) = kind
+            && parameter == 1
+        {
+            self.machine.motions.push(teleport.motion());
         }
         if kind == StateKind::ChaseVar && parameter == CHASE_ARRIVAL {
             self.chase_arrived(key, node)?;

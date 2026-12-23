@@ -1609,7 +1609,12 @@ impl<'a> SnapshotEncoder<'a> {
                             .get(&binding.instance)
                             .and_then(|instance| instance.states.get(&binding.raw_state))
                             .is_some_and(|state| {
-                                matches!(state.kind, StateKind::Ray | StateKind::Placement { .. })
+                                matches!(
+                                    state.kind,
+                                    StateKind::Ray
+                                        | StateKind::Placement { .. }
+                                        | StateKind::FreePlace(_)
+                                )
                             })
                 };
                 if projected_links.len() == bindings.len() && bindings.iter().all(own) {
@@ -1692,7 +1697,8 @@ impl<'a> SnapshotEncoder<'a> {
                     | (StateKind::GrappleCast, 0 | 1)
                     | (StateKind::Ray, 0..=3)
                     | (StateKind::Anim, 0..=12)
-                    | (StateKind::Placement { .. }, 0..=6) => true,
+                    | (StateKind::Placement { .. }, 0..=6)
+                    | (StateKind::FreePlace(_), 0..=1) => true,
                     _ => return Err(invalid()),
                 },
                 _ => return Err(invalid()),
@@ -3315,6 +3321,16 @@ fn state_payload(
         (StateKind::Rewind { end_ms, frames }, Some("time16+s64")) => StatePayload::from([
             ("end".into(), Value::Integer(i64::try_from(end_ms).ok()?)),
             ("frames".into(), Value::Integer(i64::from(frames))),
+        ]),
+        // A teleport (`codecs.rs` `project_two_vectors`): when it ends and
+        // where to. The second vector (`+0x1C0`) and the flag stay as its
+        // begin clears them.
+        (StateKind::Teleport(teleport), Some("two_vectors+s64")) => StatePayload::from([
+            (
+                "end".into(),
+                Value::Integer(i64::try_from(teleport.end_ms).ok()?),
+            ),
+            ("first".into(), Value::Vector(teleport.position())),
         ]),
         (StateKind::LogicalButton { .. }, Some("button")) => StatePayload::from([(
             "counter".into(),

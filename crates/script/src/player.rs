@@ -40,9 +40,14 @@ use crate::{
     wire::{Value, Variables},
 };
 use lucy_content::maps::TUTORIAL_MODE;
-use lucy_physics::mover::{
-    ground_walk::GroundWalk, landing::LandingSearch, movement_restarted, sample_movement_flags,
-    trial::TrialMove,
+use lucy_physics::{
+    contact::world::SceneFilter,
+    mover::{
+        ground_walk::GroundWalk,
+        landing::LandingSearch,
+        movement_restarted, sample_movement_flags,
+        trial::{PlacedCapsule, TrialMove},
+    },
 };
 use lucy_wire::entity::{GAME_MODE_ENTITY, Movement};
 
@@ -1024,6 +1029,27 @@ impl World for PlayerWorld {
         }
         let category = self.map_rays.as_deref()?.map_mask(profile);
         self.trial.as_ref()?.landing(category, search).ok()
+    }
+
+    /// The push-out in the body's own world.
+    fn make_room(
+        &self,
+        site: Site,
+        place: [f32; 3],
+        capsule: PlacedCapsule,
+        profile: Option<u64>,
+    ) -> Option<Option<[f32; 3]>> {
+        if !self.is_player_site(site) {
+            return None;
+        }
+        let map = self.map_rays.as_deref()?;
+        let filter = SceneFilter {
+            mask: map.map_mask(profile),
+            bodies: map.body_mask(profile),
+            group: 0,
+            skip_mask: false,
+        };
+        self.trial.as_ref()?.make_room(place, capsule, filter).ok()
     }
 
     /// The map's areas ([`Self::volumes`]): the capture area aura's `0F00`

@@ -559,6 +559,7 @@ fn facing_natives_read_the_body_yaw_and_pitch() {
         Value::Vector([0.0, 1.0, 0.0])
     );
     assert_eq!(read("STU_C8C4C20D", &mut world), Value::Float(90.0));
+    assert_eq!(read("STU_CC53F52B", &mut world), Value::Float(90.0));
     world.facing.insert(BODY, [-32768, 0]);
     assert_eq!(read("STU_C8C4C20D", &mut world), Value::Float(-180.0));
     world.facing.insert(BODY, [0, 0]);
@@ -567,6 +568,15 @@ fn facing_natives_read_the_body_yaw_and_pitch() {
     assert_eq!(
         evaluate(&query("STU_C8C4C20D", "m_entity", var(1)), &mut world),
         Err(EvalError::UnsupportedConfig("STU_C8C4C20D".into()))
+    );
+    world.variables.insert(1, Value::Entity(0));
+    assert_eq!(
+        evaluate(&query("STU_CC53F52B", "m_entity", var(1)), &mut world),
+        Ok(Value::Float(0.0))
+    );
+    assert_eq!(
+        evaluate(&query("STU_0F9E2904", "m_81A364DE", var(1)), &mut world),
+        Ok(Value::Vector([0.0; 3]))
     );
 }
 

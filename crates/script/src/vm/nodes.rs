@@ -1394,6 +1394,8 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             "STU_FBFF5DE7" => StateKind::WallCheck,
             "STU_96F571ED" => StateKind::AreaResidency,
             "STU_4C96470A" => StateKind::Landing,
+            "STU_C3CA88AA" => StateKind::FreePlace(teleport::FreePlace::default()),
+            "STU_746F8777" => StateKind::Teleport(teleport::Teleport::default()),
             "STU_43DB06B1" => StateKind::Placement {
                 frozen: 0,
                 result: placement::PlacementResult::default(),
@@ -1636,6 +1638,8 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             StateKind::AreaResidency => self.begin_area_residency(key, node)?,
             StateKind::Landing => self.begin_landing(key, node)?,
             StateKind::Placement { .. } => self.begin_placement(key, node, depth)?,
+            StateKind::FreePlace(_) => self.begin_free_place(key, node, depth)?,
+            StateKind::Teleport(_) => self.begin_teleport(key, node)?,
             StateKind::ViewLimits { .. } => self.refresh_view_limits(key),
             StateKind::Shockwave => self.begin_shockwave(key, node)?,
             StateKind::ModifyHealth { .. } => self.begin_modify_health(key, node)?,

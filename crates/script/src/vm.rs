@@ -43,6 +43,7 @@ mod stats;
 mod statuses;
 mod switches;
 mod targets;
+pub mod teleport;
 mod time_scale;
 mod timers;
 mod track;
@@ -684,6 +685,9 @@ pub trait MapRays: fmt::Debug + Send + Sync {
     /// the default profile) meets.
     fn map_mask(&self, profile: Option<u64>) -> u16;
 
+    /// The body categories it meets, as [`Self::map_mask`].
+    fn body_mask(&self, profile: Option<u64>) -> u16;
+
     /// Native selector casts retain the hit entity and scene flags and
     /// accept an exact radius and exclusion list. None means unavailable.
     fn placement_cast(
@@ -1175,6 +1179,20 @@ pub trait World {
         _search: &lucy_physics::mover::landing::LandingSearch,
         _profile: Option<u64>,
     ) -> Option<Option<[f64; 3]>> {
+        None
+    }
+
+    /// Where `capsule` fits when pushed out of what it overlaps at `place`,
+    /// meeting the world as ray profile `profile` does
+    /// ([`TrialMove::make_room`](lucy_physics::mover::trial::TrialMove::make_room)):
+    /// Some(None) when nowhere near. None: unknown here.
+    fn make_room(
+        &self,
+        _site: Site,
+        _place: [f32; 3],
+        _capsule: lucy_physics::mover::trial::PlacedCapsule,
+        _profile: Option<u64>,
+    ) -> Option<Option<[f32; 3]>> {
         None
     }
 
@@ -1811,6 +1829,12 @@ pub enum Motion {
     EndRewind { seconds: f32 },
     /// An element of a velocity action (`STU_FF3471E9`) for the next pose.
     Velocity(VelocityElement),
+    /// The body stands at `position` at rest from now on, facing `yaw`
+    /// (movement units) when given (`STU_746F8777`).
+    Teleport {
+        position: [f64; 3],
+        yaw: Option<i32>,
+    },
 }
 
 /// Where a graph puts a body ([`World::move_body`]): its place and, when
@@ -1944,6 +1968,11 @@ pub enum StateKind {
     /// A placement selector's landing search (`STU_4C96470A`,
     /// `vm/landing.rs`): it searches each tick while its gate holds.
     Landing,
+    /// The search for a free place for a capsule (`STU_C3CA88AA`,
+    /// `vm/teleport.rs`) and what it found last.
+    FreePlace(teleport::FreePlace),
+    /// A teleport (`STU_746F8777`, `vm/teleport.rs`).
+    Teleport(teleport::Teleport),
     /// Native `STU_43DB06B1` selector: frozen byte and retained outputs.
     Placement {
         frozen: u8,

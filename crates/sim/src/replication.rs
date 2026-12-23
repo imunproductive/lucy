@@ -7891,6 +7891,7 @@ pub(crate) fn start_motions(mover: &mut Mover, motions: Vec<Motion>, dt: f64) {
             Motion::Rewind { key, config } => mover.rewind(key, config, dt),
             Motion::EndRewind { seconds } => mover.end_rewind(seconds),
             Motion::Velocity(element) => mover.act_on_velocity(element),
+            Motion::Teleport { position, yaw } => mover.teleport(position, yaw),
         }
     }
 }

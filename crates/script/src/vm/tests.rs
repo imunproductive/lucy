@@ -20,6 +20,7 @@ mod move_to;
 mod placement;
 mod rays;
 mod recall;
+mod teleport;
 mod track;
 mod voice;
 
