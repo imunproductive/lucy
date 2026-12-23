@@ -328,7 +328,10 @@ fn tracer_blinks_spends_charges_and_recalls() {
         tracer.idle(10, open);
         assert_eq!(tracer.charges(), left);
     }
-    // No charge: the press doesn't move her.
+    // The third ends in the air over an edge: she falls and slides off it.
+    // Once she stands, a press without a charge doesn't move her.
+    tracer.idle(60, open);
+    assert_eq!(tracer.velocity(), [0.0; 3]);
     let spent = tracer.position();
     tracer.press(BLINK, open);
     tracer.idle(10, open);
@@ -362,31 +365,28 @@ fn tracer_blinks_spends_charges_and_recalls() {
         tracer.idle(1, open);
     }
     let walked = tracer.position();
-    let mut began = None;
     tracer.step(Command {
         yaw: open,
         buttons: RECALL,
         ..Command::default()
     });
     let press = tracer.frame;
+    // The wind-up ends at once: the rewind starts with the press.
+    let (start_ms, kind) = tracer
+        .rewind()
+        .map(|state| (state.start_ms, state.kind))
+        .unwrap();
     let then = {
         let recorder = tracer.world.mover.as_ref().unwrap().recorder().unwrap();
         recorder.samples()[recorder.cursor(3.0).unwrap()]
             .movement
             .position
     };
-    for _ in 0..120 {
-        if began.is_none() {
-            began = tracer
-                .rewind()
-                .map(|state| (tracer.frame, state.start_ms, state.kind));
-        }
+    while tracer.rewind().is_some() {
         tracer.idle(1, open);
     }
-    // The wind-up ends at once: the rewind starts with the press.
-    let (frame, start_ms, kind) = began.unwrap();
-    assert_eq!(frame, press);
-    assert!(tracer.rewind().is_none());
+    // 900 ms end within the 56th frame after the press.
+    assert_eq!(tracer.frame, press + 56);
     // Zero selects the observed normal owner no-copy path. The real 10 Hz
     // recorder, not a rounded command-frame window, supplies the target.
     assert_eq!(
@@ -396,9 +396,14 @@ fn tracer_blinks_spends_charges_and_recalls() {
             frames: 0
         }
     );
+    // The last playback frame stands at 896 of 900 ms: the sine curve is
+    // 5e-5 short of its end there, 0.1 mm for each 2 m of the way, less
+    // than half a step of the position grid. The end itself moves nobody
+    // (7FE0E0), so afterwards she is free to slide from there.
     let back = tracer.position();
     assert!(horizontal(back, walked) > 1.0);
-    assert_eq!([back[0], back[2]], [then[0], then[2]]);
+    let grid = |position: [f64; 3]| [0, 2].map(|axis| (position[axis] * 1024.0).round());
+    assert_eq!(grid(back), grid(then));
 }
 
 /// Blink stops at the wall the mover meets, short of 7.5 m.

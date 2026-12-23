@@ -1,7 +1,7 @@
 //! Soldier: 76's mover on the Practice Range as a match starts with it, its
 //! breakable desks and monitors whole: `RealMapTests` and `PropTests` of
 //! `tests/test_game_mover.py`, the corpus of Python movement records, and
-//! Tracer's Blinks as the client solved them.
+//! Tracer's Blinks as the client solved them (on Hanamura too).
 //! They were tests of `lucy_physics` on the map's collision cache, which
 //! doesn't have the props that break, nor the surfaces that only other
 //! categories meet (Blink's clearance cast asks for 0x40).
@@ -28,8 +28,23 @@ struct Map(PreparedScene);
 
 impl Map {
     fn practice_range() -> Self {
+        Self::prepared(GameMap::practice_range())
+    }
+
+    /// Hanamura as an Assault match starts with it.
+    fn hanamura() -> Self {
+        let data = lucy_testkit::runtime_dir().join("data");
+        let catalog = lucy_content::maps::MapCatalog::load(&data)
+            .unwrap()
+            .with_modes(GameModes::load(data.join(MODES_FILE)).unwrap());
+        let mode = crate::match_flow::ASSAULT;
+        let map = catalog.game_map(HANAMURA, mode, "Assault", false, &[6, 6]);
+        Self::prepared(map.unwrap())
+    }
+
+    fn prepared(map: GameMap) -> Self {
         let assets = SceneAssets::load(lucy_testkit::runtime_dir()).unwrap();
-        Self(assets.prepare(GameMap::practice_range()).unwrap())
+        Self(assets.prepare(map).unwrap())
     }
 
     fn contacts(&self) -> &Arc<ContactWorld> {
@@ -324,15 +339,39 @@ fn practice_range_player_movement_records_match_python() {
     );
 }
 
-/// The client's own Blinks (B61930's arguments and result, as float bits):
-/// one with its rollback replay, one in a jump, one against a wall in the
+const HANAMURA: u64 = 0x0800_0000_0000_0165;
+
+/// A Blink of the client's own: B61930's capsule centre, feet, forward,
+/// throttle and movement flags, and the feet it returned, as float bits.
+type SolvedBlink = ([u32; 3], [u32; 3], [u32; 3], [u32; 3], u32, [u32; 3]);
+
+fn assert_blinks_end_where_the_client_solved_them(map: &Map, guid: u64, cases: &[SolvedBlink]) {
+    let cells = AiCells::load(ai_cells::file(&lucy_testkit::runtime_dir(), guid)).unwrap();
+    let ends: Vec<_> = cases
+        .iter()
+        .map(|&(origin, feet, forward, throttle, flags, _)| {
+            let input = BlinkInput {
+                origin: origin.map(f32::from_bits),
+                feet: feet.map(f32::from_bits),
+                forward: forward.map(f32::from_bits),
+                throttle: throttle.map(f32::from_bits),
+                flags,
+            };
+            tracer_blink(map.contacts(), &cells, input)
+        })
+        .collect();
+    let solved: Vec<_> = cases
+        .iter()
+        .map(|case| case.5.map(f32::from_bits))
+        .collect();
+    assert_eq!(ends, solved);
+}
+
+/// One with its rollback replay, one in a jump, one against a wall in the
 /// air and one diagonal on the ground.
 #[test]
 #[ignore = "requires the derived 104319 data and AI cells"]
 fn tracer_blinks_end_where_the_client_solved_them() {
-    let map = Map::practice_range();
-    let guid = GameMap::practice_range().map_guid;
-    let cells = AiCells::load(ai_cells::file(&lucy_testkit::runtime_dir(), guid)).unwrap();
     let cases = [
         (
             [0x425a4300, 0x3fc00100, 0x42289700],
@@ -375,15 +414,99 @@ fn tracer_blinks_end_where_the_client_solved_them() {
             [0x426a7194, 0x3f8c0037, 0x41c87529],
         ),
     ];
-    for (origin, feet, forward, throttle, flags, expected) in cases {
-        let input = BlinkInput {
-            origin: origin.map(f32::from_bits),
-            feet: feet.map(f32::from_bits),
-            forward: forward.map(f32::from_bits),
-            throttle: throttle.map(f32::from_bits),
-            flags,
-        };
-        let end = tracer_blink(map.contacts(), &cells, input);
-        assert_eq!(end.map(f32::to_bits), expected);
-    }
+    let guid = GameMap::practice_range().map_guid;
+    assert_blinks_end_where_the_client_solved_them(&Map::practice_range(), guid, &cases);
+}
+
+/// Recorded on Hanamura (`refs/evidence/PharahEmote/tracer-1/blinks.json`,
+/// with every point of the paths the client tried): ahead, left, back onto
+/// a ledge, right in the air, into a wall, along a slanted one, into the
+/// wall from the air twice, into a narrow place from the air, and left in
+/// the air.
+#[test]
+#[ignore = "requires the derived 104319 data and AI cells"]
+fn tracer_blinks_end_where_the_client_solved_them_on_hanamura() {
+    let cases = [
+        (
+            [0x41c00000, 0x3f000200, 0xc0b6d000],
+            [0x41c00000, 0x00000000, 0xc0b6d000],
+            [0x00000000, 0x00000000, 0x3f800000],
+            [0x00000000, 0x00000000, 0x3f800000],
+            0x1000000,
+            [0x41c00000, 0x00000000, 0x3fe4c004],
+        ),
+        (
+            [0x41b67800, 0x3f000200, 0xc0e00000],
+            [0x41b67800, 0x00000000, 0xc0e00000],
+            [0x00000000, 0x00000000, 0x3f800000],
+            [0xbf800000, 0x00000000, 0x00000000],
+            0x1000000,
+            [0x4174f000, 0xbf73889c, 0xc0e00000],
+        ),
+        (
+            [0x416fa800, 0xbef9fc00, 0xc1096800],
+            [0x416fa800, 0xbf7d0000, 0xc1096800],
+            [0x00000000, 0x00000000, 0x3f800000],
+            [0x80000000, 0x00000000, 0xbf800000],
+            0x1000000,
+            [0x416fa800, 0x3d712b20, 0xc180b400],
+        ),
+        (
+            [0x4180bc00, 0x3fb6a100, 0xc182be00],
+            [0x4180bc00, 0x3f6d4000, 0xc182be00],
+            [0x00000000, 0x00000000, 0x3f800000],
+            [0x3f800000, 0x00000000, 0x00000000],
+            0x1000405,
+            [0x41930f47, 0x3f6d4000, 0xc182be00],
+        ),
+        (
+            [0x41c00000, 0x3f000200, 0x4093c000],
+            [0x41c00000, 0x00000000, 0x4093c000],
+            [0x00000000, 0x00000000, 0x3f800000],
+            [0x00000000, 0x00000000, 0x3f800000],
+            0x1000400,
+            [0x41c130f4, 0x00000000, 0x4105e9f3],
+        ),
+        (
+            [0x41c44800, 0x3f000200, 0xc0e9e000],
+            [0x41c44800, 0x00000000, 0xc0e9e000],
+            [0x3f5db4e5, 0x00000000, 0xbefffc5a],
+            [0x3f5db4e5, 0x00000000, 0xbefffc5a],
+            0x1000400,
+            [0x41d7eff5, 0x00000000, 0xc104a455],
+        ),
+        (
+            [0x41c00000, 0x3fb38100, 0x40800000],
+            [0x41c00000, 0x3f670000, 0x40800000],
+            [0x00000000, 0x00000000, 0x3f800000],
+            [0x00000000, 0x00000000, 0x3f800000],
+            0x1000405,
+            [0x41c1038b, 0x3f670000, 0x4105e646],
+        ),
+        (
+            [0x41c00000, 0x3fbc8100, 0x40000000],
+            [0x41c00000, 0x3f790000, 0x40000000],
+            [0x00000000, 0x00000000, 0x3f800000],
+            [0x00000000, 0x00000000, 0x3f800000],
+            0x1000405,
+            [0x41c05e0a, 0x3f790000, 0x4105d8e0],
+        ),
+        (
+            [0x41b80000, 0x3fafe100, 0x40b00000],
+            [0x41b80000, 0x3f5fc000, 0x40b00000],
+            [0x00000000, 0x00000000, 0x3f800000],
+            [0x00000000, 0x00000000, 0x00000000],
+            0x1000405,
+            [0x41b688f3, 0x3fb3f41e, 0x414fdb0b],
+        ),
+        (
+            [0x41c00000, 0x3fb38100, 0x40800000],
+            [0x41c00000, 0x3f670000, 0x40800000],
+            [0x00000000, 0x00000000, 0x3f800000],
+            [0xbf800000, 0x00000000, 0x00000000],
+            0x1000405,
+            [0x41840000, 0x3f670000, 0x40800000],
+        ),
+    ];
+    assert_blinks_end_where_the_client_solved_them(&Map::hanamura(), HANAMURA, &cases);
 }

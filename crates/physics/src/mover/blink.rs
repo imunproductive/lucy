@@ -26,6 +26,10 @@ const CLEARANCE: SceneFilter = SceneFilter {
     skip_mask: false,
 };
 
+/// The bodies the solver's temporary capsule meets (B61930 writes 4225 into
+/// its request's include word); the mover's own 0x1481 admits 0x400 too.
+const PATH_BODIES: u16 = 0x1081;
+
 /// All nine C3C810 scalar evaluations, in their native +20..+40 order.
 /// The two legacy-solver scalars remain data, not invented B61930 behavior.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -170,7 +174,7 @@ pub(super) fn solve(
         );
         ceiling = ceiling.min((centre[1] - high[1]).max(origin[1]));
     }
-    let mut query = body.fresh_at(origin);
+    let mut query = body.fresh_at(origin).meeting(PATH_BODIES);
     let mut paths: [SmallVec<[Vec3; 21]>; 4] = std::array::from_fn(|_| SmallVec::new());
     let mut best = None;
     let mut best_fraction = 0.0;
@@ -201,8 +205,9 @@ pub(super) fn solve(
             let goal = add(start, scale(direction, reach));
             query.teleport(start);
             path.push(start);
-            // The native fixed request has 16 rounds and a 32-pass budget;
-            // repeat at most ceil(20*fraction), not 0.1 seconds of dashing.
+            // The native request (B61930's `v470`) asks for one round
+            // (+0x2C) and each round's end is a point of the path; repeat
+            // at most ceil(20*fraction), not 0.1 seconds of dashing.
             let iterations = (20.0 * fraction).ceil() as u32;
             let mut current = start;
             for _ in 0..iterations {
@@ -210,7 +215,7 @@ pub(super) fn solve(
                 if dot(delta, delta) < TOUCH * TOUCH {
                     break;
                 }
-                current = query.move_fixed(delta, 16)?;
+                current = query.move_fixed(delta, 1)?;
                 path.push(current);
             }
             let progress = (dot(sub(current, start), direction) / distance)
