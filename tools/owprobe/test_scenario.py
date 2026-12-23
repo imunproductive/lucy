@@ -24,10 +24,12 @@ class SummaryTest(unittest.TestCase):
             {"kind": "text", "text": "trace starts (5 s)"},
             {"kind": "text", "text": "hook 3 correction"},
             {"kind": "text", "text": "hook 4 rollback"},
+            {"kind": "text", "text": "hook 5 comparison"},
             {"kind": "text", "text": "hook 6 shot-result"},
             frame(0, 100, [1.0, 0.0, 1.0]),
             {"kind": "hit", "hook": 3, "thread": 1, "reads": [100]},
-            # Only the low byte of rax is the gate's verdict.
+            # Only the low byte of rax is the gate's verdict; the second call had no record to compare.
+            {"kind": "hit", "hook": 5, "thread": 1},
             {"kind": "return", "hook": 3, "thread": 1, "rax": 0x7FF700000001},
             {"kind": "hit", "hook": 3, "thread": 1, "reads": [100]},
             {"kind": "return", "hook": 3, "thread": 1, "rax": 0x100},
@@ -55,6 +57,7 @@ class SummaryTest(unittest.TestCase):
         self.assertEqual(summary["frames"], 3)
         self.assertEqual(summary["lost"], 7)
         self.assertEqual(summary["correction_returns"], 2)
+        self.assertEqual(summary["compared_records"], 1)
         self.assertEqual(summary["accepted_corrections"], 1)
         self.assertEqual(summary["hooks"], {"shot-result": {"hits": 3, "reads": {"7": 2, "13": 1}}})
         position = summary["position"]

@@ -46,15 +46,21 @@ pub struct Line {
     /// Its key in the set's `m_voiceLineGuids` (`076`), which 27500 names.
     pub key: u64,
     pub criteria: Option<Criteria>,
+    /// It belongs to a conversation (`m_BD1B6F64`, `0D0`): an opening or a
+    /// reply that makes sense only with the other heroes' lines.
+    pub conversation: bool,
 }
 
 impl Line {
-    /// Whether it may play: its criteria hold with nothing raised (the
-    /// bots' "not `191E`" does; the server raises no lasting identifiers).
+    /// Whether it may play by itself: it is no part of a conversation, and
+    /// its criteria hold with nothing raised (the bots' "not `191E`" does;
+    /// the server raises no lasting identifiers).
     pub fn eligible(&self) -> bool {
-        self.criteria
-            .as_ref()
-            .is_none_or(|criteria| criteria.holds(None))
+        !self.conversation
+            && self
+                .criteria
+                .as_ref()
+                .is_none_or(|criteria| criteria.holds(None))
     }
 }
 
@@ -141,6 +147,7 @@ impl VoiceCatalog {
                                 Ok(Line {
                                     key: guid_of(&line.key)?,
                                     criteria: line.criteria.map(RawCriteria::read).transpose()?,
+                                    conversation: !line.conversations.is_empty(),
                                 })
                             })
                             .collect::<io::Result<_>>()?,
@@ -189,6 +196,8 @@ struct RawStimulus {
 struct RawLine {
     key: String,
     criteria: Option<RawCriteria>,
+    #[serde(default)]
+    conversations: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -237,6 +246,7 @@ mod tests {
                     {"key": "0x076000000000000B",
                      "criteria": {"statescript": "0x0D8000000000191E", "not": true}},
                     {"key": "0x076000000000000C", "criteria": {"other": "STUCriteria_OnMap"}},
+                    {"key": "0x0760000000000010", "conversations": ["0x0D00000000000001"]},
                     {"key": "0x076000000000000D"}
                 ]
             },
@@ -248,8 +258,8 @@ mod tests {
     }"#;
 
     /// A raised identifier picks the stimulus whose criteria need it (not
-    /// one that holds without it), and only lines whose criteria hold with
-    /// nothing raised may play.
+    /// one that holds without it), and only lines outside every conversation
+    /// whose criteria hold with nothing raised may play.
     #[test]
     fn a_raised_identifier_picks_its_stimulus_and_its_eligible_lines() {
         let catalog = VoiceCatalog::from_json(SET).unwrap();

@@ -1019,16 +1019,16 @@ impl BodyScript {
     }
 
     /// One frame of the body's script, its searches that rewind seeing the
-    /// bodies as `rewind` has them at the command's view. A dead body's
-    /// reports go nowhere (combat.py `Combat.command`: the dead do not
-    /// shoot).
+    /// bodies as `rewind` has them at the command's view. A dead body
+    /// shoots only what its script still reports: the volleys that may fire
+    /// while dead (Junkrat's Total Mayhem; `vm/volleys.rs`
+    /// `report_volley`).
     fn advance(
         &mut self,
         mover: &mut Mover,
         command: Command,
         step: BodyStep,
         rewind: Option<&TargetRewind<'_>>,
-        dead: bool,
     ) -> io::Result<Vec<PosedShot>> {
         if command.frame > self.frame {
             if let Some(rewind) = rewind {
@@ -1086,9 +1086,6 @@ impl BodyScript {
         let shots = self
             .runtime
             .take_shots((step == BodyStep::Posed).then_some(command), mover);
-        if dead {
-            return Ok(hits);
-        }
         for shot in shots {
             match shot {
                 PosedShot::Projectile(shot) => self.launch_projectile(*shot),
@@ -1151,8 +1148,7 @@ impl BodyScript {
             self.runtime
                 .finish_move(*request, *end == MoveEnd::Arrived, command.frame)
         });
-        let advanced =
-            ended.and_then(|()| self.advance(mover, command, BodyStep::Posed, rewind, false));
+        let advanced = ended.and_then(|()| self.advance(mover, command, BodyStep::Posed, rewind));
         if advanced.is_ok() {
             start_motions(mover, self.runtime.take_motions(), dt);
         }
@@ -5282,10 +5278,17 @@ impl WorldDelivery {
             .filter(|script| script.id == body.id)
         {
             Some(script) => {
-                let result = script
-                    .runtime
-                    .vitals_mut()?
-                    .damage_with_floor(amount, source, unkillable);
+                let vitals = script.runtime.vitals_mut()?;
+                let result = vitals.damage_with_floor(amount, source, unkillable, tags.pools());
+                tracing::debug!(
+                    target: "lucy::hits",
+                    "{:08X} took {:.3} of {:.3} from {:08X}, {:.1} left",
+                    body.id.entity,
+                    result.dealt,
+                    hit.amount,
+                    hit.shooter.source,
+                    vitals.total()
+                );
                 if result.dealt > 0.0 {
                     failure = script.runtime.health_changed().err();
                 }
@@ -5294,7 +5297,7 @@ impl WorldDelivery {
             None => self
                 .plain_vitals
                 .get_or_insert_with(|| hero_vitals(scene, body.hero))
-                .damage_with_floor(amount, source, unkillable),
+                .damage_with_floor(amount, source, unkillable, tags.pools()),
         };
         if result.dealt <= 0.0 {
             self.send_contact(hit, tags, amount);
@@ -7324,7 +7327,7 @@ impl WorldDelivery {
                     },
                     |input| repeated(input, frame),
                 );
-                if let Err(error) = script.advance(mover, held, step, rewind, dead) {
+                if let Err(error) = script.advance(mover, held, step, rewind) {
                     mover.track(frame, &MovementModifiers::default());
                     pending.gap = ScriptGap::default();
                     failed = Some(error.to_string());
@@ -7335,11 +7338,11 @@ impl WorldDelivery {
         if dead {
             used += mover
                 .step_pending_with(&mut pending.poses, budget - used, |mover, command| {
-                    if let Some(script) = script.as_mut().filter(|_| failed.is_none())
-                        && let Err(error) =
-                            script.advance(mover, command, BodyStep::Posed, rewind, true)
-                    {
-                        failed = Some(error.to_string());
+                    if let Some(script) = script.as_mut().filter(|_| failed.is_none()) {
+                        match script.advance(mover, command, BodyStep::Posed, rewind) {
+                            Ok(hits) => shots.extend(hits),
+                            Err(error) => failed = Some(error.to_string()),
+                        }
                     }
                     Ok(())
                 })

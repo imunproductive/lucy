@@ -128,6 +128,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             | StateKind::Turn
             | StateKind::Hover
             | StateKind::Rise
+            | StateKind::Flight
             | StateKind::WallClimb
             | StateKind::Ledge => {
                 self.machine.move_targets.remove(&key);

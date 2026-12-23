@@ -708,7 +708,10 @@ impl<'a> BodyParts<'a> {
                 .body_eyes(body.definition)
                 .and_then(|_| runtime.and_then(|runtime| runtime.eye_position())),
             dead: self.death.is_some(),
-            velocity: Some(pose.velocity),
+            velocity: Some(lucy_script::vm::BodyVelocity {
+                world: pose.velocity,
+                stored: mover.record().velocity,
+            }),
             health: vitals.map(Vitals::health_snapshot),
             tags: scene.body_tags(body.definition),
             hardpoints: scene.body_hardpoints(body.definition),
@@ -866,7 +869,7 @@ impl WorldDelivery {
             };
             if self.death.is_some() {
                 let command = Command { frame, ..command };
-                script.advance(mover, command, BodyStep::UnposedTimer, None, true)?;
+                script.advance(mover, command, BodyStep::UnposedTimer, None)?;
                 break;
             }
             if let Some(attachment) = script.runtime.attachment() {
@@ -875,7 +878,7 @@ impl WorldDelivery {
                     .find(|(entity, _)| *entity == attachment.parent)
                     .map(|(_, pose)| pose);
                 hang(mover, &attachment, parent, command.frame)?;
-                let hits = script.advance(mover, command, BodyStep::Posed, None, false)?;
+                let hits = script.advance(mover, command, BodyStep::Posed, None)?;
                 self.shots.extend(hits);
                 continue;
             }

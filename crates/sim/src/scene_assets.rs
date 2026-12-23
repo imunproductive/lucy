@@ -1621,6 +1621,12 @@ impl PreparedScene {
         self.ray_profiles.body_mask(profile)
     }
 
+    /// The filter bits of the entities a ray of the profile passes
+    /// ([`RayProfiles::deny_mask`]).
+    pub(crate) fn ray_deny_mask(&self, profile: Option<u64>) -> u64 {
+        self.ray_profiles.deny_mask(profile)
+    }
+
     /// A player's body as a target (combat.py `_targets`): standing, the
     /// hero's own hit shapes (`game_hitboxes_174.json`, the model's rest
     /// pose: the arms down and out, the head where the client's is) turned
@@ -3067,6 +3073,13 @@ mod tests {
             crate::hitscan::DEFAULT_MEETS_BODIES
         );
         assert!(!assets.ray_profiles.meets_bodies(Some(HOOK_PROFILE)));
+        // `0001` passes the dead and the ones with a status, the projectiles'
+        // `0002` and the hook only the latter, `0016` nobody.
+        let deny = |profile| assets.ray_profiles.deny_mask(Some(profile));
+        assert_eq!(deny(SHOT_PROFILE), crate::hitscan::DEFAULT_DENY_MASK);
+        assert_eq!(deny(0x0690_0000_0000_0002), crate::scene::SHIELDED);
+        assert_eq!(deny(HOOK_PROFILE), crate::scene::SHIELDED);
+        assert_eq!(deny(0x0690_0000_0000_0016), 0);
         let scene = assets.prepare(GameMap::practice_range()).unwrap();
         let origin = [54.565_429_687_5, 2.5, 42.147_460_937_5];
         let way = [0.0, 0.984_815_180_301_666_3, 0.173_606_216_901_201_22];

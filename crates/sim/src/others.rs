@@ -376,8 +376,8 @@ pub(crate) enum OtherDelivery {
         body: BodyId,
         last: u32,
     },
-    /// The body's pools (combat.py `_send_health`), current while no newer
-    /// change went out.
+    /// The body's pools (combat.py `_send_health`) and filter word, current
+    /// while no newer change of either went out.
     Health {
         body: BodyId,
         revision: u64,
@@ -441,7 +441,12 @@ struct Seen {
     arrived: bool,
     watch: Option<Watch>,
     /// The pool changes this client got (the create's, then updates).
+    /// None: not known yet.
     health: Option<u64>,
+    /// The filter word it got with them.
+    filter: u64,
+    /// Counts the updates of the two (0: only the create's).
+    updates: u64,
     /// The target tag revision this client got (None: not known yet).
     tags: Option<u64>,
 }
@@ -519,6 +524,8 @@ impl Others {
                 arrived,
                 watch: Some(Watch::new(id.entity, arrived)),
                 health: None,
+                filter: 0,
+                updates: 0,
                 tags: None,
             },
         );
@@ -574,7 +581,7 @@ impl Others {
                         .is_some_and(|watch| watch.stream.queued(last))
             }
             OtherDelivery::Health { body, revision } => {
-                seen(body, Lifetime::Live) && self.seen[&body.entity].health == Some(revision)
+                seen(body, Lifetime::Live) && self.seen[&body.entity].updates == revision
             }
             OtherDelivery::Tags { body, revision } => {
                 seen(body, Lifetime::Live) && self.seen[&body.entity].tags == Some(revision)
@@ -1421,6 +1428,8 @@ impl Others {
                 sent: false,
                 arrived: false,
                 health: Some(body.health),
+                filter: body.filter,
+                updates: 0,
                 tags: Some(body.tags.map_or(0, |(revision, _)| revision)),
                 watch: Some(Watch::new(body.id.entity, false)),
             },
@@ -1429,9 +1438,10 @@ impl Others {
         Ok(())
     }
 
-    /// combat.py `_send_health`: the body's pools when they changed since
-    /// what this client has, once its create arrived; with a death, its
-    /// filter bits that say it is dead (`scene` module notes).
+    /// combat.py `_send_health`: the body's pools and filter word when
+    /// either changed since what this client has, once its create arrived.
+    /// The word says that it is dead or that attacks pass it (`scene`
+    /// module notes); the client applies it on arrival.
     fn send_health(
         &mut self,
         context: &ShowContext<'_>,
@@ -1445,7 +1455,7 @@ impl Others {
         else {
             return Ok(());
         };
-        if seen.health == Some(body.health) {
+        if seen.health == Some(body.health) && seen.filter == body.filter {
             return Ok(());
         }
         let health = body.vitals.map_or_else(
@@ -1460,6 +1470,8 @@ impl Others {
         );
         let components = vec![health, filter_component(body.filter)];
         seen.health = Some(body.health);
+        seen.filter = body.filter;
+        seen.updates += 1;
         output.records.push((
             EntityUpdate {
                 entity: body.id.entity,
@@ -1468,7 +1480,7 @@ impl Others {
             },
             OtherDelivery::Health {
                 body: body.id,
-                revision: body.health,
+                revision: seen.updates,
             },
         ));
         Ok(())
@@ -2247,6 +2259,88 @@ mod tests {
             .unwrap();
         assert!(output.cards.is_empty(), "no left line");
         assert_eq!(summary(&output), [(OTHER, "destroy")]);
+    }
+
+    /// Another player's filter word reaches this client when it changes, not
+    /// with his next health change: his Wraith Form lets this client's shots
+    /// pass at once and stops them at its end. A lost update never brings
+    /// back an older word.
+    #[test]
+    fn a_body_s_status_reaches_the_others_without_a_health_change() {
+        let map = GameMap::practice_range();
+        let pools = PoolCatalog::default();
+        let entry = |_| Ok(BitWriter::new());
+        let mut context = ShowContext {
+            map: &map,
+            pools: &pools,
+            entry: &entry,
+            tick: 1010,
+            switch_notices: false,
+        };
+        let (mine, theirs) = (card("viewer#1"), card("Reaper"));
+        let hero = hero();
+        let vitals = Vitals::new(200.0, 0.0, 0.0);
+        let room = |health, filter| {
+            [
+                view(VIEWER, 0, &mine, Some(1000)),
+                PlayerView {
+                    body: Some(RemoteBody {
+                        vitals: Some(&vitals),
+                        health,
+                        filter,
+                        ..body(&hero, 2, 1)
+                    }),
+                    ..view(OTHER, 1, &theirs, Some(1005))
+                },
+            ]
+        };
+        let plain = body(&hero, 2, 1).filter;
+        let shielded = plain | crate::scene::SHIELDED;
+        let mut others = Others::default();
+        let mut step = |others: &mut Others, health, filter| {
+            context.tick += 3;
+            let mut output = others
+                .show(
+                    &context,
+                    &room(health, filter),
+                    0,
+                    &ViewerReadiness::default(),
+                )
+                .unwrap();
+            output
+                .records
+                .retain(|(_, delivery)| !matches!(delivery, OtherDelivery::Script { .. }));
+            output
+        };
+        for _ in 0..4 {
+            let output = step(&mut others, 1, plain);
+            arrive(&mut others, &output);
+        }
+        assert!(step(&mut others, 1, plain).records.is_empty());
+        let on = step(&mut others, 1, shielded);
+        assert_eq!(summary(&on), [(OTHER | 2, "health")]);
+        assert_eq!(
+            on.records[0].0.operation,
+            Some(Operation::Update(vec![
+                vitals.component(),
+                filter_component(shielded)
+            ]))
+        );
+        assert!(step(&mut others, 1, shielded).records.is_empty());
+        let off = step(&mut others, 1, plain);
+        assert_eq!(
+            off.records[0].0.operation,
+            Some(Operation::Update(vec![
+                vitals.component(),
+                filter_component(plain)
+            ]))
+        );
+        assert!(!others.current(on.records[0].1, OTHER | 2));
+        assert!(others.current(off.records[0].1, OTHER | 2));
+        // Pools and word together, in one update.
+        let hurt = step(&mut others, 2, shielded);
+        assert_eq!(summary(&hurt), [(OTHER | 2, "health")]);
+        assert!(!others.current(off.records[0].1, OTHER | 2));
     }
 
     #[test]

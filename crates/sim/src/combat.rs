@@ -59,11 +59,12 @@ use lucy_script::{
     bot::{CONTACT, DAMAGE_AMOUNT, DAMAGE_DIRECTION, DAMAGE_SOURCE, DAMAGE_TAGS, DAMAGED, DIED},
     expr::BodyPossession,
     ultimate::Dealt,
-    vitals::{Death, HealedPools, HealthScope, HealthSnapshot, Vitals},
+    vitals::{Death, HealthScope, HealthSnapshot, PoolKinds, Vitals},
     vm::{
-        ASSIST_DEFENSIVE, ASSIST_OFFENSIVE, AssistLink, AuraChange, BodyEffects, CombatMod,
-        DAMAGE_DEALT, DAMAGE_TAKEN, GameMessage, HEALING_DEALT, HEALING_TAKEN, HEALTH_PACK,
-        Hardpoints, HealthChange, SeenBody, ShotEvent, TargetCandidate, TrackedStat, combat_scale,
+        ASSIST_DEFENSIVE, ASSIST_OFFENSIVE, AssistLink, AuraChange, BodyEffects, BodyVelocity,
+        CombatMod, DAMAGE_DEALT, DAMAGE_TAKEN, GameMessage, HEALING_DEALT, HEALING_TAKEN,
+        HEALTH_PACK, Hardpoints, HealthChange, SeenBody, ShotEvent, TargetCandidate, TrackedStat,
+        combat_scale,
     },
     weapons::{ActorRadii, DamageTags, HitDefinition, HitFilterPath, ProjectileBallistics},
     wire::{Value, Variables},
@@ -596,7 +597,7 @@ pub struct PlayerHit {
     /// An ally's heal of `amount` (combat.py `_heal`), not damage.
     pub heal: bool,
     /// The pools a heal fills.
-    pub pools: HealedPools,
+    pub pools: PoolKinds,
     /// The health change's damage tags, for the body's damage message
     /// ([`damage_message`]).
     pub tags: DamageTags,
@@ -712,7 +713,7 @@ pub struct PlayerTarget {
     /// The body runtime's canonical eye point; no capsule/hero fallback.
     pub eye_position: Option<[f64; 3]>,
     /// Native component28 velocity for entity-relative graph queries.
-    pub velocity: Option<[f64; 3]>,
+    pub velocity: Option<BodyVelocity>,
     pub dead: bool,
     /// Immutable values from the body's authoritative pools, retaining each
     /// native scope and kind. None: unknown.
@@ -1029,7 +1030,7 @@ impl Combat {
                         let [x, y, z] = bot.position;
                         [x, y + eyes.height(bot.crouched()), z]
                     }),
-                    velocity: Some(bot.velocity),
+                    velocity: Some(bot.body_velocity()),
                     ..candidate(
                         bot.entity,
                         bot.spawn.team,
@@ -1134,7 +1135,7 @@ impl Combat {
             frame: tick,
             world_tick: Some(tick),
             heal: false,
-            pools: HealedPools::ALL,
+            pools: PoolKinds::ALL,
             tags: DamageTags::NONE,
             direction: None,
             environment: true,
@@ -1871,6 +1872,7 @@ impl Combat {
         let geometry = Arc::clone(scene.spawn_geometry());
         let body_mask = scene.ray_body_mask(ray_profile);
         let hit_shapes = scene.ray_meets_bodies(ray_profile);
+        let deny = scene.ray_deny_mask(ray_profile);
         let shooter_party = self.actor_source_party(scene, shooter.source);
         let mut actor_failure = None;
         let step = {
@@ -1892,6 +1894,7 @@ impl Combat {
                     &request,
                     body_mask,
                     hit_shapes,
+                    deny,
                     free_for_all,
                     Some(shooter_party),
                     |entity| actors::body_party(players, bots, entity),
@@ -2102,7 +2105,7 @@ impl Combat {
                 frame: context.tick,
                 world_tick: Some(context.tick),
                 heal: false,
-                pools: HealedPools::ALL,
+                pools: PoolKinds::ALL,
                 tags,
                 direction: Some(own.direction),
                 environment: false,
@@ -2449,6 +2452,7 @@ impl Combat {
                 killer: shooter.source,
             },
             unkillable,
+            tags.pools(),
         );
         if result.dealt == 0.0 {
             drop(vitals);
@@ -2932,6 +2936,13 @@ pub fn apply_player_hits(
             .as_deref_mut()
             .and_then(|world| world.apply_damage(scene, &hit, tick, now))
         else {
+            tracing::debug!(
+                target: "lucy::hits",
+                "{:08X} took nothing of {:.3} from {:08X}",
+                hit.body,
+                hit.amount,
+                hit.shooter.source
+            );
             continue;
         };
         let shooter = hit

@@ -650,12 +650,14 @@ mod tests {
         assert_eq!(cold.cache.index_b, [0; 4]);
         assert_eq!(cold.cache.metric, 256.0);
         assert_eq!((cold.exit, cold.iterations), (Exit::Duplicate, 3));
+        // The floor's normal (0, 16, 0) normalised on this CPU: Intel's
+        // reciprocal square root leaves it an ulp or two short of 1.
         assert_eq!(
             cold.witness,
             Some(Witness {
                 point_a: [1.0, 0.0, 1.0],
                 point_b: [1.0, 0.3, 1.0],
-                normal: [0.0, 1.0, 0.0],
+                normal: native_normalize([0.0, 16.0, 0.0]),
             })
         );
 

@@ -389,6 +389,12 @@ pub trait Context {
         None
     }
 
+    /// `STU_309B0570`: the velocity the entity's movement state stores;
+    /// None: the world doesn't know it, which is not standing still.
+    fn stored_velocity(&mut self, _entity: u32) -> Option<[f64; 3]> {
+        None
+    }
+
     /// `STU_A851EEDD`: the movement parent's component 1 +0x1D0
     /// vector (`0x7FF789C2F7F0`), zero without a parent; None: unknown.
     fn parent_translation_velocity(&mut self, _entity: u32) -> Option<[f64; 3]> {
@@ -2807,29 +2813,27 @@ impl Evaluator<'_> {
                     None => Value::Null,
                 }
             }
-            // An entity's position (`Eval_STU_309B0570` 0x7FF789C028B0 →
-            // `sub_7FF789C2FD80`; ModeGraphGaps.md, "Client tools pass 2
-            // (2026-11-16)"): with `m_5B94EDB8` true, the point of its
-            // component 33 (`STU_AF1D443B`), which the server doesn't
-            // model (a world's own answer or unsupported); else its world
-            // position (component 28, the node's local vector placed in its
-            // parent's frame). No entity or an invalid one fails, null here.
-            // Soldier: 76's death path (`01D8` rid92) takes the attacker's
-            // (#392) away from #681.
+            // An entity's velocity, not its position (0x7FF789C028B0 →
+            // 0x7FF789C2FD80 → 0x7FF789B73D60, movement state +0x90;
+            // RollMovement.md). With `m_5B94EDB8` true, a valid component
+            // 33 handle's own vector comes first (a world's own answer; no
+            // body the server models has one), else the movement state's.
+            // A missing entity is a zero vector, not a failure.
             "STU_309B0570" if native_fields(config, &["m_entity", "m_5B94EDB8"]) => {
                 let anchored = child(config, "m_5B94EDB8");
-                if !anchored.is_null() && truthy(&self.config(anchored, context, nested)?) {
-                    return context
-                        .native(config)
-                        .ok_or_else(|| EvalError::UnsupportedConfig(class.into()));
+                if !anchored.is_null()
+                    && truthy(&self.config(anchored, context, nested)?)
+                    && let Some(value) = context.native(config)
+                {
+                    return Ok(value);
                 }
                 match to_entity(&self.config(child(config, "m_entity"), context, nested)?) {
                     Some(entity) if valid_entity(entity) => Value::Vector(
                         context
-                            .entity_position(entity)
+                            .stored_velocity(entity)
                             .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?,
                     ),
-                    _ => Value::Null,
+                    _ => Value::Vector([0.0; 3]),
                 }
             }
             // An entity's position (`Eval_STU_8CBDD81C` 0x7FF789BF6430 →

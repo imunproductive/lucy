@@ -2016,7 +2016,7 @@ fn body_script_retries_frozen_initial_frames_and_ignores_old_generation_reports(
                     .body_script
                     .as_mut()
                     .unwrap()
-                    .advance(mover, command, BodyStep::Posed, None, false)
+                    .advance(mover, command, BodyStep::Posed, None)
                     .unwrap();
             })
             .unwrap();
@@ -2130,7 +2130,7 @@ fn the_owner_delta_goes_ahead_of_a_crowded_queue() {
                 .body_script
                 .as_mut()
                 .unwrap()
-                .advance(mover, command, BodyStep::Posed, None, false)
+                .advance(mover, command, BodyStep::Posed, None)
                 .unwrap();
         })
         .unwrap();

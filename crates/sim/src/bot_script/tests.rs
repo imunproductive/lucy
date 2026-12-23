@@ -991,7 +991,7 @@ fn nano_boost_halves_the_damage_a_bot_takes_and_boosts_what_it_deals() {
         instance::RETAIL_QUANTA,
     };
     use lucy_script::{
-        vitals::HealedPools,
+        vitals::PoolKinds,
         vm::{AuraChange, HealthChange, Site},
         weapons::DamageTags,
     };
@@ -1070,7 +1070,7 @@ fn nano_boost_halves_the_damage_a_bot_takes_and_boosts_what_it_deals() {
             target,
             amount: 40.0,
             heal: false,
-            pools: HealedPools::ALL,
+            pools: PoolKinds::ALL,
             tags: DamageTags::NONE,
             loadout: None,
             aura: None,

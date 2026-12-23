@@ -576,7 +576,7 @@ fn a_killing_hit_sends_its_damage_message_before_the_death_message() {
         frame: 1000,
         world_tick: Some(1000),
         heal: false,
-        pools: HealedPools::ALL,
+        pools: PoolKinds::ALL,
         tags: splash,
         direction: Some([0.0, 0.0, 1.0]),
         environment: false,
@@ -1010,7 +1010,7 @@ fn target_searches_see_the_players_then_the_bots() {
         loadout: None,
         tags: DamageTags::NONE,
         heal: 0.0,
-        pools: HealedPools::ALL,
+        pools: PoolKinds::ALL,
         knockback: None,
     };
     let context = ShotContext {
@@ -1984,7 +1984,7 @@ fn direct_hit_pellets_preserve_damage_and_tags_but_queue_one_enemy_force() {
         filter: crate::scene::body_filter(lucy_script::vm::BodyRole::Hero, 0x80_0000 << team, dead),
         pose: pose.clone(),
         eye_position: None,
-        velocity: Some([0.0; 3]),
+        velocity: Some(lucy_script::vm::BodyVelocity::unparented([0.0; 3])),
         dead,
         health: None,
         tags: None,

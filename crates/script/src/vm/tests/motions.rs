@@ -122,6 +122,84 @@ fn a_velocity_action_on_channel_0_is_refused() {
     );
 }
 
+/// Two speed limits (32) on a variable that a chase steps from 30 to 8 in
+/// 0.1 s: the one sent each frame (`m_485109CB`) follows it, the other is
+/// in force only once the variable rests, in frame 6 (96 to 111 ms). Echo's
+/// launch `1BB6` st24 and st25 are the second kind; her chase ends 6 frames
+/// after it began on both sides (4387 to 4393, 2026-12-23).
+#[test]
+fn a_modifier_not_sent_each_frame_waits_for_the_chase_it_reads() {
+    let limit = |each_frame: Json| {
+        json!({"m_485109CB":each_frame,"m_BC5E91CF":[
+            {"$":"STU_C61711C8","m_A9561CA0":32,"m_9B7A63EA":var(502, false)}
+        ]})
+    };
+    let graphs = store(vec![graph(
+        42,
+        vec![
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({"m_outPlug":plug(
+                    &[(1, "m_beginPlug"), (2, "m_beginPlug"), (3, "m_beginPlug")],
+                    &[],
+                )}),
+            ),
+            node(
+                1,
+                "STUStatescriptStateChaseVar",
+                Some(0),
+                json!({
+                    "m_out_Var":var(502, false),"m_EB0FC261":30,"m_5BEFF040":0.1,
+                    "m_destination":var(503, false),"m_CB671004":1,
+                }),
+            ),
+            node(2, "STU_316CFEF2", Some(1), limit(Json::Null)),
+            node(
+                3,
+                "STU_316CFEF2",
+                Some(2),
+                limit(json!({"$":"STUConfigVarBool","m_value":1})),
+            ),
+        ],
+        json!([1, 2, 3]),
+        json!([0]),
+    )]);
+    let mut component = Component::start(
+        Arc::new(graphs),
+        42,
+        Variables::from([(503, Value::Integer(8))]),
+        vec![Root::new(1, 42)],
+        0,
+        &mut EmptyWorld,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    component
+        .set_instance_variable(1, 503, Value::Integer(8), &mut EmptyWorld)
+        .unwrap();
+    for frame in 1..=6 {
+        component.advance_frame(frame, &mut EmptyWorld).unwrap();
+        let limits: Vec<_> = component
+            .movement_modifiers(&mut EmptyWorld)
+            .unwrap()
+            .unwrap()
+            .scalars
+            .into_iter()
+            .map(|(key, modifier)| (key.state, modifier.value))
+            .collect();
+        if frame == 6 {
+            assert_eq!(limits, [(1, 8.0), (2, 8.0)]);
+        } else {
+            assert!(
+                matches!(limits.as_slice(), [(2, value)] if 8.0 < *value && *value < 30.0),
+                "frame {frame}: {limits:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn movement_vectors_keep_their_channel_operation_and_full_value() {
     let graphs = store(vec![graph(

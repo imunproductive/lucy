@@ -324,6 +324,28 @@ pub struct TargetTagEffect {
     pub present: bool,
 }
 
+/// A body's velocity (native component 28's movement state). The two differ
+/// only on a moving platform.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BodyVelocity {
+    /// Its velocity in the world, its platform's carry included.
+    pub world: [f64; 3],
+    /// The vector the movement state stores (+0x90), relative to its
+    /// platform; `0x7FF789B73D60` returns it unchanged for the server's
+    /// world-axes movement states (RollMovement.md).
+    pub stored: [f64; 3],
+}
+
+impl BodyVelocity {
+    /// The velocity of a body on no moving platform.
+    pub fn unparented(velocity: [f64; 3]) -> Self {
+        Self {
+            world: velocity,
+            stored: velocity,
+        }
+    }
+}
+
 /// A body a target search (`TrackTargets`) can find, as the match places it
 /// this tick: players' bodies and training bots alike.
 #[derive(Clone, Debug, PartialEq)]
@@ -373,7 +395,7 @@ pub struct TargetCandidate {
     /// `TargetPose::yaw`).
     pub yaw: f64,
     /// Native component28 velocity; None when that component is unavailable.
-    pub velocity: Option<[f64; 3]>,
+    pub velocity: Option<BodyVelocity>,
     /// Its body definition's target tags (`STUTargetTagComponent`), each
     /// once; None: unknown. Assumption: a listed body carries them and no
     /// tag its own graphs add or suppress (only the player's own body
@@ -469,6 +491,13 @@ impl TargetCandidate {
     /// Its yaw in a movement record's units (65536 a turn).
     pub fn yaw_units(&self) -> i32 {
         (self.yaw * TURN_UNITS / std::f64::consts::TAU).round() as i64 as i32
+    }
+
+    /// The velocity its movement state stores ([`BodyVelocity::stored`]);
+    /// zero for a body without component 28, as the client answers
+    /// (`0x7FF789C302E4`).
+    pub fn stored_velocity(&self) -> [f64; 3] {
+        self.velocity.map_or([0.0; 3], |velocity| velocity.stored)
     }
 
     /// Where its model hardpoint `hardpoint` is in the world, with its feet
@@ -1075,6 +1104,17 @@ pub trait World {
             .iter()
             .find(|body| body.entity == entity)?
             .velocity
+            .map(|velocity| velocity.world)
+    }
+
+    /// `STU_309B0570`: the velocity a listed body's movement state stores
+    /// ([`TargetCandidate::stored_velocity`]). None: an entity this world
+    /// doesn't know.
+    fn stored_velocity(&self, site: Site, entity: u32) -> Option<[f64; 3]> {
+        self.target_candidates(site)?
+            .iter()
+            .find(|body| body.entity == entity)
+            .map(TargetCandidate::stored_velocity)
     }
 
     /// Where a body's eye is (its feet and eye height) and its yaw and
@@ -2070,6 +2110,8 @@ pub enum StateKind {
     /// `rise_block`): its block, evaluated again each frame, is in
     /// [`Component::take_move_requests`] through its scheduled native end.
     Rise,
+    /// C1BA7545: native kind16, shared by Echo and Mercy.
+    Flight,
     /// An AI movement state (`STU_ECAEE401`): the point its move goal names
     /// for the server's walker, in [`Component::ai_move_requests`].
     AiMove,
@@ -3080,6 +3122,18 @@ impl Component {
             assumed: Vec::new(),
         };
         evaluate(node, &mut context)
+    }
+
+    /// Entity variable `id` as the asset it holds (a category, an alias), as
+    /// its links resolve it now; 0 when it holds none.
+    pub fn entity_asset(&self, id: u32) -> u64 {
+        if self.halted {
+            return 0;
+        }
+        match &*self.machine.value_ref(VarKey::Entity(id), None) {
+            Value::Asset(asset) => *asset,
+            _ => 0,
+        }
     }
 
     pub fn resolved_variable(&self, instance: u16, variable: Variable) -> Option<Value> {

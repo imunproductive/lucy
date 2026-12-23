@@ -18,6 +18,7 @@ struct World {
     variables: BTreeMap<u32, Value>,
     exists: Vec<u32>,
     positions: BTreeMap<u32, [f64; 3]>,
+    velocities: BTreeMap<u32, [f64; 3]>,
     eyes: BTreeMap<u32, [f64; 3]>,
     facing: BTreeMap<u32, [i32; 2]>,
     teams: BTreeMap<u32, i64>,
@@ -78,6 +79,10 @@ impl Context for World {
 
     fn entity_position(&mut self, entity: u32) -> Option<[f64; 3]> {
         self.positions.get(&entity).copied()
+    }
+
+    fn stored_velocity(&mut self, entity: u32) -> Option<[f64; 3]> {
+        self.velocities.get(&entity).copied()
     }
 
     fn parent_translation_velocity(&mut self, entity: u32) -> Option<[f64; 3]> {
@@ -482,27 +487,36 @@ fn entity_position_reads_bound_entities_and_passes_vectors() {
     }
 }
 
-/// `Eval_STU_309B0570`: an entity's world position (component 28); no
-/// entity fails (null); with `m_5B94EDB8` it is component 33's point, which
-/// only a world's own answer gives.
+/// `Eval_STU_8CBDD81C` reads an entity's position, `Eval_STU_309B0570` its
+/// velocity (0x7FF789B73D60). Without an entity the first fails (null) and
+/// the second is a zero vector (0x7FF789C302E4). With `m_5B94EDB8` a body
+/// without a component 33 still answers its movement's velocity.
 #[test]
-fn entity_world_position_reads_the_entity_or_its_anchor() {
+fn entity_position_and_velocity_are_distinct() {
     let mut world = World::default();
     world.positions.insert(OTHER, [1.0, 2.0, 3.0]);
-    // `Eval_STU_8CBDD81C` reads the same position, with no anchor.
-    for class in ["STU_8CBDD81C", "STU_0BA27A07", "STU_309B0570"] {
-        let position = query(class, "m_entity", var(1));
+    world.velocities.insert(OTHER, [4.0, -5.0, 6.0]);
+    for (class, vector, missing) in [
+        ("STU_8CBDD81C", [1.0, 2.0, 3.0], Value::Null),
+        ("STU_0BA27A07", [1.0, 2.0, 3.0], Value::Null),
+        ("STU_309B0570", [4.0, -5.0, 6.0], Value::Vector([0.0; 3])),
+    ] {
+        let config = query(class, "m_entity", var(1));
         for (value, expected) in [
-            (Value::Entity(OTHER), Ok(Value::Vector([1.0, 2.0, 3.0]))),
-            (Value::Entity(0), Ok(Value::Null)),
-            (Value::Null, Ok(Value::Null)),
+            (Value::Entity(OTHER), Ok(Value::Vector(vector))),
+            (Value::Entity(0), Ok(missing.clone())),
+            (Value::Null, Ok(missing)),
             (
                 Value::Entity(UNKNOWN),
                 Err(EvalError::UnsupportedConfig(class.into())),
             ),
         ] {
             world.variables.insert(1, value.clone());
-            assert_eq!(evaluate(&position, &mut world), expected, "{value:?}");
+            assert_eq!(
+                evaluate(&config, &mut world),
+                expected,
+                "{class}: {value:?}"
+            );
         }
     }
     let mut anchored = query("STU_309B0570", "m_entity", var(1));
@@ -510,7 +524,7 @@ fn entity_world_position_reads_the_entity_or_its_anchor() {
     world.variables.insert(1, Value::Entity(OTHER));
     assert_eq!(
         evaluate(&anchored, &mut world),
-        Err(EvalError::UnsupportedConfig("STU_309B0570".into()))
+        Ok(Value::Vector([4.0, -5.0, 6.0]))
     );
 }
 

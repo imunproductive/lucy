@@ -37,9 +37,13 @@
 //! Assumptions: a stimulus waits its shorter cooldown (`m_A73F2EBE`) before
 //! it plays again for the same body (the wheel's stimuli have none; `05AD`
 //! limits the wheel itself); the eligible lines of a stimulus take turns in
-//! the set's order (most weigh 1.0); a line's criteria are judged with
-//! nothing raised on the body, so "not `191E`" holds and a map, team or hero
-//! criteria never does. The pain stimuli's other fields don't limit who
+//! the set's order (a static search of the client found no reader of a
+//! line's `m_weight`, so what it does isn't proved; the data keeps it); a
+//! line of a conversation (`0D0`) never plays, since the server runs no
+//! conversations and a reply alone answers nobody: a stimulus with no other
+//! line stays silent; a line's criteria are judged with nothing raised on
+//! the body, so "not `191E`" holds and a map, team or hero criteria never
+//! does. The pain stimuli's other fields don't limit who
 //! hears them: their play chance (`m_1CC5EF25`) is 1.0 and their priority
 //! (`m_priority` 40) and category (`01E` `0002`) only matter against other
 //! lines the same body says.
@@ -288,6 +292,39 @@ mod tests {
             None,
             "Reaper's body isn't in this catalog"
         );
+    }
+
+    /// The match start's `000D` ("MatchTalk") on the derived data: Roadhog
+    /// takes turns through his three lines outside every conversation (the
+    /// first of the set, `7538`, answers Junkrat), and Ashe, whose others
+    /// are all openings and replies, says nothing. His cooldown is 0.5 s.
+    #[test]
+    #[ignore = "requires the derived 104319 data"]
+    fn a_lone_hero_says_no_line_of_a_conversation() {
+        const MATCH_TALK: u64 = 0x0ee0_0000_0000_000d;
+        const ROADHOG: u64 = 0x0400_0000_0000_028f;
+        const ASHE: u64 = 0x0400_0000_0000_251c;
+        let catalog =
+            VoiceCatalog::load(lucy_testkit::runtime_dir().join("data/game_voice_sets_174.json"))
+                .unwrap();
+        let said = |body| {
+            let mut voice = VoiceState::default();
+            [100, 132, 164, 196].map(|tick| {
+                voice
+                    .say(catalog.for_body(body), BOT, MATCH_TALK, None, tick)
+                    .map(|said| said.line)
+            })
+        };
+        assert_eq!(
+            said(ROADHOG),
+            [
+                Some(0x0760_0000_0000_75e4),
+                Some(0x0760_0000_0000_76a0),
+                Some(0x0760_0000_0000_76a1),
+                Some(0x0760_0000_0000_75e4),
+            ]
+        );
+        assert_eq!(said(ASHE), [None; 4]);
     }
 
     /// A line is heard within its stimulus's radius of the speaker, by the

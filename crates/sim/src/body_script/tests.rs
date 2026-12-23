@@ -81,6 +81,32 @@ fn player_natives_follow_the_verified_owner_and_override_shapes() {
     assert_eq!(evaluate(&mut runtime, &branch), Ok(Value::Bool(false)));
     runtime.world.mode = lucy_content::maps::TUTORIAL_MODE;
     assert_eq!(evaluate(&mut runtime, &branch), Ok(Value::Bool(true)));
+
+    // The velocity follows the mover on a tick that keeps the last movement
+    // record too; the feet are Cassidy's as his Roll began (F6272,
+    // RollMovement.md), whose height the server took for his speed.
+    let owner = json!({"$":"STU_B5A0CAF0"});
+    let velocity = json!({"$":"STU_309B0570","m_entity":owner});
+    let position = json!({"$":"STU_8CBDD81C","m_entity":owner});
+    let pose = Movement {
+        position: [55.166_992_187_5, 0.584_960_937_5, 18.678_710_937_5],
+        ..Movement::default()
+    };
+    runtime.placed(pose);
+    assert_eq!(
+        evaluate(&mut runtime, &velocity),
+        Ok(Value::Vector([0.0; 3]))
+    );
+    assert_eq!(
+        evaluate(&mut runtime, &position),
+        Ok(Value::Vector(pose.position))
+    );
+    runtime.positioned(pose, [1.0, -2.0, 3.0], None, false);
+    assert_eq!(
+        evaluate(&mut runtime, &velocity),
+        Ok(Value::Vector([1.0, -2.0, 3.0]))
+    );
+    assert_eq!(runtime.world.movement.velocity, [0.0; 3]);
 }
 
 #[test]
@@ -2058,6 +2084,81 @@ fn a_body_that_dies_raises_its_dead_flag() {
     assert!(runtime.component.owner_dead());
 }
 
+/// Death ends Moira's Coalescence (`1007` rid2) and not Lúcio's Sound
+/// Barrier (`073A` rid22, `m_E9420655` true) once he has landed: the only
+/// one of the game's 115 abilities that goes on. In his leap (st3, 0.66 s)
+/// his graph ends it itself: the death takes `#33`, and st3 stops the
+/// ability when it is no longer the top there (rid5 -> rid3).
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog"]
+fn death_stops_a_running_ability_but_not_sound_barrier() {
+    use lucy_script::{
+        ultimate::{ULT_CHARGE, ULT_COST},
+        vitals::Death,
+        vm::StateKind,
+    };
+
+    const LUCIO: u64 = 0x02e0_0000_0000_0079;
+    for (hero, graph, dies_after, goes_on) in [
+        (0x02e0_0000_0000_01a2, 0x1007, 2, false),
+        (LUCIO, 0x073a, 2, false),
+        (LUCIO, 0x073a, 45, true),
+    ] {
+        let (mut runtime, spawn) = hero_body(hero, None, None);
+        run_frames(&mut runtime, spawn, 60);
+        let cost = runtime.snapshot().unwrap().variables[&ULT_COST].clone();
+        runtime
+            .component
+            .set_entity_variable(ULT_CHARGE, cost, &mut runtime.world)
+            .unwrap();
+        let mover = Mover::new(
+            MoverSettings::default(),
+            Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+            spawn.pose.position,
+            0,
+            0x18,
+        )
+        .unwrap();
+        let mut frame = spawn.frame + 60;
+        let mut run = |runtime: &mut PlayerBodyRuntime, frames| {
+            for _ in 0..frames {
+                frame += 1;
+                let command = Command {
+                    frame,
+                    buttons: 0x20,
+                    ..Command::default()
+                };
+                runtime.advance(command, &mover, BodyStep::Posed).unwrap();
+            }
+        };
+        let running = |runtime: &PlayerBodyRuntime| {
+            let snapshot = runtime.snapshot().unwrap();
+            snapshot.instances.values().any(|instance| {
+                instance.graph == graph
+                    && instance.states.values().any(|state| {
+                        matches!(state.kind, StateKind::Ability { flags } if flags & 1 != 0)
+                    })
+            })
+        };
+        run(&mut runtime, dies_after);
+        assert!(running(&runtime), "{graph:04X} runs");
+        let source = Death {
+            time: 1.0,
+            frame: spawn.frame + 60 + dies_after,
+            killer: 0xa000_0201,
+        };
+        let total = runtime.vitals().unwrap().total();
+        assert!(runtime.vitals_mut().unwrap().damage(total, source).killed);
+        runtime.health_changed().unwrap();
+        run(&mut runtime, 2);
+        assert_eq!(
+            running(&runtime),
+            goes_on,
+            "{graph:04X} dead after {dies_after} frames"
+        );
+    }
+}
+
 /// The communication wheel on Soldier: 76's own graphs
 /// ([`crate::wheel`]): a choice reaches `05AD` as `02A3`, which plays
 /// `0686`. Need Healing sends effect 40 (remote 8), Hello its callout 27
@@ -2908,6 +3009,17 @@ fn hero_body(
     generation: Option<Variables>,
     difficulty: Option<u64>,
 ) -> (PlayerBodyRuntime, OwnerBodySpawn) {
+    hero_body_posed(hero, generation, difficulty, false)
+}
+
+/// [`hero_body`], with the body's live pose from the derived pose pack when
+/// `posed` (as `SceneAssets` gives it in a match).
+fn hero_body_posed(
+    hero: u64,
+    generation: Option<Variables>,
+    difficulty: Option<u64>,
+    posed: bool,
+) -> (PlayerBodyRuntime, OwnerBodySpawn) {
     use lucy_content::{heroes::HeroCatalog, maps::GameMap};
     use lucy_core::tick::FIRST_TICK;
 
@@ -2956,7 +3068,22 @@ fn hero_body(
                 standing: 1.55,
                 crouched: 1.085,
             },
-            pose: None,
+            pose: posed.then(|| {
+                use crate::model_pose::body::{NATIVE_SWITCHES, PACK, PoseCatalog, PoseSource};
+                let body = heroes.get(hero).unwrap().body;
+                let catalog = Arc::new(PoseCatalog::load(root.join("data").join(PACK)).unwrap());
+                Arc::new(PoseSource {
+                    pose: catalog.body(body).unwrap(),
+                    rest: crate::hitboxes::HitboxCatalog::load(
+                        root.join("data/game_hitboxes_174.json"),
+                    )
+                    .unwrap()
+                    .model_frames(body)
+                    .unwrap(),
+                    catalog,
+                    switches: NATIVE_SWITCHES,
+                })
+            }),
         },
         Unknowns::Tolerate,
         generation,
@@ -3183,7 +3310,7 @@ fn wrecking_balls_roll_selects_and_releases_its_authored_mover_profile() {
     press(&mut runtime, 65..=160);
     let profiles = &runtime.movement_modifiers().unwrap().profiles;
     assert_eq!(profiles.len(), 1, "Roll must hold exactly one profile");
-    let settings = &profiles.values().next().unwrap().settings;
+    let settings = profiles.values().next().unwrap().profile.settings();
     assert_eq!(settings.run_forward, 10.0);
     assert_eq!(settings.run_backward, 10.0);
     assert_eq!(settings.run_strafe, 10.0);
@@ -4847,6 +4974,62 @@ fn shields_regenerate_three_seconds_after_the_last_hit() {
     assert_eq!(pools(&runtime), [150.0, 700.0]);
 }
 
+/// Sombra's EMP plays `0B32` on each body it finds. A hero has no target
+/// tag `003A`, so its rid8 damages him: 10000, not a kill, with the tag that
+/// keeps it to the shields. Zenyatta loses his 150 and keeps his 50 health,
+/// Roadhog loses nothing.
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog"]
+fn emp_empties_a_bodys_shields_and_leaves_its_health() {
+    use lucy_script::vitals::{Death, PoolKind, PoolKinds};
+
+    const ZENYATTA: u64 = 0x02e0_0000_0000_0020;
+    const ROADHOG: u64 = 0x02e0_0000_0000_0040;
+    const SOMBRA: u32 = 0xa000_0301;
+    for (hero, dealt, left) in [(ZENYATTA, 150.0, [50.0, 0.0]), (ROADHOG, 0.0, [600.0, 0.0])] {
+        let (mut runtime, spawn) = hero_body(hero, None, None);
+        let played = runtime
+            .play_script(&PlayRequest {
+                target: spawn.entity,
+                graph: 0x0b32,
+                variables: Variables::new(),
+                creator: SOMBRA,
+                parameters: vec![(0x0a40_0000_0000_002b, Value::Integer(5))],
+                policy: 3,
+                caller: SOMBRA,
+                site: Site {
+                    entity: SOMBRA,
+                    instance: 1,
+                    graph: 0x0b31,
+                    node: Some(8),
+                },
+            })
+            .unwrap();
+        assert!(played);
+        let changes = runtime.world.take_health_changes();
+        let [change] = changes.as_slice() else {
+            panic!("{changes:?}");
+        };
+        assert_eq!((change.target, change.instigator), (spawn.entity, SOMBRA));
+        assert_eq!(
+            (change.amount, change.heal, change.kill),
+            (10_000.0, false, false)
+        );
+        assert_eq!(change.tags.pools(), PoolKinds::SHIELDS);
+        let source = Death {
+            time: 0.0,
+            frame: spawn.frame,
+            killer: SOMBRA,
+        };
+        let vitals = runtime.vitals_mut().unwrap();
+        let damage = vitals.damage_with_floor(change.amount, source, None, change.tags.pools());
+        assert_eq!((damage.dealt, damage.killed), (dealt, false));
+        let pools =
+            [PoolKind::Health, PoolKind::Shields].map(|kind| vitals.amount(Some(kind), false));
+        assert_eq!(pools, left);
+    }
+}
+
 /// Soldier: 76's Tactical Visor aims his rifle on the server as on his
 /// client: with a full meter, ABILITY_3 begins `0259`'s ultimate, whose
 /// search st7 (a 45° cone, 45 m, hostile heroes and bots) puts the enemy
@@ -4930,4 +5113,65 @@ fn tactical_visor_shots_leave_toward_the_target_s_chest() {
             );
         }
     }
+}
+
+/// Brigitte's barrier: `0EE3` st26 holds `#1273` = `00CA` while the barrier
+/// is up and `0EE3` rid36 sets it empty when it goes down. The category is
+/// the pose's key 229 (comp39's auxiliary category slot 1, `B26A00`) for as
+/// long as the graph holds it, from the frame the state begins, and 0 again
+/// once it ends (release check, 2026-12-22: with it her bone 44 holds the
+/// shield where the client draws it, within 2-3 cm).
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog and pose pack"]
+fn brigittes_held_barrier_category_stays_in_her_pose_cells() {
+    const BRIGITTE: u64 = 0x02e0_0000_0000_0195;
+    const BARRIER: u64 = 0x0280_0000_0000_00ca;
+    let (mut runtime, spawn) = hero_body_posed(BRIGITTE, None, None, true);
+    let mover = Mover::new(
+        MoverSettings::default(),
+        Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+        spawn.pose.position,
+        0,
+        0x18,
+    )
+    .unwrap();
+    let key229 = |runtime: &PlayerBodyRuntime| {
+        let pose = runtime.pose.as_ref().unwrap();
+        let declarations = &pose.set().compiled.as_ref().unwrap().parameters;
+        let index = declarations
+            .iter()
+            .position(|key| key & 0x7fff_ffff == 229)
+            .unwrap();
+        pose.cells()[index]
+    };
+    let mut frame = spawn.frame;
+    let mut run = |runtime: &mut PlayerBodyRuntime, frames: u32, buttons: u32| {
+        let mut cells = Vec::new();
+        for _ in 0..frames {
+            frame += 1;
+            runtime
+                .advance(
+                    Command {
+                        frame,
+                        buttons,
+                        ..Command::default()
+                    },
+                    &mover,
+                    BodyStep::Posed,
+                )
+                .unwrap();
+            cells.push(key229(runtime));
+        }
+        cells
+    };
+    let idle = run(&mut runtime, 120, 0);
+    assert!(idle.iter().all(|&cell| cell == Some(0)));
+    // From the first frame the button is down, for the whole hold.
+    let held = run(&mut runtime, 180, lucy_wire::commands::SECONDARY);
+    assert!(held.iter().all(|&cell| cell == Some(BARRIER)));
+    // Six frames after the release (the lowering states begin six frames
+    // late on the client too), then never again.
+    let lowered = run(&mut runtime, 120, 0);
+    assert!(lowered[..6].iter().all(|&cell| cell == Some(BARRIER)));
+    assert!(lowered[6..].iter().all(|&cell| cell == Some(0)));
 }

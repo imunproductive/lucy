@@ -159,7 +159,7 @@ fn hit(body: u32, amount: f64) -> PlayerHit {
         frame: FIRST_TICK,
         world_tick: None,
         heal: false,
-        pools: lucy_script::vitals::HealedPools::ALL,
+        pools: lucy_script::vitals::PoolKinds::ALL,
         tags: lucy_script::weapons::DamageTags::NONE,
         direction: None,
         environment: false,
