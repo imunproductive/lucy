@@ -1007,6 +1007,7 @@ fn nano_boost_halves_the_damage_a_bot_takes_and_boosts_what_it_deals() {
     scene.change_bot_aura(
         &AuraChange::Apply {
             source: None,
+            host: boosted,
             target: boosted,
             aura: NANO_BOOST,
             instigator: boosted,
@@ -1155,6 +1156,7 @@ fn sleep_aura_stops_and_releases_a_real_patrol_through_the_scene_bridge() {
     scene.change_bot_aura(
         &AuraChange::Apply {
             source: None,
+            host: target,
             target,
             aura: 0x04a0_0000_0000_026f,
             instigator: ANA,
@@ -1283,6 +1285,7 @@ fn a_bots_target_tags_go_out_as_its_component_76() {
     scene.change_bot_aura(
         &AuraChange::Apply {
             source: None,
+            host: target,
             target,
             aura: BIOTIC_GRENADE,
             instigator: ANA,
@@ -1409,6 +1412,7 @@ fn the_damaging_orbs_aura_hurts_a_bot_for_its_thrower() {
     scene.change_bot_aura(
         &AuraChange::Apply {
             source: Some(source),
+            host: target,
             target,
             aura: DAMAGE_ORB_AURA,
             instigator: ORB,
@@ -1434,7 +1438,14 @@ fn the_damaging_orbs_aura_hurts_a_bot_for_its_thrower() {
         }
     }
     assert!((dealt - 100.8_f64).abs() < 1e-9, "{dealt}");
-    scene.change_bot_aura(&AuraChange::Remove { source, target }, tick);
+    scene.change_bot_aura(
+        &AuraChange::Remove {
+            source,
+            host: target,
+            target,
+        },
+        tick,
+    );
     for _ in 0..10 {
         tick += 1;
         scene.advance_live_bots(tick);

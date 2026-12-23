@@ -2682,11 +2682,14 @@ impl Evaluator<'_> {
             // here, as for the empty config list.
             "STU_9B7648C3" if native_shape(config, class, Some("m_entity")) => {
                 match to_entity(&self.config(child(config, "m_entity"), context, nested)?) {
-                    Some(entity) if valid_entity(entity) => Value::Float(rounded(
-                        context
-                            .body_health(entity, HealthScope::All, None, false)
-                            .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?,
-                    )),
+                    // A body that is gone fails the read (0x7FF789BFB6C0).
+                    Some(entity) if valid_entity(entity) => {
+                        match context.body_health(entity, HealthScope::All, None, false) {
+                            Some(health) => Value::Float(rounded(health)),
+                            None if context.entity_exists(entity) == Some(false) => Value::Null,
+                            None => return Err(EvalError::UnsupportedConfig(class.into())),
+                        }
+                    }
                     _ => Value::Null,
                 }
             }

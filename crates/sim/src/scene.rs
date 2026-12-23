@@ -207,6 +207,7 @@ use lucy_content::{
 use lucy_core::bits::BitWriter;
 use lucy_script::{
     graph::GraphStore,
+    mode::GAME_MODE_DEFINITION,
     target_tags::TargetTagLists,
     vitals::Vitals,
     vm::{BodyRole, body_category_bits},
@@ -222,7 +223,6 @@ use lucy_wire::{
 };
 
 const PLAYER_DEFINITION: u64 = 0x0400_0000_0000_000e;
-const GAME_MODE_DEFINITION: u64 = 0x0400_0000_0000_16b2;
 const PLAYER_FILTER: u64 = 0x0004_0001;
 const TEAM_BIT: u64 = 0x0080_0000;
 /// The kind bits of a living body (see the module notes): a hero (0x1) that

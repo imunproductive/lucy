@@ -446,6 +446,7 @@ impl RoomState {
             .into_iter()
             .map(|aura| AuraChange::Apply {
                 source: None,
+                host: aura.body,
                 target: aura.body,
                 aura: aura.aura,
                 instigator: aura.instigator,
@@ -460,7 +461,7 @@ impl RoomState {
         changes.extend(world.scene.take_placed_aura_changes());
         changes.extend(combat.take_field_auras());
         for change in &changes {
-            let target = change.target();
+            let target = change.host();
             if world.scene.bots().iter().any(|bot| bot.entity == target) {
                 world.scene.change_bot_aura(change, tick);
             } else if let Some(peer) = peers

@@ -28,7 +28,8 @@ use crate::{
     controller::Controller,
     hitboxes::HitboxCatalog,
     hitscan::{
-        MapContact, ModelQueryPart, PlaceableRays, RAY_PROFILES_FILE, RayProfiles, SceneRays,
+        HitShapes, MapContact, ModelQueryPart, PlaceableRays, RAY_PROFILES_FILE, RayProfiles,
+        SceneRays,
     },
     map_areas::{self, DamageArea, MapAreaData, PlacedScript, SpawnRoom, Stands},
     map_breakables::{MapBreakableState, MapBreakables, Prop, ZonePart},
@@ -50,7 +51,6 @@ use lucy_content::{
     heroes::{EyeCatalog, Hero, HeroCatalog, SOLDIER},
     maps::{GameMap, GameModes, MODES_FILE, SpawnChoice},
     stats::{BoardStats, PlayerStats, StatRules, StatsCatalog, initial_on_fire},
-    voice_sets::VoiceCatalog,
 };
 use lucy_core::{bits::BitWriter, guid::parse_guid, tick::TICK_PERIOD};
 use lucy_physics::{
@@ -77,6 +77,7 @@ use lucy_script::{
         GameMessage, Hardpoints, MapRays, MessageEnd, ParentWrite, ScopeChange, ScopeSource,
         TargetCandidate, Unknowns,
     },
+    voice_lines::VoiceLine,
     weapons::PhysicalImpact,
     wire::Variables,
 };
@@ -93,6 +94,23 @@ fn mover_category(map: &GameMap, team: u8) -> u16 {
         (false, 1) => 0x10,
         _ => MOVER_CATEGORY,
     }
+}
+
+/// The body's hit list on its live pose; None without a pose set or without
+/// shapes on bones, and the body keeps its static ones.
+fn hit_rig(
+    poses: &Arc<crate::model_pose::body::PoseCatalog>,
+    hitboxes: &HitboxCatalog,
+    body: u64,
+) -> Option<Arc<crate::model_pose::hit::HitRig>> {
+    crate::model_pose::hit::HitRig::new(
+        poses.body(body)?,
+        Arc::clone(poses),
+        crate::model_pose::body::NATIVE_SWITCHES,
+        hitboxes.on_bones(body)?,
+        hitboxes.for_body(body)?,
+    )
+    .map(Arc::new)
 }
 
 /// A model part as the native world's queries meet it: no floor for movers.
@@ -261,8 +279,6 @@ pub struct SceneAssets {
     bots: BotCatalog,
     movers: Arc<MoverCatalog>,
     eyes: Arc<EyeCatalog>,
-    /// Each body's voice set (`game_voice_sets_174.json`).
-    voice_sets: Arc<VoiceCatalog>,
     /// Each body's hit shapes (`game_hitboxes_174.json`).
     hitboxes: Arc<HitboxCatalog>,
     /// The bot bodies' rigs (`game_bot_animation_174.json`).
@@ -366,7 +382,6 @@ pub struct PreparedScene {
     script_anims: Arc<ScriptAnims>,
     movers: Arc<MoverCatalog>,
     eyes: Arc<EyeCatalog>,
-    voice_sets: Arc<VoiceCatalog>,
     hitboxes: Arc<HitboxCatalog>,
     /// The mode's respawn time for heroes.
     respawn: Duration,
@@ -502,7 +517,6 @@ impl SceneAssets {
                     fallback,
                 )?),
                 eyes: Arc::new(EyeCatalog::load(data.join("game_eyes_174.json"), fallback)?),
-                voice_sets: Arc::new(VoiceCatalog::load(data.join("game_voice_sets_174.json"))?),
                 hitboxes: Arc::new(HitboxCatalog::load(data.join("game_hitboxes_174.json"))?),
                 bot_rigs: BotRigCatalog::load(data.join("game_bot_animation_174.json"))?,
                 poses: Arc::new(joined(poses)?),
@@ -788,7 +802,6 @@ impl SceneAssets {
                 .clone()
                 .unwrap_or_else(|| Arc::new(CodecTable::client())),
             self.bot_unknowns,
-            Arc::clone(&self.voice_sets),
             &map,
             &bots,
             Arc::clone(&map_rays),
@@ -886,7 +899,6 @@ impl SceneAssets {
             script_anims: Arc::clone(&scripts.script_anims),
             movers: Arc::clone(&self.movers),
             eyes: Arc::clone(&self.eyes),
-            voice_sets: Arc::clone(&self.voice_sets),
             hitboxes: Arc::clone(&self.hitboxes),
             heroes: Arc::clone(&self.heroes),
             pools: Arc::clone(&scripts.pools),
@@ -1019,6 +1031,7 @@ impl SceneAssets {
                 rest: hitboxes.model_frames(body)?,
                 catalog: Arc::clone(&poses),
                 switches: crate::model_pose::body::NATIVE_SWITCHES,
+                hit: hit_rig(&poses, &hitboxes, body),
             }))
         };
         let mode = scene.map.mode_guid;
@@ -1261,11 +1274,6 @@ impl PreparedScene {
 
     pub fn heroes(&self) -> &HeroCatalog {
         &self.heroes
-    }
-
-    /// Each body's voice set ([`crate::voice_lines`]).
-    pub fn voice_sets(&self) -> &VoiceCatalog {
-        &self.voice_sets
     }
 
     /// The mode's respawn time for heroes (combat.py `respawn_seconds`).
@@ -1667,7 +1675,8 @@ impl PreparedScene {
             yaw: bot.facing(),
             shapes: bot
                 .posed_shapes()
-                .or_else(|| hitboxes.for_body(bot.spawn.body)),
+                .or_else(|| hitboxes.for_body(bot.spawn.body))
+                .map(HitShapes::Placed),
         }
     }
 
@@ -1695,19 +1704,15 @@ impl PreparedScene {
         self.ray_profiles.deny_mask(profile)
     }
 
-    /// A player's body as a target (combat.py `_targets`): standing, the
-    /// hero's own hit shapes (`game_hitboxes_174.json`, the model's rest
-    /// pose: the arms down and out, the head where the client's is) turned
-    /// by the body's yaw (movement units, 65536 a turn), as the client hits
-    /// it by its model's shapes (HitPredict.md, `0x7FF78AA3E2E0`); crouched,
-    /// or a hero without shapes, a capsule from the feet with the mover's
-    /// standing radius (the rest pose cannot follow a crouch). The capsule
-    /// alone was 1 m wide on most heroes (radius 0.5, Reinhardt's 0.7), so
-    /// shots a body's width beside Tracer struck her, and critical from
-    /// the eye less 0.2 m (a Mercy's chest from 1.25 m, a Reinhardt's
-    /// shoulders). Assumption: the rest pose stands for the client's
-    /// animated one (the idle holds the arms forward; the torso, head and
-    /// legs barely move).
+    /// A player's body as a target (combat.py `_targets`), with the shapes
+    /// of a body the server does not pose: standing, the hero's own hit
+    /// shapes in the model's rest pose (`game_hitboxes_174.json`), turned by
+    /// the body's yaw (movement units, 65536 a turn); crouched, or a hero
+    /// without shapes, a capsule from the feet with the mover's standing
+    /// radius (the rest pose cannot follow a crouch), critical from the eye
+    /// less 0.2 m. A hero with a live pose gets his posed shapes instead
+    /// ([`crate::replication::WorldDelivery::combat_target`],
+    /// [`crate::model_pose::hit`]).
     pub(crate) fn player_target(
         &self,
         hero: &Hero,
@@ -1728,7 +1733,8 @@ impl PreparedScene {
             yaw: f64::from(yaw) * std::f64::consts::TAU / 65_536.0,
             shapes: (!crouched)
                 .then(|| self.hitboxes.for_body(hero.body))
-                .flatten(),
+                .flatten()
+                .map(HitShapes::Placed),
         }
     }
 
@@ -2168,8 +2174,8 @@ impl PreparedScene {
 
     /// The voice lines the bots said since the last call, each with where
     /// its bot stood, for the clients that hear it
-    /// ([`crate::voice_lines::VoiceLine::heard`]).
-    pub fn take_bot_voices(&mut self) -> Vec<(crate::voice_lines::VoiceLine, [f64; 3])> {
+    /// ([`VoiceLine::heard`]).
+    pub fn take_bot_voices(&mut self) -> Vec<(VoiceLine, [f64; 3])> {
         self.bot_scripts.take_voices()
     }
 

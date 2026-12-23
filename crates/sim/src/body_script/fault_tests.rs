@@ -1,5 +1,5 @@
-//! A failed weapon simulation cannot keep dealing damage through the live
-//! command route: the port of `tests/test_game_script_faults.py`.
+//! A runaway weapon script cannot keep dealing damage through the live
+//! command route.
 
 use std::{sync::Mutex, time::Duration};
 
@@ -23,8 +23,8 @@ use lucy_wire::{
 };
 use serde_json::json;
 
-/// `EVENTS_PER_TIME` in `ow174/game/script/runtime.py`: the events one
-/// instance may take at one time.
+/// The events of one due time an instance runs before the client stops it
+/// (`0x7FF78AAA21F0`, `lucy_script::vm`'s `RUNAWAY_EVENTS`).
 const EVENTS_PER_TIME: usize = 1000;
 /// A message the rifle graph takes and does nothing with.
 const HARMLESS: u64 = 0x0240_0000_0000_0099;
@@ -90,7 +90,7 @@ impl OwnerBodyRuntime for ProbedBody {
         probe.volley_active = self
             .body
             .snapshot()
-            .and_then(|snapshot| snapshot.instances[&1].states.get(&1))
+            .and_then(|snapshot| snapshot.instances.get(&1)?.states.get(&1))
             .is_some_and(|volley| volley.active);
         Ok(())
     }
@@ -285,13 +285,13 @@ impl Player {
     }
 }
 
-/// `tests/test_game_script_faults.py::ScriptFaultIntegrationTests::test_exhausted_weapon_stops_the_body_before_combat_consumes_its_shots`:
-/// a rifle instance that takes more events at one time than the VM allows
-/// stops the whole body script before its active volley's due shot reaches
-/// combat; later fire does nothing. Another player's body goes on.
+/// A rifle instance that takes more events at one time than the client
+/// allows stops before its active volley's due shot reaches combat, and
+/// later fire does nothing. Only that instance stops, as in the client
+/// ("Stopping runaway script"): its body and another player's go on.
 #[test]
 #[ignore = "requires a derived 104319 Practice Range scene"]
-fn an_exhausted_weapon_stops_the_body_before_combat_consumes_its_shots() {
+fn a_runaway_weapon_stops_alone_before_combat_consumes_its_shots() {
     let assets = SceneAssets::load(lucy_testkit::runtime_dir()).unwrap();
     let mut scene = assets.prepare(GameMap::practice_range()).unwrap();
     let probes: Probes = Arc::default();
@@ -345,15 +345,18 @@ fn an_exhausted_weapon_stops_the_body_before_combat_consumes_its_shots() {
     assert_eq!(control.command(&scene, idle(frame)).len(), 1);
     probe(SHOOTER | 1).lock().unwrap().overload = true;
     assert!(shooter.command(&scene, idle(frame)).is_empty());
-    assert!(!shooter.world.combat_body_active());
+    assert!(!probe(SHOOTER | 1).lock().unwrap().volley_active);
+    assert_eq!(probe(SHOOTER | 1).lock().unwrap().frame, frame);
+    assert!(shooter.world.combat_body_active());
     assert_eq!(shooter.world.current_body(), Some(SHOOTER | 1));
 
-    // The failure belongs to that body: another player's commands run.
+    // Another player's commands run.
     assert!(other.command(&scene, idle(frame)).is_empty());
     assert!(other.world.combat_body_active());
     assert_eq!(probe(OTHER | 1).lock().unwrap().frame, frame);
 
-    // The stopped body fires nothing.
+    // The stopped weapon fires nothing, while the body plays on.
     assert!(shooter.command(&scene, fire(frame + 1)).is_empty());
-    assert!(!shooter.world.combat_body_active());
+    assert_eq!(probe(SHOOTER | 1).lock().unwrap().frame, frame + 1);
+    assert!(shooter.world.combat_body_active());
 }

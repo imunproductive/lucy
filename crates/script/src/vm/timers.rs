@@ -979,6 +979,9 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             .graph(key.instance)
             .state(usize::from(key.raw))
             .expect("active timer state");
+        if node.class == "STU_40E05F6B" && parameter == 1 {
+            self.start_voice_line(key, node)?;
+        }
         if matches!(kind, StateKind::LogicalButton { .. })
             && parameter == 1
             && !self.button_held(key, node)

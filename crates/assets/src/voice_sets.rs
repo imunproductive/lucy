@@ -1,9 +1,11 @@
 //! `data/game_voice_sets_174.json`: the voice lines a body can say, read
 //! from the install.
 //!
-//! - `bodies`: each hero and training bot body (the bodies of
-//!   `data/game_heroes_174.json` and `data/ai_spawners_174.json`) and its
-//!   voice set, `STUVoiceSetComponent.m_voiceDefinition` (`05F`).
+//! - `bodies`: each entity definition whose graphs the server runs and its
+//!   voice set, `STUVoiceSetComponent.m_voiceDefinition` (`05F`): the hero
+//!   and training bot bodies (`data/game_heroes_174.json` and
+//!   `data/ai_spawners_174.json`), the entities the hero bundle keeps
+//!   (Moira's Fade `1ED3`) and the mode entity `16B2` (the announcer).
 //! - `sets`: each of those voice sets: its active voice stimuli (`078`) in
 //!   the order its lines first name them, each with
 //!   - `criteria`: what raises it (`m_criteria`, below);
@@ -14,7 +16,10 @@
 //!   - `lines`: its active lines (`m_voiceLineInstances[].m_voiceLineRuntime`,
 //!     `m_active` set), in the set's order: `key`, the line's entry in the
 //!     set's `m_voiceLineGuids` (`076`, the same index), which is what
-//!     ClientInVoice 27500 names; `criteria`, the line's own, when it has
+//!     ClientInVoice 27500 names; `ms`, how long its sound is in the enUS
+//!     recording (the line's `STU_4493ED2C` of `m_locale` 0: 530 and 949 ms
+//!     for two of Soldier: 76's, as long as their sound files), when it has
+//!     a sound; `criteria`, the line's own, when it has
 //!     some; `conversations`, those it belongs to (`m_BD1B6F64`), when there
 //!     are any; and `weight` (`m_weight`), when it isn't 1.
 //! - `conversations`: every voice conversation of the install (`0D0`,
@@ -54,6 +59,8 @@ const ENTITY: u16 = 0x003;
 /// `STUVoiceConversation`.
 const CONVERSATION: u16 = 0x0D0;
 const INDEX: u64 = 0xFFFF_FFFF_FFFF;
+/// The game mode entity, whose voice is the announcer's.
+const MODE_ENTITY: &str = "0x04000000000016B2";
 /// `STUVoiceSetComponent`.
 const VOICE_SET_COMPONENT: &str = "STUVoiceSetComponent";
 /// The container of one criteria.
@@ -74,13 +81,18 @@ pub(crate) fn derive(install: &Install, out: &Path) -> Result<Vec<Output>> {
 /// asset or a voice set is left out.
 fn voice_sets(install: &Install, out: &Path) -> Result<Json> {
     let entities = Assets::of(install, ENTITY);
-    let mut bodies = BTreeMap::new();
+    let mut speakers = BTreeSet::from([MODE_ENTITY.to_owned()]);
     for hero in crate::heroes::bodies(out)? {
         let key = hero
             .get("body")
             .and_then(Json::as_str)
             .ok_or_else(|| asset_error(format!("a hero without a body: {hero}")))?;
-        let Some(asset) = entities.read(install, parse_guid(key)?)? else {
+        speakers.insert(key.to_owned());
+    }
+    speakers.extend(crate::heroes::referenced_bodies(out)?.into_keys());
+    let mut bodies = BTreeMap::new();
+    for key in speakers {
+        let Some(asset) = entities.read(install, parse_guid(&key)?)? else {
             continue;
         };
         let set = asset
@@ -93,7 +105,7 @@ fn voice_sets(install: &Install, out: &Path) -> Result<Json> {
                 _ => None,
             });
         if let Some(set) = set {
-            bodies.insert(key.to_owned(), set);
+            bodies.insert(key, set);
         }
     }
     let wanted: Vec<u64> = bodies
@@ -126,6 +138,9 @@ fn voice_sets(install: &Install, out: &Path) -> Result<Json> {
                     .entry(guid_hex(line.stimulus))
                     .or_insert_with(|| record.clone());
                 let mut item = json!({"key": guid_hex(line.key)});
+                if line.ms != 0 {
+                    item["ms"] = json!(line.ms);
+                }
                 if !line.conversations.is_empty() {
                     item["conversations"] = line.conversations.into_iter().map(guid_hex).collect();
                 }
@@ -213,6 +228,7 @@ fn conversation(asset: &Asset, guid: u64) -> Result<Json> {
 /// One active line of a voice set.
 struct Line {
     key: u64,
+    ms: u64,
     stimulus: u64,
     criteria: Option<Json>,
     conversations: Vec<u64>,
@@ -242,10 +258,10 @@ fn lines(asset: &Asset, set: u64) -> Result<Vec<Line>> {
         let Value::UInt(key) = key else {
             return Err(asset_error(format!("voice set {set:016X}: key {key:?}")));
         };
-        let Some(line) = asset
-            .resolve(instance)
-            .and_then(|instance| field(instance, "m_voiceLineRuntime"))
-            .and_then(|line| asset.resolve(line))
+        let Some(instance) = asset.resolve(instance) else {
+            continue;
+        };
+        let Some(line) = field(instance, "m_voiceLineRuntime").and_then(|line| asset.resolve(line))
         else {
             continue;
         };
@@ -260,6 +276,7 @@ fn lines(asset: &Asset, set: u64) -> Result<Vec<Line>> {
         }
         lines.push(Line {
             key: *key,
+            ms: sound_ms(asset, instance),
             stimulus: canonical(*stimulus),
             criteria: criteria(asset, field(line, "m_criteria")),
             conversations: match field(line, "m_BD1B6F64") {
@@ -278,6 +295,28 @@ fn lines(asset: &Asset, set: u64) -> Result<Vec<Line>> {
         });
     }
     Ok(lines)
+}
+
+/// How long a line's sound is in the enUS recording, in ms
+/// (`m_AF226247.m_5683B253`, one record per language); 0 without a sound.
+fn sound_ms(asset: &Asset, instance: &Object) -> u64 {
+    let number = |object: &Object, name| match field(object, name) {
+        Some(Value::UInt(value)) => Some(*value),
+        Some(Value::Int(value)) => u64::try_from(*value).ok(),
+        _ => None,
+    };
+    let Some(Value::Array(languages)) = field(instance, "m_AF226247")
+        .and_then(|sounds| asset.resolve(sounds))
+        .and_then(|sounds| field(sounds, "m_5683B253"))
+    else {
+        return 0;
+    };
+    languages
+        .iter()
+        .filter_map(|language| asset.resolve(language))
+        .find(|language| number(language, "m_locale") == Some(0))
+        .and_then(|language| number(language, "m_2B98273A"))
+        .unwrap_or(0)
 }
 
 /// A stimulus's record without its lines; none for an inactive one.

@@ -272,7 +272,7 @@ fn a_third_kill_in_the_window_makes_the_hero_say_his_multikill_line() {
         }
         said.extend(
             shooter
-                .take_voice_lines(&scene, tick)
+                .take_voice_lines(tick)
                 .into_iter()
                 .map(|line| (tick, line.speaker, line.stimulus)),
         );

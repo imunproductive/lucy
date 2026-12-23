@@ -29,7 +29,7 @@ fn reinhardt() -> BodyPose {
 }
 
 /// Standing still at the origin facing +Z, as the Range spawn stands.
-fn standing(frame: u32) -> (biped::MovementInput, terrain::MovementInput) {
+pub(crate) fn standing(frame: u32) -> (biped::MovementInput, terrain::MovementInput) {
     let rotation = [0.0, 0.0, 0.0, 1.0];
     let zero = [0.0; 4];
     (

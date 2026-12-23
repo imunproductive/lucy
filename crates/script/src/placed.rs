@@ -48,8 +48,9 @@ use crate::{
         AuraChange, Component, DummyBot, EntityCreation, GameMessage, HealthChange, InitFault,
         MAX_INIT_WORK, MapRays, MessageEnd, ParentWrite, Pickup, PlayRequest, Root, ScopeChange,
         ScopeSource, SeenBodies, Site, Snapshot, TargetCandidate, TargetTagEffect, TrackedStat,
-        Unknowns, World, bind_values, listed_relation,
+        Unknowns, VoiceRequest, World, bind_values, listed_relation,
     },
+    voice_lines::VoiceState,
     wire::{Value, Variables},
 };
 use lucy_wire::entity::GAME_MODE_ENTITY;
@@ -203,6 +204,8 @@ pub type Gaps = BTreeMap<(u32, String), usize>;
 /// A placed entity's script.
 pub struct PlacedEntity {
     pub entity: u32,
+    /// Its entity definition (`003`); none for a spawned one.
+    definition: Option<u64>,
     pub position: [f64; 3],
     /// Native distance along its parametric track once placed on it.
     track_distance: Option<f64>,
@@ -224,6 +227,14 @@ pub struct PlacedEntity {
 impl PlacedEntity {
     pub fn snapshot(&self) -> Option<&Snapshot> {
         self.component.as_ref()?.snapshot()
+    }
+
+    /// Whether its graphs hold the message `end` names to its target now
+    /// ([`Component::held_sends`]).
+    pub fn holds_send(&self, end: &MessageEnd) -> bool {
+        self.component
+            .as_ref()
+            .is_some_and(|component| component.held_sends().contains(end))
     }
 
     /// Its entity variables as other entities read them (`#E.id(N)`): the
@@ -360,6 +371,7 @@ impl Shared<'_> {
 struct EntityWorld<'a, 'b> {
     shared: &'b mut Shared<'a>,
     entity: u32,
+    definition: Option<u64>,
     position: &'b mut [f64; 3],
     track_distance: &'b mut Option<f64>,
     team: &'b mut Option<i64>,
@@ -376,6 +388,16 @@ impl World for EntityWorld<'_, '_> {
 
     fn map_rays(&self) -> Option<&dyn MapRays> {
         self.shared.map_rays
+    }
+
+    /// How long the entity's own line is ([`crate::voice_lines`]; the
+    /// talking objects of the maps, `0C20`, `1990`): nobody says it yet.
+    fn voice_stimulus(&mut self, _site: Site, request: VoiceRequest) -> Option<f64> {
+        if !request.targets.contains(&self.entity) {
+            return None;
+        }
+        let set = self.shared.graphs.voice_sets().for_body(self.definition?);
+        VoiceState::default().length(set, &request)
     }
 
     /// The mode's ruleset defaults; a spawned projectile's also its
@@ -1023,7 +1045,14 @@ impl MapEntityWorld {
             if roots.as_ref().is_ok_and(Vec::is_empty) {
                 continue;
             }
-            self.start_entity(placement.entity, placement.position, roots, None, None);
+            self.start_entity(
+                placement.entity,
+                Some(placement.definition),
+                placement.position,
+                roots,
+                None,
+                None,
+            );
         }
         self.settle();
     }
@@ -1037,7 +1066,7 @@ impl MapEntityWorld {
     /// removes itself as a spawned entity does (`STU_523EE38D`).
     pub fn create(&mut self, entity: u32, definition: u64, position: [f64; 3], owner: u32) {
         let roots = self.definition_roots(definition);
-        self.start_entity(entity, position, roots, Some(owner), None);
+        self.start_entity(entity, Some(definition), position, roots, Some(owner), None);
         self.settle();
     }
 
@@ -1110,6 +1139,7 @@ impl MapEntityWorld {
             .collect();
         self.start_entity(
             spawn.entity,
+            None,
             spawn.position,
             Ok(roots),
             Some(spawn.owner),
@@ -1162,6 +1192,7 @@ impl MapEntityWorld {
     fn start_entity(
         &mut self,
         entity: u32,
+        definition: Option<u64>,
         mut position: [f64; 3],
         roots: Result<Vec<Root>, InitFault>,
         owner: Option<u32>,
@@ -1172,6 +1203,7 @@ impl MapEntityWorld {
             Err(error) => {
                 self.entities.push(PlacedEntity {
                     entity,
+                    definition,
                     position,
                     track_distance: None,
                     component: None,
@@ -1195,6 +1227,7 @@ impl MapEntityWorld {
         let mut entity_world = EntityWorld {
             shared: &mut shared,
             entity,
+            definition,
             position: &mut position,
             track_distance: &mut track_distance,
             team: &mut team,
@@ -1222,6 +1255,7 @@ impl MapEntityWorld {
         };
         entities.push(PlacedEntity {
             entity,
+            definition,
             position,
             track_distance,
             component,
@@ -1248,7 +1282,14 @@ impl MapEntityWorld {
             for made in made {
                 let roots = self.definition_roots(made.definition);
                 self.out.made.push(made);
-                self.start_entity(made.entity, made.position, roots, Some(made.maker), None);
+                self.start_entity(
+                    made.entity,
+                    Some(made.definition),
+                    made.position,
+                    roots,
+                    Some(made.maker),
+                    None,
+                );
             }
             for request in plays {
                 self.run_each(
@@ -1403,6 +1444,7 @@ impl MapEntityWorld {
             let mut world = EntityWorld {
                 shared: &mut shared,
                 entity: placed.entity,
+                definition: placed.definition,
                 position: &mut placed.position,
                 track_distance: &mut placed.track_distance,
                 team: &mut placed.team,
@@ -1470,6 +1512,7 @@ impl MapEntityWorld {
         let mut world = EntityWorld {
             shared: &mut shared,
             entity: placed.entity,
+            definition: placed.definition,
             position: &mut placed.position,
             track_distance: &mut placed.track_distance,
             team: &mut placed.team,
@@ -1813,6 +1856,104 @@ mod tests {
         eprintln!(
             "entity reference placements: bound={bound:X?}, running={running:X?}, complete={complete:X?}"
         );
+    }
+
+    /// A log of Horizon Lunar Colony (`1CB2`, graph `0C20`): a player within
+    /// 6 m starts it, its line `9FA0` (4008 ms) is on for 251 frames, and as
+    /// it ends the log notes that it spoke (#10862, whose SetVar goes on to
+    /// the placement's end effect).
+    #[test]
+    #[ignore = "requires the derived 104319 data"]
+    fn horizons_log_speaks_for_its_lines_length() {
+        const PLAYER: u32 = 0xa000_0101;
+        const LOG: u32 = 0x8000_0000 | 515;
+        let data = lucy_testkit::runtime_dir().join("data");
+        let graphs = Arc::new(GraphStore::load_runtime(data, "game_graphs_174.json.gz").unwrap());
+        let table = lucy_testkit::runtime_json("data/game_map_areas_174.json");
+        let placed = table["maps"]["0x08000000000006D3"]["server_placeables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|placed| placed["placeable"] == 515)
+            .unwrap();
+        let overrides: Vec<GraphBinding> =
+            serde_json::from_value(placed["script"]["overrides"].clone()).unwrap();
+        let position: [f64; 3] = serde_json::from_value(placed["position"].clone()).unwrap();
+        let mut world = MapEntityWorld::start(
+            Arc::clone(&graphs),
+            0,
+            0,
+            0.0,
+            Unknowns::Refuse,
+            [Placement {
+                entity: LOG,
+                definition: 0x0400_0000_0000_1cb2,
+                position,
+                overrides: &overrides,
+                extra: &[],
+                references: &EntityReferences::new(),
+            }],
+            None,
+            None,
+            None,
+            1,
+        );
+        world.set_players(vec![TargetCandidate {
+            published_hero: None,
+            entity: PLAYER,
+            velocity: None,
+            team: Some(0),
+            dead: false,
+            filter: 0x80_0000 | 0x1_0041,
+            controller: Some(PLAYER & !0xff),
+            player: Some(PLAYER & !0xff),
+            ai: false,
+            ai_control: None,
+            feet: position,
+            eye_position: None,
+            height: 1.8,
+            radius: 0.4,
+            yaw: 0.0,
+            health: None,
+            hardpoints: None,
+            transform: None,
+            model_frames: None,
+            spawned: Vec::new(),
+            movement_parent: None,
+            tags: None,
+        }]);
+        let speaking = [6, 20, 21, 22].map(|rid| {
+            let graph = graphs.graph(0x0c20).unwrap();
+            graph.by_rid(rid).unwrap().state.unwrap()
+        });
+        // The frames at which a voice state went on or off, or the note
+        // changed.
+        let mut changes: Vec<(u32, bool, bool)> = Vec::new();
+        for frame in 2..600 {
+            world.advance(frame);
+            let placed = world.entity(LOG).unwrap();
+            assert!(placed.running(), "{:?} {:?}", placed.fault(), world.gaps());
+            let instance = &placed.snapshot().unwrap().instances[&1];
+            let on = speaking
+                .iter()
+                .any(|raw| instance.states.get(raw).is_some_and(|state| state.active));
+            let noted = instance.variables.get(&10862) == Some(&Value::Bool(true));
+            if changes
+                .last()
+                .is_none_or(|&(_, a, b)| (a, b) != (on, noted))
+            {
+                changes.push((frame, on, noted));
+            }
+        }
+        let [
+            (2, false, false),
+            (begun, true, false),
+            (ended, false, true),
+        ] = changes[..]
+        else {
+            panic!("{changes:?}");
+        };
+        assert_eq!(ended - begun, 251);
     }
 
     /// A spawn marker as the Practice Range's `01CE` starts: it stores the
