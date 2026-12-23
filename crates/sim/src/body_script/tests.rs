@@ -4220,6 +4220,7 @@ fn death_blossom_and_deadeye_run_an_instance_for_each_enemy_on_the_shooter() {
                 ),
                 health: Some(lucy_script::vitals::Vitals::new(600.0, 0.0, 0.0).health_snapshot()),
                 hardpoints: Some(Arc::clone(&hardpoints)),
+                tags: Some(Arc::new(BTreeSet::new())),
                 ..standing(entity, 1, entity & !0xff, feet)
             }));
             bodies
