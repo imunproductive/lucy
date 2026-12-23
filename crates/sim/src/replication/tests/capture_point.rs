@@ -230,13 +230,14 @@ impl Match {
         ends.extend(mode.take_message_ends());
         let mut updates = bodies.take_message_updates();
         updates.extend(mode.take_message_updates());
+        updates.extend(scene.take_placed_message_updates());
         scene.set_placed_mode_variables(mode.entity_variables().unwrap());
         let held = held(Some(mode));
         let (_, placed) = scene.message_recipients(tick);
         let mut recipients: [&mut dyn Recipients; 3] = [&mut bodies, placed, mode];
         deliver_held(&held, held_reach, &mut recipients);
         deliver(backlog, messages, ends, &mut recipients);
-        deliver_updates(&updates, &mut recipients);
+        deliver_updates(backlog, updates, &mut recipients);
     }
 
     /// Ticks until `done`, within `limit` seconds: how many.

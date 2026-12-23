@@ -272,7 +272,7 @@ pub(super) fn candidate(slot: usize, actor: &Actor) -> TargetCandidate {
         entity: controller(slot) + 1,
         velocity: None,
         team: Some(actor.team),
-        dead: false,
+        dead: actor.health == 0.0,
         filter: body_filter(BodyRole::Hero, 0x80_0000 << actor.team, false),
         controller: Some(controller(slot)),
         player: Some(controller(slot)),
@@ -385,6 +385,16 @@ fn slow_a_payload_waits_rolls_back_heals_and_is_contested() {
     for (tick, amount) in healed {
         assert!((amount - 10.0 * TICK).abs() < 1e-7, "tick {tick}: {amount}");
     }
+
+    // Dead beside it he pushes no more, nor once he revived elsewhere.
+    bench.actors[0].health = 0.0;
+    let steps = run(&mut bench, 2.0, true, false);
+    let stopped = first(&steps, 0.0);
+    assert!(stopped <= search, "stopped {stopped} ticks after his death");
+    settled(&steps[stopped..], 0.0, "beside the dead attacker");
+    bench.actors[0].health = 200.0;
+    let steps = run(&mut bench, 2.0, false, false);
+    settled(&steps, 0.0, "after his revival");
 
     bench.set_match_time(2.0);
     let set = bench.tick;
