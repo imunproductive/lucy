@@ -189,7 +189,7 @@ impl Player {
             from: None,
             source: None,
             health_pack: false,
-            pools: lucy_script::vitals::HealedPools::ALL,
+            pools: lucy_script::vitals::PoolKinds::ALL,
             kill: true,
         };
         let now = Duration::from_millis(u64::from(self.frame - FIRST_TICK) * 16);
