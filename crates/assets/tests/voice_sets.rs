@@ -7,6 +7,83 @@ fn derived() -> Value {
     lucy_testkit::runtime_json("data/game_voice_sets_174.json")
 }
 
+/// Roadhog's `000D` line `7538`, which he once said alone at a match's
+/// start, is a reply: one of his four alternatives for turn 2 of
+/// conversation `02F0`, which Junkrat opens. A conversation names its lines
+/// and each of those lines names the conversation, all 953 of them; of
+/// `000D`'s 1,124 lines 770 belong to one, of `002C`'s 271 (respawn) and
+/// `0013`'s 101 none.
+#[test]
+#[ignore = "requires an Overwatch 1.74 install (just test-game <install>)"]
+fn conversations_and_their_lines_name_each_other() {
+    use std::collections::BTreeSet;
+
+    let voice = derived();
+    let line = |key: u64, turn: u64| json!({"key": format!("0x{key:016X}"), "turn": turn});
+    assert_eq!(
+        voice["conversations"]["0x0F300000000002F0"],
+        json!({
+            "stimulus": "0x0EE000000000000D",
+            "lines": [
+                line(0x0760_0000_0000_7517, 1),
+                line(0x0760_0000_0000_764d, 1),
+                line(0x0760_0000_0000_7728, 1),
+                line(0x0760_0000_0000_7538, 2),
+                line(0x0760_0000_0000_7539, 2),
+                line(0x0760_0000_0000_76a2, 2),
+                line(0x0760_0000_0000_76a3, 2),
+            ],
+        })
+    );
+    let roadhog = &voice["sets"]["0x07A0000000000053"]["0x0EE000000000000D"]["lines"];
+    assert_eq!(
+        roadhog[0],
+        json!({"key": "0x0760000000007538", "conversations": ["0x0F300000000002F0"]})
+    );
+    assert!(
+        roadhog
+            .as_array()
+            .unwrap()
+            .contains(&json!({"key": "0x07600000000075E4", "weight": 0.3}))
+    );
+
+    let (mut keys, mut from_lines) = (BTreeSet::new(), BTreeSet::new());
+    let mut counts = [(0, 0); 3];
+    for stimuli in voice["sets"].as_object().unwrap().values() {
+        for (stimulus, record) in stimuli.as_object().unwrap() {
+            for line in record["lines"].as_array().unwrap() {
+                let key = line["key"].as_str().unwrap();
+                keys.insert(key);
+                let conversations = line["conversations"].as_array();
+                for conversation in conversations.into_iter().flatten() {
+                    from_lines.insert((conversation.as_str().unwrap(), key));
+                }
+                let counted = ["000D", "002C", "0013"]
+                    .iter()
+                    .position(|index| stimulus.ends_with(index));
+                if let Some(counted) = counted {
+                    counts[counted].0 += 1;
+                    counts[counted].1 += u32::from(conversations.is_some());
+                }
+            }
+        }
+    }
+    assert_eq!(counts, [(1124, 770), (271, 0), (101, 0)]);
+    let conversations = voice["conversations"].as_object().unwrap();
+    assert_eq!(conversations.len(), 953);
+    let from_conversations: BTreeSet<_> = conversations
+        .iter()
+        .flat_map(|(guid, conversation)| {
+            let lines = conversation["lines"].as_array().unwrap();
+            lines
+                .iter()
+                .map(move |line| (guid.as_str(), line["key"].as_str().unwrap()))
+        })
+        .filter(|(_, key)| keys.contains(key))
+        .collect();
+    assert_eq!(from_lines, from_conversations);
+}
+
 /// The Practice Range bots share voice set `011D`, whose stimulus `0004`
 /// ("PnSvr") answers criteria `0609` with ten lines, each "not `191E`";
 /// Soldier: 76's `0056` answers the wheel's Hello (`0AEB`) with three lines,
