@@ -141,7 +141,7 @@ fn successful_probe_input_latches_before_scope_end_but_cancel_does_not() {
             let mut probe = json!({
                 "m_FE7D7AE1":{"$":"STUConfigVarFloat","m_value":0.5},
                 "m_AB733228":{"$":"STUConfigVarFloat","m_value":4.0},
-                "m_9B77AA38":plug(&[(1,"m_endPlug")],&[]),
+                "m_9B77AA38":plug(&[(1,ABORT_PLUG)],&[]),
             });
             probe[output] = var(20, false);
             if class == "STU_6C7C71D8" {

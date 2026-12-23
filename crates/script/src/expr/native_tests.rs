@@ -655,6 +655,43 @@ fn entity_space_config_inverts_scale_and_rotation_without_translating_directions
     );
 }
 
+/// `STU_C5148EFE` (0x7FF789BFB190): a point of an entity's frame in the
+/// world; without an entity the identity (0x7FF789C26C80), so unchanged.
+#[test]
+fn a_point_of_an_entitys_frame_is_placed_in_the_world() {
+    let mut world = World::default();
+    // Facing +x: the frame's right is -z, its forward +x.
+    world.frames.insert(
+        BODY,
+        EntityTransform {
+            rows: [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]],
+            translation: [100.0, 200.0, 300.0],
+        },
+    );
+    world.variables.insert(1, Value::Entity(BODY));
+    world.variables.insert(2, Value::Vector([2.0, 3.0, 5.0]));
+    let config = json!({"$":"STU_C5148EFE","m_entity":var(1),"m_BD631144":var(2),
+        "m_bone":null,"m_EE729DCB":0});
+    // right*2 + up*3 + forward*5 + translation.
+    assert_eq!(
+        evaluate(&config, &mut world),
+        Ok(Value::Vector([105.0, 203.0, 298.0]))
+    );
+    for map in [Value::Entity(0), Value::Null] {
+        world.variables.insert(1, map);
+        assert_eq!(
+            evaluate(&config, &mut world),
+            Ok(Value::Vector([2.0, 3.0, 5.0]))
+        );
+    }
+    // A body whose frame isn't known is refused, not taken for the map.
+    world.variables.insert(1, Value::Entity(OTHER));
+    assert_eq!(
+        evaluate(&config, &mut world),
+        Err(EvalError::UnsupportedConfig("STU_C5148EFE".into()))
+    );
+}
+
 /// `STU_0762B33A` (0x7FF789BFB820): the first direction's yaw and pitch
 /// moved to within the limits (degrees) of the second's; differences wrap
 /// across ±180 degrees; a zero vector gives zero.

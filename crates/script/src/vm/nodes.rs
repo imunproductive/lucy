@@ -308,7 +308,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                         continue;
                     }
                     if target.class == "STU_43DB06B1" && input == "m_6647ED22" {
-                        self.freeze_placement(key);
+                        self.confirm_placement(key, target, depth + 1)?;
                         taken = true;
                         continue;
                     }

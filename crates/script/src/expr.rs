@@ -1755,6 +1755,25 @@ impl<'t> Evaluator<'t> {
         Ok(point.map(|part| part as f32))
     }
 
+    /// A hardpoint operand of `config`; None when unset or zero.
+    fn hardpoint(
+        &mut self,
+        config: &Json,
+        name: &str,
+        context: &mut impl Context,
+        depth: usize,
+    ) -> Result<Option<u64>, EvalError> {
+        let operand = child(config, name);
+        if operand.is_null() {
+            return Ok(None);
+        }
+        let hardpoint = match self.config(operand, context, depth)? {
+            Value::Asset(hardpoint) => hardpoint,
+            value => to_int(&value, 0) as u64,
+        };
+        Ok((hardpoint != 0).then_some(hardpoint))
+    }
+
     /// The +28 read of [`evaluate_value`]: a config list collects the rows
     /// of each of its configs in order.
     fn value(
@@ -3073,17 +3092,9 @@ impl Evaluator<'_> {
                 let entity = to_entity(&self.config(child(config, "m_entity"), context, nested)?)
                     .filter(|&entity| valid_entity(entity))
                     .ok_or_else(unsupported)?;
-                let bone = child(config, "m_hardPoint");
-                let bone = if bone.is_null() {
-                    0
-                } else {
-                    match self.config(bone, context, nested)? {
-                        Value::Asset(bone) => bone,
-                        value => to_int(&value, 0) as u64,
-                    }
-                };
+                let bone = self.hardpoint(config, "m_hardPoint", context, nested)?;
                 let mut transform = context
-                    .entity_transform(entity, None, (bone != 0).then_some(bone))
+                    .entity_transform(entity, None, bone)
                     .or_else(|| context.entity_transform(entity, None, None))
                     .ok_or_else(unsupported)?;
                 let vector = child(config, "m_64E06CA4");
@@ -3107,6 +3118,27 @@ impl Evaluator<'_> {
                     transform.inverse_point(vector).ok_or_else(unsupported)?
                 };
                 Value::Vector(result.map(rounded))
+            }
+            // A point of an entity's own frame in the world (`0x7FF789BFB190`):
+            // the matrix's rows times the point plus its translation, of the
+            // hardpoint `m_bone` when set. Without an entity (0: the map) the
+            // lookup `0x7FF789C26C80` gives the identity, so the point is
+            // the world's already. A placement prompt's position is relative
+            // to what it was placed on, and read back through this.
+            "STU_C5148EFE" if native_fields(config, &["m_entity", "m_BD631144", "m_bone"]) => {
+                let point = self.point(config, "m_BD631144", [0.0; 3], context, nested)?;
+                let entity = to_entity(&self.config(child(config, "m_entity"), context, nested)?)
+                    .filter(|&entity| valid_entity(entity));
+                let bone = self.hardpoint(config, "m_bone", context, nested)?;
+                let point = point.map(f64::from);
+                Value::Vector(match entity {
+                    Some(entity) => context
+                        .entity_transform(entity, None, bone)
+                        .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?
+                        .place(point)
+                        .map(rounded),
+                    None => point,
+                })
             }
             // Where a body looks: 2200A66D along its aim, 021D01CD along the
             // ground, C8C4C20D its heading in degrees, atan2(x, z) of the
