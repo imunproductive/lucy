@@ -2768,6 +2768,48 @@ fn volley_reports_exact_times_and_bakes_linked_ammo_on_finish() {
     assert_eq!(snapshot.instances[&1].variables[&53], Value::Integer(27));
 }
 
+/// A dead owner's volley fires nothing, and the shots it missed don't come
+/// when he lives again (the client's gate 0x7FF7899F5D90, 0x7FF789C6E160).
+/// `m_58631C73` lets it fire: Junkrat's Total Mayhem.
+#[test]
+fn a_dead_owners_volley_fires_only_when_it_allows_it() {
+    for (allowed, expected) in [(false, vec![0, 3]), (true, vec![0, 1, 2, 3])] {
+        let weapon = graph(
+            42,
+            vec![
+                node(
+                    0,
+                    "STUStatescriptEntry",
+                    None,
+                    json!({"m_outPlug":plug(&[(1,"m_beginPlug")],&[])}),
+                ),
+                node(
+                    1,
+                    "STUStatescriptStateWeaponVolley",
+                    Some(0),
+                    json!({
+                        "m_A17BE89B":4,
+                        "m_numShotsPerSecond":10,
+                        "m_58631C73":{"$":"STUConfigVarBool","m_value":i32::from(allowed)},
+                    }),
+                ),
+            ],
+            json!([1]),
+            json!([0]),
+        );
+        let mut component = start(Arc::new(store(vec![weapon])), 0, &mut EmptyWorld);
+        let mut shots = Vec::new();
+        for frame in 0..=20 {
+            // Shots at 0, 100, 200 and 300 ms; dead from 80 ms to 256 ms.
+            component.set_owner_dead((5..16).contains(&frame));
+            component.advance_frame(frame, &mut EmptyWorld).unwrap();
+            shots.extend(component.take_shots().unwrap());
+        }
+        let ordinals: Vec<_> = shots.iter().map(|shot| shot.ordinal).collect();
+        assert_eq!(ordinals, expected);
+    }
+}
+
 /// leafall903/ORPHEUS (MIT) e5463e3 `WeaponVolley.tick`: a launch
 /// `STU_239B571E` volley's spread grows by 1/ramp a shot from the value the
 /// volley began with, each tick publishes it on the linked variable until

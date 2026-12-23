@@ -31,6 +31,7 @@ mod hitboxes;
 mod install;
 mod lists;
 mod map_areas;
+mod map_breakables;
 mod map_chunk;
 mod mode_props;
 pub mod model_pose;
@@ -162,6 +163,10 @@ pub const DERIVATIONS: &[Derivation] = &[
     Derivation {
         name: "game_map_areas",
         derive: map_areas::derive,
+    },
+    Derivation {
+        name: "game_map_breakables",
+        derive: map_breakables::derive,
     },
     // The graph bundle reads the map areas' server placeables.
     Derivation {

@@ -299,7 +299,7 @@ mod tests {
             catalog.for_body(Some(SOLDIER_BODY)),
             &MoverSettings::default()
         );
-        let reference = crate::mover::ported_tests::python_mover_records();
+        let reference = lucy_testkit::python_mover_records();
         assert!(reference.keys().all(|body| {
             catalog.by_body[&lucy_core::guid::parse_guid(body).unwrap()].gravity_scale == 1.75
         }));

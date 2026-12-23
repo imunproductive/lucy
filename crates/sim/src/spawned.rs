@@ -1035,6 +1035,8 @@ mod tests {
                 kind: ContactKind::Map {
                     witness: [1.0, 1.9, 3.0],
                     normal: [0.0, 1.0, 0.0],
+                    entity: 0,
+                    node: 0,
                 },
                 disposition: ContactDisposition::End,
             },

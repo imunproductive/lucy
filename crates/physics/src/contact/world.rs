@@ -768,7 +768,8 @@ pub struct ContactWorld {
     /// The moving shapes ([`StaticShape::moving`]), out of the grid: every
     /// query looks at each where it stands now.
     moving: Vec<u32>,
-    /// The shapes with ground triangles ([`StaticShape::with_ground`]).
+    /// The moving shapes with ground triangles ([`StaticShape::with_ground`]);
+    /// the fixed ones are in the grid.
     grounded: Vec<u32>,
     /// Whether each switched group is on.
     switches: Box<[AtomicBool]>,
@@ -799,11 +800,11 @@ impl ContactWorld {
                 }
                 range.end = id + 1;
             }
-            if shape.ground.is_some() {
-                grounded.push(id);
-            }
             if shape.is_moving() {
                 moving.push(id);
+                if shape.ground.is_some() {
+                    grounded.push(id);
+                }
                 continue;
             }
             let Some(bounds) = shape.placed.fat else {
@@ -942,25 +943,57 @@ impl ContactWorld {
         bottom: f64,
         category: u16,
     ) -> Option<(GroundHit, u32)> {
-        let mut best: Option<(GroundHit, u32)> = None;
-        for &id in &self.grounded {
-            let shape = &self.shapes[id as usize];
-            let Some(ground) = shape
-                .ground
-                .as_ref()
-                .filter(|_| self.shape_enabled(id) && shape.filter.body & MOVER_BODIES != 0)
-            else {
-                continue;
-            };
-            let index = Arc::clone(&ground.placed.read().unwrap_or_else(PoisonError::into_inner));
-            let Some(hit) = index.ground(x, z, top, bottom, category) else {
-                continue;
-            };
-            if best.is_none_or(|(best, _)| hit.y > best.y) {
-                best = Some((hit, id));
-            }
+        let mut best = None;
+        let mut consider = |id| self.higher_ground(&mut best, id, (x, z), (top, bottom), category);
+        if let Some(column) = columns([x, 0.0, z], [x, 0.0, z]) {
+            self.grid.visit(column, &mut consider);
+        }
+        self.grounded.iter().copied().for_each(consider);
+        best
+    }
+
+    /// [`Self::ground`] by asking every shape, for the tests of its lookup.
+    #[cfg(any(test, feature = "fixtures"))]
+    pub fn ground_by_scan(
+        &self,
+        x: f64,
+        z: f64,
+        top: f64,
+        bottom: f64,
+        category: u16,
+    ) -> Option<(GroundHit, u32)> {
+        let mut best = None;
+        for id in 0..self.shapes.len() as u32 {
+            self.higher_ground(&mut best, id, (x, z), (top, bottom), category);
         }
         best
+    }
+
+    /// Takes shape `id`'s ground when it is higher than `best`; of equal
+    /// heights, the first shape's.
+    fn higher_ground(
+        &self,
+        best: &mut Option<(GroundHit, u32)>,
+        id: u32,
+        (x, z): (f64, f64),
+        (top, bottom): (f64, f64),
+        category: u16,
+    ) {
+        let shape = &self.shapes[id as usize];
+        let Some(ground) = shape
+            .ground
+            .as_ref()
+            .filter(|_| self.shape_enabled(id) && shape.filter.body & MOVER_BODIES != 0)
+        else {
+            return;
+        };
+        let index = Arc::clone(&ground.placed.read().unwrap_or_else(PoisonError::into_inner));
+        let Some(hit) = index.ground(x, z, top, bottom, category) else {
+            return;
+        };
+        if best.is_none_or(|(best, first)| hit.y > best.y || hit.y == best.y && id < first) {
+            *best = Some((hit, id));
+        }
     }
 
     /// Consume the movement cache and retain only the selected placement groups.

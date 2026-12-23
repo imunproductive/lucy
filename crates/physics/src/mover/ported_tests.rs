@@ -1,30 +1,22 @@
-//! The character mover on stand-in box worlds and on the Practice Range's
-//! collision, ported from `tests/test_game_mover.py` (the frozen Python
-//! specification of `ow174/game/mover.py`). Soldier: 76's values are the
+//! The character mover on stand-in box worlds, ported from
+//! `tests/test_game_mover.py` (the frozen Python specification of
+//! `ow174/game/mover.py`; its tests on the Practice Range are in
+//! `lucy_sim`'s `scene_assets::range_mover_tests`). Soldier: 76's values are the
 //! built-in [`MoverSettings::default`] ones: the derived table has the same
 //! (`settings::tests::actual_mover_components_match_the_python_reference`).
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
-    fs::File,
+    collections::{BTreeMap, HashMap},
     sync::Arc,
 };
 
 use lucy_wire::commands::{CROUCH, Command, JUMP};
 
-use super::{
-    Mover,
-    ground::standing_capsule,
-    posture::{Posture, snap},
-    settings::MoverSettings,
-};
+use super::{Mover, ground::standing_capsule, posture::snap, settings::MoverSettings};
 use crate::{
     collision::{
-        cache::{
-            HalfEdge, Hull, Mesh, RayCacheIdentity, Triangle, read_movement_cache, read_ray_cache,
-        },
-        index::{GroundHit, SceneTriangle, TriangleIndex},
-        scene::CollisionScene,
+        cache::{HalfEdge, Hull, Mesh, Triangle},
+        index::{SceneTriangle, TriangleIndex},
     },
     contact::{
         body::CharacterBody,
@@ -37,34 +29,6 @@ use crate::{
         ModifierTimeline, Operation,
     },
 };
-
-/// The Python extractor's input domain: playable hero bodies and the
-/// spawner catalog's bot bodies, not every actor with a mover component.
-/// Keep its exact sorted subjects as well as its historical digests when
-/// the production catalog grows to include graph-created/map actors.
-pub(super) fn python_mover_records() -> BTreeMap<String, serde_json::Value> {
-    let heroes = lucy_testkit::runtime_json("data/game_heroes_174.json");
-    let spawners = lucy_testkit::runtime_json("data/ai_spawners_174.json");
-    let reference_bodies: BTreeSet<&str> = heroes
-        .as_object()
-        .unwrap()
-        .values()
-        .chain(spawners["heroes"].as_object().unwrap().values())
-        .map(|hero| hero["body"].as_str().unwrap())
-        .collect();
-    assert_eq!(reference_bodies.len(), 38);
-    let mut records = lucy_testkit::runtime_json("data/game_movers_174.json");
-    let records = records.as_object_mut().unwrap();
-    reference_bodies
-        .into_iter()
-        .map(|body| {
-            (
-                body.to_owned(),
-                records.remove(body).expect("reference body has a mover"),
-            )
-        })
-        .collect()
-}
 
 /// Positions and velocities use the reference mover's exact 1/1024 grid.
 const STEP: f64 = 1.0 / lucy_wire::entity::POSITION_UNITS;
@@ -229,25 +193,10 @@ fn flat(height: f64) -> Vec<Corners> {
     ]
 }
 
-/// The probe's triangles: a stand-in world's own, or a map's scene.
-enum Rays {
-    Own(TriangleIndex),
-    Map(Arc<CollisionScene>),
-}
-
-impl Rays {
-    fn index(&self) -> &TriangleIndex {
-        match self {
-            Self::Own(index) => index,
-            Self::Map(scene) => scene.triangles(),
-        }
-    }
-}
-
 /// Soldier: 76's mover with the probe's triangles beside it.
 struct Body {
     mover: Mover,
-    rays: Rays,
+    rays: TriangleIndex,
 }
 
 impl Body {
@@ -263,10 +212,7 @@ impl Body {
         let triangles = triangles.unwrap_or_else(|| flat(snap(position[1])));
         let (rays, contacts) = world(&triangles, surfaces);
         let mover = Mover::new(MoverSettings::default(), contacts, position, yaw, MOVER).unwrap();
-        Self {
-            mover,
-            rays: Rays::Own(rays),
-        }
+        Self { mover, rays }
     }
 
     fn soldier(position: [f64; 3], triangles: Option<Vec<Corners>>) -> Self {
@@ -275,7 +221,7 @@ impl Body {
 
     fn step(&mut self, command: Command) {
         self.mover
-            .step(self.rays.index(), command, TICK, |_, _| {})
+            .step(&self.rays, command, TICK, |_, _| {})
             .unwrap();
     }
 
@@ -1210,290 +1156,6 @@ fn a_shape_with_one_teams_proxy_stops_only_that_team() {
     }
 }
 
-/// The Practice Range's movement world for the modes without placeable
-/// identifiers (`World.load(cache_path(PRACTICE_RANGE.map_guid))` in
-/// `tests/test_game_mover.py`).
-struct Map {
-    scene: Arc<CollisionScene>,
-    contacts: Arc<ContactWorld>,
-}
-
-impl Map {
-    fn practice_range() -> Self {
-        let path = lucy_testkit::runtime_dir().join("collision/0688.col");
-        let cache = read_movement_cache(File::open(path).unwrap()).unwrap();
-        let identifiers = BTreeSet::new();
-        let scene = CollisionScene::movement_probe(&cache, &identifiers).unwrap();
-        let contacts = ContactWorld::from_movement_cache(cache, &identifiers).unwrap();
-        Self {
-            scene: Arc::new(scene),
-            contacts: Arc::new(contacts),
-        }
-    }
-
-    /// `Mover(position, yaw, world, mover_data(SOLDIER_BODY), category)`.
-    fn soldier(&self, position: [f64; 3], yaw: i32, category: u16) -> Body {
-        let contacts = Arc::clone(&self.contacts);
-        Body {
-            mover: Mover::new(MoverSettings::default(), contacts, position, yaw, category).unwrap(),
-            rays: Rays::Map(Arc::clone(&self.scene)),
-        }
-    }
-
-    fn ground(&self, x: f64, z: f64, top: f64, bottom: f64) -> Option<GroundHit> {
-        self.scene.triangles().ground(x, z, top, bottom, MOVER)
-    }
-}
-
-/// The Practice Range's spawn (`PRACTICE_RANGE.spawns[0]` in
-/// `ow174/game/content.py`) and its yaw in command units,
-/// `round(-170.3434 * 65536 / 360)`.
-const SPAWN: [f64; 3] = [54.56507, 1.0, 42.14788];
-const SPAWN_YAW: i32 = -31010;
-
-/// `tests/test_game_mover.py::RealMapTests::test_the_practice_range_spawns_stand_on_the_floor`
-#[test]
-#[ignore = "requires a derived 104319 Practice Range movement cache"]
-fn the_practice_range_spawns_stand_on_the_floor() {
-    let map = Map::practice_range();
-    let mut body = map.soldier(SPAWN, 0, MOVER);
-    body.walk(20, stand(0));
-    let [x, y, z] = body.position();
-    let ground = map.ground(x, z, y + 1.0, y - 1.0).unwrap();
-    assert!(!body.airborne());
-    assert!(close(y, ground.y, STEP), "{y} over {}", ground.y);
-}
-
-/// `tests/test_game_mover.py::RealMapTests::test_walking_out_of_the_practice_range_spawn`
-#[test]
-#[ignore = "requires a derived 104319 Practice Range movement cache"]
-fn walking_out_of_the_practice_range_spawn() {
-    let map = Map::practice_range();
-    let mut body = map.soldier(SPAWN, SPAWN_YAW, MOVER);
-    // Out of the spawn room, over a 2.4 cm step.
-    for tick in 0..300 {
-        body.walk(
-            1,
-            Command {
-                yaw: SPAWN_YAW,
-                ..run(tick)
-            },
-        );
-        assert!(!body.airborne(), "tick {tick}");
-        let [x, y, z] = body.position();
-        let ground = map.ground(x, z, y + 0.6, y - 0.6).unwrap();
-        // It stands there from the next tick on.
-        assert!(
-            (y - ground.y).abs() < 0.1,
-            "tick {tick}: {y} over {}",
-            ground.y
-        );
-    }
-    body.walk(
-        10,
-        Command {
-            yaw: SPAWN_YAW,
-            ..stand(300)
-        },
-    );
-    let [x, y, z] = body.position();
-    assert!(close(
-        y,
-        map.ground(x, z, y + 0.6, y - 0.6).unwrap().y,
-        STEP
-    ));
-    let away = (0..3).map(|axis| (SPAWN[axis] - body.position()[axis]).powi(2));
-    assert!(away.sum::<f64>().sqrt() > 20.0);
-}
-
-/// `tests/test_game_mover.py::PropTests::test_a_railing_keeps_the_body_on_the_balcony`
-#[test]
-#[ignore = "requires a derived 104319 Practice Range movement cache"]
-fn a_railing_keeps_the_body_on_the_balcony() {
-    // The balcony north of the spawn (its floor at y = 7 up to x = 47.8, then
-    // a 6 m drop) has a 0.9 m railing (definition 2600) at x = 47.5; without
-    // it the body walks off and falls to the floor.
-    let map = Map::practice_range();
-    let mut body = map.soldier([46.5, 7.0, 43.3], 16384, MOVER); // facing +x
-    body.walk(
-        90,
-        Command {
-            yaw: 16384,
-            ..run(0)
-        },
-    );
-    let [x, y, _] = body.position();
-    assert!(x < 47.5, "{x}");
-    assert!(close(y, 7.0, 0.05), "{y}");
-    assert!(!body.airborne());
-    assert_ne!(body.flags() & TOUCHING, 0);
-}
-
-/// `tests/test_game_mover.py::PropTests::test_the_office_chairs_on_wheels_are_not_solid`
-#[test]
-#[ignore = "requires a derived 104319 Practice Range movement cache"]
-fn the_office_chairs_on_wheels_are_not_solid() {
-    // 04AA (a chair on five wheels) is a dynamic body in the client, which
-    // the mover does not meet: the one at the desks (44.15, 1.0, 33.47) is no
-    // ground (its seat used to be, at 1.72 m) and no shape of the engine.
-    let map = Map::practice_range();
-    assert_eq!(map.ground(44.15, 33.47, 1.9, 1.2), None);
-    let chair = map.contacts.shapes().iter().filter_map(|shape| {
-        let low = shape.fat_bounds()?.low;
-        ((low[0] - 43.658).abs() < 0.01 && (low[2] - 32.936).abs() < 0.01).then_some(low)
-    });
-    assert_eq!(chair.count(), 0);
-}
-
-/// `tests/test_game_mover.py::PropTests::test_a_body_on_the_desk_stops_at_the_monitor_where_the_client_does`
-#[test]
-#[ignore = "requires a derived 104319 Practice Range movement cache"]
-fn a_body_on_the_desk_stops_at_the_monitor_where_the_client_does() {
-    // The desk 04AB's hull hangs on its model's node 0x8B, 1.62 m up: a box
-    // from the desk top to 3 m in front of the wall monitor. The live client
-    // stopped at (46.01171875, 31.1826171875) walking along the wall on the
-    // desk (session 070300_3A33, frame 50668).
-    let map = Map::practice_range();
-    let monitor = map.contacts.shapes().iter().any(|shape| {
-        let Some(fat) = shape
-            .fat_bounds()
-            .filter(|_| matches!(shape.geometry(), StaticGeometry::Hull(_)))
-        else {
-            return false;
-        };
-        (43.5..43.7).contains(&fat.low[0])
-            && (fat.low[1] - 1.805).abs() < 0.01
-            && (fat.high[1] - 3.123).abs() < 0.01
-    });
-    assert!(monitor);
-    for z in [31.18, 31.2] {
-        let mut body = map.soldier([46.40, 1.9326171875, z], -16384, MOVER);
-        body.walk(
-            60,
-            Command {
-                yaw: -16384,
-                ..run(0)
-            },
-        );
-        let [x, _, z] = body.position();
-        assert_eq!([x, z], [46.01171875, 31.1826171875]);
-        assert_ne!(body.flags() & TOUCHING, 0);
-    }
-}
-
-/// Soldier: 76 (team 0) in a state the live client predicted: on the ground,
-/// the spring at rest (`client_mover` in `tests/test_game_mover.py`). The
-/// rested posture is taken from a body that stood still for a tick, which
-/// puts both spring offsets on step 23406 of 32768.
-fn client_mover(
-    map: &Map,
-    position: [f64; 3],
-    velocity: [f64; 3],
-    [yaw, pitch]: [i32; 2],
-    throttles: [i8; 2],
-    frame: u32,
-) -> Body {
-    const TEAM0: u16 = 0x08;
-    let mut rested = Body::soldier([0.0, 1.0, 0.0], None);
-    rested.walk(1, stand(0));
-    assert_eq!(rested.mover.pose().spring, [23406; 2]);
-    let base = MoverSettings::default();
-    let mut body = map.soldier(position, yaw, TEAM0);
-    let mover = &mut body.mover;
-    mover.posture = std::mem::replace(&mut rested.mover.posture, Posture::new(&base));
-    mover.posture.flags = TURN_HELD | REAL_JUMP;
-    let [x, y, z] = mover.pose.position;
-    let lift = f64::from(mover.lift());
-    mover.body.teleport([x as f32, (y + lift) as f32, z as f32]);
-    mover.pose.velocity = velocity;
-    mover.pose.pitch = pitch;
-    mover.pose.throttles = throttles;
-    mover.pose.input_throttles = throttles;
-    mover.last_input = Some(frame);
-    body
-}
-
-/// `tests/test_game_mover.py::PropTests::test_the_disc_holds_the_feet_1_cm_over_a_ledge_where_the_client_does`
-#[test]
-#[ignore = "requires a derived 104319 Practice Range movement cache"]
-fn the_disc_holds_the_feet_1_cm_over_a_ledge_where_the_client_does() {
-    // Stepping up onto a seat (1.6899) and the desk top (1.9307) the centre
-    // ray misses the ledge and the ground disc catches it: the live client's
-    // feet stand on the cast's point, 1 cm out of the mesh (session
-    // 070300_3A33, its own states and commands: frames 50315..50322 and
-    // 51438..51439).
-    // (position, velocity, [yaw, pitch], throttles, frame) of the client's
-    // state, its next commands as (forward, right, yaw, pitch), the feet.
-    type State = ([f64; 3], [f64; 3], [i32; 2], [i8; 2], u32);
-    type Keys = (i8, i8, i32, i32);
-    let steps: [(State, &[Keys], [f64; 3]); 2] = [
-        (
-            (
-                [45.8525390625, 1.0, 32.9755859375],
-                [-3.6005859375, 0.0, -4.1572265625],
-                [-25323, 5756],
-                [0, 127],
-                50314,
-            ),
-            &[
-                (127, 0, -25215, 6008),
-                (127, 0, -25143, 6242),
-                (127, 0, -25034, 6495),
-                (127, 0, -24980, 6657),
-                (127, 0, -24890, 6855),
-                (127, 0, -24854, 6999),
-                (127, 0, -24818, 7107),
-                (127, 0, -24782, 7180),
-            ],
-            [45.54296875, 1.7001953125, 32.548828125],
-        ),
-        (
-            (
-                [45.0029296875, 1.7529296875, 32.1494140625],
-                [-4.890625, 0.0, 2.5166015625],
-                [-27810, 15932],
-                [-127, 0],
-                51437,
-            ),
-            &[(0, -127, -27810, 15896), (0, -127, -27810, 15860)],
-            [44.84765625, 1.9404296875, 32.2294921875],
-        ),
-    ];
-    let map = Map::practice_range();
-    for ((position, velocity, aim, throttles, frame), commands, feet) in steps {
-        let mut body = client_mover(&map, position, velocity, aim, throttles, frame);
-        for (frame, &(forward, right, yaw, pitch)) in (frame + 1..).zip(commands) {
-            body.step(Command {
-                frame,
-                forward,
-                right,
-                yaw,
-                pitch,
-                ..Command::default()
-            });
-        }
-        assert_eq!(body.position(), feet);
-    }
-}
-
-/// `tests/test_game_mover.py::PropTests::test_the_things_on_the_desk_are_not_ground`
-#[test]
-#[ignore = "requires a derived 104319 Practice Range movement cache"]
-fn the_things_on_the_desk_are_not_ground() {
-    // 04A3 (capsules, a hull and a sphere on the desk) is dynamic in the
-    // client; the server's body used to step onto its hull (2.1888 m) at the
-    // desk's left end where the client's stood on the desk.
-    let map = Map::practice_range();
-    let desk = map.ground(43.0745, 32.0777, 2.5, 1.5).unwrap();
-    assert!(desk.y < 1.94, "{}", desk.y); // the desk top, 1.9328
-    assert!(
-        !map.contacts
-            .shapes()
-            .iter()
-            .any(|shape| matches!(shape.geometry(), StaticGeometry::Round { .. }))
-    );
-}
-
 /// No Python test: another character's capsule ([`Mover::set_peers`],
 /// after leafall903/ORPHEUS (MIT) `mccree.py` `step_rialto_pose`). Soldier:
 /// 76 runs at a Training Bot standing 3 m ahead (the same stance, radius
@@ -1707,7 +1369,7 @@ fn meteor_strikes_flight_keeps_to_the_ground_and_climbs_a_crate() {
     let mut body = Body::new([0.0, 1.0, 0.0], Some(triangles), &[], 0);
     let fly = |body: &mut Body, command: Command| {
         body.mover
-            .step_pose_to(body.rays.index(), command, TICK, Some((FLIGHT, &rise)))
+            .step_pose_to(&body.rays, command, TICK, Some((FLIGHT, &rise)))
             .unwrap();
         body.position()
     };
@@ -1758,7 +1420,7 @@ fn flight_rows_preserve_hook_propagation_and_settle_the_default_spring() {
     });
     body.mover
         .step_pose_requests(
-            body.rays.index(),
+            &body.rays,
             Command {
                 frame: 1,
                 buttons: JUMP,
@@ -1788,7 +1450,7 @@ fn flight_rows_preserve_hook_propagation_and_settle_the_default_spring() {
     assert!(body.mover.move_ends().is_empty());
     body.mover
         .step_pose_requests(
-            body.rays.index(),
+            &body.rays,
             stand(2),
             TICK,
             std::iter::empty::<BehaviourRequest<'_>>(),
@@ -1798,8 +1460,6 @@ fn flight_rows_preserve_hook_propagation_and_settle_the_default_spring() {
     assert_eq!(body.velocity()[1], 0.027_343_75);
 
     // An earlier kind3 must really acquire and claim slot8 before kind16.
-    // Native wall and ordinary capsule casts use the owner's geometry mask;
-    // the wall's scene-admission flags0x1081 are a separate query-header word.
     // Both leave slot10 unhandled: B4B1D0 settles once, not once inside
     // Wall's ordinary posture transition and again after Flight's hold.
     let wall = Behaviour::WallClimb(super::wall_climb::WallClimb {
@@ -1865,7 +1525,7 @@ fn flight_rows_preserve_hook_propagation_and_settle_the_default_spring() {
     };
     climbing
         .step_pose_requests(
-            body.rays.index(),
+            &body.rays,
             run(1),
             TICK,
             [wall_request, requests[0]].into_iter(),
@@ -1877,112 +1537,4 @@ fn flight_rows_preserve_hook_propagation_and_settle_the_default_spring() {
     // above: retain the independently derived native f32/grid result.
     assert_eq!(climbing.posture.spring_offset().to_bits(), 0x3ebf_a400);
     assert_eq!(f64::from(climbing.posture.spring_speed()), -7.854_492_187_5);
-}
-
-/// The world a match gives its movers (`SceneAssets::prepare`): the map's
-/// full ray geometry. The movement cache lacks the surfaces only other
-/// categories meet, such as those Blink's clearance cast asks for (0x40).
-fn match_world(map_guid: u64) -> Arc<ContactWorld> {
-    let folder = lucy_testkit::runtime_dir().join("collision");
-    let index = map_guid as u32;
-    let open = |name: String| File::open(folder.join(name)).unwrap();
-    let movement = read_movement_cache(open(format!("{index:04X}.col"))).unwrap();
-    let identity = RayCacheIdentity {
-        map_guid,
-        collision_ckey: movement.header.source["ckey"].as_str().unwrap(),
-        placement_ckey: None,
-        prop_records_sha256: None,
-    };
-    let rays = read_ray_cache(open(format!("{index:04X}.rays.col")), identity).unwrap();
-    Arc::new(ContactWorld::from_full_ray_cache(rays, &BTreeSet::new(), identity).unwrap())
-}
-
-/// Raw B61930 entry/return lanes from the locked Tracer native capture.
-/// Includes the identical rollback replay, jumping, a short wall result,
-/// and a diagonal ground result. These are native float bits, not a
-/// tolerance against an approximate dash or an all32 acceptance claim.
-#[test]
-#[ignore = "requires derived 104319 Practice Range movement collision and AI cells"]
-fn tracer_blink_solver_matches_the_captured_native_float_lanes() {
-    let world = match_world(0x0800_0000_0000_0688);
-    let cells = crate::ai_cells::AiCells::load(crate::ai_cells::file(
-        &lucy_testkit::runtime_dir(),
-        0x0800_0000_0000_0688,
-    ))
-    .unwrap();
-    let cases = [
-        (
-            [0x425a4300, 0x3fc00100, 0x42289700],
-            [0x425a4300, 0x3f7fffec, 0x42289700],
-            [0xbe2bc675, 0x00000000, 0xbf7c5f56],
-            [0x00000000, 0x00000000, 0x80000000],
-            16777216,
-            [0x42553ab0, 0x3f7fffea, 0x420b03d4],
-        ),
-        (
-            [0x425a4300, 0x3fc00100, 0x42289700],
-            [0x425a4300, 0x3f7fffec, 0x42289700],
-            [0xbe2bc675, 0x00000000, 0xbf7c5f56],
-            [0x00000000, 0x00000000, 0x80000000],
-            16777216,
-            [0x42553ab0, 0x3f7fffea, 0x420b03d4],
-        ),
-        (
-            [0x42553b00, 0x3fcbc100, 0x420b0600],
-            [0x42553b00, 0x3f8bc000, 0x420b0600],
-            [0x34222169, 0x00000000, 0xbf800000],
-            [0x00000000, 0x00000000, 0x00000000],
-            16778245,
-            [0x42553b00, 0x3f83230e, 0x41da0c00],
-        ),
-        (
-            [0x42553b00, 0x401ec080, 0x41da0a00],
-            [0x42553b00, 0x3ffd8000, 0x41da0a00],
-            [0x3f800000, 0x00000000, 0xb42eef4c],
-            [0x00000000, 0x00000000, 0x00000000],
-            16778245,
-            [0x425f836a, 0x3ffd7ffe, 0x41ddcc5b],
-        ),
-        (
-            [0x42553b00, 0x3fbf5200, 0x419e0800],
-            [0x42553b00, 0x3f80000c, 0x419e0800],
-            [0x3f3504f3, 0x00000000, 0x3f3504f4],
-            [0x00000000, 0x00000000, 0x00000000],
-            16778240,
-            [0x426a7194, 0x3f8c0037, 0x41c87529],
-        ),
-    ];
-    for (origin, feet, forward, throttle, flags, expected) in cases {
-        let body = CharacterBody::new(
-            Arc::clone(&world),
-            CapsulePose {
-                position: origin.map(f32::from_bits),
-                radius: 0.5,
-                top: 1.0,
-            },
-            0x08,
-        );
-        let actual = super::blink::solve(
-            &body,
-            Some(&cells),
-            super::blink::Blink {
-                values: [7.5, 0.7, 0.1, 1.0, 1.5, 1.0, 1.0, 1.0, 1.0],
-                target: None,
-                heading: None,
-            },
-            super::blink::Frame {
-                feet: feet.map(f32::from_bits),
-                flags,
-                query_category: 8,
-                forward: forward.map(f32::from_bits),
-                throttle: throttle.map(f32::from_bits),
-                stand_height: 2.0,
-                circle_radius: 0.45,
-                circle_rays: 8,
-                slope_degrees: 45.0,
-            },
-        )
-        .unwrap();
-        assert_eq!(actual.map(f32::to_bits), expected);
-    }
 }

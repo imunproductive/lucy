@@ -168,6 +168,38 @@ impl Player {
         });
     }
 
+    /// An enemy's hit kills him, with its messages.
+    fn kill(&mut self) {
+        let hit = PlayerHit {
+            body: self.world.current_body().unwrap(),
+            shooter: Shooter {
+                source: 0x1000_0201,
+                team: 1,
+                bot: false,
+            },
+            amount: 10_000.0,
+            critical: false,
+            loadout: None,
+            frame: self.frame,
+            world_tick: Some(self.frame),
+            heal: false,
+            tags: lucy_script::weapons::DamageTags::NONE,
+            direction: None,
+            environment: false,
+            from: None,
+            source: None,
+            health_pack: false,
+            pools: lucy_script::vitals::PoolKinds::ALL,
+            kill: true,
+        };
+        let now = Duration::from_millis(u64::from(self.frame - FIRST_TICK) * 16);
+        let damage = self
+            .world
+            .damage_body(&self.scene, &hit, self.frame, now)
+            .unwrap();
+        assert!(damage.killed);
+    }
+
     fn position(&self) -> [f64; 3] {
         self.world.mover.as_ref().unwrap().pose().position
     }
@@ -2925,6 +2957,58 @@ fn genjis_swift_strike_passes_the_peer_its_graph_disables() {
     // its far radius. This is a geometric passage assertion, not a
     // weakened trajectory comparison or a hero-specific bypass.
     assert!(progress(genji.position()) > 2.5);
+}
+
+/// Junkrat's Total Mayhem: his death message `003E` (`022A` rid1) drops six
+/// bombs (rid9, 10, 12-15, each `m_58631C73`), one each, from his dead
+/// body. A Soldier: 76 killed with the trigger held fires no more, though
+/// his client goes on holding it.
+#[test]
+#[ignore = "requires the derived 104319 data and the Practice Range collision"]
+fn a_dead_body_drops_its_bombs_but_does_not_hold_the_trigger() {
+    const JUNKRAT: u64 = 0x02e0_0000_0000_0065;
+    const BOMB: u64 = 0x0400_0000_0000_0515;
+    const FIRE: u32 = 0x01;
+    let mut junkrat = Player::spawn(JUNKRAT);
+    let flights = |player: &Player| {
+        let script = player.world.body_script.as_ref().unwrap();
+        let graphs = script.flights.iter().map(|flight| flight.shot.graph);
+        graphs.collect::<Vec<_>>()
+    };
+    let body = junkrat.world.current_body().unwrap();
+    junkrat.kill();
+    assert!(flights(&junkrat).is_empty());
+    junkrat.idle(3, 0);
+    assert_eq!(flights(&junkrat), [0x022a; 6]);
+    assert!(
+        junkrat
+            .world
+            .body_script
+            .as_ref()
+            .unwrap()
+            .flights
+            .iter()
+            .all(|flight| flight.shot.entity == body)
+    );
+    let fired = junkrat.world.body_script.as_ref().unwrap().fired.iter();
+    assert!(fired.clone().all(|shot| shot.definition == BOMB));
+    junkrat.idle(30, 0);
+    assert_eq!(flights(&junkrat).len(), 6, "once");
+
+    let mut soldier = Player::spawn(lucy_content::heroes::SOLDIER);
+    let hold = |soldier: &mut Player, frames| {
+        soldier.world.shots.clear();
+        for _ in 0..frames {
+            soldier.step(Command {
+                buttons: FIRE,
+                ..Command::default()
+            });
+        }
+        soldier.world.shots.len()
+    };
+    assert!(hold(&mut soldier, 40) > 0);
+    soldier.kill();
+    assert_eq!(hold(&mut soldier, 60), 0);
 }
 
 #[test]

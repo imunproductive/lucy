@@ -1596,6 +1596,81 @@ fn a_body_that_dies_raises_its_dead_flag() {
     assert!(runtime.component.owner_dead());
 }
 
+/// Death ends Moira's Coalescence (`1007` rid2) and not Lúcio's Sound
+/// Barrier (`073A` rid22, `m_E9420655` true) once he has landed: the only
+/// one of the game's 115 abilities that goes on. In his leap (st3, 0.66 s)
+/// his graph ends it itself: the death takes `#33`, and st3 stops the
+/// ability when it is no longer the top there (rid5 -> rid3).
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog"]
+fn death_stops_a_running_ability_but_not_sound_barrier() {
+    use lucy_script::{
+        ultimate::{ULT_CHARGE, ULT_COST},
+        vitals::Death,
+        vm::StateKind,
+    };
+
+    const LUCIO: u64 = 0x02e0_0000_0000_0079;
+    for (hero, graph, dies_after, goes_on) in [
+        (0x02e0_0000_0000_01a2, 0x1007, 2, false),
+        (LUCIO, 0x073a, 2, false),
+        (LUCIO, 0x073a, 45, true),
+    ] {
+        let (mut runtime, spawn) = hero_body(hero, None, None);
+        run_frames(&mut runtime, spawn, 60);
+        let cost = runtime.snapshot().unwrap().variables[&ULT_COST].clone();
+        runtime
+            .component
+            .set_entity_variable(ULT_CHARGE, cost, &mut runtime.world)
+            .unwrap();
+        let mover = Mover::new(
+            MoverSettings::default(),
+            Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+            spawn.pose.position,
+            0,
+            0x18,
+        )
+        .unwrap();
+        let mut frame = spawn.frame + 60;
+        let mut run = |runtime: &mut PlayerBodyRuntime, frames| {
+            for _ in 0..frames {
+                frame += 1;
+                let command = Command {
+                    frame,
+                    buttons: 0x20,
+                    ..Command::default()
+                };
+                runtime.advance(command, &mover, BodyStep::Posed).unwrap();
+            }
+        };
+        let running = |runtime: &PlayerBodyRuntime| {
+            let snapshot = runtime.snapshot().unwrap();
+            snapshot.instances.values().any(|instance| {
+                instance.graph == graph
+                    && instance.states.values().any(|state| {
+                        matches!(state.kind, StateKind::Ability { flags } if flags & 1 != 0)
+                    })
+            })
+        };
+        run(&mut runtime, dies_after);
+        assert!(running(&runtime), "{graph:04X} runs");
+        let source = Death {
+            time: 1.0,
+            frame: spawn.frame + 60 + dies_after,
+            killer: 0xa000_0201,
+        };
+        let total = runtime.vitals().unwrap().total();
+        assert!(runtime.vitals_mut().unwrap().damage(total, source).killed);
+        runtime.health_changed().unwrap();
+        run(&mut runtime, 2);
+        assert_eq!(
+            running(&runtime),
+            goes_on,
+            "{graph:04X} dead after {dies_after} frames"
+        );
+    }
+}
+
 /// The communication wheel on Soldier: 76's own graphs
 /// ([`crate::wheel`]): a choice reaches `05AD` as `02A3`, which plays
 /// `0686`. Need Healing sends effect 40 (remote 8), Hello its callout 27

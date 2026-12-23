@@ -1,4 +1,4 @@
-//! The collision caches `collision/<map>.col` (format 8): a map's static
+//! The collision caches `collision/<map>.col` (format 9): a map's static
 //! collision as the character mover sees it (`tools/build_collision.py`,
 //! `ow174/game/collision.py`), and `collision/<map>.rays.col`, the same
 //! with every category, as the shots see it (`--ray-geometry`). The
@@ -67,10 +67,10 @@ use crate::{
 };
 
 const MAGIC: &[u8; 8] = b"OW174COL";
-/// 8 retains every native descriptor word of a shape (body category, low
-/// material, high surface flags), the chunk's spheres and capsules and the
-/// meshes' BVHs. Earlier formats omitted them.
-const VERSION: u32 = 8;
+/// 9 leaves out the props that can break, which the server's scene owns
+/// ([`props::map_shapes`]); 8 had them, and earlier formats lacked native
+/// descriptor words.
+const VERSION: u32 = 9;
 /// The Practice Range, the map the runtime pack ships a cache for.
 const PRACTICE_RANGE: u64 = 0x0800_0000_0000_0688;
 const PRACTICE_RANGE_NAME: &str = "Practice Range";
