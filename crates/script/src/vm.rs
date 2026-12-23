@@ -1436,14 +1436,14 @@ pub trait World {
     /// default nothing listens.
     fn criteria(&mut self, _site: Site, _raised: RaisedCriteria) {}
 
-    /// A server-only `VoiceStimulus` state (`STU_40E05F6B`) began: the
-    /// server's voice system says the stimulus it names for its target
-    /// (`01CA` st46, the hero's elimination line `0008.078`; `0215` st28,
-    /// his line after a third kill `00C9.078`). The client never runs such
-    /// a state; it hears the line as ClientInVoice 27500. False: this world
-    /// plays none.
-    fn voice_stimulus(&mut self, _site: Site, _request: VoiceRequest) -> bool {
-        false
+    /// The line of a `VoiceStimulus` state (`STU_40E05F6B`) starts now: how
+    /// long it is, in seconds, by the target's voice set; none: no line
+    /// plays. A body and a controller say a server-only state's (`01CA`
+    /// st46, the hero's elimination line `0008.078`; `0215` st28, his line
+    /// after a third kill `00C9.078`), which the client hears as
+    /// ClientInVoice 27500 ([`crate::voice_lines`]).
+    fn voice_stimulus(&mut self, _site: Site, _request: VoiceRequest) -> Option<f64> {
+        None
     }
 
     /// A TrackStat action ran or a TrackStatTime state ended
@@ -1681,21 +1681,19 @@ pub struct RaisedCriteria {
     pub audience: Option<Vec<u32>>,
 }
 
-/// What a server-only `VoiceStimulus` state asks the voice system to say
-/// ([`World::voice_stimulus`]).
+/// The line a `VoiceStimulus` state asks for ([`World::voice_stimulus`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct VoiceRequest {
     /// `m_stimulus`: the voice stimulus (`078`).
     pub stimulus: u64,
     /// `m_targets`: whose voice set says it (the owner itself unevaluated).
     pub targets: Vec<u32>,
-    /// `m_B0263D2D`: how long after the state begins the line starts, in
-    /// seconds (the client's own run of the state waits this long:
-    /// `0x7FF789C53F70` keeps it at `+472`, the update at `0x7FF789C54090`
-    /// returns until it passed).
-    pub delay: f64,
     /// `m_297E0B63`, read as for a criteria ([`RaisedCriteria::audience`]).
     pub audience: Option<Vec<u32>>,
+    /// The world tick it starts at.
+    pub tick: u32,
+    /// The state is server-only.
+    pub server_only: bool,
 }
 
 /// An amount a graph added to stats ([`World::track_stat`]): TrackStat

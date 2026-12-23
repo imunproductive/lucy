@@ -43,7 +43,6 @@ use crate::{
     },
     scene_assets::PreparedScene,
     spawned::ProjectileActorFlight,
-    voice_lines::{VoiceLine, VoiceState, delay_ticks, is_death_cry},
     workshop::WorkshopView,
 };
 use lucy_content::{
@@ -77,9 +76,9 @@ use lucy_script::{
         AssistLink, AuraChange, BodyEffects, BodyMove, BodyRole, DAMAGE_DEALT, DAMAGE_TAKEN,
         EnvironmentCredit, GameMessage, HEALING_DEALT, HEALING_TAKEN, Knockback, MessageEnd,
         Motion, MoveRequest, ParentWrite, Pickup, PlayRequest, RaisedCriteria, Revision, Scaled,
-        ScopeChange, ScopeSource, Snapshot, TargetCandidate, TrackedStat, VoiceRequest,
-        combat_scale,
+        ScopeChange, ScopeSource, Snapshot, TargetCandidate, TrackedStat, combat_scale,
     },
+    voice_lines::{VoiceLine, is_death_cry},
     weapons::DamageTags,
     wire::{Value as ScriptValue, Variables},
 };
@@ -678,14 +677,20 @@ pub trait OwnerBodyRuntime: Send {
     fn set_victim_tags(&mut self, _victim: u32, _tags: BTreeSet<u64>) {}
 
     /// The criteria the body's graphs raised on it or its controller since
-    /// the last call ([`crate::voice_lines`]).
+    /// the last call ([`lucy_script::voice_lines`]).
     fn take_criteria(&mut self) -> Vec<RaisedCriteria> {
         Vec::new()
     }
 
-    /// The voice stimuli the body's server-only states asked it to say
-    /// since the last call ([`crate::voice_lines`]).
-    fn take_voices(&mut self) -> Vec<VoiceRequest> {
+    /// The line the body says at world tick `tick` for a criteria its
+    /// graphs raised ([`lucy_script::voice_lines`]).
+    fn answer_criteria(&mut self, _raised: RaisedCriteria, _tick: u32) -> Option<VoiceLine> {
+        None
+    }
+
+    /// The lines the body's voice stimulus states said since the last call
+    /// ([`lucy_script::voice_lines`]).
+    fn take_voices(&mut self) -> Vec<VoiceLine> {
         Vec::new()
     }
 
@@ -2314,12 +2319,6 @@ pub struct WorldDelivery {
     /// The hero settings the player's client last sent (21604); every body
     /// he plays takes them. They are the client's, so a new world keeps them.
     hero_settings: HeroSettings,
-    /// The voice of the current body (its entity): its stimuli's cooldowns
-    /// and lines' turns ([`crate::voice_lines`]).
-    voice: Option<(u32, VoiceState)>,
-    /// Voice stimuli the body or the controller asked to say, waiting for
-    /// their delay: the world tick each is due, and the body that says it.
-    pending_voices: Vec<(u32, u32, VoiceRequest)>,
     /// Whether the living body stood in one of its team's spawn rooms when
     /// last measured ([`Self::area_step`]); `None` when it is dead or gone,
     /// or its team has no room on the map.
@@ -2547,8 +2546,6 @@ impl WorldDelivery {
             ai: None,
             overtime: false,
             hero_settings: HeroSettings::default(),
-            voice: None,
-            pending_voices: Vec::new(),
             spawn_room: None,
             spawn_flag: (true, 0),
             shield: (false, 0),
@@ -6431,21 +6428,28 @@ impl WorldDelivery {
     }
 
     /// The voice lines the current body says since the last call, by its
-    /// hero's voice set ([`crate::voice_lines`]): for the criteria its
+    /// hero's voice set ([`lucy_script::voice_lines`]): for the criteria its
     /// graphs raised on it or its controller (the communication wheel's
-    /// lines, the pain lines after a hit, the respawn line), and the voice
-    /// stimuli its server-only states and its controller's named (the
-    /// elimination lines, the line after a third kill), each once its delay
-    /// is up. A dead body says only its death cries.
-    pub fn take_voice_lines(&mut self, scene: &PreparedScene, tick: u32) -> Vec<VoiceLine> {
+    /// lines, the pain lines after a hit, the respawn line), and those its
+    /// server-only voice stimulus states and its controller's said (the
+    /// elimination lines, the line after a third kill). A dead body says
+    /// only its death cries.
+    pub fn take_voice_lines(&mut self, tick: u32) -> Vec<VoiceLine> {
         if !self.world_started() {
             return Vec::new();
         }
         let Some(script) = self.body_script.as_mut() else {
             return Vec::new();
         };
-        let criteria = script.runtime.take_criteria();
-        let mut requests = script.runtime.take_voices();
+        let dead = self.death.is_some();
+        let mut lines: Vec<VoiceLine> = script
+            .runtime
+            .take_criteria()
+            .into_iter()
+            .filter(|criteria| !dead || is_death_cry(criteria.identifier))
+            .filter_map(|criteria| script.runtime.answer_criteria(criteria, tick))
+            .collect();
+        let mut said = script.runtime.take_voices();
         let id = script.id;
         // The controller's `0215` waits 1.6 s after a third kill before its
         // line (st3 → st28): its clock runs on with the match's.
@@ -6454,7 +6458,7 @@ impl WorldDelivery {
                 .as_mut()
                 .and_then(|controller| match controller.advance(tick) {
                     Ok(_) => {
-                        requests.extend(controller.take_voices());
+                        said.extend(controller.take_voices());
                         None
                     }
                     Err(error) => Some(error),
@@ -6466,48 +6470,10 @@ impl WorldDelivery {
         let Some(body) = self.body.filter(|body| body.id == id) else {
             return Vec::new();
         };
-        let speaker = body.id.entity;
-        for request in requests {
-            let due = tick.saturating_add(delay_ticks(request.delay));
-            self.pending_voices.push((due, speaker, request));
-        }
-        // A line waits for its body; another body's never comes.
-        self.pending_voices
-            .retain(|&(_, waiting, _)| waiting == speaker);
-        let mut due = Vec::new();
-        self.pending_voices.retain(|(at, _, request)| {
-            let now = *at <= tick;
-            if now {
-                due.push(request.clone());
-            }
-            !now
-        });
-        if criteria.is_empty() && due.is_empty() {
-            return Vec::new();
-        }
-        let dead = self.death.is_some();
-        let set = scene
-            .heroes()
-            .get(body.hero)
-            .and_then(|hero| scene.voice_sets().for_body(hero.body));
-        if self
-            .voice
-            .as_ref()
-            .is_none_or(|(entity, _)| *entity != speaker)
-        {
-            self.voice = Some((speaker, VoiceState::default()));
-        }
-        let (_, voice) = self.voice.as_mut().expect("the body's voice");
-        let mut lines: Vec<VoiceLine> = criteria
-            .into_iter()
-            .filter(|criteria| !dead || is_death_cry(criteria.identifier))
-            .filter_map(|criteria| voice.answer(set, speaker, criteria, tick))
-            .collect();
         if !dead {
-            lines.extend(due.into_iter().filter_map(|request| {
-                voice.say(set, speaker, request.stimulus, request.audience, tick)
-            }));
+            lines.extend(said);
         }
+        lines.retain(|line| line.speaker == body.id.entity);
         lines
     }
 

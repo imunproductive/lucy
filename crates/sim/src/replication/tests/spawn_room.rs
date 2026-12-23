@@ -319,7 +319,7 @@ fn respawn_frame(
         world.take_body_messages();
         // The room routes voice requests every tick too. Do not leave a
         // death cry pending until the revived body's next life.
-        world.take_voice_lines(scene, *tick);
+        world.take_voice_lines(*tick);
         let frame = world.input.processed;
         // A late clock: only the body's `0685` may make it due.
         if world
@@ -845,7 +845,7 @@ fn a_fall_onto_the_catch_floor_kills_and_respawns_after_the_delay() {
         }
         said.extend(
             world
-                .take_voice_lines(&scene, tick)
+                .take_voice_lines(tick)
                 .into_iter()
                 .map(|line| (line.speaker, line.stimulus, line.audience)),
         );

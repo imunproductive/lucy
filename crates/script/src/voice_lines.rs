@@ -3,7 +3,8 @@
 //! play (ClientInVoice 27500, [`CombatNotice::Voice`]).
 //!
 //! Each hero and training bot body's voice set comes from the install
-//! (`game_voice_sets_174.json`, [`lucy_content::voice_sets`]). The
+//! (`game_voice_sets_174.json`, [`lucy_content::voice_sets`],
+//! [`crate::graph::GraphStore::voice_sets`]). The
 //! client looks a line up by its key in the set's `m_voiceLineGuids`
 //! (`076`), so the server picks the line. That 27500 makes a body say a line
 //! comes from leafall903/ORPHEUS (MIT), docs/MCCREE_COMBAT.txt (a Talon
@@ -11,7 +12,7 @@
 //! docs/VOICE_STIMULUS_STATE.txt (the Junkenstein mode lines).
 //!
 //! - Training bots: a hit the bot survives reaches its script as `0011.025`
-//!   ([`lucy_script::bot::DAMAGED`]). Its graph `0C17` (rid 0 to 37) adds
+//!   ([`crate::bot::DAMAGED`]). Its graph `0C17` (rid 0 to 37) adds
 //!   the damage up over a second and, 0.1 s after the hit, raises criteria
 //!   `0608` when the sum is under a tenth of the health left, else `0609`, on
 //!   the bot (server-only `STUStatescriptActionCriteria` nodes). The six
@@ -21,10 +22,17 @@
 //!   on the body (Hello `0AEB` 0.3 s after the choice, Thanks `106C`, the
 //!   configurable choices the identifier its map gives); each hero's voice
 //!   set answers them with its own lines. A hit the body survives reaches
-//!   its script as `0011.025` too ([`crate::combat::damage_message`]), and
+//!   its script as `0011.025` too (`lucy_sim::combat::damage_message`), and
 //!   its graph `01CA` (or `14B1`) raises `0608` or `0609` 0.15 s later
-//!   ([`lucy_script::player::REACTION_GRAPHS`]), which every hero's set
+//!   ([`crate::player::REACTION_GRAPHS`]), which every hero's set
 //!   answers with its "PnMnr" or "PnSvr" lines.
+//!
+//! A `VoiceStimulus` state (`STU_40E05F6B`) names its stimulus itself and
+//! is on until its line ends (`vm/nodes.rs`): the world it asks
+//! ([`crate::vm::World::voice_stimulus`]) picks the line and answers its
+//! length. The bodies' and controllers' server-only states are said; the
+//! networked ones, which the clients leave to the server too, are only
+//! timed (docs/dev/loose-ends.md "The lines of networked voice states").
 //!
 //! Who hears a line: the clients whose bodies the criteria action's
 //! audience lists ([`RaisedCriteria::audience`]; everyone when it lists
@@ -50,10 +58,11 @@
 
 use std::collections::HashMap;
 
-use lucy_content::voice_sets::{Stimulus, VoiceSet};
+use lucy_content::voice_sets::{Line, Stimulus, VoiceSet};
 use lucy_core::tick::TICK_PERIOD;
-use lucy_script::vm::RaisedCriteria;
 use lucy_wire::combat_messages::CombatNotice;
+
+use crate::vm::{RaisedCriteria, VoiceRequest};
 
 /// A line a body says.
 #[derive(Clone, Debug, PartialEq)]
@@ -61,6 +70,8 @@ pub struct VoiceLine {
     pub speaker: u32,
     pub stimulus: u64,
     pub line: u64,
+    /// How long it is, in seconds ([`Line::seconds`]).
+    pub seconds: f64,
     /// The stimulus's `m_radius`, in metres.
     pub radius: f64,
     /// The bodies that may hear it; none: every body.
@@ -101,7 +112,7 @@ impl VoiceLine {
 /// One body lifetime's voice: when each stimulus last played and whose turn
 /// its lines are, by the stimulus's index in the set.
 #[derive(Debug, Default)]
-pub(crate) struct VoiceState {
+pub struct VoiceState {
     last: HashMap<usize, u32>,
     next: HashMap<usize, usize>,
 }
@@ -111,7 +122,7 @@ impl VoiceState {
     /// world tick `tick` for the criteria it raised, if the set answers it,
     /// the stimulus is not cooling down and it has a line that may play.
     /// A line no client can hear still plays (its stimulus cools down).
-    pub(crate) fn answer(
+    pub fn answer(
         &mut self,
         set: Option<&VoiceSet>,
         speaker: u32,
@@ -122,21 +133,40 @@ impl VoiceState {
         self.play(index, stimulus, speaker, criteria.audience, tick)
     }
 
-    /// The line the body says at world tick `tick` for the voice stimulus
-    /// `stimulus` a server-only `VoiceStimulus` state named
-    /// ([`lucy_script::vm::VoiceRequest`]), if its set has it, it is not
-    /// cooling down and it has a line that may play. The stimulus's own
-    /// criteria (what raises it from a criteria action) don't apply.
-    pub(crate) fn say(
+    /// The line the body says for the voice stimulus a `VoiceStimulus`
+    /// state named, if its set has it, it is not cooling down and it has a
+    /// line that may play. The stimulus's own criteria (what raises it from
+    /// a criteria action) don't apply.
+    pub fn say(
         &mut self,
         set: Option<&VoiceSet>,
         speaker: u32,
-        stimulus: u64,
-        audience: Option<Vec<u32>>,
-        tick: u32,
+        request: VoiceRequest,
     ) -> Option<VoiceLine> {
-        let (index, stimulus) = set?.stimulus(stimulus)?;
-        self.play(index, stimulus, speaker, audience, tick)
+        let (index, stimulus) = set?.stimulus(request.stimulus)?;
+        self.play(index, stimulus, speaker, request.audience, request.tick)
+    }
+
+    /// How long the line [`Self::say`] would say is, in seconds, without
+    /// saying it.
+    pub fn length(&self, set: Option<&VoiceSet>, request: &VoiceRequest) -> Option<f64> {
+        let (index, stimulus) = set?.stimulus(request.stimulus)?;
+        Some(self.next(index, stimulus, request.tick)?.seconds)
+    }
+
+    /// The line whose turn it is at world tick `tick`; none while the
+    /// stimulus cools down or when none of its lines may play.
+    fn next<'a>(&self, index: usize, stimulus: &'a Stimulus, tick: u32) -> Option<&'a Line> {
+        if self
+            .last
+            .get(&index)
+            .is_some_and(|&last| tick < last.saturating_add(cooldown_ticks(stimulus.cooldown)))
+        {
+            return None;
+        }
+        let eligible = || stimulus.lines.iter().filter(|line| line.eligible());
+        let turn = self.next.get(&index).copied().unwrap_or_default();
+        eligible().nth(turn.checked_rem(eligible().count())?)
     }
 
     fn play(
@@ -147,30 +177,15 @@ impl VoiceState {
         audience: Option<Vec<u32>>,
         tick: u32,
     ) -> Option<VoiceLine> {
-        if self
-            .last
-            .get(&index)
-            .is_some_and(|&last| tick < last.saturating_add(cooldown_ticks(stimulus.cooldown)))
-        {
-            return None;
-        }
-        let lines: Vec<u64> = stimulus
-            .lines
-            .iter()
-            .filter(|line| line.eligible())
-            .map(|line| line.key)
-            .collect();
-        if lines.is_empty() {
-            return None;
-        }
+        let line = self.next(index, stimulus, tick)?;
         self.last.insert(index, tick);
         let turn = self.next.entry(index).or_default();
-        let line = lines[*turn % lines.len()];
         *turn = turn.wrapping_add(1);
         Some(VoiceLine {
             speaker,
             stimulus: stimulus.guid,
-            line,
+            line: line.key,
+            seconds: line.seconds,
             radius: stimulus.radius,
             audience,
         })
@@ -180,12 +195,6 @@ impl VoiceState {
 /// A cooldown in whole ticks, rounded up (1 s is 63, 0.5 s 32).
 fn cooldown_ticks(seconds: f64) -> u32 {
     (seconds / TICK_PERIOD.as_secs_f64()).ceil() as u32
-}
-
-/// A voice stimulus state's delay (`m_B0263D2D`) in whole ticks, rounded
-/// up as a cooldown is; none for a negative one.
-pub(crate) fn delay_ticks(seconds: f64) -> u32 {
-    cooldown_ticks(seconds.max(0.0))
 }
 
 /// The death cries the hero's `01CA` raises on the body 0.2 s after it
@@ -203,7 +212,7 @@ const DEATH_CRIES: [u64; 5] = [
 ];
 
 /// Whether a dead body may say the line of the criteria `identifier`.
-pub(crate) fn is_death_cry(identifier: u64) -> bool {
+pub fn is_death_cry(identifier: u64) -> bool {
     DEATH_CRIES.contains(&identifier)
 }
 
@@ -310,9 +319,18 @@ mod tests {
         let said = |body| {
             let mut voice = VoiceState::default();
             [100, 132, 164, 196].map(|tick| {
-                voice
-                    .say(catalog.for_body(body), BOT, MATCH_TALK, None, tick)
-                    .map(|said| said.line)
+                let request = VoiceRequest {
+                    stimulus: MATCH_TALK,
+                    targets: vec![BOT],
+                    audience: None,
+                    tick,
+                    server_only: true,
+                };
+                let set = catalog.for_body(body);
+                let length = voice.length(set, &request);
+                let said = voice.say(set, BOT, request);
+                assert_eq!(length, said.as_ref().map(|said| said.seconds));
+                said.map(|said| said.line)
             })
         };
         assert_eq!(

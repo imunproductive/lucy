@@ -127,7 +127,7 @@ fn rockets(scene: &PreparedScene, hits: &[u32], ticks: u32) -> Reactions {
         }
         voices.extend(
             world
-                .take_voice_lines(scene, tick)
+                .take_voice_lines(tick)
                 .into_iter()
                 .map(|line| (index, line.stimulus)),
         );

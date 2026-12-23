@@ -41,6 +41,7 @@ use crate::{
         Root, ScopeChange, ScopeSource, Site, Snapshot, StateKind, TrackedStat, Unknowns,
         VoiceRequest, World,
     },
+    voice_lines::{VoiceLine, VoiceState},
     wire::{Value, Variables},
 };
 use lucy_wire::entity::GAME_MODE_ENTITY;
@@ -190,8 +191,11 @@ pub struct ControllerWorld {
     pub players: Vec<(u32, i64)>,
     pub unknowns: Unknowns,
     outbox: Vec<GameMessage>,
-    /// The voice stimuli the graphs asked the controller to say.
-    voices: Vec<VoiceRequest>,
+    /// The voice of the possessed body (its entity) for the controller's
+    /// own voice stimuli: their cooldowns and lines' turns.
+    voice: (u32, VoiceState),
+    /// The lines the controller's voice stimulus states said.
+    voices: Vec<VoiceLine>,
     /// The stats the graphs counted (`0215` Multikills, `0C90` Lives and
     /// Time Alive).
     tracked_stats: Vec<TrackedStat>,
@@ -225,6 +229,7 @@ impl ControllerWorld {
             players: Vec::new(),
             unknowns,
             outbox: Vec::new(),
+            voice: (0, VoiceState::default()),
             voices: Vec::new(),
             tracked_stats: Vec::new(),
             body_moves: Vec::new(),
@@ -443,15 +448,27 @@ impl World for ControllerWorld {
         true
     }
 
-    /// A server-only voice stimulus aimed at the controller (`0215` st28,
-    /// the hero's own line 1.6 s after a third kill, `00C9.078`): the
-    /// controller has no voice set, so its possessed body says it.
-    fn voice_stimulus(&mut self, _site: Site, request: VoiceRequest) -> bool {
+    /// A voice stimulus aimed at the controller: the controller has no voice
+    /// set, so its possessed body says a server-only one (`0215` st28, the
+    /// hero's own line 1.6 s after a third kill, `00C9.078`); of the others
+    /// only the length counts.
+    fn voice_stimulus(&mut self, _site: Site, request: VoiceRequest) -> Option<f64> {
         if !request.targets.contains(&self.entity) {
-            return false;
+            return None;
         }
-        self.voices.push(request);
-        true
+        let speaker = self.body?;
+        let set = self.graphs.hero_voice_set(self.hero?);
+        if self.voice.0 != speaker {
+            self.voice = (speaker, VoiceState::default());
+        }
+        let voice = &mut self.voice.1;
+        if !request.server_only {
+            return voice.length(set, &request);
+        }
+        let line = voice.say(set, speaker, request)?;
+        let seconds = line.seconds;
+        self.voices.push(line);
+        Some(seconds)
     }
 
     /// The controller's stats wait for the match.
@@ -749,9 +766,9 @@ impl ControllerScript {
         std::mem::take(&mut self.world.outbox)
     }
 
-    /// The voice stimuli the graphs asked the controller to say since the
-    /// last call; its possessed body says them.
-    pub fn take_voices(&mut self) -> Vec<VoiceRequest> {
+    /// The lines the controller's voice stimulus states had its possessed
+    /// body say since the last call.
+    pub fn take_voices(&mut self) -> Vec<VoiceLine> {
         std::mem::take(&mut self.world.voices)
     }
 
