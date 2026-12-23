@@ -20,7 +20,9 @@ use lucy_script::{
 
 use crate::{
     placed_script::PlacedFrame,
-    projectile_flight::{ContactDisposition, ContactKind, ProjectileActorContact},
+    projectile_flight::{
+        ContactDisposition, ContactKind, FlightContact, FlightEvent, ProjectileActorEvent,
+    },
     projectiles::{FIELD_ENTITY, ProjectileActorKey, ShotKey},
 };
 
@@ -38,6 +40,22 @@ pub(crate) struct ProjectileActorFlight {
     pub hero: u64,
     pub owner: u32,
     pub team: i64,
+}
+
+/// The game message of a projectile that hit something.
+const HIT: u64 = 0x0240_0000_0000_05d4;
+/// The game message of a projectile whose flight ended.
+const ENDED: u64 = 0x0240_0000_0000_059d;
+
+/// [`HIT`]'s parameters: the struck entity, none for the map, whose surface
+/// normal comes with it.
+fn contact_parameters(contact: &FlightContact) -> Variables {
+    match contact.kind {
+        ContactKind::Body { entity, .. } => Variables::from([(0x03e3, Value::Entity(entity))]),
+        ContactKind::Map { normal, .. } => {
+            Variables::from([(0x03e3, Value::Null), (0x0411, Value::Vector(normal))])
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -693,26 +711,36 @@ impl SpawnedEntities {
         self.actors().map(|actor| actor.entity).collect()
     }
 
-    /// Generic server reconstruction policy; see Deployables.md. Only real
-    /// accepted contacts enter here, after admission. Expiry emits nothing.
-    pub(crate) fn receive_projectile_contacts(
+    /// The projectile messages its flight's events send an actor's graph:
+    /// `05D4` when it hit something and ended or stuck there, with the struck
+    /// entity and the surface; `059D` once when its flight ended, however
+    /// it did: by a contact, by its range or lifetime, or by the end of
+    /// an attachment (`refs/reports/ProjectilePorts.md` "A projectile's end
+    /// by range or lifetime"). The client sends neither; that the retail
+    /// server sent `059D` at its common end is an inference, which the
+    /// graphs bear out: a sentry (`157F`) and Echo's bomb (`22B8`) remove
+    /// themselves at a `059D` that no `05D4` came before.
+    /// A flight that went with its owner's body has no end and sends
+    /// nothing.
+    pub(crate) fn receive_projectile_events(
         &mut self,
         tick: u32,
-        contacts: impl IntoIterator<Item = ProjectileActorContact>,
+        events: impl IntoIterator<Item = ProjectileActorEvent>,
     ) {
         let mut changed = false;
-        for ProjectileActorContact {
-            key,
-            entity,
-            contact,
-        } in contacts
-        {
-            if !matches!(
-                contact.disposition,
-                ContactDisposition::End | ContactDisposition::Stick
-            ) {
-                continue;
-            }
+        for ProjectileActorEvent { key, entity, event } in events {
+            let (message, parameters, position) = match event {
+                FlightEvent::Contact(contact)
+                    if matches!(
+                        contact.disposition,
+                        ContactDisposition::End | ContactDisposition::Stick
+                    ) =>
+                {
+                    (HIT, contact_parameters(&contact), contact.centre)
+                }
+                FlightEvent::Contact(_) => continue,
+                FlightEvent::End(point) => (ENDED, Variables::new(), point),
+            };
             let Some(item) = self.spawned.iter_mut().find(|item| {
                 item.origin == ActorOrigin::Projectile(key) && item.actor.entity == entity
             }) else {
@@ -727,33 +755,18 @@ impl SpawnedEntities {
             {
                 continue;
             }
-            item.contact_lifetime = true;
-            item.actor.world.position = contact.centre;
-            let mut parameters = Variables::new();
-            match contact.kind {
-                ContactKind::Body { entity, .. } => {
-                    parameters.insert(0x03e3, Value::Entity(entity));
-                }
-                ContactKind::Map { normal, .. } => {
-                    parameters.insert(0x03e3, Value::Null);
-                    parameters.insert(0x0411, Value::Vector(normal));
-                }
-            }
+            item.actor.world.position = position;
             let sender = item.actor.source.entity;
+            let mut taken = false;
             if let Err(error) = item.actor.run(&mut self.candidates, |component, world| {
-                component.receive_message(sender, 0x0240_0000_0000_05d4, parameters, world)?;
-                if contact.disposition == ContactDisposition::End {
-                    component.receive_message(
-                        sender,
-                        0x0240_0000_0000_059d,
-                        Variables::new(),
-                        world,
-                    )?;
-                }
+                taken = component.receive_message(sender, message, parameters, world)? != 0;
                 Ok(())
             }) {
-                eprintln!("spawned actor {entity:08X} contact message failed: {error}");
+                eprintln!("spawned actor {entity:08X} projectile message failed: {error}");
             }
+            // A landed actor lives on until its graph removes it, and so does
+            // one whose graph takes the end. Another goes with its flight.
+            item.contact_lifetime |= taken || message == HIT;
             item.contact_dirty = true;
             changed = true;
         }
@@ -1025,35 +1038,49 @@ mod tests {
         (spawned, flight)
     }
 
-    fn terminal_contact(flight: ProjectileActorFlight) -> ProjectileActorContact {
-        ProjectileActorContact {
+    fn flight_end(flight: ProjectileActorFlight, point: [f64; 3]) -> ProjectileActorEvent {
+        ProjectileActorEvent {
             key: flight.key,
             entity: flight.entity,
-            contact: crate::projectile_flight::FlightContact {
-                frame: 0,
-                centre: flight.position,
-                kind: ContactKind::Map {
-                    witness: [1.0, 1.9, 3.0],
-                    normal: [0.0, 1.0, 0.0],
-                    entity: 0,
-                    node: 0,
-                },
-                disposition: ContactDisposition::End,
-            },
+            event: FlightEvent::End(point),
         }
     }
+
+    /// A contact that ends the flight, and that end.
+    fn terminal_contact(
+        flight: ProjectileActorFlight,
+        kind: ContactKind,
+    ) -> [ProjectileActorEvent; 2] {
+        let end = flight_end(flight, flight.position);
+        let contact = ProjectileActorEvent {
+            event: FlightEvent::Contact(FlightContact {
+                frame: 0,
+                centre: flight.position,
+                kind,
+                disposition: ContactDisposition::End,
+            }),
+            ..end
+        };
+        [contact, end]
+    }
+
+    const FLOOR: ContactKind = ContactKind::Map {
+        witness: [1.0, 1.9, 3.0],
+        normal: [0.0, 1.0, 0.0],
+        entity: 0,
+        node: 0,
+    };
 
     #[test]
     #[ignore = "requires the derived 104319 data"]
     fn translocator_contact_records_the_real_body_and_keeps_the_landed_actor() {
         const HIT: u32 = 0xa000_0101;
         let (mut spawned, flight) = contact_actor(0x0400_0000_0000_1575);
-        let mut contact = terminal_contact(flight);
-        contact.contact.kind = ContactKind::Body {
+        let struck = ContactKind::Body {
             entity: HIT,
             critical: false,
         };
-        spawned.receive_projectile_contacts(0, [contact]);
+        spawned.receive_projectile_events(0, terminal_contact(flight, struck));
         let snapshot = spawned
             .actors()
             .next()
@@ -1098,7 +1125,7 @@ mod tests {
         assert_eq!(spawned.actors().next().unwrap().component.now_ms(), 15);
         assert!(!state_active(&spawned, 8));
         assert!(!state_active(&spawned, 13));
-        spawned.receive_projectile_contacts(0, [terminal_contact(flight)]);
+        spawned.receive_projectile_events(0, terminal_contact(flight, FLOOR));
         // 065E's 059D starts Wait/st8 at 15 ms; its 0.2 s is due at215.
         // MoveTo/st0 starts next. Its real MoveEnd, not contact itself,
         // must eventually start ChaseVar/st13 and TrackTargets/st1.
@@ -1176,21 +1203,100 @@ mod tests {
     fn dynamite_terminal_contact_runs_the_graphs_zero_speed_state() {
         let (mut spawned, flight) = contact_actor(0x0400_0000_0000_2533);
         assert_eq!(spawned.actors().next().unwrap().world.projectile_speed, 1.0);
-        spawned.receive_projectile_contacts(0, [terminal_contact(flight)]);
+        spawned.receive_projectile_events(0, terminal_contact(flight, FLOOR));
         // 1502's 059D branch owns rid62's authored scale0.
         assert_eq!(spawned.actors().next().unwrap().world.projectile_speed, 0.0);
         spawned.advance(1, vec![], [], &[]);
         assert_eq!(spawned.entities(), [flight.entity]);
     }
 
+    /// A flight that ends by its range or lifetime hit nothing: its actor
+    /// gets `059D` alone, once, at the end point. Sombra's translocator
+    /// (`0C1A` rid2) lives on with its graph, with no struck entity (#536,
+    /// `05D4`'s). Moira's orb `1E60` takes no `059D` and goes with its flight.
+    /// A flight that is gone without an end (its owner died or left) sends
+    /// nothing, and its actor goes with it.
     #[test]
     #[ignore = "requires the derived 104319 data"]
     fn expiry_does_not_fabricate_a_contact_or_an_immortal_landed_actor() {
-        let (mut spawned, flight) = contact_actor(0x0400_0000_0000_1575);
-        spawned.receive_projectile_contacts(0, []);
-        spawned.advance(1, vec![], [], &[]);
+        const TRANSLOCATOR: u64 = 0x0400_0000_0000_1575;
+        const ORB: u64 = 0x0400_0000_0000_1e60;
+        for (definition, ended, stays) in [
+            (TRANSLOCATOR, true, true),
+            (TRANSLOCATOR, false, false),
+            (ORB, true, false),
+        ] {
+            let (mut spawned, flight) = contact_actor(definition);
+            let end = [1.0, 2.0, 7.0];
+            if ended {
+                spawned.receive_projectile_events(0, [flight_end(flight, end)]);
+                let actor = spawned.actors().next().unwrap();
+                assert_eq!(actor.world.position, end);
+                let snapshot = actor.component.snapshot().unwrap();
+                assert!(
+                    snapshot
+                        .instances
+                        .values()
+                        .all(|instance| !instance.variables.contains_key(&536))
+                );
+            }
+            spawned.advance(1, vec![], [], &[]);
+            assert_eq!(!spawned.entities().is_empty(), stays, "{definition:X}");
+            let gone = if stays { vec![] } else { vec![flight.key] };
+            assert_eq!(spawned.take_ended_flights(), gone, "{definition:X}");
+        }
+    }
+
+    /// Hanzo's Dragonstrike arrow `034F` ends 10 m out in the open air: only
+    /// its graph `0BA6` makes the dragon, `059D` rid5 → 0.1 s (st0) → rid1,
+    /// which creates `02BA` at the graph's own place, zero. Not tested: rid0,
+    /// which plays its flight `0132` with the end point. Before it rid19
+    /// asks `STU_2B2E2F6D` kind 2, unknown here, where a debug build stops.
+    /// Sigma's Accretion rock `18B7` (`1EB9` rid0) stops its search and
+    /// removes itself 3 s after its end.
+    #[test]
+    #[ignore = "requires the derived 104319 data"]
+    fn an_end_without_a_contact_starts_the_dragon_and_the_rocks_removal() {
+        const DRAGON: u64 = 0x0400_0000_0000_02ba;
+        let run = |spawned: &mut SpawnedEntities, ticks: std::ops::RangeInclusive<u32>| {
+            for tick in ticks {
+                spawned.advance(tick, vec![body(0xa000_0101, 0, [0.0; 3])], [], &[]);
+            }
+        };
+        let end = [1.0, 2.0, 13.0];
+        let (mut spawned, arrow) = contact_actor(0x0400_0000_0000_034f);
+        spawned.receive_projectile_events(0, [flight_end(arrow, end)]);
+        let dragon = |spawned: &SpawnedEntities| {
+            spawned
+                .actors()
+                .any(|actor| actor.creation.definition == DRAGON)
+        };
+        // The message came at 15 ms: 100 ms later is 115 ms, in frame 7.
+        run(&mut spawned, 1..=6);
+        assert!(!dragon(&spawned));
+        run(&mut spawned, 7..=7);
+        assert!(dragon(&spawned));
+
+        let (mut spawned, rock) = contact_actor(0x0400_0000_0000_18b7);
+        spawned.receive_projectile_events(0, [flight_end(rock, end)]);
+        let active = |spawned: &SpawnedEntities, raw| {
+            spawned.actors().next().is_some_and(|actor| {
+                let snapshot = actor.component.snapshot().unwrap();
+                snapshot.instances.values().any(|instance| {
+                    instance.graph == 0x1eb9
+                        && instance.states.get(&raw).is_some_and(|state| state.active)
+                })
+            })
+        };
+        // rid1's wait and rid9's burst; rid18's search is over.
+        run(&mut spawned, 1..=1);
+        assert!(active(&spawned, 0) && active(&spawned, 5));
+        assert!(!active(&spawned, 9));
+        // 3 s after 15 ms: 3015 ms, in frame 188.
+        run(&mut spawned, 2..=187);
+        assert_eq!(spawned.entities(), [rock.entity]);
+        run(&mut spawned, 188..=189);
         assert!(spawned.entities().is_empty());
-        assert_eq!(spawned.take_ended_flights(), [flight.key]);
     }
 
     #[test]
