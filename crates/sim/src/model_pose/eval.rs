@@ -938,9 +938,15 @@ impl Emit<'_> {
                     .position(|&child| i32::from(child) == selected)
                     .and_then(|index| spans.get(index).copied())
                     .unwrap_or(0);
-                self.crossfade(stream, frame, additive, selected, *parameter, span, |cell| {
-                    self.tag(tags, children, cell)
-                })?
+                self.crossfade(
+                    stream,
+                    frame,
+                    additive,
+                    selected,
+                    *parameter,
+                    span,
+                    |cell| self.tag(tags, children, cell),
+                )?
             }
             NodeKind::Quantized {
                 intervals,
@@ -950,9 +956,15 @@ impl Emit<'_> {
             } => {
                 let value = self.scalar(frame, *parameter)?;
                 let selected = quantized(intervals, children, value);
-                self.crossfade(stream, frame, additive, selected, *parameter, *span, |cell| {
-                    quantized(intervals, children, f32::from_bits(cell as u32))
-                })?
+                self.crossfade(
+                    stream,
+                    frame,
+                    additive,
+                    selected,
+                    *parameter,
+                    *span,
+                    |cell| quantized(intervals, children, f32::from_bits(cell as u32)),
+                )?
             }
             NodeKind::Direction {
                 selected,

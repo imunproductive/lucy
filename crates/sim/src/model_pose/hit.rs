@@ -69,7 +69,10 @@ impl HitRig {
         let shapes = shapes
             .iter()
             .map(|&BoneShape { bone, shape }| {
-                let row = skeleton.bones.iter().position(|&id| u32::try_from(id) == Ok(bone))?;
+                let row = skeleton
+                    .bones
+                    .iter()
+                    .position(|&id| u32::try_from(id) == Ok(bone))?;
                 reach =
                     reach.max(chains[row] + length(shape.a).max(length(shape.b)) + shape.radius);
                 Some((row, shape))
@@ -242,9 +245,15 @@ mod tests {
             let far = hit
                 .shapes()
                 .iter()
-                .flat_map(|s| [s.a, s.b].map(|p| p.iter().map(|x| x * x).sum::<f64>().sqrt() + s.radius))
+                .flat_map(|s| {
+                    [s.a, s.b].map(|p| p.iter().map(|x| x * x).sum::<f64>().sqrt() + s.radius)
+                })
                 .fold(0.0, f64::max);
-            assert!(far < hit.reach() / 1.5, "{key} {frame}: {far} {}", hit.reach());
+            assert!(
+                far < hit.reach() / 1.5,
+                "{key} {frame}: {far} {}",
+                hit.reach()
+            );
             let rig = &hit.rig;
             for (kind, history) in [("hist", Some(&hit.history)), ("nohist", None)] {
                 let inputs = Inputs {
@@ -253,10 +262,15 @@ mod tests {
                     history,
                 };
                 let mut evaluator = rig.evaluator.lock().unwrap();
-                let bones = evaluator.evaluate(&rig.pose.set, &inputs, NATIVE_SWITCHES).unwrap();
+                let bones = evaluator
+                    .evaluate(&rig.pose.set, &inputs, NATIVE_SWITCHES)
+                    .unwrap();
                 let ids = &rig.pose.set.compiled.as_ref().unwrap().skeleton.bones;
                 for (bone, sqt) in ids.iter().zip(bones) {
-                    println!("POSE native {kind}.{key} {frame} {bone} {:?}", &sqt.translation[..3]);
+                    println!(
+                        "POSE native {kind}.{key} {frame} {bone} {:?}",
+                        &sqt.translation[..3]
+                    );
                 }
             }
         }
