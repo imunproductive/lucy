@@ -233,12 +233,20 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         Ok(())
     }
 
+    /// The shots of a volley that are due. A dead owner fires none of them
+    /// (the client's gate 0x7FF7899F5D90, 0x7FF789C6E160), and they don't
+    /// come later either, unless `m_58631C73` lets the volley fire while
+    /// dead: Junkrat's Total Mayhem `022A` and Wrecking Ball's `1517`.
     pub(super) fn report_volley(&mut self, key: StateKey) -> Result<(), InitFault> {
-        if self.machine.owner_dead {
-            return Ok(());
-        }
         let Some(activation) = self.state(key).map(|state| state.activation) else {
             return Ok(());
+        };
+        let fires = !self.machine.owner_dead || {
+            let node = self
+                .graph(key.instance)
+                .state(usize::from(key.raw))
+                .expect("active volley");
+            self.flag_set(key, node, "m_58631C73")
         };
         let instance = &self.machine.snapshot.instances[&key.instance];
         let Some(volley) = self.machine.volleys.get_mut(&key) else {
@@ -250,6 +258,10 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 .saturating_add(shot_delay(volley.reported, volley.rate));
             if time_ms > self.machine.now_ms {
                 break;
+            }
+            volley.reported += 1;
+            if !fires {
+                continue;
             }
             if self.machine.shots.len() == MAX_PENDING_SHOTS {
                 return Err(InitFault::PendingShots);
@@ -263,10 +275,9 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 time_ms,
                 activation,
                 activation_ms: volley.start_ms,
-                ordinal: volley.reported,
+                ordinal: volley.reported - 1,
                 spread: volley.ramp.map(|_| volley.spread_at(time_ms)),
             });
-            volley.reported += 1;
         }
         Ok(())
     }

@@ -85,13 +85,17 @@ pub(super) fn query_actors(
     request: &ModelQuery,
     body_mask: u16,
     hit_shapes: bool,
+    deny: u64,
     free_for_all: bool,
     source: Option<ActorParty>,
     resolve: impl Fn(u32) -> Option<ActorParty>,
 ) -> io::Result<Option<ActorContact>> {
     let mut nearest: Option<ActorContact> = None;
     spawned.try_for_each_actor(|actor| {
-        if !geometry.has_model(actor.creation.definition) || !actor.native_model_enabled()? {
+        if !geometry.has_model(actor.creation.definition)
+            || actor.filter_word() & deny != 0
+            || !actor.native_model_enabled()?
+        {
             return Ok(());
         }
         let hostile = actor_party(actor, &resolve).hostile_to(source, free_for_all);
@@ -279,6 +283,7 @@ impl Combat {
             request,
             scene.ray_body_mask(request.ray_profile),
             scene.ray_meets_bodies(request.ray_profile),
+            scene.ray_deny_mask(request.ray_profile),
             scene.map().free_for_all,
             source,
             |entity| body_party(players, scene.bots(), entity),
@@ -524,6 +529,7 @@ mod tests {
             request,
             mask,
             shapes,
+            crate::hitscan::RayProfiles::default().deny_mask(request.ray_profile),
             ffa,
             resolve(OWNER),
             resolve,
@@ -620,6 +626,70 @@ mod tests {
         assert!(cast(&mut spawned, &geometry, &query, 0x81, false, false).is_none());
     }
 
+    /// A lowered barrier (Brigitte's `0EE4` rid33, a status of type 0) lets
+    /// shots pass whose ray profile denies its filter bit, and the clients
+    /// get that bit in component 26, both ways. A profile that denies
+    /// nothing still meets it (the client's entity walk `0x7FF789B83200`).
+    /// Type 1 (Sigma's recalled barrier) sets no bit.
+    #[test]
+    fn a_shot_passes_an_actor_with_a_type_0_status() {
+        use crate::scene::{SHIELDED, filter_component};
+        use lucy_wire::entity::Operation;
+
+        let (mut spawned, geometry) = fixture();
+        let entity = spawn(&mut spawned, MODEL, OTHER, 1, 8.0);
+        let site = Site {
+            entity,
+            instance: 1,
+            graph: 42,
+            node: Some(33),
+        };
+        let met = |spawned: &mut SpawnedEntities, deny| {
+            query_actors(
+                spawned,
+                &geometry,
+                &request(),
+                0,
+                true,
+                deny,
+                false,
+                resolve(OWNER),
+                resolve,
+            )
+            .unwrap()
+            .is_some()
+        };
+        let denied = crate::hitscan::DEFAULT_DENY_MASK;
+        spawned.advance(1, vec![], [], &[]);
+        assert!(spawned.take_health_updates().is_empty());
+        let raised = filter_component(0x101_0000);
+        let lowered = filter_component(0x101_0000 | SHIELDED);
+        for (tick, status, word) in [
+            (2, Some(0), Some(lowered)),
+            (3, Some(0), None),
+            (4, None, Some(raised)),
+            (5, Some(1), None),
+        ] {
+            let mut actors = spawned.actors_mut();
+            let actor = actors.find(|actor| actor.entity == entity).unwrap();
+            assert!(actor.world.effects.set_status(site, status));
+            drop(actors);
+            assert_eq!(met(&mut spawned, denied), status != Some(0), "tick {tick}");
+            assert!(met(&mut spawned, 0), "tick {tick}");
+            spawned.advance(tick, vec![], [], &[]);
+            let sent: Vec<_> = spawned
+                .take_health_updates()
+                .into_iter()
+                .map(|update| (update.entity, update.operation))
+                .collect();
+            let expected: Vec<_> = word
+                .map(|word| (entity, Some(Operation::Update(vec![word]))))
+                .into_iter()
+                .collect();
+            assert_eq!(sent, expected, "tick {tick}");
+        }
+    }
+
     #[test]
     fn free_for_all_uses_owner_identity_not_shared_team_or_creator() {
         let own = ActorParty {
@@ -651,6 +721,7 @@ mod tests {
             [0.0, 0.0, 1.0],
             20.0,
             HitDefinition {
+                physical: lucy_script::weapons::PhysicalImpact::NONE,
                 knockback: None,
                 amount: 40.0,
                 critical: 3.0,
@@ -673,6 +744,8 @@ mod tests {
             distance,
             point: [0.0, 0.0, distance],
             normal: [0.0, 0.0, -1.0],
+            entity: 0,
+            node: 0,
         };
         let mut queries = 0;
         let selected = ray
@@ -690,6 +763,7 @@ mod tests {
                 },
             )
             .unwrap()
+            .and_then(ShotContact::body)
             .unwrap();
         assert_eq!(queries, 1);
         assert_eq!(selected.entity, entity);
@@ -701,17 +775,17 @@ mod tests {
         assert_eq!(
             ray.resolve(&[], point, |_| true, |_, _, _, _| Ok(Some(wall(7.0))))
                 .unwrap(),
-            Some(selected.clone())
+            Some(ShotContact::Body(selected.clone()))
         );
-        assert!(
+        assert_eq!(
             ray.resolve(&[], point, |_| true, |_, _, _, _| Ok(Some(wall(6.0))))
-                .unwrap()
-                .is_none()
+                .unwrap(),
+            Some(ShotContact::Map(wall(6.0)))
         );
         assert_eq!(
             ray.resolve(&[], point, |_| true, |_, _, _, _| Ok(None))
                 .unwrap(),
-            Some(selected)
+            Some(ShotContact::Body(selected))
         );
         let mut empty_queries = 0;
         assert!(

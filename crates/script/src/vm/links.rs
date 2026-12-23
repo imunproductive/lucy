@@ -12,6 +12,21 @@
 
 use super::*;
 
+/// Whether `config`, of a node of instance `id`, reads one of `variables`.
+fn reads_any(config: &Json, id: u16, variables: &[VarKey]) -> bool {
+    if variables.is_empty() {
+        return false;
+    }
+    match config {
+        Json::Object(map) => {
+            matches!(expr::lvalue(config), Ok(Some(read)) if variables.contains(&source_key(id, read)))
+                || map.values().any(|value| reads_any(value, id, variables))
+        }
+        Json::Array(items) => items.iter().any(|item| reads_any(item, id, variables)),
+        _ => false,
+    }
+}
+
 impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W> {
     pub(super) fn insert_link(
         &mut self,
@@ -212,6 +227,41 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         Ok(())
     }
 
+    /// The variables that chases step again next frame. One toward a
+    /// constant tells its variable's readers nothing until it arrives.
+    fn stepping_chases(&self) -> Vec<VarKey> {
+        self.machine
+            .snapshot
+            .instances
+            .values()
+            .flat_map(|instance| instance.states.values())
+            .filter(|state| {
+                state.active
+                    && state
+                        .chase
+                        .as_ref()
+                        .is_some_and(|chase| !chase.reached && chase.timed.is_none())
+            })
+            .filter_map(|state| state.linked_variable)
+            .collect()
+    }
+
+    /// `m_485109CB` of a MovementMod state (0x7FF789C49590, read at its
+    /// begin): the client gives the mover its modifiers anew each frame,
+    /// each for that frame alone. Without it the mover holds one entry of
+    /// each, which a change of a variable the state reads sends again
+    /// (0x7FF789C4C1E0); the mover then drops the old entry for one that
+    /// starts on the next frame (0x7FF789B3EC10). The client's script runs
+    /// a frame before its mover does, so while a variable changes every
+    /// frame the modifier is never in force: Echo's launch `1BB6` st24
+    /// limits her speed (32) to #28952, which st25 chases to #1002, and her
+    /// client's launch only loses speed to friction (2026-12-23, refs
+    /// `FlightMovement.md`).
+    fn sent_each_frame(&mut self, id: u16, node: &Node) -> bool {
+        self.evaluate(id, node, field(&node.fields, "m_485109CB"), None)
+            .is_some_and(|flag| expr::truthy(&flag))
+    }
+
     pub(super) fn collect_movement_modifiers(&mut self) -> Result<MovementModifiers, InitFault> {
         let states: Vec<_> = self
             .machine
@@ -225,6 +275,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 })
             })
             .collect();
+        let stepping = self.stepping_chases();
         let mut modifiers = MovementModifiers::default();
         for key in states {
             let id = key.instance;
@@ -232,9 +283,43 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 .graph(id)
                 .state(usize::from(key.raw))
                 .expect("movement modifier state");
+            if reads_any(field(&node.fields, "m_BC5E91CF"), id, &stepping)
+                && !self.sent_each_frame(id, node)
+            {
+                continue;
+            }
             for (slot, config) in array_field(&node.fields, "m_BC5E91CF").iter().enumerate() {
                 self.spend("movement modifier")?;
                 let shape = config.get("$").and_then(Json::as_str);
+                if shape == Some("STU_ED2B22BD") {
+                    let Some(profile) = node.mover_profile(slot) else {
+                        continue;
+                    };
+                    let Ok(profile) = profile else {
+                        self.report(
+                            self.site(id, node),
+                            Issue::UnsupportedField("mover profile"),
+                        );
+                        continue;
+                    };
+                    let Some(priority) =
+                        self.movement_number(id, node, field(config, "m_priority"), 0.0)
+                    else {
+                        continue;
+                    };
+                    modifiers.profiles.insert(
+                        ModifierKey {
+                            instance: id,
+                            state: key.raw,
+                            slot,
+                        },
+                        ProfileOverride {
+                            profile: Arc::clone(profile),
+                            priority,
+                        },
+                    );
+                    continue;
+                }
                 let vector_operation = match shape {
                     Some("STU_56F54BF7") => Some((VectorOperation::Add, [0.0; 3])),
                     Some("STU_09441550") => Some((VectorOperation::Multiply, [1.0; 3])),

@@ -72,6 +72,10 @@ pub const DEFAULT_BODY_MASK: u16 = 0x1081;
 /// bodies' hit shapes ([`RayProfiles::meets_bodies`]).
 pub const DEFAULT_MEETS_BODIES: bool = true;
 
+/// Profile `0001`'s deny mask: a dead entity and one with a status
+/// ([`crate::scene::DEAD`], [`crate::scene::SHIELDED`]).
+pub const DEFAULT_DENY_MASK: u64 = crate::scene::DEAD | crate::scene::SHIELDED;
+
 /// What a ray of each ray profile (`097`, `STU_8EFC337B`) meets
 /// (`lucy_assets` `ray_profiles`):
 /// - the map: a map triangle or prop shape stops a shot or projectile of
@@ -97,6 +101,7 @@ struct RayProfile {
     map: u16,
     body: u16,
     hit_shapes: bool,
+    deny: u64,
 }
 
 #[derive(Deserialize)]
@@ -154,6 +159,16 @@ impl RayProfiles {
     pub fn meets_bodies(&self, profile: Option<u64>) -> bool {
         self.profile(profile)
             .map_or(DEFAULT_MEETS_BODIES, |profile| profile.hit_shapes)
+    }
+
+    /// The filter word bits (component 26) of the entities a ray of the
+    /// profile passes (`m_5CE47069`; the client's entity walk
+    /// `0x7FF789B83200`). Seventeen profiles have none and meet every
+    /// entity. Not modelled: the client also admits an entity that the query
+    /// itself lists.
+    pub fn deny_mask(&self, profile: Option<u64>) -> u64 {
+        self.profile(profile)
+            .map_or(DEFAULT_DENY_MASK, |profile| profile.deny)
     }
 }
 
@@ -222,6 +237,20 @@ struct QueryPose {
     frame: ContactFrame,
     bounds: Option<ContactBounds>,
     enabled: bool,
+}
+
+impl QueryPose {
+    /// Whether the part stands wholly outside the box `low` to `high`, a
+    /// centimetre allowed for the queries' own tolerances.
+    fn outside(&self, low: Vec3, high: Vec3) -> bool {
+        const MARGIN: f64 = 0.01;
+        self.bounds.is_some_and(|bounds| {
+            (0..3).any(|k| {
+                f64::from(bounds.low[k]) > high[k] + MARGIN
+                    || f64::from(bounds.high[k]) < low[k] - MARGIN
+            })
+        })
+    }
 }
 
 #[derive(Default)]
@@ -679,6 +708,9 @@ impl PlaceableRays {
         }
         if !self.models.is_empty() {
             let poses = self.poses.read().unwrap();
+            let end: Vec3 = std::array::from_fn(|k| origin[k] + direction[k] * length);
+            let low = std::array::from_fn(|k| origin[k].min(end[k]));
+            let high = std::array::from_fn(|k| origin[k].max(end[k]));
             for (part, pose) in self.models.iter().zip(poses.query_poses.iter()) {
                 if !pose.enabled || !contacts.is_on(part.group) || caster == Some(part.entity) {
                     continue;
@@ -694,6 +726,9 @@ impl PlaceableRays {
                     }
                     mask
                 };
+                if pose.outside(low, high) {
+                    continue;
+                }
                 let frame = &pose.frame;
                 let turn = frame.rotation.map(f64::from);
                 let back = [-turn[0], -turn[1], -turn[2], turn[3]];
@@ -830,6 +865,8 @@ impl PlaceableRays {
         }
         if !self.models.is_empty() {
             let poses = self.poses.read().unwrap();
+            let low = std::array::from_fn(|k| f64::from(start[k].min(end[k]) - radius));
+            let high = std::array::from_fn(|k| f64::from(start[k].max(end[k]) + radius));
             for (part, pose) in self.models.iter().zip(poses.query_poses.iter()) {
                 if !pose.enabled || !contacts.is_on(part.group) || caster == Some(part.entity) {
                     continue;
@@ -845,6 +882,9 @@ impl PlaceableRays {
                     }
                     mask
                 };
+                if pose.outside(low, high) {
+                    continue;
+                }
                 let frame = &pose.frame;
                 let fraction = hit.as_ref().map_or(1.0, |contact| contact.hit.fraction);
                 if let Some(found) = part
@@ -1433,6 +1473,24 @@ pub struct Impact {
     pub knockback: Option<std::sync::Arc<lucy_script::weapons::DirectHitForce>>,
 }
 
+/// What a shot met first.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ShotContact {
+    Body(Impact),
+    Map(crate::projectile_flight::WallHit),
+}
+
+#[cfg(test)]
+impl ShotContact {
+    /// The struck body, for the tests that don't look at the map.
+    pub(crate) fn body(self) -> Option<Impact> {
+        match self {
+            Self::Body(impact) => Some(impact),
+            Self::Map(_) => None,
+        }
+    }
+}
+
 impl HitscanShot {
     /// A shot along a direction from an origin: a player's aim, turned by
     /// his volley's spread, or a bot's yaw (combat.py `_shoot`).
@@ -1469,7 +1527,7 @@ impl HitscanShot {
             f64,
             f64,
         ) -> Result<Option<crate::projectile_flight::WallHit>, IndexError>,
-    ) -> Result<Option<Impact>, IndexError> {
+    ) -> Result<Option<ShotContact>, IndexError> {
         if !self.hit.amount.is_finite() || (self.hit.amount <= 0.0 && self.hit.aura.is_none()) {
             return Ok(None);
         }
@@ -1485,26 +1543,22 @@ impl HitscanShot {
             accepts,
             |radius| wall(self.origin, self.direction, self.reach, radius),
         )?;
-        let Some((
-            distance,
+        Ok(result.map(|(distance, contact)| match contact {
             Contact::Body {
                 entity,
                 critical: head,
-            },
-        )) = result
-        else {
-            return Ok(None);
-        };
-        Ok(Some(Impact {
-            entity,
-            distance,
-            damage: self.hit.damage_at(distance, head),
-            critical: head && self.hit.critical > 1.0,
-            loadout: self.hit.loadout,
-            tags: self.hit.tags,
-            heal: self.hit.ally_heal(),
-            pools: PoolKinds::ALL,
-            knockback: self.hit.knockback.clone(),
+            } => ShotContact::Body(Impact {
+                entity,
+                distance,
+                damage: self.hit.damage_at(distance, head),
+                critical: head && self.hit.critical > 1.0,
+                loadout: self.hit.loadout,
+                tags: self.hit.tags,
+                heal: self.hit.ally_heal(),
+                pools: PoolKinds::ALL,
+                knockback: self.hit.knockback.clone(),
+            }),
+            Contact::Map { hit, .. } => ShotContact::Map(hit),
         }))
     }
 }
@@ -1540,11 +1594,14 @@ mod tests {
             distance,
             point: [0.0, 0.0, distance],
             normal: [0.0, 0.0, -1.0],
+            entity: 0,
+            node: 0,
         }
     }
 
     const MOVER: u16 = 0x18;
     const RIFLE: HitDefinition = HitDefinition {
+        physical: lucy_script::weapons::PhysicalImpact::NONE,
         amount: 20.0,
         loadout: Some(0x0b90_0000_0000_008d),
         critical: 2.0,
@@ -1612,14 +1669,19 @@ mod tests {
                                     distance: hit.distance,
                                     point: hit.point,
                                     normal: hit.normal,
+                                    entity: 7,
+                                    node: 21,
                                 })
                             })
                     },
                 )
                 .unwrap()
         };
-        assert!(resolve(&blocked).is_none());
-        let hit = resolve(&behind).unwrap();
+        let Some(ShotContact::Map(hit)) = resolve(&blocked) else {
+            panic!("the wall comes first")
+        };
+        assert_eq!((hit.distance, hit.entity, hit.node), (4.0, 7, 21));
+        let hit = resolve(&behind).and_then(ShotContact::body).unwrap();
         assert_eq!(
             hit,
             Impact {
@@ -1634,7 +1696,7 @@ mod tests {
                 knockback: None,
             }
         );
-        assert_eq!(resolve(&coincident), Some(hit));
+        assert_eq!(resolve(&coincident), Some(ShotContact::Body(hit)));
         let headshot = HitscanShot {
             origin: [0.0, 1.4, 0.0],
             ..direct
@@ -1647,6 +1709,7 @@ mod tests {
                 |_, _, _, _| Ok(None),
             )
             .unwrap()
+            .and_then(ShotContact::body)
             .unwrap();
         assert_eq!(hit.entity, 2);
         assert!(hit.critical);
@@ -1664,6 +1727,7 @@ mod tests {
                     |_, _, _, _| Ok(None)
                 )
                 .unwrap()
+                .and_then(ShotContact::body)
                 .unwrap()
                 .distance,
             0.0
@@ -1851,6 +1915,7 @@ mod tests {
                     |_, _, _, _| Ok(None)
                 )
                 .unwrap()
+                .and_then(ShotContact::body)
                 .unwrap()
                 .entity,
                 4
@@ -1899,6 +1964,7 @@ mod tests {
         assert!(
             shot.resolve(&enemies([(7, pose)]), None, |_| true, |_, _, _, _| Ok(None))
                 .unwrap()
+                .and_then(ShotContact::body)
                 .unwrap()
                 .critical
         );
@@ -1977,6 +2043,7 @@ mod tests {
             |_, _, _, _| Ok(None),
         )
         .unwrap()
+        .and_then(ShotContact::body)
     }
 
     #[test]
@@ -2584,6 +2651,7 @@ mod tests {
                 },
             )
             .unwrap()
+            .and_then(ShotContact::body)
         };
         assert!(trace(0, 8.0, 1.0, 1000).is_none());
         let chest = trace(16_384, 8.0, 1.0, 1000).unwrap();
@@ -2641,6 +2709,7 @@ mod tests {
                     |_, _, _, _| Ok(None),
                 )
                 .unwrap()
+                .and_then(ShotContact::body)
         };
         let under = point(0.0, -8.0, 0.15);
         assert!(shoot(&target, under, side).is_none());
@@ -3528,6 +3597,7 @@ mod tests {
                     |_, _, _, _| Ok(None),
                 )
                 .unwrap()
+                .and_then(ShotContact::body)
                 .unwrap();
             assert_eq!(queried, [1, 2]);
             assert_eq!(impact.entity, 2);
@@ -3554,6 +3624,7 @@ mod tests {
             let impact = aura_only
                 .resolve(&[ally], None, |_| true, |_, _, _, _| Ok(None))
                 .unwrap()
+                .and_then(ShotContact::body)
                 .unwrap();
             assert_eq!((impact.damage, impact.heal), (0.0, 0.0));
         }
@@ -3624,6 +3695,7 @@ mod tests {
                             map: 0x40,
                             body: 0x1081,
                             hit_shapes: false,
+                            deny: 0,
                         },
                     ),
                     (
@@ -3632,6 +3704,7 @@ mod tests {
                             map: 0x40,
                             body: 0x81,
                             hit_shapes: false,
+                            deny: 0,
                         },
                     ),
                 ]),

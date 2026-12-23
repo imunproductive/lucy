@@ -7,7 +7,8 @@
 //! reads it (0x7FF7896DE110): var_a packet frame; ch0 the message channel;
 //! ch3 `var_a ack, 4 bits clock flags, 1 bit "ping follows"` (the client
 //! drops its commands below ack - 1); ch4 1 bit (1 = keep, 0 resets the
-//! entity channel); ch5 1 bit (the end of an empty list); then 7 bits of
+//! entity channel); ch5 the global map alive-byte delta list, terminated by
+//! one zero bit; then 7 bits of
 //! entity count, and per entity its id and one bit per channel in order (0
 //! ends the entity, 1 runs that channel's reader, which has presence bits of
 //! its own).
@@ -160,6 +161,7 @@ pub enum WorldError {
     EntityRecordTooLong,
     ReliableMessageDoesNotFit,
     QueuedDataDoesNotFit,
+    MapByteIndexOutOfRange(usize),
 }
 
 impl fmt::Display for WorldError {
@@ -194,6 +196,9 @@ impl fmt::Display for WorldError {
             }
             Self::QueuedDataDoesNotFit => {
                 f.write_str("oldest queued data exceeds datagram budget; fragmentation required")
+            }
+            Self::MapByteIndexOutOfRange(index) => {
+                write!(f, "map alive byte index {index} does not fit in uint8")
             }
         }
     }
@@ -1214,6 +1219,23 @@ fn write_entity(out: &mut BitWriter, item: &EntityUpdate, tick: u32) -> Result<(
     Ok(())
 }
 
+/// One complete global alive byte and the map revision of its last mutation.
+/// Bytes only clear within a map; unrelated bits must be preserved by the producer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MapByte {
+    pub value: u8,
+    pub changed: u64,
+}
+
+/// A borrowed current map state, not an entity component or replay full-state wrapper.
+/// Revision 1 initializes every byte; delivery substitutes the peer's ACKed `since`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MapBits<'a> {
+    pub revision: u64,
+    pub since: u64,
+    pub bytes: &'a [MapByte],
+}
+
 /// Encode one kind-1 payload. Entity and message ordering belong to the
 /// caller; `clock` is the ch3 clock flags.
 pub fn frame(
@@ -1231,6 +1253,7 @@ pub fn frame(
         reliable,
         unreliable,
         entities,
+        None,
         &mut RecordBits::default(),
     )
 }
@@ -1241,6 +1264,7 @@ pub fn frame(
 #[derive(Default)]
 struct RecordBits(Vec<(*const EntityUpdate, BitWriter)>);
 
+#[allow(clippy::too_many_arguments)]
 fn frame_with(
     tick: u32,
     ack: u32,
@@ -1248,6 +1272,7 @@ fn frame_with(
     reliable: &[(u32, Encoded)],
     unreliable: &[Encoded],
     entities: &[&EntityUpdate],
+    map_bits: Option<MapBits<'_>>,
     records: &mut RecordBits,
 ) -> Result<Vec<u8>, WorldError> {
     if entities.len() > MAX_ENTITY_RECORDS {
@@ -1260,7 +1285,20 @@ fn frame_with(
     out.bits(u64::from(clock & 0xF), 4)?;
     out.bit(false); // No ping time.
     out.bit(true); // Keep channel 4.
-    out.bit(false); // Empty channel 5.
+    // Live global channel 5 (6DE110 -> 6F37C0 -> 6F3FF0):
+    // no alignment or replay listener's present/full wrapper.
+    if let Some(map) = map_bits.filter(|map| map.revision > map.since) {
+        for (index, byte) in map.bytes.iter().enumerate() {
+            if byte.changed > map.since {
+                let index =
+                    u8::try_from(index).map_err(|_| WorldError::MapByteIndexOutOfRange(index))?;
+                out.bit(true);
+                out.bits(u64::from(index), 8)?;
+                out.bits(u64::from(byte.value), 8)?;
+            }
+        }
+    }
+    out.bit(false);
     out.bits(entities.len() as u64, 7)?;
     for &entity in entities {
         // A create's or update's record is laid out from its place in the
@@ -1289,6 +1327,8 @@ pub struct FrameCandidates<'a, Queued = EntityUpdate> {
     pub clock: u8,
     pub reliable: &'a [(u32, Encoded)],
     pub unreliable: &'a [Encoded],
+    /// Optional global channel-5 state. `None` preserves the existing live header.
+    pub map_bits: Option<MapBits<'a>>,
     pub queued: &'a [Queued],
     pub movements: &'a [EntityUpdate],
     /// The final movement, if present, corrects the owner: it gets its room
@@ -1304,6 +1344,8 @@ pub struct SelectedFrame<'a> {
     pub reliable_count: usize,
     pub unreliable_count: usize,
     pub entities: Vec<&'a EntityUpdate>,
+    /// The revision whose complete pending delta list was actually encoded.
+    pub map_revision: Option<u64>,
 }
 
 /// Fit candidates in channel priority order. This only selects a payload.
@@ -1318,6 +1360,7 @@ pub fn select_frame<'a, Queued: Borrow<EntityUpdate>>(
         clock,
         reliable,
         unreliable,
+        map_bits,
         queued,
         movements,
         owner_correction,
@@ -1329,6 +1372,11 @@ pub fn select_frame<'a, Queued: Borrow<EntityUpdate>>(
     } else {
         &unreliable[..unreliable.len().min(MAX_PER_KIND)]
     };
+    let mut map_bits = map_bits.filter(|map| {
+        !reliable_only
+            && map.revision > map.since
+            && map.bytes.iter().any(|byte| byte.changed > map.since)
+    });
     let had_queued_data = !reliable.is_empty() || !unreliable.is_empty() || !queued.is_empty();
     let mut entities: Vec<_> = if reliable_only {
         Vec::new()
@@ -1342,32 +1390,40 @@ pub fn select_frame<'a, Queued: Borrow<EntityUpdate>>(
     };
     // Each attempt below writes the frame again: its records once.
     let mut written = RecordBits::default();
-    let mut encode =
-        |reliable: &[(u32, Encoded)], unreliable: &[Encoded], records: &[&EntityUpdate]| {
-            frame_with(
-                tick,
-                ack_for_records(records),
-                clock,
-                reliable,
-                unreliable,
-                records,
-                &mut written,
-            )
-        };
-    let mut payload = encode(reliable, unreliable, &entities)?;
+    let mut encode = |reliable: &[(u32, Encoded)],
+                      unreliable: &[Encoded],
+                      records: &[&EntityUpdate],
+                      map_bits: Option<MapBits<'_>>| {
+        frame_with(
+            tick,
+            ack_for_records(records),
+            clock,
+            reliable,
+            unreliable,
+            records,
+            map_bits,
+            &mut written,
+        )
+    };
+    let mut payload = encode(reliable, unreliable, &entities, map_bits)?;
     if payload.len() > MAX_PAYLOAD {
         if !unreliable.is_empty() || !entities.is_empty() {
-            payload = encode(reliable, &[], &[])?;
+            payload = encode(reliable, &[], &[], map_bits)?;
         }
         while payload.len() > MAX_PAYLOAD {
             if reliable.len() <= 1 {
-                return Err(WorldError::ReliableMessageDoesNotFit);
+                // Reliable messages have priority. Defer the entire map list,
+                // never ACK a partially encoded revision.
+                if map_bits.take().is_none() {
+                    return Err(WorldError::ReliableMessageDoesNotFit);
+                }
+            } else {
+                reliable = &reliable[..reliable.len() / 2];
             }
-            reliable = &reliable[..reliable.len() / 2];
-            payload = encode(reliable, &[], &[])?;
+            payload = encode(reliable, &[], &[], map_bits)?;
         }
         while !unreliable.is_empty() {
-            let attempt = encode(reliable, unreliable, &[])?;
+            let attempt = encode(reliable, unreliable, &[], map_bits)?;
             if attempt.len() <= MAX_PAYLOAD {
                 payload = attempt;
                 break;
@@ -1375,7 +1431,7 @@ pub fn select_frame<'a, Queued: Borrow<EntityUpdate>>(
             unreliable = &unreliable[..unreliable.len() / 2];
         }
         while !entities.is_empty() {
-            let attempt = encode(reliable, unreliable, &entities)?;
+            let attempt = encode(reliable, unreliable, &entities, map_bits)?;
             if attempt.len() <= MAX_PAYLOAD {
                 payload = attempt;
                 break;
@@ -1403,7 +1459,7 @@ pub fn select_frame<'a, Queued: Borrow<EntityUpdate>>(
         loop {
             let mut records = entities[..keep].to_vec();
             records.push(own);
-            let Ok(attempt) = encode(reliable, unreliable, &records) else {
+            let Ok(attempt) = encode(reliable, unreliable, &records, map_bits) else {
                 break; // Preserve the already validated packet.
             };
             if attempt.len() <= MAX_PAYLOAD {
@@ -1422,6 +1478,7 @@ pub fn select_frame<'a, Queued: Borrow<EntityUpdate>>(
         && reliable.is_empty()
         && unreliable.is_empty()
         && entities.is_empty()
+        && map_bits.is_none()
     {
         return Err(WorldError::QueuedDataDoesNotFit);
     }
@@ -1430,6 +1487,7 @@ pub fn select_frame<'a, Queued: Borrow<EntityUpdate>>(
         reliable_count: reliable.len(),
         unreliable_count: unreliable.len(),
         entities,
+        map_revision: map_bits.map(|map| map.revision),
     })
 }
 

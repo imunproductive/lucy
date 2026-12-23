@@ -39,10 +39,10 @@ use lucy_script::{
     timeline::FRAME_MS,
     vitals::Vitals,
     vm::{
-        AssistLink, AuraChange, BodyEffects, Component, GameMessage, Knockback, MAX_INIT_WORK,
-        MapRays, MessageEnd, Motion, MoveRequest, ParentWrite, Pickup, PlayRequest, RaisedCriteria,
-        Root, Scaled, ScopeChange, ScopeSource, ShotEvent, Site, Snapshot, StateKind,
-        TargetCandidate, TrackedStat, Unknowns, VoiceRequest, World,
+        AssistLink, AuraChange, BodyEffects, BodyVelocity, Component, GameMessage, Knockback,
+        MAX_INIT_WORK, MapRays, MessageEnd, Motion, MoveRequest, ParentWrite, Pickup, PlayRequest,
+        RaisedCriteria, Root, Scaled, ScopeChange, ScopeSource, ShotEvent, Site, Snapshot,
+        StateKind, TargetCandidate, TrackedStat, Unknowns, VoiceRequest, World,
     },
     weapons::{
         ActorRadii, DamageTags, ExpiryVolley, HitDefinition, ProjectileBallistics,
@@ -594,8 +594,17 @@ impl PlayerBodyRuntime {
         }
     }
 
-    fn positioned(&mut self, pose: Movement, parent: Option<MovementParent>, fresh: bool) {
+    /// `velocity` is the vector the movement state stores, `pose`'s the
+    /// body's in the world ([`BodyVelocity`]).
+    fn positioned(
+        &mut self,
+        pose: Movement,
+        velocity: [f64; 3],
+        parent: Option<MovementParent>,
+        fresh: bool,
+    ) {
         self.world.position = pose.position;
+        self.world.velocity = velocity;
         // Its own body, as the target searches see it, stands where it moved.
         let entity = self.world.entity;
         if let Some(own) = self
@@ -607,6 +616,10 @@ impl PlayerBodyRuntime {
         {
             own.feet = pose.position;
             own.movement_parent = parent.map(|parent| parent.entity);
+            own.velocity = Some(BodyVelocity {
+                world: pose.velocity,
+                stored: velocity,
+            });
         }
         // Command gaps and timer advances retain the last movement record.
         self.world.movement_fresh = fresh;
@@ -671,7 +684,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
     }
 
     fn placed(&mut self, pose: Movement) {
-        self.positioned(pose, pose.parent, true);
+        self.positioned(pose, pose.velocity, pose.parent, true);
     }
 
     fn take_target_tags_update(&mut self) -> Option<EntityComponent> {
@@ -696,7 +709,13 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                 "the owner VM frame is outside the command sequence",
             ));
         }
-        self.positioned(mover.pose(), mover.record().parent, step == BodyStep::Posed);
+        let record = mover.record();
+        self.positioned(
+            mover.pose(),
+            record.velocity,
+            record.parent,
+            step == BodyStep::Posed,
+        );
         self.world.model_lift = mover.model_lift();
         let speed_scale = Some(mover.speed_scale());
         let speed_changed = self.world.speed_scale != speed_scale;

@@ -25,7 +25,12 @@
 //!   query's `+0x18` has bit 0 (or the entity is in the query's second
 //!   list), and then tests them (`0x7FF78AA3E2E0`) with no category: a hit
 //!   shape has none (its holder `STU_00066F4C` has no STUDominoFlags).
-//!   Without it a living hero or bot is not met at all.
+//!   Without it a living hero or bot is not met at all;
+//! - `deny`: `m_5CE47069`, the filter word bits (component 26) of an entity
+//!   the ray passes: the entity walk (`0x7FF789B83200`, test at
+//!   `0x7FF789B834F7`) skips an entity whose word shares a bit with it,
+//!   unless the query itself lists the entity (refs
+//!   `evidence/IdaAnswers/shot-admission-and-death-gate.txt`).
 //!
 //! The asset stores only the flags that differ from the profile's own
 //! defaults for each of its two STUDominoFlags, and those defaults are the
@@ -67,12 +72,15 @@ const CATEGORY_DEFAULT: u32 = 0xE552_CFAA;
 const BODY_DEFAULT: u32 = 0x27CD_5BF8;
 /// `m_0220680A`: bit 0 makes the ray test the bodies' hit shapes.
 const QUERY_FLAGS: u32 = 0x0220_680A;
+/// The filter bits of the entities the ray passes.
+const DENY: u32 = 0x5CE4_7069;
 
 const SOURCE: &str = "Build 1.74.0.0.104319: every ray profile (097, STU_8EFC337B): its GUID -> \
 {map: m_category (STU_933AD0A9) packed as the client packs it, the map mask of a ray of that \
 profile; body: m_CBCB2AB9 packed so, the physics shape categories it meets; hit_shapes: \
-m_0220680A bit 0, whether it tests the bodies' hit shapes}; a flag the asset leaves out takes the \
-profile's default (m_category: m_E552CFAA alone on; m_CBCB2AB9: m_27CD5BF8 alone; m_0220680A: 0).";
+m_0220680A bit 0, whether it tests the bodies' hit shapes; deny: m_5CE47069, the filter bits of the \
+entities it passes}; a flag the asset leaves out takes the profile's default (m_category: m_E552CFAA \
+alone on; m_CBCB2AB9: m_27CD5BF8 alone; m_0220680A and m_5CE47069: 0).";
 
 pub(crate) fn derive(install: &Install, _out: &Path) -> Result<Vec<Output>> {
     let mut profiles = Map::new();
@@ -89,6 +97,7 @@ pub(crate) fn derive(install: &Install, _out: &Path) -> Result<Vec<Output>> {
                 "map": pack(member("m_category"), CATEGORY_DEFAULT),
                 "body": pack(member("m_CBCB2AB9"), BODY_DEFAULT),
                 "hit_shapes": query_flags & 1 != 0,
+                "deny": root.stored(DENY).and_then(number).unwrap_or(0),
             }),
         );
     }
