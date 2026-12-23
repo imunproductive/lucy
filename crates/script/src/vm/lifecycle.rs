@@ -134,6 +134,9 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             StateKind::AiMove => {
                 self.machine.ai_moves.remove(&key);
             }
+            StateKind::CollapsedAi => {
+                self.machine.ai_facings.remove(&key);
+            }
             StateKind::HeroSelect => {
                 self.machine.hero_selects.remove(&key);
             }

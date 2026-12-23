@@ -2007,6 +2007,7 @@ impl PreparedScene {
                 );
             }
             let goal = self.bot_scripts.move_goal(slot, bot.entity);
+            bot.face(self.bot_scripts.facing(slot, bot.entity));
             let ended = bot.step(
                 tick,
                 goal.map(|goal| goal.target),

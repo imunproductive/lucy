@@ -110,6 +110,9 @@ const DROP: f64 = 4.0;
 const MAX_SLOPE: f64 = 1.0;
 const FORWARD: f64 = 127.0;
 const YAW_UNITS: f64 = 65536.0;
+/// 60° a second. Assumption: the retail rate is server code (the aim state's
+/// own `m_49EEBB65` and `m_FD4D6C19`, 10 and 10 in `0B92`, read as speeds in
+/// a unit nobody has decoded).
 const TURN_RATE: f64 = YAW_UNITS / 6.0;
 const TURN_AFTER: f64 = 0.5;
 const CATCH_UP: u32 = 625;
@@ -396,6 +399,8 @@ pub struct Bot {
     start: [f64; 3],
     keys: bool,
     turning: f64,
+    /// The yaw its script holds it to ([`Self::face`]).
+    asked_yaw: Option<f64>,
     held: [i8; 2],
     last_held: [i8; 2],
     input_tick: Option<u32>,
@@ -458,6 +463,7 @@ impl Bot {
             start: spawn.position,
             keys: false,
             turning: 0.0,
+            asked_yaw: None,
             held: [0; 2],
             last_held: [0; 2],
             input_tick: None,
@@ -836,7 +842,10 @@ impl Bot {
             if self.target.is_some() {
                 self.slide(dt, ground);
             }
-            if self.turning > EPSILON {
+            if self.asked_yaw.is_some() {
+                self.turning = 0.0;
+                self.turn(dt);
+            } else if self.turning > EPSILON {
                 self.turning -= dt;
                 self.turn(dt);
             }
@@ -1011,8 +1020,16 @@ impl Bot {
         f64::INFINITY
     }
 
+    /// The direction its script holds it to from now on
+    /// ([`crate::bot_script::BotScripts::facing`]): it turns there instead of
+    /// the way it walks, also on the last steps of a walk. None: nothing asks.
+    pub(crate) fn face(&mut self, direction: Option<[f64; 3]>) {
+        self.asked_yaw = direction.map(|[x, _, z]| heading([x, z]));
+    }
+
     fn turn(&mut self, dt: f64) {
-        let left = s16(heading(self.direction) - self.yaw);
+        let yaw = self.asked_yaw.unwrap_or_else(|| heading(self.direction));
+        let left = s16(yaw - self.yaw);
         let units = TURN_RATE * dt;
         self.yaw = s16(self.yaw + left.clamp(-units, units));
     }

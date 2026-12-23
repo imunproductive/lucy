@@ -1282,8 +1282,9 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             // [INFERENCE] Only Lucy's explicit collapsed firing host admits
             // these no-remote-index AI states (`0B92` positions 6 and 16).
             // E88BA88B has NO own client registration: its inherited base160,
-            // all-null empty codec proves no retail-server behavior. Keep only
-            // base plugs/lifetime; native Rust already supplies firing/aim.
+            // all-null empty codec proves no retail-server behavior. Keep
+            // base plugs/lifetime and the direction it aims along
+            // (`Component::ai_facing`); native Rust supplies the firing.
             // Their authored client/server flags still make is_networked()
             // true; the absent remote index is the transport boundary here.
             "STU_E88BA88B" | "STU_066B4605"
@@ -1531,6 +1532,15 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                     &node.class,
                     "[INFERENCE] collapsed AI-host lifetime",
                 );
+                // Read at the begin only: `0B92` pos6 names #7139, which its
+                // pos11 sets once, before the state can start.
+                let direction = field(&node.fields, "m_EDA78B80");
+                if node.class == "STU_E88BA88B" && !direction.is_null() {
+                    if let Some(Value::Vector(direction)) = self.evaluate(id, node, direction, None)
+                    {
+                        self.machine.ai_facings.insert(key, direction);
+                    }
+                }
             }
             StateKind::Plain if node.class == "STU_066B4605" => {
                 // The absent AI relation finishes through the current clock's event queue.
