@@ -1015,6 +1015,12 @@ impl RequestBank {
         }
     }
 
+    /// The native rows of the last [`Self::rebuild_inputs`] (also the base of
+    /// [`Self::render_inputs`], which patches a copy).
+    pub fn inputs(&self) -> &RequestInputs {
+        &self.inputs
+    }
+
     /// ACB8F0/B28160/B1D3A0. Empty alias is zero, customXYZ clears, but the
     /// prior category remains and phase comes from list+208.
     pub fn rebuild_inputs(&mut self) -> &RequestInputs {
