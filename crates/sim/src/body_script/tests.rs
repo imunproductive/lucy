@@ -4430,6 +4430,62 @@ fn shields_regenerate_three_seconds_after_the_last_hit() {
     assert_eq!(pools(&runtime), [150.0, 700.0]);
 }
 
+/// Sombra's EMP plays `0B32` on each body it finds. A hero has no target
+/// tag `003A`, so its rid8 damages him: 10000, not a kill, with the tag that
+/// keeps it to the shields. Zenyatta loses his 150 and keeps his 50 health,
+/// Roadhog loses nothing.
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog"]
+fn emp_empties_a_bodys_shields_and_leaves_its_health() {
+    use lucy_script::vitals::{Death, PoolKind, PoolKinds};
+
+    const ZENYATTA: u64 = 0x02e0_0000_0000_0020;
+    const ROADHOG: u64 = 0x02e0_0000_0000_0040;
+    const SOMBRA: u32 = 0xa000_0301;
+    for (hero, dealt, left) in [(ZENYATTA, 150.0, [50.0, 0.0]), (ROADHOG, 0.0, [600.0, 0.0])] {
+        let (mut runtime, spawn) = hero_body(hero, None, None);
+        let played = runtime
+            .play_script(&PlayRequest {
+                target: spawn.entity,
+                graph: 0x0b32,
+                variables: Variables::new(),
+                creator: SOMBRA,
+                parameters: vec![(0x0a40_0000_0000_002b, Value::Integer(5))],
+                policy: 3,
+                caller: SOMBRA,
+                site: Site {
+                    entity: SOMBRA,
+                    instance: 1,
+                    graph: 0x0b31,
+                    node: Some(8),
+                },
+            })
+            .unwrap();
+        assert!(played);
+        let changes = runtime.world.take_health_changes();
+        let [change] = changes.as_slice() else {
+            panic!("{changes:?}");
+        };
+        assert_eq!((change.target, change.instigator), (spawn.entity, SOMBRA));
+        assert_eq!(
+            (change.amount, change.heal, change.kill),
+            (10_000.0, false, false)
+        );
+        assert_eq!(change.tags.pools(), PoolKinds::SHIELDS);
+        let source = Death {
+            time: 0.0,
+            frame: spawn.frame,
+            killer: SOMBRA,
+        };
+        let vitals = runtime.vitals_mut().unwrap();
+        let damage = vitals.damage_with_floor(change.amount, source, None, change.tags.pools());
+        assert_eq!((damage.dealt, damage.killed), (dealt, false));
+        let pools =
+            [PoolKind::Health, PoolKind::Shields].map(|kind| vitals.amount(Some(kind), false));
+        assert_eq!(pools, left);
+    }
+}
+
 /// Soldier: 76's Tactical Visor aims his rifle on the server as on his
 /// client: with a full meter, ABILITY_3 begins `0259`'s ultimate, whose
 /// search st7 (a 45° cone, 45 m, hostile heroes and bots) puts the enemy
