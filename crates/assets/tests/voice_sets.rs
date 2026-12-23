@@ -38,13 +38,13 @@ fn conversations_and_their_lines_name_each_other() {
     let roadhog = &voice["sets"]["0x07A0000000000053"]["0x0EE000000000000D"]["lines"];
     assert_eq!(
         roadhog[0],
-        json!({"key": "0x0760000000007538", "conversations": ["0x0F300000000002F0"]})
+        json!({"key": "0x0760000000007538", "ms": 1365, "conversations": ["0x0F300000000002F0"]})
     );
     assert!(
         roadhog
             .as_array()
             .unwrap()
-            .contains(&json!({"key": "0x07600000000075E4", "weight": 0.3}))
+            .contains(&json!({"key": "0x07600000000075E4", "ms": 2129, "weight": 0.3}))
     );
 
     let (mut keys, mut from_lines) = (BTreeSet::new(), BTreeSet::new());
