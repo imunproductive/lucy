@@ -3245,6 +3245,12 @@ impl Component {
         })
     }
 
+    /// The match placed the body (a revival at its spawn): its area
+    /// residencies are where it stands now (`vm/residency.rs`).
+    pub fn placed(&mut self, world: &mut impl World) -> Result<(), InitFault> {
+        self.run(erase(world), |vm| vm.refresh_area_residencies())
+    }
+
     /// Native current/maximum and per-kind pool reads changed in this world.
     pub fn health_changed(&mut self, world: &mut impl World) -> Result<(), InitFault> {
         self.natives_changed(HEALTH_NATIVE_READS, world)
@@ -4478,6 +4484,12 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 return Ok(());
             }
             if !self.message_filter_admits(id, node) {
+                // The sender's earlier message went with this one
+                // (`lucy_sim`'s `messages::deliver` drops its end).
+                let state = self.state(key).expect("active receiving state");
+                if state.tracked.iter().any(|held| held.entity == sender) {
+                    self.release_holder(key, node, sender)?;
+                }
                 return Ok(());
             }
             // The sender now holds it ([`Self::release_message`]).
@@ -4845,28 +4857,35 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             if !named {
                 continue;
             }
-            let state = self.state_mut(key).expect("active receiving state");
-            let selected_released = state.message_sender == Some(sender);
-            state.tracked.retain(|held| held.entity != sender);
-            let holders = state.tracked.len();
-            state.message_sender = state.tracked.first().map(|held| held.entity);
-            if let Some(rows) = self.machine.received.get_mut(&key) {
-                rows.retain(|(holder, _)| *holder != sender);
-            }
-            if collects(node) || selected_released {
-                self.write_held_message(
-                    key,
-                    node,
-                    selected_released && holders != 0 && configured(node, "m_586B4905"),
-                )?;
-            }
-            if holders != 0 {
-                continue;
-            }
-            self.machine.received.remove(&key);
-            self.exit_subgraph(key.instance, node, "m_452862E6", 1)?;
-            self.follow(key.instance, node, "m_33DA5163", Some(key), 0)?;
+            self.release_holder(key, node, sender)?;
         }
+        Ok(())
+    }
+
+    /// `sender` no longer holds its message to the receiving state `key`:
+    /// the next holder's takes its place, or the state goes back to idle.
+    fn release_holder(&mut self, key: StateKey, node: &Node, sender: u32) -> Result<(), InitFault> {
+        let state = self.state_mut(key).expect("active receiving state");
+        let selected_released = state.message_sender == Some(sender);
+        state.tracked.retain(|held| held.entity != sender);
+        let holders = state.tracked.len();
+        state.message_sender = state.tracked.first().map(|held| held.entity);
+        if let Some(rows) = self.machine.received.get_mut(&key) {
+            rows.retain(|(holder, _)| *holder != sender);
+        }
+        if collects(node) || selected_released {
+            self.write_held_message(
+                key,
+                node,
+                selected_released && holders != 0 && configured(node, "m_586B4905"),
+            )?;
+        }
+        if holders != 0 {
+            return Ok(());
+        }
+        self.machine.received.remove(&key);
+        self.exit_subgraph(key.instance, node, "m_452862E6", 1)?;
+        self.follow(key.instance, node, "m_33DA5163", Some(key), 0)?;
         Ok(())
     }
 
