@@ -591,18 +591,39 @@ fn stuck_counts_the_frames_walked_not_ticks() {
     }
 }
 
+/// The roster is the game's own: the heroes the data lets the AI play, each
+/// under his name.
+#[test]
+#[ignore = "requires the derived 104319 data"]
+fn the_roster_is_the_heroes_the_ai_plays() {
+    let table = lucy_testkit::runtime_json("data/game_ai_definitions_174.json");
+    let mut heroes: Vec<(String, &str)> = table["heroes"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(_, hero)| hero["supports_ai"] == true)
+        .map(|(guid, hero)| (guid.clone(), hero["name"].as_str().unwrap()))
+        .collect();
+    let mut roster: Vec<_> = ROSTER
+        .iter()
+        .map(|hero| (format!("0x{:016X}", hero.guid), hero.name))
+        .collect();
+    heroes.sort_unstable();
+    roster.sort_unstable();
+    assert_eq!(roster, heroes);
+}
+
 #[test]
 fn a_team_gets_each_roster_hero_once() {
     let mut random = Random::new(11);
-    let picks = pick_heroes(5, &["Mei"], &mut random);
+    let picks = pick_heroes(5, &mut random);
     assert_eq!(picks.len(), 5);
-    assert!(!picks.contains(&"Mei"));
     for (index, hero) in picks.iter().enumerate() {
         assert!(ROSTER.contains(hero));
         assert!(!picks[index + 1..].contains(hero));
     }
     // More than the roster: it starts again.
-    assert_eq!(pick_heroes(14, &[], &mut random).len(), 14);
+    assert_eq!(pick_heroes(14, &mut random).len(), 14);
 }
 
 /// Hold `0702` {`03C5` true} from the mode entity to every entity, as
