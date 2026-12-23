@@ -450,7 +450,7 @@ fn placement_triangle_point([a, b, c]: [Vec3; 3], point: Vec3) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contact::{round::Sphere, world::StaticShape};
+    use crate::contact::{math::native_normalize, round::Sphere, world::StaticShape};
 
     fn world() -> ContactWorld {
         ContactWorld::new(vec![
@@ -494,7 +494,17 @@ mod tests {
         assert_eq!(hit.shape, 1);
         assert_eq!(hit.surface, 0x8123_0000);
         assert_eq!(hit.hit.point, [1.5, 0.0, 0.0]);
-        assert_eq!(hit.hit.normal, [-1.0, 0.0, 0.0]);
+        // On this CPU: the ray's direction, normalised, first misses the
+        // sphere's centre by a rounding, then the normal is normalised from
+        // the centre to the point it reached.
+        let direction = native_normalize([6.0, 0.0, 0.0])[0];
+        let closest = 4.0 * direction;
+        let miss = direction * closest - 4.0;
+        let distance = closest - (0.25 - miss * miss).sqrt();
+        assert_eq!(
+            hit.hit.normal,
+            native_normalize([direction * distance - 4.0, 0.0, 0.0])
+        );
     }
 
     #[test]

@@ -18,6 +18,7 @@ pub mod hitscan;
 pub mod idle_animation;
 pub mod instance;
 pub mod map_areas;
+mod map_breakables;
 pub mod match_flow;
 pub mod messages;
 pub mod mode_graph_values;

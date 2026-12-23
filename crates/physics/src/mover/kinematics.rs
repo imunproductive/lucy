@@ -191,6 +191,9 @@ impl MotionInput {
     pub(crate) fn forward(&self) -> f64 {
         self.forward
     }
+    pub(super) fn flight_throttles(&self) -> (f32, f32) {
+        (self.right as f32, self.forward as f32)
+    }
 
     /// Post-modifier throttle length for B5FF70's require-input gate.
     pub(crate) fn magnitude_squared(&self) -> f32 {
@@ -444,7 +447,7 @@ fn length(x: f64, z: f64) -> f64 {
 
 /// Independent regression oracles. Neither vertical path calls production
 /// friction/gravity; the historical path retains the original Python order.
-#[cfg(test)]
+#[cfg(any(test, feature = "fixtures"))]
 pub(super) mod reference {
     use super::*;
 
@@ -881,7 +884,7 @@ mod tests {
         let path = lucy_testkit::runtime_dir().join("data/game_movers_174.json");
         // mover.py `SOLDIER_BODY`, the fallback body.
         let movers = MoverCatalog::load(&path, 0x0400_0000_0000_03cf).unwrap();
-        let raw = crate::mover::ported_tests::python_mover_records();
+        let raw = lucy_testkit::python_mover_records();
         let indexes = [
             0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16, 20, 21, 22, 36, 38,
         ];

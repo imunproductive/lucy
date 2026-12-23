@@ -1320,6 +1320,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             "STU_C168636D" => StateKind::Turn,
             "STU_A9C4FF83" => StateKind::Hover,
             "STU_6154B909" => StateKind::Rise,
+            "STU_C1BA7545" => StateKind::Flight,
             // The scoped heroes' zoom-in input flag (Widowmaker `001B`
             // st103, Ana `0B94` st78, Ashe `14FC` st111; codec none). The
             // client's begin puts the state on its instance's update list
@@ -1567,6 +1568,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             }
             StateKind::HeldButton { .. } => self.begin_ai_fire(key, node)?,
             StateKind::MoveTo => self.begin_move_to(key, node),
+            StateKind::Flight => self.begin_flight(key, node),
             StateKind::GrappleCast => self.begin_grapple(key, node, depth)?,
             StateKind::NavPath => self.begin_nav_path(key, node)?,
             StateKind::Ledge => self.begin_climb(key, node, true)?,

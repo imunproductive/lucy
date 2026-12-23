@@ -27,8 +27,11 @@ use crate::{
     combat::{BodyCombat, BotDeath, RespawnTimes},
     controller::Controller,
     hitboxes::HitboxCatalog,
-    hitscan::{ModelQueryPart, PlaceableRays, RAY_PROFILES_FILE, RayProfiles, SceneRays},
-    map_areas::{self, DamageArea, MapAreaData, PlacedScript, SpawnRoom},
+    hitscan::{
+        MapContact, ModelQueryPart, PlaceableRays, RAY_PROFILES_FILE, RayProfiles, SceneRays,
+    },
+    map_areas::{self, DamageArea, MapAreaData, PlacedScript, SpawnRoom, Stands},
+    map_breakables::{MapBreakableState, MapBreakables, Prop, ZonePart},
     match_flow::{MatchFlow, Mode, Timers},
     messages::Bots,
     mode_graph_values::ModeGraphValues,
@@ -74,6 +77,7 @@ use lucy_script::{
         GameMessage, Hardpoints, MapRays, MessageEnd, ParentWrite, ScopeChange, ScopeSource,
         TargetCandidate, Unknowns,
     },
+    weapons::PhysicalImpact,
     wire::Variables,
 };
 use lucy_wire::{
@@ -89,6 +93,17 @@ fn mover_category(map: &GameMap, team: u8) -> u16 {
         (false, 1) => 0x10,
         _ => MOVER_CATEGORY,
     }
+}
+
+/// A model part as the native world's queries meet it: no floor for movers.
+fn query_shape(model: &ModelQueryPart) -> io::Result<StaticShape> {
+    Ok(
+        StaticShape::new(model.native.as_ref().clone(), Some(model.frame), 0)
+            .map_err(invalid)?
+            .with_properties(model.properties.unwrap_or(0))
+            .with_body_category(model.category)
+            .with_scene_order(model.part),
+    )
 }
 
 /// Append native physics parts omitted by the mover subset, without changing
@@ -109,17 +124,59 @@ fn append_query_shapes(
         }
         let members = &mut groups[model.group];
         let index = u32::try_from(members.len()).map_err(invalid)?;
-        members.push(
-            StaticShape::new(model.native.as_ref().clone(), Some(model.frame), 0)
-                .map_err(invalid)?
-                .with_properties(model.properties.unwrap_or(0))
-                .with_body_category(model.category)
-                .with_scene_order(model.part)
-                .moving(),
-        );
+        members.push(query_shape(model)?.moving());
         bindings.push((model.group, model.part, index));
     }
     Ok(bindings)
+}
+
+/// The shapes of a breakable prop that only the clients make, as the
+/// switched group `group`: its parts for the scene's queries, those with a
+/// physics body for the native world, and which part each of the latter is.
+#[allow(clippy::type_complexity)]
+fn prop_shapes(
+    prop: &Prop,
+    group: usize,
+) -> io::Result<(
+    Vec<ModelQueryPart>,
+    Vec<StaticShape>,
+    Vec<(usize, u32, u32)>,
+)> {
+    let mut queries = Vec::with_capacity(prop.parts().len());
+    let mut shapes = Vec::new();
+    let mut bindings = Vec::new();
+    for (part, shape) in (0..).zip(prop.parts()) {
+        let query = shape.query_part(group, prop.entity, part, prop.frame, prop.scale)?;
+        let mask = query.native.mask();
+        if !matches!(query.category, 0 | 0x100) && mask & (MOVER_CATEGORY | 0x40) != 0 {
+            bindings.push((group, part, shapes.len() as u32));
+            shapes.push(if mask & MOVER_CATEGORY != 0 {
+                shape
+                    .placed(query.native.as_ref().clone(), prop.frame, prop.scale, part)
+                    .map_err(invalid)?
+            } else {
+                query_shape(&query)?
+            });
+        }
+        queries.push(query);
+    }
+    Ok((queries, shapes, bindings))
+}
+
+/// The parts of a model in switched group `group` that its breakable zones
+/// change, with the model's entity and each part's node.
+fn breaking_parts(
+    entity: u32,
+    group: usize,
+    parts: &[map_areas::ModelShape],
+) -> impl Iterator<Item = (u32, u32, ZonePart)> + '_ {
+    (0..)
+        .zip(parts)
+        .filter(|(_, shape)| shape.stands != Stands::Always)
+        .map(move |(part, shape)| {
+            let on = shape.stands == Stands::OnceBroken;
+            (entity, shape.node, ZonePart { group, part, on })
+        })
 }
 
 /// The body's mover a bot flies on (a knockback, a velocity action), made
@@ -139,13 +196,22 @@ fn bot_mover<'a>(
     move || Mover::new(settings, Arc::clone(contacts?), position, yaw, category).ok()
 }
 
-fn ground_height(
-    ground: &TriangleIndex,
+/// The floor a walking bot finds, as a mover does: the higher of the map's
+/// and the placed models', the map's of equal ones.
+fn ground_height<'a>(
+    ground: &'a TriangleIndex,
+    placed: Option<&'a ContactWorld>,
     category: u16,
-) -> impl Fn(f64, f64, f64, f64) -> Option<f64> + '_ {
+) -> impl Fn(f64, f64, f64, f64) -> Option<f64> + 'a {
     move |x, z, top, bottom| {
-        ground
-            .ground(x, z, top, bottom, category)
+        let map = ground.ground(x, z, top, bottom, category);
+        let placed = placed
+            .and_then(|world| world.ground(x, z, top, bottom, category))
+            .map(|(hit, _)| hit);
+        placed
+            .into_iter()
+            .chain(map)
+            .max_by(|a, b| a.y.total_cmp(&b.y))
             .filter(|hit| hit.surface & NOT_GROUND == 0)
             .map(|hit| hit.y)
     }
@@ -218,6 +284,8 @@ pub struct SceneAssets {
     /// Each map's spawn rooms, damage areas and server placeables
     /// (`game_map_areas_174.json`).
     map_areas: MapAreaData,
+    /// Each map's breakable props (`game_map_breakables_174.json`).
+    map_breakables: MapBreakables,
 }
 
 /// What [`SceneAssets`] has from the graph bundles: most of its load (the
@@ -281,8 +349,10 @@ pub struct PreparedScene {
     /// category (the ray cache), queried with the volley's ray profile's map
     /// mask ([`PreparedScene::hitscan_wall`]).
     rays: Arc<CollisionScene>,
-    /// The server placeables' models the shots meet while they stand.
+    /// The server placeables' and breakable props' models the shots meet
+    /// while they stand.
     placeable_rays: Arc<PlaceableRays>,
+    breakables: MapBreakableState,
     ray_profiles: Arc<RayProfiles>,
     /// The map as every script world's casts meet it.
     map_rays: Arc<dyn MapRays>,
@@ -393,6 +463,7 @@ impl SceneAssets {
             // The map areas (11 MB of JSON) and the pose sets load beside the
             // rest.
             let map_areas = scope.spawn(|| MapAreaData::load(&data));
+            let map_breakables = scope.spawn(|| MapBreakables::load(&data));
             let poses = scope.spawn(|| {
                 crate::model_pose::body::PoseCatalog::load(data.join(crate::model_pose::body::PACK))
             });
@@ -443,6 +514,7 @@ impl SceneAssets {
                 objectives,
                 ray_profiles: Arc::new(RayProfiles::load(data.join(RAY_PROFILES_FILE))?),
                 map_areas: joined(map_areas)?,
+                map_breakables: joined(map_breakables)?,
             })
         })
     }
@@ -591,6 +663,28 @@ impl SceneAssets {
             model_queries.extend(queries);
         }
         query_bindings.extend(append_query_shapes(&mut body_shapes, &model_queries)?);
+        // The breakable props are in no collision cache: they stand here,
+        // on until their zones break.
+        let mut breakables = self.map_breakables.prepare(map.map_guid, identifiers);
+        let mut prop_receivers = Vec::new();
+        let mut breaking: Vec<_> = bodies
+            .iter()
+            .enumerate()
+            .flat_map(|(group, body)| breaking_parts(body.entity(), group, body.query_shapes()))
+            .collect();
+        for prop in breakables.client_made() {
+            breaking.extend(breaking_parts(prop.entity, body_shapes.len(), prop.parts()));
+            let (queries, shapes, bindings) = prop_shapes(prop, body_shapes.len())?;
+            model_queries.extend(queries);
+            body_shapes.push(shapes);
+            query_bindings.extend(bindings);
+            prop_receivers.push((prop.entity, prop.raycast_receiver));
+        }
+        let groups = body_shapes.len();
+        let breaking: Vec<_> = breaking
+            .into_iter()
+            .map(|(entity, node, part)| breakables.register(entity, node, part))
+            .collect();
         let (ground, contacts, navigation, rays) = std::thread::scope(|scope| {
             let native = scope.spawn(|| {
                 let cache = read_ray_cache(BufReader::new(File::open(&rays_path)?), identity)
@@ -624,6 +718,7 @@ impl SceneAssets {
         let receivers = bodies
             .iter()
             .map(|body| (body.entity(), body.raycast_receiver()))
+            .chain(prop_receivers)
             .collect();
         let mut placeable_rays = PlaceableRays::new(
             Arc::clone(&contacts),
@@ -635,6 +730,12 @@ impl SceneAssets {
         );
         placeable_rays.bind_query_proxies(query_bindings);
         let placeable_rays = Arc::new(placeable_rays);
+        for group in bodies.len()..groups {
+            contacts.switch(group, true);
+        }
+        for ZonePart { group, part, on } in breaking {
+            placeable_rays.set_model_part_enabled(group, part, on);
+        }
         for (group, body) in bodies.iter().enumerate() {
             let first = contacts.group_shapes(group).start;
             placeable_rays.set_part_nodes(
@@ -816,6 +917,7 @@ impl SceneAssets {
             moving_bodies: Arc::new(map_areas::MovingBodies::new(moving_bodies)),
             door_bodies,
             mode_doors_placed: AtomicBool::new(false),
+            breakables,
         };
         scene.switch_placeable_bodies();
         scene.pose_moving_bodies(0);
@@ -1314,6 +1416,19 @@ impl PreparedScene {
         }
     }
 
+    /// A shot or projectile hit `node` of the placed model `entity`: what it
+    /// breaks changes its shapes, for the movers and the next shots.
+    pub(crate) fn map_impact(&mut self, entity: u32, node: u32, impact: PhysicalImpact) {
+        for ZonePart { group, part, on } in self.breakables.impact(entity, node, impact) {
+            self.placeable_rays.set_model_part_enabled(group, part, on);
+        }
+    }
+
+    /// The alive bits of the map's breakable props, for every client.
+    pub fn map_bits(&self) -> Option<lucy_wire::entity::MapBits<'_>> {
+        self.breakables.alive()
+    }
+
     /// Turn each server placeable's model on in the movers' world while
     /// its placeable stands (not removed); a team wall only while its
     /// script runs `0FA8`'s state 3 ([`map_areas::team_wall_on`]).
@@ -1574,6 +1689,12 @@ impl PreparedScene {
         self.ray_profiles.body_mask(profile)
     }
 
+    /// The filter bits of the entities a ray of the profile passes
+    /// ([`RayProfiles::deny_mask`]).
+    pub(crate) fn ray_deny_mask(&self, profile: Option<u64>) -> u64 {
+        self.ray_profiles.deny_mask(profile)
+    }
+
     /// A player's body as a target (combat.py `_targets`): standing, the
     /// hero's own hit shapes (`game_hitboxes_174.json`, the model's rest
     /// pose: the arms down and out, the head where the client's is) turned
@@ -1706,17 +1827,17 @@ impl PreparedScene {
         let body_mask = profiles.body_mask(profile);
         let hit_shapes = profiles.meets_bodies(profile);
         let hit = match shape {
-            MapShape::Ray => placeables.cast_ray(
+            MapShape::Ray => placeables.cast_ray_contact(
                 rays, None, origin, direction, reach, mask, body_mask, hit_shapes,
             ),
-            MapShape::ProjectilePoint => placeables.cast_ray_including_origin(
+            MapShape::ProjectilePoint => placeables.cast_ray_including_origin_contact(
                 rays, None, origin, direction, reach, mask, body_mask, hit_shapes,
             ),
             MapShape::Sphere(radius) => {
                 let start = origin.map(|component| component as f32);
                 let end = std::array::from_fn(|k| (origin[k] + direction[k] * reach) as f32);
                 return placeables
-                    .sweep_sphere(
+                    .sweep_sphere_contact(
                         rays,
                         None,
                         start,
@@ -1727,20 +1848,32 @@ impl PreparedScene {
                         hit_shapes,
                     )
                     .map(|hit| {
-                        hit.map(|hit| WallHit {
-                            distance: f64::from(hit.fraction) * reach,
-                            point: hit.point.map(f64::from),
-                            normal: hit.normal.map(f64::from),
-                        })
+                        hit.map(
+                            |MapContact {
+                                 hit, entity, node, ..
+                             }| WallHit {
+                                distance: f64::from(hit.fraction) * reach,
+                                point: hit.point.map(f64::from),
+                                normal: hit.normal.map(f64::from),
+                                entity,
+                                node,
+                            },
+                        )
                     });
             }
         };
         hit.map(|hit| {
-            hit.map(|hit| WallHit {
-                distance: hit.distance,
-                point: hit.point,
-                normal: hit.normal,
-            })
+            hit.map(
+                |MapContact {
+                     hit, entity, node, ..
+                 }| WallHit {
+                    distance: hit.distance,
+                    point: hit.point,
+                    normal: hit.normal,
+                    entity,
+                    node,
+                },
+            )
         })
     }
 
@@ -1782,7 +1915,7 @@ impl PreparedScene {
                 pogo(settings, false) as f32,
             )
         });
-        let ground = ground_height(self.ground.triangles(), category);
+        let ground = ground_height(self.ground.triangles(), self.contacts.as_deref(), category);
         move |from, to| {
             capsule.as_ref().is_none_or(|(capsule, lift)| {
                 crate::navigate::walkable(capsule, *lift, &ground, from, to)
@@ -1864,7 +1997,11 @@ impl PreparedScene {
             let ended = bot.step(
                 tick,
                 goal.map(|goal| goal.target),
-                ground_height(floor, mover_category(&self.map, bot.spawn.team)),
+                ground_height(
+                    floor,
+                    self.contacts.as_deref(),
+                    mover_category(&self.map, bot.spawn.team),
+                ),
                 &self.paths,
             );
             if let (Some(goal), Some(ended)) = (goal, ended) {
@@ -2206,7 +2343,11 @@ pub(crate) fn install_collision_build(install: PathBuf) -> Arc<CollisionBuild> {
 }
 
 #[cfg(test)]
+mod breakable_tests;
+#[cfg(test)]
 mod ported_tests;
+#[cfg(test)]
+mod range_mover_tests;
 
 #[cfg(test)]
 mod tests {
@@ -3018,6 +3159,13 @@ mod tests {
             crate::hitscan::DEFAULT_MEETS_BODIES
         );
         assert!(!assets.ray_profiles.meets_bodies(Some(HOOK_PROFILE)));
+        // `0001` passes the dead and the ones with a status, the projectiles'
+        // `0002` and the hook only the latter, `0016` nobody.
+        let deny = |profile| assets.ray_profiles.deny_mask(Some(profile));
+        assert_eq!(deny(SHOT_PROFILE), crate::hitscan::DEFAULT_DENY_MASK);
+        assert_eq!(deny(0x0690_0000_0000_0002), crate::scene::SHIELDED);
+        assert_eq!(deny(HOOK_PROFILE), crate::scene::SHIELDED);
+        assert_eq!(deny(0x0690_0000_0000_0016), 0);
         let scene = assets.prepare(GameMap::practice_range()).unwrap();
         let origin = [54.565_429_687_5, 2.5, 42.147_460_937_5];
         let way = [0.0, 0.984_815_180_301_666_3, 0.173_606_216_901_201_22];

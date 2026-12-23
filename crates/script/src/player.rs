@@ -113,6 +113,9 @@ pub struct PlayerWorld {
     pub ai: Option<AiControl>,
     pub body_filter: u64,
     pub position: [f64; 3],
+    /// The velocity its movement state stores now ([`World::stored_velocity`]),
+    /// also on the ticks that keep the last movement record in `movement`.
+    pub velocity: [f64; 3],
     /// How far the body's model stands above its feet along its up, the
     /// step-smoothing spring (`lucy_physics::mover::Mover::model_lift`).
     /// Its position as the scripts read it is the model's.
@@ -920,7 +923,17 @@ impl World for PlayerWorld {
         if entity == self.entity {
             return Some(self.movement.velocity);
         }
-        self.listed(entity)?.velocity
+        self.listed(entity)?.velocity.map(|velocity| velocity.world)
+    }
+
+    fn stored_velocity(&self, site: Site, entity: u32) -> Option<[f64; 3]> {
+        if !self.is_player_site(site) {
+            return None;
+        }
+        if entity == self.entity {
+            return Some(self.velocity);
+        }
+        self.listed(entity).map(TargetCandidate::stored_velocity)
     }
 
     /// Native own or listed stance eye, never inferred from capsule height.
@@ -1335,6 +1348,7 @@ impl PlayerWorld {
             ai: None,
             body_filter,
             position: [0.0; 3],
+            velocity: [0.0; 3],
             model_lift: 0.0,
             model_transform: None,
             eye_height: None,
