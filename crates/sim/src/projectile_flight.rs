@@ -2861,7 +2861,7 @@ mod tests {
             fixed: true,
         };
         let shaped = TargetPose {
-            shapes: Some(vec![head].into()),
+            shapes: Some(crate::hitscan::HitShapes::Placed(vec![head].into())),
             ..target(5.0, 0.0)
         };
         let fly = |z, body: &TargetPose| {

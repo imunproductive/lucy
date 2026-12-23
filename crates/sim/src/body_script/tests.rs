@@ -2593,6 +2593,7 @@ fn hero_body_posed(
                     .unwrap(),
                     catalog,
                     switches: NATIVE_SWITCHES,
+                    hit: None,
                 })
             }),
         },

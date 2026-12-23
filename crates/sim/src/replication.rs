@@ -414,6 +414,12 @@ pub trait OwnerBodyRuntime: Send {
         None
     }
 
+    /// The pose shots at this command frame meet
+    /// ([`crate::model_pose::hit`]); None: the static shapes.
+    fn hit_pose(&self) -> Option<&Arc<crate::model_pose::hit::HitPose>> {
+        None
+    }
+
     /// The native component26 word when this runtime owns one.
     fn filter_word(&self) -> Option<u64> {
         None
@@ -5122,7 +5128,17 @@ impl WorldDelivery {
             team,
             pose: {
                 let pose = mover.pose();
-                scene.player_target(hero, pose.position, pose.yaw, mover.crouched())
+                let mut target =
+                    scene.player_target(hero, pose.position, pose.yaw, mover.crouched());
+                if let Some(posed) = self
+                    .body_script
+                    .as_ref()
+                    .filter(|script| script.id == body.id)
+                    .and_then(|script| script.runtime.hit_pose())
+                {
+                    target.shapes = Some(crate::hitscan::HitShapes::posed(posed));
+                }
+                target
             },
             velocity: Some(lucy_script::vm::BodyVelocity {
                 world: mover.pose().velocity,
