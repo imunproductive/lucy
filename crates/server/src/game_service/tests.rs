@@ -6527,7 +6527,6 @@ fn slow_a_practice_vs_ai_match_plays_its_ai_heroes_to_the_end() {
             .map(|body| body.name.as_str())
             .collect();
         assert_eq!(names.len(), 5 + usize::from(team));
-        assert!(names.iter().all(|name| ROSTER.contains(name)));
         let mut unique = names.clone();
         unique.sort_unstable();
         unique.dedup();
@@ -6576,6 +6575,19 @@ fn slow_a_practice_vs_ai_match_plays_its_ai_heroes_to_the_end() {
         1,
         PICK_HERO,
         SOLDIER.to_le_bytes().to_vec(),
+    );
+    // He gets the hero he picks, though an AI beside him plays him too: the
+    // hero limit is among the players (`0C90` st69).
+    assert!(
+        roster
+            .iter()
+            .any(|body| body.ai && body.team == 0 && body.name == "Soldier: 76")
+    );
+    pump_until(
+        &mut [&mut watcher],
+        &schemas,
+        "the player's body",
+        |watchers| watchers[0].created(owner | 1).is_some(),
     );
 
     // The match: a sample of the bodies every quarter second until the
@@ -6657,14 +6669,27 @@ fn slow_a_practice_vs_ai_match_plays_its_ai_heroes_to_the_end() {
             body.name
         );
     }
-    // Every AI hero played a hero with its weapons.
-    for slot in 1..12 {
-        assert!(
-            samples
+    // Every AI hero played his own hero, and none another, with its weapons;
+    // the player his pick.
+    for (slot, body) in roster.iter().enumerate() {
+        let hero = if body.ai {
+            ROSTER
                 .iter()
-                .any(|bodies| bodies[slot].hero.is_some() && bodies[slot].scripted),
-            "{} has no hero",
-            roster[slot].name
+                .find(|hero| hero.name == body.name)
+                .unwrap_or_else(|| panic!("{} is no roster hero", body.name))
+                .guid
+        } else {
+            SOLDIER
+        };
+        let played: std::collections::BTreeSet<_> = samples
+            .iter()
+            .filter_map(|bodies| bodies[slot].hero)
+            .collect();
+        assert_eq!(Vec::from_iter(played), [hero], "{}", body.name);
+        assert!(
+            samples.iter().any(|bodies| bodies[slot].scripted),
+            "{} has no weapons",
+            body.name
         );
     }
     // The attackers walked toward point A: each came far closer than his

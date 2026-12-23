@@ -4337,6 +4337,7 @@ impl WorldDelivery {
                 scene.shared_graphs(),
                 self.owner,
                 viewer.team,
+                self.ai.is_some(),
                 scene.heroes(),
                 tick,
             )

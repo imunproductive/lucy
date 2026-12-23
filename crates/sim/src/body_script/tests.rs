@@ -4144,6 +4144,50 @@ fn an_ai_hero_deals_his_difficulty_profile_s_damage() {
     assert_eq!(damage(Some(HARD)), [20.0, 40.0, 80.0]);
 }
 
+/// An AI Cassidy fires his Peacekeeper with his AI profile's damage
+/// (`15F0`: `1961` 17.5, 35 and 70 for the player's 70).
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog"]
+fn an_ai_cassidy_fires_his_own_revolver() {
+    use lucy_script::ai_definitions::{EASY, HARD, MEDIUM};
+
+    let cassidy = crate::ai::ROSTER
+        .iter()
+        .find(|hero| hero.name == "Cassidy")
+        .unwrap()
+        .guid;
+    let shot = |difficulty| {
+        let (mut runtime, spawn) = hero_body(cassidy, None, Some(difficulty));
+        let mover = Mover::new(
+            MoverSettings::default(),
+            Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+            spawn.pose.position,
+            0,
+            0x18,
+        )
+        .unwrap();
+        (1..=240)
+            .find_map(|frame| {
+                let command = Command {
+                    frame: spawn.frame + frame,
+                    buttons: if frame > 120 {
+                        lucy_wire::commands::FIRE
+                    } else {
+                        0
+                    },
+                    ..Command::default()
+                };
+                runtime.advance(command, &mover, BodyStep::Posed).unwrap();
+                match runtime.take_shots(Some(command), &mover).pop()? {
+                    PosedShot::Hitscan(shot) => Some(shot.hit.amount),
+                    _ => panic!("not a revolver's shot"),
+                }
+            })
+            .expect("a shot")
+    };
+    assert_eq!([EASY, MEDIUM, HARD].map(shot), [17.5, 35.0, 70.0]);
+}
+
 /// The Workshop's Press Button plays `1381` on the target's body
 /// (`1380` rid1, `STU_00707E1E`): its `STU_D3CDCF04` holds the button for
 /// one server frame (st1 `WaitForServerFrames`), and the body's own
