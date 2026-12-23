@@ -6,9 +6,12 @@
 //! run on it (st78) and end the dash at the wall (`rid16` into the impact
 //! st9).
 //!
-//! Client (image base 0x7FF788F10000; `refs/reports/Doomfist.md` §6):
-//! slot 12 `0x7FF789C3D3E0` writes false and puts the state on the update
-//! list; slot 14 `0x7FF789C3D440` on the entity's mover (component 31)
+//! Only the server runs it. The code is in the client all the same (image
+//! base 0x7FF788F10000; `refs/reports/Doomfist.md` §6): slot 12
+//! `0x7FF789C3D3E0` writes false and puts the state on the update list,
+//! unless the script host's slot +328 says it is a client, which a client's
+//! always does (hooked in the game, `refs/reports/FlightMovement.md` §9);
+//! slot 14 `0x7FF789C3D440` on the entity's mover (component 31)
 //! writes `m_87A4D0AD` (degrees, as radians) > asin(cosine) of the trial
 //! (`0x7FF789C4B360`, asin `0x7FF7894D7970`), the trial's direction
 //! `m_B1003775` (default the entity's forward), flat and unit
