@@ -71,7 +71,7 @@ fn workshop_world<const N: usize>(
     assets.set_player_unknowns(Unknowns::Tolerate);
     let assets = Arc::new(assets);
     let schemas = Arc::new(Schemas::game(&runtime).unwrap());
-    let mut server = Lockstep::new(Arc::clone(&schemas)).unwrap();
+    let server = Lockstep::new(Arc::clone(&schemas)).unwrap();
     let prepare = {
         let (assets, map) = (Arc::clone(&assets), map.clone());
         Box::new(move || assets.prepare(map))
