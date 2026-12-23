@@ -51,18 +51,18 @@ pub struct Posture {
     jumped: bool,
     pub fall: f32,
     spring: Spring,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "fixtures"))]
     pub(super) fall_projection: Option<FallProjection>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "fixtures"))]
     fall_added: Option<f32>,
 }
 
 /// Pre-grid inputs shared by native and independent test projection arithmetic.
 /// Only tests retain the inputs after a frame; production uses them on the stack.
 pub(super) struct FallProjection {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "fixtures"))]
     pub accumulated: f32,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "fixtures"))]
     pub added: Option<f32>,
     pub gravity_scale: f64,
     pub vertical: f64,
@@ -115,9 +115,9 @@ impl Posture {
             jumped: false,
             fall: 0.0,
             spring,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "fixtures"))]
             fall_projection: None,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "fixtures"))]
             fall_added: None,
         }
     }
@@ -347,7 +347,7 @@ impl Posture {
     pub fn apply_fall(&mut self, gravity_scale: f64, dt: f64) {
         let added = (-WORLD_GRAVITY * gravity_scale) as f32 * dt as f32;
         self.fall += added;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "fixtures"))]
         {
             self.fall_added = Some(added);
         }
@@ -361,9 +361,9 @@ impl Posture {
         project: impl FnOnce(f32, &FallProjection) -> f32,
     ) {
         let input = FallProjection {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "fixtures"))]
             accumulated: self.fall,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "fixtures"))]
             added: self.fall_added.take(),
             gravity_scale,
             vertical,
@@ -371,7 +371,7 @@ impl Posture {
             airborne: self.flags & IN_AIR != 0,
         };
         self.fall = project(self.fall, &input);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "fixtures"))]
         {
             self.fall_projection = Some(input);
         }

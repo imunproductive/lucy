@@ -7,7 +7,8 @@ no game is needed: a dummy made inside a wall can't be hit or seen, and an abili
 For the player and each dummy: a floor within FLOOR_GAP of the requested height, no solid geometry in the room a
 body takes above step height, and (dummies) a clear line from the player's eye to the chest, unless the bot says
 `hidden`. The formats are crates/assets/src/collision.rs `pack` (written) and crates/physics/src/collision/cache.rs
-(read): `<map>.col` is what bodies move against, `<map>.rays.col` what shots meet. Both are the map without its
+(read): `<map>.col` is what bodies move against, `<map>.rays.col` what shots meet. Both are the map without the props
+that break, which are added here as a match starts with them (`game_map_breakables_174.json`), and without its
 doors and other server-run placeables, whose place in the match changes: their models' bounds as the map places
 them (`game_map_areas_174.json`), KEEP_OFF larger on every side, are refused whole.
 
@@ -26,6 +27,7 @@ from pathlib import Path
 import numpy as np
 
 SENSOR = 0x800  # the body category of trigger volumes: nothing stands on or stops at them
+STATIC = 0x1081  # the body categories of a model's shapes the caches keep
 PLAYER_BITS = 0x18  # the categories of the two teams' bodies in a surface's mask
 FLOOR_GAP = 0.3
 STEP = 0.5  # what a body steps over (m): lower edges don't count as overlap
@@ -70,7 +72,12 @@ def _hull(r):
     points = r.array("<f4", vertices, 3)
     r.at += 16 * faces
     first = r.array("u1", faces, 1)[:, 0]
-    half = r.array("u1", edges, 4)
+    out = _faces(points, first, r.array("u1", edges, 4))
+    return out, np.full(len(out), 0 if body & SENSOR else mask, "u2")
+
+
+def _faces(points, first, half):
+    """A polytope's triangles, from each face's first half edge and the half edges (twin, origin, face, next)."""
     out = []
     for edge in first:
         loop, at = [], int(edge)
@@ -78,8 +85,7 @@ def _hull(r):
             loop.append(points[half[at][1]])
             at = int(half[at][3])
         out += [(loop[0], loop[i], loop[i + 1]) for i in range(1, len(loop) - 1)]
-    out = np.array(out, dtype="f4").reshape(-1, 3, 3)
-    return out, np.full(len(out), 0 if body & SENSOR else mask, "u2")
+    return np.array(out, dtype="f4").reshape(-1, 3, 3)
 
 
 def _shape(r):
@@ -114,8 +120,8 @@ def triangles(path, low, high):
 
     blob = Path(path).read_bytes()
     version, size = struct.unpack_from("<II", blob, 8)
-    if blob[:8] != b"OW174COL" or version != 8:
-        raise ValueError(f"{path}: not a format 8 collision cache")
+    if blob[:8] != b"OW174COL" or version != 9:
+        raise ValueError(f"{path}: not a format 9 collision cache")
     header = json.loads(blob[16:16 + size])
     r = _Reader(zlib.decompress(blob[16 + size:]))
     parts = [cropped(*_mesh(r, *counts)) for counts in header["meshes"]]
@@ -131,7 +137,39 @@ def triangles(path, low, high):
             if len(points):
                 world = _turned(points.astype("f8") * place[3:6], place[6:10]) + place[:3]
                 parts.append(cropped(world, masks))
+    parts += [cropped(*prop) for prop in breakables(Path(path).parent, int(Path(path).name.split(".")[0], 16))]
     return np.concatenate([p for p, _ in parts]), np.concatenate([m for _, m in parts])
+
+
+@lru_cache(maxsize=1)
+def _catalog(folder):
+    return json.loads((Path(folder).parent / "data" / "game_map_breakables_174.json").read_text("utf-8"))
+
+
+def breakables(folder, map):
+    """[(world triangles, their masks)] of the shapes of the map's props that break, as a match starts with them:
+    those the server stands in the world (made by the clients, but not each client's own)."""
+    catalog = _catalog(str(folder))
+    out = []
+    for prop in catalog["maps"].get(f"0x08000000{map:08X}", ()):
+        if prop["client_only"] or not prop["client_id"]:
+            continue
+        gone = "until_broken" if prop["broken"] else "once_broken"
+        for part in catalog["models"][prop["model"]].get("parts", ()):
+            if part.get("stands", "until_broken") == gone or not part["category"] & STATIC:
+                continue
+            if part["kind"] == "mesh":
+                faces = np.array(part["triangles"])
+                points = np.array(part["vertices"], "f8")[faces[:, :3]]
+                masks = (faces[:, 6] & part["mask"]).astype("u2")
+            elif part["kind"] == "hull":
+                half = np.array(part["half_edges"]).reshape(-1, 4)
+                points = _faces(np.array(part["vertices"], "f8"), part["faces"], half).astype("f8")
+                masks = np.full(len(points), part["mask"], "u2")
+            else:
+                continue
+            out.append((_turned(points * prop["scale"], prop["rotation"]) + prop["position"], masks))
+    return out
 
 
 def hits(tris, start, end):
