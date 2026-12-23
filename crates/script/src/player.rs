@@ -852,9 +852,9 @@ impl World for PlayerWorld {
                     .mode_variables(self.mode, self.ruleset)
                     .is_some())
             || self.listed(entity).is_some()
-            || self.entity_changes.iter().any(|change| {
-                matches!(change, EntityChange::Create { entity: created, .. } if *created == entity)
-            })
+            // Its own creations exist at once: the match may admit one and
+            // run his next command before it publishes the next snapshot.
+            || self.created_entities.contains_key(&entity)
             || self.map_variables.as_ref().is_some_and(|snapshot| {
                 snapshot.iter().any(|(current, _)| *current == entity)
             })
@@ -2048,6 +2048,7 @@ mod tests {
         );
         assert!(world.destroy_entity(site, anchor));
         assert!(!world.destroy_entity(site, anchor));
+        assert_eq!(world.entity_exists(site, anchor), Some(false));
         assert_eq!(world.entity_position(site, anchor), None);
         assert_eq!(world.take_entity_changes(), [EntityChange::Destroy(anchor)]);
         assert_eq!(
@@ -2324,6 +2325,9 @@ mod tests {
             .unwrap();
         assert_eq!(world.entity_exists(site, actor), Some(true));
         world.take_entity_changes();
+        // Admitted, not published yet: D.Va's next command asks here for
+        // the mech she called (`026A` pos28), and `false` ends Call Mech.
+        assert_eq!(world.entity_exists(site, actor), Some(true));
         let published: Arc<[(u32, Variables)]> = Arc::from([(actor, Variables::new())]);
         world.install_foreign_snapshot(&published);
         assert_eq!(world.entity_exists(site, actor), Some(true));
