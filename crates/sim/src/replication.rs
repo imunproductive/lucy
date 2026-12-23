@@ -32,7 +32,7 @@ use crate::{
     },
     placed_script::{MadeView, PlacedFrame, PlacedViews},
     pools::FALLBACK_POOLS,
-    projectile_flight::{FlightEnd, ProjectileFlight},
+    projectile_flight::{FlightEnd, ProjectileFlight, ProjectileImpactCreation},
     projectiles::{
         FieldCopies, FieldDeliver, FieldDelivery, FiredProjectile, OwnerProjectiles,
         ProjectileActorKey, ProjectileDelivery, ProjectileEvent, ProjectileLeases, ProjectileToken,
@@ -1109,23 +1109,12 @@ impl BodyScript {
             projectile.pellets
         );
         let token = match (&mut self.projectiles, definition) {
-            (Some(projectiles), Some(definition)) if projectile.leased => {
-                match (projectile.field, projectile.spawn) {
-                    (true, _) => {
-                        projectiles.admit_field(projectile.shot, definition, bound, projectile.feet)
-                    }
-                    (false, Some(_)) => {
-                        projectiles.admit_spawning(projectile.shot, definition, bound)
-                    }
-                    (false, None) => projectiles.admit_volley(
-                        projectile.shot,
-                        definition,
-                        bound,
-                        projectile.projectiles,
-                    ),
-                }
-                .map(|token| (token, definition))
+            (Some(projectiles), Some(definition)) if projectile.leased => if projectile.field {
+                projectiles.admit_field(projectile.shot, definition, bound, projectile.feet)
+            } else {
+                projectiles.admit_volley(projectile.shot, definition, bound, projectile.projectiles)
             }
+            .map(|token| (token, definition)),
             (_, Some(definition)) if projectile.server_shown => {
                 self.server_shots += 1;
                 Some((ProjectileToken::server(self.server_shots), definition))
@@ -1157,6 +1146,17 @@ impl BodyScript {
         let lift = projectile.lift;
         let leased = projectile.leased;
         let expiry = projectile.expiry_volley;
+        // Every physical projectile leaves its own entity where it lands;
+        // the Biotic Field keeps its own path (`projectiles::FieldCopies`).
+        let impact_spawn = projectile
+            .spawn
+            .filter(|_| !projectile.field)
+            .map(|recipe| ProjectileImpactCreation {
+                recipe,
+                hero: self.projectile_birth.hero,
+                team: self.projectile_birth.team,
+                owner: self.projectile_birth.owner,
+            });
         let mut launch = |index, direction, ballistics, expiry| {
             let Some(mut flight) = ProjectileFlight::new(
                 ballistics,
@@ -1183,6 +1183,9 @@ impl BodyScript {
             if let Some((captured_entity, volley)) = expiry {
                 flight.set_expiry_volley(volley, entity.unwrap_or(captured_entity), shot.frame);
             }
+            if let Some(impact) = &impact_spawn {
+                flight.set_impact_spawn(impact.clone());
+            }
             self.flights.push(PhysicalProjectile {
                 token: token.map(|(token, _)| token),
                 shot,
@@ -1208,7 +1211,7 @@ impl BodyScript {
         if token.is_some() && self.runtime.projectile_output_due(&shot) {
             self.output_birth = true;
         }
-        if let Some((token, definition)) = token.filter(|_| projectile.spawn.is_none()) {
+        if let Some((token, definition)) = token.filter(|_| !projectile.field) {
             let entities = if leased {
                 (0..projectile.projectiles)
                     .map(|index| {
@@ -4334,6 +4337,7 @@ impl WorldDelivery {
                 scene.shared_graphs(),
                 self.owner,
                 viewer.team,
+                self.ai.is_some(),
                 scene.heroes(),
                 tick,
             )

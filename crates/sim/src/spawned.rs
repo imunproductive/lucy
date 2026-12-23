@@ -13,7 +13,7 @@ use lucy_script::{
     snapshot::SnapshotEncoder,
     vm::{
         AuraChange, EntityCreation, GameMessage, HealthChange, MapRays, MessageEnd, OwnedEntity,
-        PlayRequest, Site, TargetCandidate, TrackedStat, Unknowns,
+        PlayRequest, ScopeChange, ScopeSource, Site, TargetCandidate, TrackedStat, Unknowns,
     },
     wire::{Value, Variables},
 };
@@ -22,6 +22,7 @@ use crate::{
     placed_script::PlacedFrame,
     projectile_flight::{
         ContactDisposition, ContactKind, FlightContact, FlightEvent, ProjectileActorEvent,
+        ProjectileImpactCreation,
     },
     projectiles::{FIELD_ENTITY, ProjectileActorKey, ShotKey},
 };
@@ -98,6 +99,9 @@ pub struct SpawnedEntities {
     stats: Vec<TrackedStat>,
     health_changes: Vec<HealthChange>,
     plays: Vec<PlayRequest>,
+    /// The scope instances the actors' graphs open or close on other
+    /// entities ([`Self::take_scope_changes`]).
+    scopes: Vec<ScopeChange>,
     foreign_variables: Arc<[(u32, lucy_script::wire::Variables)]>,
     health_updates: Vec<lucy_wire::entity::EntityUpdate>,
 }
@@ -132,6 +136,7 @@ impl SpawnedEntities {
             stats: Vec::new(),
             health_changes: Vec::new(),
             plays: Vec::new(),
+            scopes: Vec::new(),
             foreign_variables: Arc::from([]),
             health_updates: Vec::new(),
         }
@@ -585,6 +590,7 @@ impl SpawnedEntities {
         self.health_changes
             .extend(actor.world.take_health_changes());
         self.plays.extend(actor.world.take_play_requests());
+        self.scopes.extend(actor.world.take_scope_changes());
     }
 
     fn remove(&mut self, index: usize) {
@@ -619,6 +625,7 @@ impl SpawnedEntities {
                 self.health_changes
                     .extend(item.actor.world.take_health_changes());
                 self.plays.extend(item.actor.world.take_play_requests());
+                self.scopes.extend(item.actor.world.take_scope_changes());
             }
             if changes.is_empty() {
                 break;
@@ -685,6 +692,30 @@ impl SpawnedEntities {
         std::mem::take(&mut self.plays)
     }
 
+    /// The scope instances the actors' scope states opened or closed on
+    /// other entities since the last call, for the match to open or close
+    /// in the target's scripts: the Immortality Field's `1762` pos14
+    /// (`STU_CB4905E9`) plays `1763` (its health floor, `STU_61FE0F01`) on
+    /// every body its search lists. A removed actor's closes come too.
+    pub fn take_scope_changes(&mut self) -> Vec<ScopeChange> {
+        for item in &mut self.spawned {
+            self.scopes.extend(item.actor.world.take_scope_changes());
+        }
+        std::mem::take(&mut self.scopes)
+    }
+
+    /// The instance a scope change opened on its target, back to the
+    /// actor's scope state that asked for it.
+    pub fn scope_opened(&mut self, source: ScopeSource, target: u32, instance: u16) {
+        if let Some(item) = self
+            .spawned
+            .iter_mut()
+            .find(|item| item.actor.entity == source.entity)
+        {
+            item.actor.component.scope_opened(source, target, instance);
+        }
+    }
+
     /// Dispatch onto the existing target component, including actors
     /// whose definition starts no graph until its creator plays one.
     pub fn play_script(&mut self, request: &PlayRequest, tick: u32) -> bool {
@@ -721,14 +752,23 @@ impl SpawnedEntities {
     /// graphs bear out: a sentry (`157F`) and Echo's bomb (`22B8`) remove
     /// themselves at a `059D` that no `05D4` came before.
     /// A flight that went with its owner's body has no end and sends
-    /// nothing.
+    /// nothing. The contact that takes its flight's landing recipe
+    /// ([`crate::projectile_flight::ProjectileFlight::take_impact_spawn`])
+    /// also creates that entity, whether or not the flight's own actor has
+    /// a graph ([`Self::spawn_impact`]).
     pub(crate) fn receive_projectile_events(
         &mut self,
         tick: u32,
         events: impl IntoIterator<Item = ProjectileActorEvent>,
     ) {
         let mut changed = false;
-        for ProjectileActorEvent { key, entity, event } in events {
+        for ProjectileActorEvent {
+            key,
+            entity,
+            event,
+            impact_spawn,
+        } in events
+        {
             let (message, parameters, position) = match event {
                 FlightEvent::Contact(contact)
                     if matches!(
@@ -741,34 +781,10 @@ impl SpawnedEntities {
                 FlightEvent::Contact(_) => continue,
                 FlightEvent::End(point) => (ENDED, Variables::new(), point),
             };
-            let Some(item) = self.spawned.iter_mut().find(|item| {
-                item.origin == ActorOrigin::Projectile(key) && item.actor.entity == entity
-            }) else {
-                continue;
-            };
-            // An empty native projectile has no graph to own a new lifetime.
-            if !item
-                .actor
-                .component
-                .snapshot()
-                .is_some_and(|snapshot| !snapshot.instances.is_empty())
-            {
-                continue;
+            changed |= self.projectile_message(key, entity, message, parameters, position);
+            if let Some(impact) = impact_spawn {
+                changed |= self.spawn_impact(tick, impact, position).is_some();
             }
-            item.actor.world.position = position;
-            let sender = item.actor.source.entity;
-            let mut taken = false;
-            if let Err(error) = item.actor.run(&mut self.candidates, |component, world| {
-                taken = component.receive_message(sender, message, parameters, world)? != 0;
-                Ok(())
-            }) {
-                eprintln!("spawned actor {entity:08X} projectile message failed: {error}");
-            }
-            // A landed actor lives on until its graph removes it, and so does
-            // one whose graph takes the end. Another goes with its flight.
-            item.contact_lifetime |= taken || message == HIT;
-            item.contact_dirty = true;
-            changed = true;
         }
         if !changed {
             return;
@@ -797,6 +813,112 @@ impl SpawnedEntities {
                 );
             }
         }
+    }
+
+    /// A projectile message to its flight's actor; false when the actor
+    /// is gone or has no graph to own a new lifetime.
+    fn projectile_message(
+        &mut self,
+        key: ProjectileActorKey,
+        entity: u32,
+        message: u64,
+        parameters: Variables,
+        position: [f64; 3],
+    ) -> bool {
+        let Some(item) = self.spawned.iter_mut().find(|item| {
+            item.origin == ActorOrigin::Projectile(key) && item.actor.entity == entity
+        }) else {
+            return false;
+        };
+        if !item
+            .actor
+            .component
+            .snapshot()
+            .is_some_and(|snapshot| !snapshot.instances.is_empty())
+        {
+            return false;
+        }
+        item.actor.world.position = position;
+        let sender = item.actor.source.entity;
+        let mut taken = false;
+        if let Err(error) = item.actor.run(&mut self.candidates, |component, world| {
+            taken = component.receive_message(sender, message, parameters, world)? != 0;
+            Ok(())
+        }) {
+            eprintln!("spawned actor {entity:08X} projectile message failed: {error}");
+        }
+        // A landed actor lives on until its graph removes it, and so does
+        // one whose graph takes the end. Another goes with its flight.
+        item.contact_lifetime |= taken || message == HIT;
+        item.contact_dirty = true;
+        true
+    }
+
+    /// The entity a flight leaves where it lands (`STU_78BF9026`): a new
+    /// actor of its definition at the contact's centre, through the
+    /// allocator, roots and replication of a graph's creation node, with
+    /// its shooter as he was when he fired; then the graph the recipe
+    /// names, with its overrides. Its 20 other options are kept on the
+    /// creation, not applied (`refs/reports/Deployables.md`
+    /// "Impact-spawn migration").
+    fn spawn_impact(
+        &mut self,
+        tick: u32,
+        impact: ProjectileImpactCreation,
+        position: [f64; 3],
+    ) -> Option<u32> {
+        let lucy_script::weapons::ProjectileImpactSpawn {
+            source,
+            definition,
+            graph,
+            variables,
+            native_fields,
+        } = Arc::unwrap_or_clone(impact.recipe);
+        if native_fields.values().any(|value| *value != Value::Null) {
+            tracing::debug!(
+                target: "lucy::script",
+                graph = source.graph,
+                node = ?source.node,
+                ?native_fields,
+                "STU_78BF9026 options kept without a meaning",
+            );
+        }
+        let entity = self.spawn_contact(
+            tick,
+            source,
+            EntityCreation {
+                definition,
+                position: Some(position),
+                native_fields,
+                ..EntityCreation::default()
+            },
+            impact.hero,
+            impact.team,
+            impact.owner,
+        )?;
+        if let Some(graph) = graph {
+            self.play_script(
+                &PlayRequest {
+                    target: entity,
+                    graph,
+                    variables,
+                    creator: source.entity,
+                    parameters: Vec::new(),
+                    policy: 0,
+                    caller: source.entity,
+                    site: source,
+                },
+                tick,
+            );
+        }
+        if let Some(item) = self
+            .spawned
+            .iter_mut()
+            .find(|item| item.actor.entity == entity)
+        {
+            item.contact_dirty = true;
+        }
+        Some(entity)
     }
 
     pub fn receive_message(&mut self, message: &GameMessage) {
@@ -1064,10 +1186,20 @@ mod tests {
         }
     }
 
-    fn contact_actor(definition: u64) -> (SpawnedEntities, ProjectileActorFlight) {
-        const SOURCE: u32 = 0xa000_0101;
+    fn installed_graphs() -> Arc<GraphStore> {
         let data = lucy_testkit::runtime_dir().join("data");
-        let graphs = Arc::new(GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap());
+        Arc::new(GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap())
+    }
+
+    fn contact_actor(definition: u64) -> (SpawnedEntities, ProjectileActorFlight) {
+        contact_actor_in(definition, installed_graphs())
+    }
+
+    fn contact_actor_in(
+        definition: u64,
+        graphs: Arc<GraphStore>,
+    ) -> (SpawnedEntities, ProjectileActorFlight) {
+        const SOURCE: u32 = 0xa000_0101;
         let mut spawned = SpawnedEntities::new(graphs, Arc::default(), 0, 0, 0.0, None);
         let foreign: Arc<[(u32, Variables)]> =
             Arc::from([(SOURCE, Variables::from([(253, Value::Float(200.0))]))]);
@@ -1100,6 +1232,7 @@ mod tests {
             key: flight.key,
             entity: flight.entity,
             event: FlightEvent::End(point),
+            impact_spawn: None,
         }
     }
 
@@ -1116,7 +1249,7 @@ mod tests {
                 kind,
                 disposition: ContactDisposition::End,
             }),
-            ..end
+            ..end.clone()
         };
         [contact, end]
     }
@@ -1127,6 +1260,169 @@ mod tests {
         entity: 0,
         node: 0,
     };
+
+    /// Each hero volley's `m_49CBA3BC` names an entity other than its
+    /// flight's, and the contact that takes it creates that entity where the
+    /// flight landed, for its shooter, with the graph it names running:
+    /// Orisa's barrier and Supercharger, the Steel Trap, the Immortality
+    /// Field's lamp, Torbjörn's turret.
+    #[test]
+    #[ignore = "requires the derived 104319 data"]
+    fn installed_landing_recipes_create_their_own_entities_and_graphs() {
+        use lucy_script::{
+            expr::{EmptyContext, evaluate},
+            weapons::ProjectileImpactSpawn,
+        };
+        let graphs = installed_graphs();
+        for (graph, rid, flight_id, landed_id, explicit) in [
+            (0x0bd7, 1, 0x1846_u64, 0x14a1_u64, Some(0x0bd8)),
+            (0x0cf5, 22, 0x1ccb, 0x174e, None),
+            (0x09ba, 5, 0x11a9, 0x103a, Some(0x09bb)),
+            (0x1761, 19, 0x29a8, 0x29a9, Some(0x1762)),
+            (0x16c5, 3, 0x2931, 0x28b7, None),
+        ] {
+            let (mut spawned, flight) =
+                contact_actor_in(0x0400_0000_0000_0000 | flight_id, Arc::clone(&graphs));
+            let node = graphs.graph(graph).unwrap().by_rid(rid).unwrap();
+            let source = Site {
+                entity: flight.key.shot.0.entity,
+                instance: 1,
+                graph,
+                node: Some(node.pos),
+            };
+            let mut context = EmptyContext;
+            let recipe = ProjectileImpactSpawn::from_authored(
+                node.field("m_49CBA3BC").unwrap(),
+                source,
+                |field| evaluate(field, &mut context),
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(recipe.definition, 0x0400_0000_0000_0000 | landed_id);
+            assert_eq!(recipe.graph, explicit);
+            let native_fields = recipe.native_fields.clone();
+            let [mut contact, end] = terminal_contact(flight, FLOOR);
+            contact.impact_spawn = Some(ProjectileImpactCreation {
+                recipe: Arc::new(recipe),
+                hero: flight.hero,
+                team: flight.team,
+                owner: flight.owner,
+            });
+            spawned.receive_projectile_events(0, [contact, end]);
+            let landed: Vec<_> = spawned
+                .replicated_actors()
+                .filter(|actor| actor.creation.definition == 0x0400_0000_0000_0000 | landed_id)
+                .collect();
+            let [landed] = landed.as_slice() else {
+                panic!("{graph:04X}: one landed entity, not {}", landed.len());
+            };
+            assert_ne!(landed.entity, flight.entity);
+            assert_eq!(landed.source, source);
+            assert_eq!(landed.creation.position, Some(flight.position));
+            assert_eq!(landed.creation.native_fields, native_fields);
+            assert_eq!(landed.world.controller, flight.owner);
+            if let Some(explicit) = explicit {
+                assert!(
+                    landed
+                        .component
+                        .snapshot()
+                        .unwrap()
+                        .instances
+                        .values()
+                        .any(|instance| instance.graph == explicit),
+                    "{graph:04X}"
+                );
+            }
+        }
+    }
+
+    /// The Immortality Field's lamp plays its floor graph `1763` on the
+    /// body in it (`1762` pos14 `STU_CB4905E9`, a scope change the match
+    /// routes), and closes every one it opened when it goes at the end of
+    /// its 5 s (`1762` pos16 Wait), or when it is destroyed.
+    #[test]
+    #[ignore = "requires the derived 104319 data"]
+    fn the_lamp_opens_its_floor_on_the_body_in_it_and_closes_it_when_it_goes() {
+        use lucy_script::{
+            expr::{EmptyContext, evaluate},
+            weapons::ProjectileImpactSpawn,
+        };
+        const BAPTISTE: u32 = 0xa000_0101;
+        let graphs = installed_graphs();
+        let (mut spawned, flight) = contact_actor_in(0x0400_0000_0000_29a8, Arc::clone(&graphs));
+        let node = graphs.graph(0x1761).unwrap().by_rid(19).unwrap();
+        let source = Site {
+            entity: BAPTISTE,
+            instance: 1,
+            graph: 0x1761,
+            node: Some(node.pos),
+        };
+        let mut context = EmptyContext;
+        let recipe = ProjectileImpactSpawn::from_authored(
+            node.field("m_49CBA3BC").unwrap(),
+            source,
+            |field| evaluate(field, &mut context),
+        )
+        .unwrap()
+        .unwrap();
+        let [mut contact, end] = terminal_contact(flight, FLOOR);
+        contact.impact_spawn = Some(ProjectileImpactCreation {
+            recipe: Arc::new(recipe),
+            hero: flight.hero,
+            team: 1,
+            owner: flight.owner,
+        });
+        spawned.receive_projectile_events(0, [contact, end]);
+        let lamp = spawned
+            .replicated_actors()
+            .find(|actor| actor.creation.definition == 0x0400_0000_0000_29a9)
+            .unwrap()
+            .entity;
+        let mut changes = Vec::new();
+        let mut tick = 1;
+        while spawned.runs(lamp) && tick < 1000 {
+            spawned.advance(tick, vec![body(BAPTISTE, 1, flight.position)], [], &[]);
+            for change in spawned.take_scope_changes() {
+                // The match opens it on the body and tells the lamp
+                // (`game_service::messages` `change_scopes`).
+                if let ScopeChange::Open { source, target, .. } = &change {
+                    spawned.scope_opened(*source, *target, 7);
+                }
+                changes.push(change);
+            }
+            tick += 1;
+        }
+        // Its 5 s (pos16 Wait), then 0.5 s (pos51 Wait) before pos1 removes
+        // it: 5.5 s, the 344th frame of 16 ms.
+        assert_eq!(tick - 1, 344);
+        assert!(!spawned.runs(lamp));
+        let opened: Vec<_> = changes
+            .iter()
+            .filter_map(|change| match change {
+                ScopeChange::Open {
+                    source,
+                    target: BAPTISTE,
+                    graph: 0x1763,
+                    played: Some(_),
+                    ..
+                } => Some(*source),
+                _ => None,
+            })
+            .collect();
+        let closed: Vec<_> = changes
+            .iter()
+            .filter_map(|change| match change {
+                ScopeChange::Close {
+                    source,
+                    target: BAPTISTE,
+                } => Some(*source),
+                _ => None,
+            })
+            .collect();
+        assert!(!opened.is_empty(), "{changes:?}");
+        assert!(opened.iter().all(|source| source.entity == lamp));
+        assert_eq!(closed, opened, "{changes:?}");
+    }
 
     #[test]
     #[ignore = "requires the derived 104319 data"]

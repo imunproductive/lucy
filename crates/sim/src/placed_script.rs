@@ -1211,6 +1211,7 @@ mod tests {
                 range.scene.shared_graphs(),
                 CONTROLLER,
                 0,
+                false,
                 range.scene.heroes(),
                 112,
             )

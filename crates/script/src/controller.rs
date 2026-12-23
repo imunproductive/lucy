@@ -180,6 +180,11 @@ pub struct ControllerWorld {
     /// The same authoritative per-tick entity snapshot all script worlds
     /// read, including native actors with no scalar variables.
     map_variables: Option<Arc<[(u32, Variables)]>>,
+    /// An AI's controller (component 92, `STU_D3EB8D87`). The hero limit
+    /// leaves him out: `0C90` st69 broadcasts the pick (`08BE`, `070B`) and
+    /// st74 runs hero select's limits (st1) for a human's alone, so a player
+    /// may play the hero of an AI beside him.
+    pub ai: bool,
     /// Whether the player may pick a hero now (`STU_E4C6AAB4`): the
     /// client reads only component 74 field 6 (ControllerWorld.md, "Client
     /// tools pass (2026-11-16)"), which the server writes from
@@ -225,6 +230,7 @@ impl ControllerWorld {
             body_dead: false,
             body_variables: BTreeMap::new(),
             map_variables: None,
+            ai: false,
             may_pick: true,
             players: Vec::new(),
             unknowns,
@@ -338,8 +344,7 @@ impl World for ControllerWorld {
             "STU_AFC074B3" => Some(self.hero_list()),
             "STU_E4C6AAB4" if self.owner(config, "m_F3E612FD") => Some(Value::Bool(self.may_pick)),
             "STU_A89D860A" => Some(Value::Bool(false)),
-            // AIIsPathFollowing: a human controller follows no AI path.
-            "STU_D3EB8D87" if self.owner(config, "m_00903303") => Some(Value::Bool(false)),
+            "STU_D3EB8D87" if self.owner(config, "m_00903303") => Some(Value::Bool(self.ai)),
             "STU_AC829876" => Some(Value::Bool(true)),
             "STU_9AD08FCC" | "STU_F80D09DB" => Some(Value::Null),
             "STU_3D5F853C" if self.possessed_body(config, "m_entity") => {
@@ -1031,7 +1036,10 @@ mod tests {
     use super::*;
     use crate::timeline::FRAME_MS;
 
+    const ASSAULT: u64 = 0x0230_0000_0000_0014;
     const ESCORT: u64 = 0x0230_0000_0000_0015;
+    /// Practice vs AI's Assault, `0C0:E8`.
+    const VERSUS_AI: u64 = 0x0fd0_0000_0000_00e8;
     const RANGE: u64 = 0x0230_0000_0000_005a;
     const SOLDIER: u64 = 0x02e0_0000_0000_006e;
     const CONTROLLER: u32 = 0x10;
@@ -1303,6 +1311,61 @@ mod tests {
         let closed = script.hero_select(110, HeroSelectRequest::OpenOrClose(true));
         assert_eq!(closed.unwrap(), state(false, None));
         projects(&script);
+    }
+
+    /// The hero limit of a PvP mode is among the players: a human
+    /// teammate's pick (his `08BE`) is refused, and the same hero is the
+    /// player's to pick when an AI beside him plays it, whose controller
+    /// sends no `08BE`. The AI itself may pick what a player has.
+    #[test]
+    #[ignore = "requires the derived 104319 graph bundle"]
+    fn a_player_may_pick_an_ai_teammates_hero_but_not_a_players() {
+        const TEAMMATE: u32 = CONTROLLER + 0x100;
+        const PICKED: u64 = 0x0240_0000_0000_08be;
+        let start = |entity, other, ai| {
+            let mut world = ControllerWorld::new(GRAPHS.clone(), ASSAULT, entity, Unknowns::Refuse);
+            world.ruleset = VERSUS_AI;
+            world.team = Some(0);
+            world.heroes = vec![playable(SOLDIER)];
+            world.players = vec![(other, 0)];
+            world.ai = ai;
+            ControllerScript::start(world, PVP_CONTROLLER, 1).unwrap()
+        };
+        let pick = |script: &mut ControllerScript| {
+            script.advance(10).unwrap();
+            script
+                .hero_select(20, HeroSelectRequest::OpenOrClose(true))
+                .unwrap();
+            script
+                .hero_select(30, HeroSelectRequest::Pick(SOLDIER))
+                .unwrap()
+                .and_then(|state| state.pick)
+        };
+        let broadcasts = |script: &mut ControllerScript| -> Vec<GameMessage> {
+            script
+                .take_messages()
+                .into_iter()
+                .filter(|message| message.message == PICKED)
+                .collect()
+        };
+        for (ai, taken) in [(false, true), (true, false)] {
+            let mut teammate = start(TEAMMATE, CONTROLLER, ai);
+            assert_eq!(pick(&mut teammate), Some(SOLDIER));
+            let sent = broadcasts(&mut teammate);
+            assert_eq!(!sent.is_empty(), taken, "{sent:?}");
+            let mut player = start(CONTROLLER, TEAMMATE, false);
+            for message in &sent {
+                player.receive_from(5, message).unwrap();
+            }
+            assert_eq!(pick(&mut player), (!taken).then_some(SOLDIER));
+            if !taken {
+                let mut ai = start(TEAMMATE, CONTROLLER, true);
+                for message in &broadcasts(&mut player) {
+                    ai.receive_from(5, message).unwrap();
+                }
+                assert_eq!(pick(&mut ai), Some(SOLDIER));
+            }
+        }
     }
 
     /// The mode's `0727` (held to every entity from the match's start,
