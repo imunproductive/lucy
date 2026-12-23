@@ -4365,14 +4365,6 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             .is_some_and(|value| value == Value::Asset(message))
     }
 
-    /// Parameter `id` of the message being delivered: `0009` is its
-    /// sender, whatever the message carries (the dispatch's parameter
-    /// source `sub_7FF78AAA32F0` answers it from the message's `+152`
-    /// before its own parameters), the others the message's.
-    fn message_parameter(&self, id: u32) -> Value {
-        held_parameter(self.sender, self.parameters.as_deref(), id)
-    }
-
     /// Whether a message entry's filter (`m_filter`) lets the message in.
     /// The client tests the message's sender with
     /// `ScriptHost_EntityPassesFilter` (an EntryGameMessage in the dispatch
@@ -4575,7 +4567,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                         })
                         .collect(),
                 ),
-                None => self.message_parameter(parameter),
+                None => held_parameter(self.sender, self.parameters.as_deref(), parameter),
             };
             if !self.write_output(id, node, target, value)? {
                 return Ok(false);
@@ -4937,19 +4929,8 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         } else {
             self.evaluate(id, node, target, None)?
         };
-        let mut entities: Vec<u32> = match value {
-            Value::Entity(entity) if entity != 0 => vec![entity],
-            Value::Array(items) => items
-                .into_iter()
-                .filter_map(|value| {
-                    let Value::Entity(entity) = value else {
-                        return None;
-                    };
-                    (entity != 0 && entity & 0x1fff_ffff != 0x1fff_ffff).then_some(entity)
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
+        let mut entities = Vec::new();
+        named_entities(&value, &mut entities);
         entities.dedup();
         Some(Recipients {
             message,
@@ -5465,15 +5446,35 @@ fn parameter_id(config: &Json) -> u32 {
         .map_or(0, |guid| u32::from(guid as u16))
 }
 
-/// One parameter of a message from `sender` with `parameters`: `0009` is
-/// the sender, the others the message's own.
+/// The entities a message's target names: one, or a list's, its lists'
+/// too. `0F4A` st101 collects each payload's and point's list of doors
+/// (`097B`), a list of lists, and st99/st100 send the doors `0702` with
+/// just that as their target.
+fn named_entities(value: &Value, entities: &mut Vec<u32>) {
+    match value {
+        Value::Entity(entity) if expr::valid_entity(*entity) => entities.push(*entity),
+        Value::Array(items) => {
+            for item in items {
+                named_entities(item, entities);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// One parameter a receiver takes into its output, of a message from
+/// `sender` with `parameters`: the message's own row, a `0009` it carries
+/// too (the client copies the message's rows, `0x7FF78AAA55F0`), else
+/// `0009` is the sender. A waypoint's `121E` tells every entity which
+/// payload reached it so (`007C`), and `1225` rid56 counts it only when
+/// that is itself. A filter's `0009` is the sender always
+/// ([`MESSAGE_SENDER`]).
 fn held_parameter(sender: Option<u32>, parameters: Option<&Variables>, id: u32) -> Value {
-    match sender {
-        Some(sender) if id == MESSAGE_SENDER => Value::Entity(sender),
-        _ => parameters
-            .and_then(|parameters| parameters.get(&id))
-            .cloned()
-            .unwrap_or(Value::Null),
+    let own = parameters.and_then(|parameters| parameters.get(&id));
+    match (own, sender) {
+        (Some(value), _) => value.clone(),
+        (None, Some(sender)) if id == MESSAGE_SENDER => Value::Entity(sender),
+        _ => Value::Null,
     }
 }
 
