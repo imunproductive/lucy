@@ -10,6 +10,7 @@
 pub mod casc;
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     env,
     fs::{self, File},
     path::{Path, PathBuf},
@@ -83,6 +84,34 @@ pub fn runtime_json(path: &str) -> serde_json::Value {
     let bytes =
         fs::read(runtime_dir().join(path)).unwrap_or_else(|error| panic!("{path}: {error}"));
     serde_json::from_slice(&bytes).unwrap_or_else(|error| panic!("{path}: {error}"))
+}
+
+/// The Python extractor's input domain: playable hero bodies and the
+/// spawner catalog's bot bodies, not every actor with a mover component.
+/// Keep its exact sorted subjects as well as its historical digests when
+/// the production catalog grows to include graph-created/map actors.
+pub fn python_mover_records() -> BTreeMap<String, serde_json::Value> {
+    let heroes = runtime_json("data/game_heroes_174.json");
+    let spawners = runtime_json("data/ai_spawners_174.json");
+    let reference_bodies: BTreeSet<&str> = heroes
+        .as_object()
+        .unwrap()
+        .values()
+        .chain(spawners["heroes"].as_object().unwrap().values())
+        .map(|hero| hero["body"].as_str().unwrap())
+        .collect();
+    assert_eq!(reference_bodies.len(), 38);
+    let mut records = runtime_json("data/game_movers_174.json");
+    let records = records.as_object_mut().unwrap();
+    reference_bodies
+        .into_iter()
+        .map(|body| {
+            (
+                body.to_owned(),
+                records.remove(body).expect("reference body has a mover"),
+            )
+        })
+        .collect()
 }
 
 /// The paths of the files the derivation `name` returned when it derived

@@ -51,18 +51,18 @@ pub struct Posture {
     jumped: bool,
     pub fall: f32,
     spring: Spring,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "fixtures"))]
     pub(super) fall_projection: Option<FallProjection>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "fixtures"))]
     fall_added: Option<f32>,
 }
 
 /// Pre-grid inputs shared by native and independent test projection arithmetic.
 /// Only tests retain the inputs after a frame; production uses them on the stack.
 pub(super) struct FallProjection {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "fixtures"))]
     pub accumulated: f32,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "fixtures"))]
     pub added: Option<f32>,
     pub gravity_scale: f64,
     pub vertical: f64,
@@ -115,9 +115,9 @@ impl Posture {
             jumped: false,
             fall: 0.0,
             spring,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "fixtures"))]
             fall_projection: None,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "fixtures"))]
             fall_added: None,
         }
     }
@@ -171,7 +171,8 @@ impl Posture {
         self.spring.encoded
     }
 
-    /// Run after the ground probe and before resolving the requested motion.
+    /// Slot8's ground and stance transitions, before the separate slot10
+    /// spring ([`Self::settle_spring`]).
     /// The resize callback commits the new capsule only if it fits.
     pub fn advance<E>(
         &mut self,
@@ -181,11 +182,6 @@ impl Posture {
         resize: impl FnOnce(f32, f32) -> Result<bool, E>,
     ) -> Result<(), E> {
         let was_crouched = self.crouched();
-        let start = SpringAnchor {
-            feet: feet[1],
-            pogo: pogo(step.base, was_crouched),
-            spring: self.spring.primary,
-        };
         self.transition(&step, velocity);
 
         let frame = step.command.frame;
@@ -207,14 +203,28 @@ impl Posture {
                 feet[1] = ground.y;
             }
         }
-        self.spring.settle(
-            start,
-            feet[1],
-            pogo(step.base, self.crouched()),
-            step.values,
-            step.dt as f32,
-        );
         Ok(())
+    }
+
+    pub(super) fn spring_anchor(&self, feet: f64, base: &MoverSettings) -> SpringAnchor {
+        SpringAnchor {
+            feet,
+            pogo: pogo(base, self.crouched()),
+            spring: self.spring.primary,
+        }
+    }
+
+    /// Default slot10, independently of who handled slot8.
+    pub(super) fn settle_spring(
+        &mut self,
+        start: SpringAnchor,
+        feet: f64,
+        base: &MoverSettings,
+        values: &MoverSettings,
+        dt: f32,
+    ) {
+        self.spring
+            .settle(start, feet, pogo(base, self.crouched()), values, dt);
     }
 
     /// A frame a `MoveTo` move drives (mover behaviour kind 1, phases 1 and
@@ -347,7 +357,7 @@ impl Posture {
     pub fn apply_fall(&mut self, gravity_scale: f64, dt: f64) {
         let added = (-WORLD_GRAVITY * gravity_scale) as f32 * dt as f32;
         self.fall += added;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "fixtures"))]
         {
             self.fall_added = Some(added);
         }
@@ -361,9 +371,9 @@ impl Posture {
         project: impl FnOnce(f32, &FallProjection) -> f32,
     ) {
         let input = FallProjection {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "fixtures"))]
             accumulated: self.fall,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "fixtures"))]
             added: self.fall_added.take(),
             gravity_scale,
             vertical,
@@ -371,7 +381,7 @@ impl Posture {
             airborne: self.flags & IN_AIR != 0,
         };
         self.fall = project(self.fall, &input);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "fixtures"))]
         {
             self.fall_projection = Some(input);
         }
@@ -410,7 +420,7 @@ pub(super) fn project_fall(fall: f32, input: &FallProjection) -> f32 {
     fall
 }
 
-struct SpringAnchor {
+pub(super) struct SpringAnchor {
     feet: f64,
     pogo: f64,
     spring: f32,

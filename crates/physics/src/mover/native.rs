@@ -21,6 +21,7 @@ pub(super) enum Run {
     Rise(Rise),
     Wall(wall_climb::Run),
     Ledge(ledge::Run),
+    Flight(flight::Flight),
 }
 
 pub(super) struct Row {
@@ -49,6 +50,7 @@ impl Row {
             Run::Turn(_) => 7,
             Run::Path(_) => 10,
             Run::Rise(_) => 13,
+            Run::Flight(_) => 16,
         }
     }
     fn packed_key(&self) -> u64 {
@@ -87,6 +89,7 @@ impl Row {
             Behaviour::Rise(params) => Run::Rise(params),
             Behaviour::WallClimb(params) => Run::Wall(wall_climb::Run::start(params)),
             Behaviour::Ledge(params) => Run::Ledge(ledge::Run::start(params)),
+            Behaviour::Flight(params) => Run::Flight(params),
         };
         Ok(Self {
             key,

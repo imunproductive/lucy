@@ -15,6 +15,11 @@ impl Mover {
         dt: f64,
         requests: impl Iterator<Item = Request<'a>> + Clone,
     ) -> Result<(), HullContactError> {
+        let profile = self.profiles.at(command.frame).unwrap_or(&self.authored);
+        if self.base != *profile.settings() {
+            self.base = *profile.settings();
+            self.probe = profile.probe().clone();
+        }
         hold_view(&self.view_limits.at(command.frame), &mut command);
         let mut rows = std::mem::take(&mut self.native);
         let result = rows
@@ -72,6 +77,10 @@ impl Mover {
             self.base.stand_pogo
         } as f32;
         let base_forward = self.base.run_forward as f32;
+        // Scalar intents 20/21 replace the jump and crouch buttons.
+        let pressed = |intent, button| {
+            active.intent(intent, f64::from(u8::from(command.buttons & button != 0))) > 0.5
+        };
         let frame = |mover: &Mover| wall_climb::Frame {
             feet: mover.pose.position.map(|v| v as f32),
             velocity: mover.pose.velocity.map(|v| v as f32),
@@ -86,6 +95,9 @@ impl Mover {
             frame: command.frame,
             dt: dt as f32,
         };
+        let mut spring_anchor = self
+            .posture
+            .spring_anchor(self.pose.position[1], &self.base);
         let mut posture_handled = false;
         // Slot8: MoveTo/Rise always run; wall explicitly honors handled.
         for row in &mut rows.rows {
@@ -103,6 +115,19 @@ impl Mover {
                 Run::Rise(_) => {
                     self.leave_platform(dt as f32);
                     self.posture.rise_hold();
+                    posture_handled = true;
+                }
+                Run::Flight(_) => {
+                    self.leave_platform(dt as f32);
+                    if self.posture.flags & IN_AIR == 0 {
+                        self.posture.take_off();
+                    }
+                    self.posture.hold(
+                        command.frame,
+                        &self.base,
+                        input.aim_held,
+                        |radius, top| self.body.try_resize(radius, top),
+                    )?;
                     posture_handled = true;
                 }
                 Run::Wall(run) => {
@@ -162,6 +187,11 @@ impl Mover {
                 self.category,
             )?;
             carry = self.reparent(probe.ground.and(probe.shape), start, dt as f32);
+            // Ordinary posture anchors after platform placement/reparenting,
+            // before its stance change and ground snap.
+            spring_anchor = self
+                .posture
+                .spring_anchor(self.pose.position[1], &self.base);
             self.posture.advance(
                 PostureStep {
                     command: &command,
@@ -178,6 +208,23 @@ impl Mover {
                 |radius, top| self.body.try_resize(radius, top),
             )?;
             normal = probe.ground.map_or(normal, |hit| hit.normal);
+        }
+        // Slot10 follows every slot8 handler, whoever claimed posture. Only
+        // a driving kind1 (B58410) and kind13 (B583A0) suppress the common
+        // recurrence; wall/ledge/path/turn/flight return false (A14CC10).
+        let spring_handled = rows.rows.iter().any(|row| match &row.run {
+            Run::MoveTo(run) => rows.move_to_present && run.drives(&rows.move_to),
+            Run::Rise(_) => true,
+            _ => false,
+        });
+        if !spring_handled {
+            self.posture.settle_spring(
+                spring_anchor,
+                self.pose.position[1],
+                &self.base,
+                &settings,
+                dt as f32,
+            );
         }
         if self.motion.is_some() {
             self.leave_platform(dt as f32);
@@ -208,6 +255,27 @@ impl Mover {
                         // ordinary friction/gravity, after the spring update.
                         if advanced[1] - previous[1] > TAKE_OFF as f32 {
                             self.posture.take_off();
+                        }
+                    }
+                    Run::Flight(flight) => {
+                        if let Some(value) = flight.velocity(
+                            handled,
+                            velocity.map(|v| v as f32),
+                            flight::Frame {
+                                input,
+                                jump: pressed(modifiers::JUMP_INTENT, lucy_wire::commands::JUMP),
+                                crouch: pressed(
+                                    modifiers::CROUCH_INTENT,
+                                    lucy_wire::commands::CROUCH,
+                                ),
+                                settings: &settings,
+                                base_forward,
+                                dt: dt as f32,
+                            },
+                        ) {
+                            velocity = value.map(f64::from);
+                            self.posture.take_off();
+                            handled = true;
                         }
                     }
                     Run::Path(run) if rows.nav_present => {
