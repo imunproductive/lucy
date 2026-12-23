@@ -2109,22 +2109,26 @@ mod tests {
     /// Two bursts of a 104319 client's Soldier: 76 at a Roadhog standing 9 m
     /// off, as his hit test recorded them (refs evidence
     /// `SoldierSpread/sync1`): command, rewind to the view in ticks,
-    /// direction, and where the round met Roadhog; None: it passed over him
-    /// to the wall. The hits are on his chin and face, the recoil's climb
-    /// carries the rest over his head. The pose follows from the clock alone:
+    /// direction, and where the round met Roadhog, on his head (part 61 of the
+    /// client's record) or not; None: it passed over him
+    /// to the wall. The recoil's climb carries the later rounds
+    /// over his head. The pose follows from the clock alone:
     /// he has stood since before his first command.
     #[test]
     #[ignore = "requires derived 104319 game data"]
     fn a_clients_burst_meets_roadhog_where_it_did_for_him() {
         use crate::model_pose::body::{NATIVE_SWITCHES, PACK, PoseCatalog, PoseSource, PoseTick};
 
-        type Shot = (u32, f64, Vec3, Option<Vec3>);
+        type Shot = (u32, f64, Vec3, Option<(Vec3, bool)>);
         const SHOTS: [Shot; 19] = [
             (
                 2538,
                 6.375,
                 [0.3137727975845337, 0.0, 0.9494981169700623],
-                Some([8.348848342895508, 1.5500304698944092, 5.542686939239502]),
+                Some((
+                    [8.348848342895508, 1.5500304698944092, 5.542686939239502],
+                    true,
+                )),
             ),
             (
                 2544,
@@ -2134,19 +2138,28 @@ mod tests {
                     0.0016298539703711867,
                     0.9493764638900757,
                 ],
-                Some([8.347381591796875, 1.5648034811019897, 5.527169704437256]),
+                Some((
+                    [8.347381591796875, 1.5648034811019897, 5.527169704437256],
+                    true,
+                )),
             ),
             (
                 2551,
                 6.375,
                 [0.31449905037879944, 0.00345145002938807, 0.9492515325546265],
-                Some([8.34882640838623, 1.581294298171997, 5.520476341247559]),
+                Some((
+                    [8.34882640838623, 1.581294298171997, 5.520476341247559],
+                    true,
+                )),
             ),
             (
                 2558,
                 6.375,
                 [0.3132084906101227, 0.01073765940964222, 0.949623703956604],
-                Some([8.367328643798828, 1.6483302116394043, 5.615390300750732]),
+                Some((
+                    [8.367328643798828, 1.6483302116394043, 5.615390300750732],
+                    true,
+                )),
             ),
             (
                 2565,
@@ -2186,7 +2199,10 @@ mod tests {
                 2664,
                 6.375,
                 [0.3137727975845337, 0.0, 0.9494981169700623],
-                Some([8.341754913330078, 1.5500304698944092, 5.521224021911621]),
+                Some((
+                    [8.341754913330078, 1.5500304698944092, 5.521224021911621],
+                    true,
+                )),
             ),
             (
                 2670,
@@ -2196,19 +2212,28 @@ mod tests {
                     0.0016298539703711867,
                     0.9495269656181335,
                 ],
-                Some([8.344367980957031, 1.5648093223571777, 5.531902313232422]),
+                Some((
+                    [8.344367980957031, 1.5648093223571777, 5.531902313232422],
+                    true,
+                )),
             ),
             (
                 2677,
                 6.375,
                 [0.31358882784843445, 0.00345145002938807, 0.949552595615387],
-                Some([8.351330757141113, 1.5814123153686523, 5.555755615234375]),
+                Some((
+                    [8.351330757141113, 1.5814123153686523, 5.555755615234375],
+                    true,
+                )),
             ),
             (
                 2684,
                 6.3125,
                 [0.3132064938545227, 0.011312867514789104, 0.9496176242828369],
-                Some([8.429783821105957, 1.655852198600769, 5.804750442504883]),
+                Some((
+                    [8.429783821105957, 1.655852198600769, 5.804750442504883],
+                    false,
+                )),
             ),
             (
                 2691,
@@ -2304,7 +2329,7 @@ mod tests {
                 };
                 let seen = history.at(view, now.clone()).unwrap();
                 let entered = seen.entry(ORIGIN, *direction, 12.0, 0.0);
-                let Some(met) = met else {
+                let Some((met, head)) = met else {
                     assert_eq!(entered, None, "{frame}: the client's round passed him");
                     continue;
                 };
@@ -2337,7 +2362,7 @@ mod tests {
                     (distance - along).abs() < 0.002 / square,
                     "{frame}: {distance} m, the client's {along} m, met at {square}"
                 );
-                assert_eq!(critical, Some(true), "{frame}");
+                assert_eq!(critical, Some(*head), "{frame}");
                 let present = now.entry(ORIGIN, *direction, 12.0, 0.0);
                 moved = moved.max(present.map_or(1.0, |(now, _)| (now - along).abs()));
             }

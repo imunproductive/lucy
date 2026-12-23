@@ -314,6 +314,7 @@ mod tests {
                         .evaluate(&rig.pose.set, &inputs, NATIVE_SWITCHES)
                         .unwrap();
                     ticks.push(bones.to_vec());
+                    drop(evaluator);
                     // The reach a ray is turned away by holds every shape.
                     for shape in hit.shapes() {
                         for end in [shape.a, shape.b] {
