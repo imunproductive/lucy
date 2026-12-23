@@ -1200,6 +1200,8 @@ mod tests {
     const FLOOR: ContactKind = ContactKind::Map {
         witness: [1.0, 1.9, 3.0],
         normal: [0.0, 1.0, 0.0],
+        entity: 0,
+        node: 0,
     };
 
     /// Each hero volley's `m_49CBA3BC` names an entity other than its
@@ -1546,12 +1548,11 @@ mod tests {
     /// which creates `02BA` at the graph's own place, zero. Not tested: rid0,
     /// which plays its flight `0132` with the end point. Before it rid19
     /// asks `STU_2B2E2F6D` kind 2, unknown here, where a debug build stops.
-    /// Sigma's Hypersphere
-    /// `18B7` (`1EB9` rid0) pulls, hurts and removes itself 3 s after its
-    /// end.
+    /// Sigma's Accretion rock `18B7` (`1EB9` rid0) stops its search and
+    /// removes itself 3 s after its end.
     #[test]
     #[ignore = "requires the derived 104319 data"]
-    fn an_end_without_a_contact_starts_the_dragon_and_the_hypersphere() {
+    fn an_end_without_a_contact_starts_the_dragon_and_the_rocks_removal() {
         const DRAGON: u64 = 0x0400_0000_0000_02ba;
         let run = |spawned: &mut SpawnedEntities, ticks: std::ops::RangeInclusive<u32>| {
             for tick in ticks {
@@ -1572,8 +1573,8 @@ mod tests {
         run(&mut spawned, 7..=7);
         assert!(dragon(&spawned));
 
-        let (mut spawned, sphere) = contact_actor(0x0400_0000_0000_18b7);
-        spawned.receive_projectile_events(0, [flight_end(sphere, end)]);
+        let (mut spawned, rock) = contact_actor(0x0400_0000_0000_18b7);
+        spawned.receive_projectile_events(0, [flight_end(rock, end)]);
         let active = |spawned: &SpawnedEntities, raw| {
             spawned.actors().next().is_some_and(|actor| {
                 let snapshot = actor.component.snapshot().unwrap();
@@ -1583,12 +1584,13 @@ mod tests {
                 })
             })
         };
-        // rid1's wait and rid9's pull.
+        // rid1's wait and rid9's burst; rid18's search is over.
         run(&mut spawned, 1..=1);
         assert!(active(&spawned, 0) && active(&spawned, 5));
+        assert!(!active(&spawned, 9));
         // 3 s after 15 ms: 3015 ms, in frame 188.
         run(&mut spawned, 2..=187);
-        assert_eq!(spawned.entities(), [sphere.entity]);
+        assert_eq!(spawned.entities(), [rock.entity]);
         run(&mut spawned, 188..=189);
         assert!(spawned.entities().is_empty());
     }

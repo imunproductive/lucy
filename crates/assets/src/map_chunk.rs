@@ -128,6 +128,12 @@ pub(crate) struct Entity<'a> {
     pub rotation: [f32; 4],
     /// Non-zero when the client makes the placeable itself.
     pub client_id: u16,
+    /// Its breakable zones' range of the map's alive bits
+    /// (`0x7FF78AA58140`); no zones when it can't break.
+    pub bit_base: u16,
+    pub zone_count: u16,
+    /// Bit 1: its zones start broken.
+    pub flags2: u32,
 }
 
 /// The size of an entity body up to its instance table.
@@ -170,6 +176,9 @@ impl<'a> Entity<'a> {
             scale,
             rotation,
             client_id: u16::from_le_bytes([data[body + 104], data[body + 105]]),
+            bit_base: u16::from_le_bytes([data[body + 106], data[body + 107]]),
+            zone_count: u16::from_le_bytes([data[body + 108], data[body + 109]]),
+            flags2: u32_at(data, body + 92),
         })
     }
 

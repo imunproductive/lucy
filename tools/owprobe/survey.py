@@ -199,7 +199,9 @@ class Watcher(threading.Thread):
         came, gone = {}, set()
         for bucket in range(BUCKETS):
             at, count = struct.unpack_from("<QI", raw, 16 * bucket)
-            if self._counts[bucket] == (at, count):
+            # The same array and count can hold other ids: one left and one came since the last scan. Only the map's
+            # own (C…) stay for the match.
+            if self._counts[bucket] == (at, count) and all(i >> 28 == 0xC for i in self._ids.get(bucket, ())):
                 continue
             self._counts[bucket] = (at, count)
             now = {}
@@ -644,8 +646,8 @@ def _shot(pid, path):
 
 def brief(name, r):
     """One ability's result in a few lines."""
-    lines = [f"== {name}: {r['frames']} frames, lost {r['lost']}, corrections {r['accepted_corrections']}/"
-             f"{r['correction_returns']}" + (f", VOID: {r['void']}" if "void" in r else "")]
+    lines = [f"== {name}: {r['frames']} frames, lost {r['lost']}, corrections {r['accepted_corrections']} of "
+             f"{r['compared_records']} compared records" + (f", VOID: {r['void']}" if "void" in r else "")]
     if r["position"]:
         first, last, far = r["position"]["first"], r["position"]["last"], r["position"]["max"]
         lines.append(f"   feet: {[round(v, 2) for v in first['client']]} -> client {[round(v, 2) for v in last['client']]}"

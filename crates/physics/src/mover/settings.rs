@@ -15,43 +15,94 @@ use lucy_core::guid::parse_guid;
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 #[cfg_attr(test, derive(serde::Serialize))]
 pub struct MoverSettings {
+    #[serde(alias = "m_1972C687")]
     pub stand_height: f64,
+    #[serde(alias = "m_7A70E3E3")]
     pub stand_radius: f64,
+    #[serde(alias = "m_4A576BC2")]
     pub stand_pogo: f64,
+    #[serde(alias = "m_03E04168")]
     pub crouch_height: f64,
+    #[serde(alias = "m_915FF368")]
     pub crouch_radius: f64,
+    #[serde(alias = "m_D97B3735")]
     pub crouch_pogo: f64,
+    #[serde(alias = "m_D4AE9D05")]
     pub ground_circle_radius: f64,
+    #[serde(alias = "m_5C6B4602")]
     pub ground_circle_rays: u32,
+    #[serde(alias = "m_6B7FDB90")]
     pub pogo_frequency: f64,
+    #[serde(alias = "m_E54438F7")]
     pub pogo_damping: f64,
     /// Degrees.
+    #[serde(alias = "m_AEBAD1B0")]
     pub max_slope: f64,
+    #[serde(alias = "m_08FFAA0A")]
     pub step_down: f64,
+    #[serde(alias = "m_CFD3E635")]
     pub run_forward: f64,
+    #[serde(alias = "m_61D6B4E9")]
     pub run_backward: f64,
+    #[serde(alias = "m_19452F15")]
     pub run_strafe: f64,
+    #[serde(alias = "m_B470B8DA")]
     pub crouch_forward: f64,
+    #[serde(alias = "m_AA6F4CE1")]
     pub crouch_backward: f64,
+    #[serde(alias = "m_0DDD18C3")]
     pub crouch_strafe: f64,
     /// Multiply by run speed to get acceleration in m/s².
+    #[serde(alias = "m_DAA0618B")]
     pub accel_ground: f64,
+    #[serde(alias = "m_E631BA84")]
     pub accel_air: f64,
+    #[serde(alias = "m_D24BF4E6")]
     pub accel_air_touching: f64,
     /// Multiply by run speed to get the base braking rate in m/s².
+    #[serde(alias = "m_E0A0FE25")]
     pub decel_ground_base: f64,
+    #[serde(alias = "m_6F25AA23")]
     pub decel_ground_base_speed: f64,
+    #[serde(alias = "m_4E03E892")]
     pub decel_ground_per_speed: f64,
+    #[serde(alias = "m_142DA8D4")]
     pub decel_air_base: f64,
+    #[serde(alias = "m_031FE7EE")]
     pub decel_air_base_speed: f64,
+    #[serde(alias = "m_8895A9C8")]
     pub decel_air_per_speed: f64,
+    #[serde(alias = "m_EC289987")]
     pub jump_speed: f64,
+    #[serde(alias = "m_C2C40969")]
     pub gravity_scale: f64,
+    #[serde(alias = "m_B74245E8")]
     pub terminal_velocity: f64,
+    #[serde(alias = "m_975F21A5")]
     pub terminal_velocity_up: f64,
+    #[serde(alias = "m_B99EC983")]
     pub ground_gravity_accel: f64,
+    #[serde(alias = "m_CEF4898C")]
     pub ground_gravity_decel: f64,
+    #[serde(alias = "m_D4A3C694")]
     pub character_collision: u32,
+}
+
+impl MoverSettings {
+    /// Inline `STUCharacterMoverComponent` -> runtime (`ACF400`). Its
+    /// capsule must fit radius*2.1 plus pogo, in the client's float order.
+    pub fn from_component(value: &serde_json::Value) -> Result<Self, serde_json::Error> {
+        let mut settings: Self = serde_json::from_value(value.clone())?;
+        settings.stand_height = f64::from(
+            (settings.stand_height as f32)
+                .max(settings.stand_radius as f32 * 2.1_f32 + settings.stand_pogo as f32),
+        );
+        settings.crouch_height = f64::from(
+            (settings.crouch_height as f32)
+                .max(settings.crouch_radius as f32 * 2.1_f32 + settings.crouch_pogo as f32),
+        );
+        Ok(settings)
+    }
 }
 
 /// Soldier: 76's mover (`03CF.003`, as derived): the settings tests run
@@ -248,7 +299,7 @@ mod tests {
             catalog.for_body(Some(SOLDIER_BODY)),
             &MoverSettings::default()
         );
-        let reference = crate::mover::ported_tests::python_mover_records();
+        let reference = lucy_testkit::python_mover_records();
         assert!(reference.keys().all(|body| {
             catalog.by_body[&lucy_core::guid::parse_guid(body).unwrap()].gravity_scale == 1.75
         }));

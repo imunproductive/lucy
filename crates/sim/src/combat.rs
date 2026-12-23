@@ -39,9 +39,12 @@ use crate::{
     bot_script::SeenRocket,
     bots::Bot,
     hitscan::{
-        ActorTarget, HitscanShot, Impact, TargetHistory, TargetPose, TargetRelation, ViewFrame,
+        ActorTarget, HitscanShot, Impact, ShotContact, TargetHistory, TargetPose, TargetRelation,
+        ViewFrame,
     },
-    projectile_flight::{FlightEnd, FlightEvent, ProjectileActorEvent, ProjectileFlight},
+    projectile_flight::{
+        ContactKind, FlightEnd, FlightEvent, ProjectileActorEvent, ProjectileFlight,
+    },
     projectiles::{
         FieldDeliver, FieldIds, FiredProjectile, ProjectileActorKey, ProjectileEvent, SeenIds,
         ShotKey,
@@ -60,9 +63,10 @@ use lucy_script::{
     ultimate::Dealt,
     vitals::{Death, HealthScope, HealthSnapshot, PoolKinds, Vitals},
     vm::{
-        ASSIST_DEFENSIVE, ASSIST_OFFENSIVE, AssistLink, AuraChange, BodyEffects, CombatMod,
-        DAMAGE_DEALT, DAMAGE_TAKEN, GameMessage, HEALING_DEALT, HEALING_TAKEN, HEALTH_PACK,
-        Hardpoints, HealthChange, SeenBody, ShotEvent, TargetCandidate, TrackedStat, combat_scale,
+        ASSIST_DEFENSIVE, ASSIST_OFFENSIVE, AssistLink, AuraChange, BodyEffects, BodyVelocity,
+        CombatMod, DAMAGE_DEALT, DAMAGE_TAKEN, GameMessage, HEALING_DEALT, HEALING_TAKEN,
+        HEALTH_PACK, Hardpoints, HealthChange, SeenBody, ShotEvent, TargetCandidate, TrackedStat,
+        combat_scale,
     },
     weapons::{
         ActorRadii, DamageTags, HitDefinition, HitFilterPath, ProjectileBallistics,
@@ -708,7 +712,7 @@ pub struct PlayerTarget {
     /// The body runtime's canonical eye point; no capsule/hero fallback.
     pub eye_position: Option<[f64; 3]>,
     /// Native component28 velocity for entity-relative graph queries.
-    pub velocity: Option<[f64; 3]>,
+    pub velocity: Option<BodyVelocity>,
     pub dead: bool,
     /// Immutable values from the body's authoritative pools, retaining each
     /// native scope and kind. None: unknown.
@@ -1000,7 +1004,7 @@ impl Combat {
                         let [x, y, z] = bot.position;
                         [x, y + eyes.height(bot.crouched()), z]
                     }),
-                    velocity: Some(bot.velocity),
+                    velocity: Some(bot.body_velocity()),
                     ..candidate(
                         bot.entity,
                         bot.spawn.team,
@@ -1276,7 +1280,7 @@ impl Combat {
         } else {
             None
         };
-        let impact = {
+        let met = {
             let (mut wall, bot_scripts, bots, _) = scene.projectile_rays_and_bots();
             let eligible = |entity| {
                 let enemy = target_enemy(&self.players, bots, shooter, free_for_all, entity);
@@ -1310,6 +1314,14 @@ impl Combat {
                 },
             )
             .map_err(io::Error::other)?
+        };
+        let impact = match met {
+            Some(ShotContact::Body(impact)) => Some(impact),
+            Some(ShotContact::Map(wall)) => {
+                scene.map_impact(wall.entity, wall.node, ray.hit.physical);
+                None
+            }
+            None => None,
         };
         if traced {
             tracing::debug!(
@@ -1830,6 +1842,7 @@ impl Combat {
         let geometry = Arc::clone(scene.spawn_geometry());
         let body_mask = scene.ray_body_mask(ray_profile);
         let hit_shapes = scene.ray_meets_bodies(ray_profile);
+        let deny = scene.ray_deny_mask(ray_profile);
         let shooter_party = self.actor_source_party(scene, shooter.source);
         let mut actor_failure = None;
         let step = {
@@ -1851,6 +1864,7 @@ impl Combat {
                     &request,
                     body_mask,
                     hit_shapes,
+                    deny,
                     free_for_all,
                     Some(shooter_party),
                     |entity| actors::body_party(players, bots, entity),
@@ -1898,6 +1912,13 @@ impl Combat {
                 aura,
                 instigator: shooter.source,
             }));
+        if let Some(direct) = flight.direct() {
+            for contact in &step.contacts {
+                if let ContactKind::Map { entity, node, .. } = contact.kind {
+                    scene.map_impact(entity, node, direct.physical);
+                }
+            }
+        }
         if let Some((key, entity)) = actor {
             for contact in &step.contacts {
                 self.projectile_events.push(ProjectileActorEvent {
@@ -2893,6 +2914,13 @@ pub fn apply_player_hits(
             .as_deref_mut()
             .and_then(|world| world.apply_damage(scene, &hit, tick, now))
         else {
+            tracing::debug!(
+                target: "lucy::hits",
+                "{:08X} took nothing of {:.3} from {:08X}",
+                hit.body,
+                hit.amount,
+                hit.shooter.source
+            );
             continue;
         };
         let shooter = (!hit.shooter.bot)
