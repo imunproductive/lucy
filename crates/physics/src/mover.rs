@@ -111,7 +111,7 @@ use crate::{
     mover::posture::{
         CROUCHED, IN_AIR, JUMPED, NOT_GROUND_UNDER, Posture, PostureStep, TOUCHING, snap,
     },
-    mover::profiles::ProfileTimeline,
+    mover::profiles::{Profile, ProfileTimeline},
     mover::settings::MoverSettings,
     nav::Navigation,
 };
@@ -214,7 +214,7 @@ pub fn resting_spring(base: &MoverSettings) -> [i32; 2] {
 pub struct Mover {
     /// The settings in force: a graph's profile, or the body's own.
     base: MoverSettings,
-    authored_base: MoverSettings,
+    authored: Profile,
     category: u16,
     probe: GroundProbe,
     body: CharacterBody,
@@ -269,12 +269,13 @@ impl Mover {
         let position = position.map(snap);
         let posture = Posture::new(&base);
         let spring = posture.spring_steps().map(i32::from);
+        let authored = Profile::new(base)?;
         Ok(Self {
             base,
-            authored_base: base,
             profiles: ProfileTimeline::default(),
             category,
-            probe: GroundProbe::new(&base)?,
+            probe: authored.probe().clone(),
+            authored,
             vector_modifiers: VectorModifierTimeline::default(),
             view_limits: ViewLimitTimeline::default(),
             body: standing_body(&base, world, position, category),

@@ -16,7 +16,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, value::RawValue};
 
 use lucy_core::guid::parse_guid;
-use lucy_physics::mover::settings::MoverSettings;
+use lucy_physics::mover::profiles::Profile;
 use lucy_wire::entity::WheelLoadout;
 
 use crate::{
@@ -63,7 +63,7 @@ pub struct Node {
     info: NodeInfo,
 }
 
-type MoverProfile = Result<Arc<MoverSettings>, String>;
+type MoverProfile = Result<Arc<Profile>, String>;
 
 /// A node's flags and ids taken from its configuration once, when its
 /// graph loads.
@@ -120,7 +120,7 @@ impl Node {
                             .get("m_9B7A63EA")
                             .filter(|value| !value.is_null())
                             .map(|value| {
-                                MoverSettings::from_component(value)
+                                Profile::from_component(value)
                                     .map(Arc::new)
                                     .map_err(|error| error.to_string())
                             })
