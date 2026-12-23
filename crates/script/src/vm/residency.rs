@@ -14,6 +14,10 @@
 //! the body comes into and leaves the area. Which point of the body the
 //! mover tests was not read: the server tests the feet, which the areas'
 //! boxes reach 0.3 to 1.3 m below (`CaptureAreas.md` §2) [assumption].
+//! The mover raises event 2 as a revival takes the body out of the area, so
+//! the server tests again there and not at the next update: `0F00` counts a
+//! body as alive one server frame after it revives (st15), and with the
+//! corpse's answer it would report him on the point from his spawn room.
 
 use super::*;
 
@@ -27,6 +31,30 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
         self.put(key.instance, node, "m_E2755955", Value::Bool(false))?;
         self.update_area_residency(key, node)?;
         self.register_tick(key, self.machine.now_ms);
+        Ok(())
+    }
+
+    /// Every running residency's answer, now that the body was placed.
+    pub(super) fn refresh_area_residencies(&mut self) -> Result<(), InitFault> {
+        let running: Vec<StateKey> = self
+            .machine
+            .snapshot
+            .instances
+            .iter()
+            .flat_map(|(&instance, item)| {
+                item.states
+                    .iter()
+                    .filter(|(_, state)| state.active && state.kind == StateKind::AreaResidency)
+                    .map(move |(&raw, _)| StateKey { instance, raw })
+            })
+            .collect();
+        for key in running {
+            let node = self
+                .graph(key.instance)
+                .state(usize::from(key.raw))
+                .expect("residency");
+            self.update_area_residency(key, node)?;
+        }
         Ok(())
     }
 

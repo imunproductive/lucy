@@ -39,8 +39,9 @@ use lucy_script::{
         AssistLink, AuraChange, BodyEffects, BodyVelocity, Component, GameMessage, Knockback,
         MAX_INIT_WORK, MapRays, MessageEnd, Motion, MoveRequest, ParentWrite, Pickup, PlayRequest,
         RaisedCriteria, Root, Scaled, ScopeChange, ScopeSource, ShotEvent, Site, Snapshot,
-        StateKind, TargetCandidate, TrackedStat, Unknowns, VoiceRequest, World,
+        StateKind, TargetCandidate, TrackedStat, Unknowns, World,
     },
+    voice_lines::VoiceLine,
     weapons::{
         ActorRadii, DamageTags, ExpiryVolley, HitDefinition, ProjectileBallistics,
         ProjectileImpactSpawn, contact_map_radius, launch_direction, launch_lift, pellet_fan,
@@ -681,8 +682,9 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         Some(vitals.cumulative_component())
     }
 
-    fn placed(&mut self, pose: Movement) {
+    fn placed(&mut self, pose: Movement) -> io::Result<()> {
         self.positioned(pose, pose.velocity, pose.parent, true);
+        self.component.placed(&mut self.world).map_err(unsupported)
     }
 
     fn take_target_tags_update(&mut self) -> Option<EntityComponent> {
@@ -753,6 +755,10 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
 
     fn model_frames(&self) -> Option<Arc<lucy_script::expr::ModelFrames>> {
         self.pose.as_ref().map(|pose| Arc::clone(pose.frames()))
+    }
+
+    fn hit_pose(&self) -> Option<&Arc<crate::model_pose::hit::HitPose>> {
+        self.pose.as_ref()?.hit_pose()
     }
 
     fn frame_ms(&self) -> u32 {
@@ -993,7 +999,11 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         self.world.take_criteria()
     }
 
-    fn take_voices(&mut self) -> Vec<VoiceRequest> {
+    fn answer_criteria(&mut self, raised: RaisedCriteria, tick: u32) -> Option<VoiceLine> {
+        self.world.answer_criteria(raised, tick)
+    }
+
+    fn take_voices(&mut self) -> Vec<VoiceLine> {
         self.world.take_voices()
     }
 

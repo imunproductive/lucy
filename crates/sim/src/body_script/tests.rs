@@ -91,7 +91,7 @@ fn player_natives_follow_the_verified_owner_and_override_shapes() {
         position: [55.166_992_187_5, 0.584_960_937_5, 18.678_710_937_5],
         ..Movement::default()
     };
-    runtime.placed(pose);
+    runtime.placed(pose).unwrap();
     assert_eq!(
         evaluate(&mut runtime, &velocity),
         Ok(Value::Vector([0.0; 3]))
@@ -1585,7 +1585,7 @@ fn a_body_that_dies_raises_its_dead_flag() {
         yaw: 16384,
         ..spawn.pose
     };
-    runtime.placed(revived_pose);
+    runtime.placed(revived_pose).unwrap();
     runtime.health_changed().unwrap();
     assert_eq!(runtime.vitals().unwrap().total(), total);
     assert_eq!(flag(&runtime), Some(Value::Bool(false)));
@@ -1680,7 +1680,8 @@ fn death_stops_a_running_ability_but_not_sound_barrier() {
 /// (remote 6), a configurable choice (`01EC`) callout 59 (remote 11), the
 /// Voice Line slot pulses 0686's voice state 13; each a frame action or
 /// state the clients get. Each choice raises its voice criteria on the
-/// body, which its voice set answers with a line ([`crate::voice_lines`]):
+/// body, which its voice set answers with a line
+/// ([`lucy_script::voice_lines`]):
 /// Hello `0AEB` 0.3 s later, `01EC` the `0721` its map gives, both for every
 /// player to hear. Need Healing's line hangs on the `0307` that `0686`'s
 /// `STU_57692020` sends to every entity, which `05AD` rid15 takes with the
@@ -2596,6 +2597,7 @@ fn hero_body_posed(
                     .unwrap(),
                     catalog,
                     switches: NATIVE_SWITCHES,
+                    hit: None,
                 })
             }),
         },
@@ -3330,7 +3332,7 @@ fn anas_real_rifle_shot_retains_its_live_target_predicate() {
 #[test]
 #[ignore = "requires the derived 104319 statescript catalog"]
 fn anas_ultimate_puts_nano_boost_on_the_ally_in_her_sights() {
-    use lucy_content::{heroes::ANA, voice_sets::VoiceCatalog};
+    use lucy_content::heroes::ANA;
     use lucy_script::vm::AuraChange;
 
     const NANO_BOOST: u64 = 0x04a0_0000_0000_0269;
@@ -3407,16 +3409,8 @@ fn anas_ultimate_puts_nano_boost_on_the_ally_in_her_sights() {
         .expect("one caster line for one Nano Boost application");
     assert_eq!(raised.target, spawn.entity);
     assert_eq!(raised.audience, Some(vec![spawn.entity, FAR_ALLY]));
-    let voices =
-        VoiceCatalog::load(lucy_testkit::runtime_dir().join("data/game_voice_sets_174.json"))
-            .unwrap();
-    let voice = crate::voice_lines::VoiceState::default()
-        .answer(
-            voices.for_body(runtime.world.body.expect("Ana's body definition")),
-            spawn.entity,
-            raised,
-            frame,
-        )
+    let voice = runtime
+        .answer_criteria(raised, frame)
         .expect("the caster's retail voice set answers the graph's criterion");
     assert_eq!(
         (voice.speaker, voice.stimulus, voice.line, voice.audience),

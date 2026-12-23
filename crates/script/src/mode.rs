@@ -23,8 +23,9 @@ use crate::{
     vm::{
         ACTION_PARAMETERS, ActionOutcome, Component, DummyBot, EntityCreation, GameMessage,
         HealthChange, InitFault, MAX_INIT_WORK, MapRays, MessageEnd, PlayRequest, Root,
-        ScopeChange, ScopeSource, Site, Snapshot, TargetTagEffect, Unknowns, World,
+        ScopeChange, ScopeSource, Site, Snapshot, TargetTagEffect, Unknowns, VoiceRequest, World,
     },
+    voice_lines::VoiceState,
     wire::{Value, Variables},
 };
 use lucy_wire::entity::GAME_MODE_ENTITY;
@@ -34,6 +35,9 @@ use lucy_wire::entity::GAME_MODE_ENTITY;
 /// it to every entity that runs graphs on the server but the sender, whose
 /// own instances took it when it was sent (`lucy_sim::messages`).
 pub const EVERY_ENTITY: u32 = 0;
+
+/// The mode entity's definition.
+pub const GAME_MODE_DEFINITION: u64 = 0x0400_0000_0000_16b2;
 
 /// The ids of the entities the mode entity's graphs make
 /// ([`ModeScript::created`]): `CREATED_FIRST + n % CREATED_SPAN`, past the
@@ -307,6 +311,17 @@ impl World for ModeWorld {
 
     fn ruleset(&mut self, id: u32) -> Option<Value> {
         self.graphs.ruleset_value(id, 0, self.mode, self.ruleset)
+    }
+
+    /// How long the announcer's line is, whose voice the mode entity has
+    /// ([`crate::voice_lines`]; the Practice Range's `0BD6`): nobody says it
+    /// yet.
+    fn voice_stimulus(&mut self, _site: Site, request: VoiceRequest) -> Option<f64> {
+        if !request.targets.contains(&GAME_MODE_ENTITY) {
+            return None;
+        }
+        let set = self.graphs.voice_sets().for_body(GAME_MODE_DEFINITION);
+        VoiceState::default().length(set, &request)
     }
 
     /// The players' controllers and bodies relate as a player's world
@@ -1473,6 +1488,12 @@ impl ModeScript {
         let mut ends = std::mem::take(&mut self.routed_ends);
         ends.append(&mut self.world.ends);
         ends
+    }
+
+    /// Whether the mode entity's graphs hold the message `end` names to its
+    /// target now ([`Component::held_sends`]).
+    pub fn holds_send(&self, end: &MessageEnd) -> bool {
+        self.component.held_sends().contains(end)
     }
 
     /// The new parameters of the graphs' persistent sends that other

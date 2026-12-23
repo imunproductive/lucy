@@ -105,7 +105,9 @@ use lucy_wire::{commands::Command, entity::MAX_MOVEMENT_AXIS};
 
 pub const MAX_INIT_WORK: usize = 100_000;
 const MAX_PLUG_DEPTH: usize = 64;
-const MAX_EVENTS_PER_UPDATE: usize = 1000;
+/// The events of one due time an instance runs before the client stops it
+/// as a runaway (`0x7FF78AAA21F0`, below [`Vm::drain`]).
+const RUNAWAY_EVENTS: usize = 1000;
 /// Drain, tick and deferred rounds of one instance in one update
 /// (`MAX_INSTANCE_UPDATES` in `ow174/game/script/runtime.py`).
 const MAX_INSTANCE_UPDATES: usize = 1000;
@@ -1436,14 +1438,14 @@ pub trait World {
     /// default nothing listens.
     fn criteria(&mut self, _site: Site, _raised: RaisedCriteria) {}
 
-    /// A server-only `VoiceStimulus` state (`STU_40E05F6B`) began: the
-    /// server's voice system says the stimulus it names for its target
-    /// (`01CA` st46, the hero's elimination line `0008.078`; `0215` st28,
-    /// his line after a third kill `00C9.078`). The client never runs such
-    /// a state; it hears the line as ClientInVoice 27500. False: this world
-    /// plays none.
-    fn voice_stimulus(&mut self, _site: Site, _request: VoiceRequest) -> bool {
-        false
+    /// The line of a `VoiceStimulus` state (`STU_40E05F6B`) starts now: how
+    /// long it is, in seconds, by the target's voice set; none: no line
+    /// plays. A body and a controller say a server-only state's (`01CA`
+    /// st46, the hero's elimination line `0008.078`; `0215` st28, his line
+    /// after a third kill `00C9.078`), which the client hears as
+    /// ClientInVoice 27500 ([`crate::voice_lines`]).
+    fn voice_stimulus(&mut self, _site: Site, _request: VoiceRequest) -> Option<f64> {
+        None
     }
 
     /// A TrackStat action ran or a TrackStatTime state ended
@@ -1681,21 +1683,19 @@ pub struct RaisedCriteria {
     pub audience: Option<Vec<u32>>,
 }
 
-/// What a server-only `VoiceStimulus` state asks the voice system to say
-/// ([`World::voice_stimulus`]).
+/// The line a `VoiceStimulus` state asks for ([`World::voice_stimulus`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct VoiceRequest {
     /// `m_stimulus`: the voice stimulus (`078`).
     pub stimulus: u64,
     /// `m_targets`: whose voice set says it (the owner itself unevaluated).
     pub targets: Vec<u32>,
-    /// `m_B0263D2D`: how long after the state begins the line starts, in
-    /// seconds (the client's own run of the state waits this long:
-    /// `0x7FF789C53F70` keeps it at `+472`, the update at `0x7FF789C54090`
-    /// returns until it passed).
-    pub delay: f64,
     /// `m_297E0B63`, read as for a criteria ([`RaisedCriteria::audience`]).
     pub audience: Option<Vec<u32>>,
+    /// The world tick it starts at.
+    pub tick: u32,
+    /// The state is server-only.
+    pub server_only: bool,
 }
 
 /// An amount a graph added to stats ([`World::track_stat`]): TrackStat
@@ -2611,9 +2611,6 @@ pub enum InitFault {
         limit: usize,
         operation: &'static str,
     },
-    EventBudget {
-        instance: u16,
-    },
     PendingEvents {
         limit: usize,
     },
@@ -2667,12 +2664,6 @@ impl fmt::Display for InitFault {
                 write!(
                     f,
                     "statescript initialization work budget {limit} exhausted during {operation}"
-                )
-            }
-            Self::EventBudget { instance } => {
-                write!(
-                    f,
-                    "statescript initialization event budget exhausted in instance {instance}"
                 )
             }
             Self::PendingEvents { limit } => {
@@ -3243,6 +3234,12 @@ impl Component {
             }
             Ok(())
         })
+    }
+
+    /// The match placed the body (a revival at its spawn): its area
+    /// residencies are where it stands now (`vm/residency.rs`).
+    pub fn placed(&mut self, world: &mut impl World) -> Result<(), InitFault> {
+        self.run(erase(world), |vm| vm.refresh_area_residencies())
     }
 
     /// Native current/maximum and per-kind pool reads changed in this world.
@@ -3904,7 +3901,83 @@ enum Event {
     },
 }
 
+/// One event an instance ran, for the runaway line ([`Vm::drain`]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct EventTrace {
+    kind: &'static str,
+    /// The state index, or the entry's node position for an entry or a
+    /// message; 0 for the rest.
+    id: u16,
+    /// A message's identifier; 0 for the rest.
+    message: u64,
+}
+
+impl fmt::Display for EventTrace {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.kind {
+            "message" => write!(f, "message {:016X} at node {}", self.message, self.id),
+            "entry" => write!(f, "entry node {}", self.id),
+            "exit" | "button" => f.write_str(self.kind),
+            kind => write!(f, "{kind} st{}", self.id),
+        }
+    }
+}
+
+/// How many of a runaway's last events its line names.
+const EVENT_TRACE: usize = 24;
+
+/// A runaway's last events, oldest first, a run of the same event once
+/// with its count, so a loop shows as its cycle.
+struct EventCycle<'a>(&'a [EventTrace]);
+
+impl fmt::Display for EventCycle<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let events = self.0;
+        let mut index = 0;
+        while index < events.len() {
+            let run = events[index..]
+                .iter()
+                .take_while(|event| **event == events[index])
+                .count();
+            if index != 0 {
+                f.write_str(", ")?;
+            }
+            write!(f, "{}", events[index])?;
+            if run > 1 {
+                write!(f, " x{run}")?;
+            }
+            index += run;
+        }
+        Ok(())
+    }
+}
+
 impl Event {
+    fn trace(&self) -> EventTrace {
+        let (kind, id, message) = match *self {
+            Self::Entry(position) => ("entry", position, 0),
+            Self::ExitInstance => ("exit", 0, 0),
+            Self::Begin(state) => ("begin", state, 0),
+            Self::Finish(state) => ("finish", state, 0),
+            Self::Abort(state) => ("abort", state, 0),
+            Self::Changed(state) => ("changed", state, 0),
+            Self::Reevaluate(state) => ("reevaluate", state, 0),
+            Self::Timer(state, _) => ("timer", state, 0),
+            Self::Button(_) => ("button", 0, 0),
+            Self::AbilityCheck(state) => ("ability check", state, 0),
+            Self::Check(state) => ("check", state, 0),
+            Self::ChaseReached(state) => ("chase reached", state, 0),
+            Self::AiMoveArrived(state) => ("ai move arrived", state, 0),
+            Self::Interception(state) => ("interception", state, 0),
+            Self::WatchChanged(state) => ("watch changed", state, 0),
+            Self::Rescope(state) => ("rescope", state, 0),
+            Self::Message {
+                position, message, ..
+            } => ("message", position, message),
+        };
+        EventTrace { kind, id, message }
+    }
+
     fn state(&self) -> Option<u16> {
         match *self {
             Self::Entry(_) | Self::ExitInstance | Self::Message { .. } | Self::Button(_) => None,
@@ -4268,12 +4341,26 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         Ok(())
     }
 
+    /// Run the instance's due events in order. The client
+    /// (`0x7FF78AAA21F0`) counts the events of one due time: past
+    /// [`RUNAWAY_EVENTS`] it says "Stopping runaway script" and exits the
+    /// instance (its vt+368, `0x7FF78AAA5240`: every state aborted, the
+    /// instance gone), and the rest of the component goes on. The line
+    /// here names the last events, so one session shows the loop.
     fn drain(&mut self, id: u16) -> Result<(), InitFault> {
+        let mut due = None;
         let mut events = 0;
-        while let Some(event) = self.machine.queues.pop_due(id, self.machine.now_ms) {
-            if events == MAX_EVENTS_PER_UPDATE {
-                return Err(InitFault::EventBudget { instance: id });
+        let mut recent = [EventTrace {
+            kind: "",
+            id: 0,
+            message: 0,
+        }; EVENT_TRACE];
+        while let Some((due_ms, event)) = self.machine.queues.pop_due(id, self.machine.now_ms) {
+            if due != Some(due_ms) {
+                due = Some(due_ms);
+                events = 0;
             }
+            recent[events % EVENT_TRACE] = event.trace();
             events += 1;
             self.spend("event dispatch")?;
             let key = |raw| StateKey { instance: id, raw };
@@ -4316,6 +4403,35 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 } => {
                     self.deliver(id, position, message, sender, parameters)?;
                 }
+            }
+            if events > RUNAWAY_EVENTS {
+                let Some(instance) = self.machine.snapshot.instances.get(&id) else {
+                    break;
+                };
+                let start = events % EVENT_TRACE;
+                let recent: Vec<_> = recent[start..]
+                    .iter()
+                    .chain(&recent[..start])
+                    .copied()
+                    .collect();
+                let mut states: Vec<_> = recent
+                    .iter()
+                    .filter(|event| !matches!(event.kind, "entry" | "message" | "exit" | "button"))
+                    .map(|event| event.id)
+                    .collect();
+                states.sort_unstable();
+                states.dedup();
+                tracing::warn!(
+                    target: "lucy::script",
+                    "stopping runaway script: entity {:08X} instance {id} (graph {:04X}) ran \
+                     more than {RUNAWAY_EVENTS} events at {due_ms} ms, in states {states:?}; \
+                     the last: {}",
+                    self.machine.snapshot.entity,
+                    instance.graph,
+                    EventCycle(&recent),
+                );
+                self.exit_instance(id)?;
+                break;
             }
         }
         Ok(())
@@ -4482,6 +4598,12 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 return Ok(());
             }
             if !self.message_filter_admits(id, node) {
+                // The sender's earlier message went with this one
+                // (`lucy_sim`'s `messages::deliver` drops its end).
+                let state = self.state(key).expect("active receiving state");
+                if state.tracked.iter().any(|held| held.entity == sender) {
+                    self.release_holder(key, node, sender)?;
+                }
                 return Ok(());
             }
             // The sender now holds it ([`Self::release_message`]).
@@ -4849,28 +4971,35 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             if !named {
                 continue;
             }
-            let state = self.state_mut(key).expect("active receiving state");
-            let selected_released = state.message_sender == Some(sender);
-            state.tracked.retain(|held| held.entity != sender);
-            let holders = state.tracked.len();
-            state.message_sender = state.tracked.first().map(|held| held.entity);
-            if let Some(rows) = self.machine.received.get_mut(&key) {
-                rows.retain(|(holder, _)| *holder != sender);
-            }
-            if collects(node) || selected_released {
-                self.write_held_message(
-                    key,
-                    node,
-                    selected_released && holders != 0 && configured(node, "m_586B4905"),
-                )?;
-            }
-            if holders != 0 {
-                continue;
-            }
-            self.machine.received.remove(&key);
-            self.exit_subgraph(key.instance, node, "m_452862E6", 1)?;
-            self.follow(key.instance, node, "m_33DA5163", Some(key), 0)?;
+            self.release_holder(key, node, sender)?;
         }
+        Ok(())
+    }
+
+    /// `sender` no longer holds its message to the receiving state `key`:
+    /// the next holder's takes its place, or the state goes back to idle.
+    fn release_holder(&mut self, key: StateKey, node: &Node, sender: u32) -> Result<(), InitFault> {
+        let state = self.state_mut(key).expect("active receiving state");
+        let selected_released = state.message_sender == Some(sender);
+        state.tracked.retain(|held| held.entity != sender);
+        let holders = state.tracked.len();
+        state.message_sender = state.tracked.first().map(|held| held.entity);
+        if let Some(rows) = self.machine.received.get_mut(&key) {
+            rows.retain(|(holder, _)| *holder != sender);
+        }
+        if collects(node) || selected_released {
+            self.write_held_message(
+                key,
+                node,
+                selected_released && holders != 0 && configured(node, "m_586B4905"),
+            )?;
+        }
+        if holders != 0 {
+            return Ok(());
+        }
+        self.machine.received.remove(&key);
+        self.exit_subgraph(key.instance, node, "m_452862E6", 1)?;
+        self.follow(key.instance, node, "m_33DA5163", Some(key), 0)?;
         Ok(())
     }
 

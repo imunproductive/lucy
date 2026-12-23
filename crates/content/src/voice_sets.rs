@@ -1,5 +1,6 @@
-//! Which voice lines a body can say: each hero and training bot body's voice
-//! set, read from `game_voice_sets_174.json` (derived from the install's
+//! Which voice lines an entity can say: the voice set of each hero and
+//! training bot body, of the entities their graphs make and of the mode
+//! entity, read from `game_voice_sets_174.json` (derived from the install's
 //! `STUVoiceSetComponent`, `05F` voice sets and `078` voice stimuli; see
 //! `lucy-assets` `voice_sets.rs`).
 //!
@@ -45,6 +46,9 @@ impl Criteria {
 pub struct Line {
     /// Its key in the set's `m_voiceLineGuids` (`076`), which 27500 names.
     pub key: u64,
+    /// How long its sound is, in seconds (the enUS recording's, as the
+    /// other languages' lengths differ); 0 without a sound.
+    pub seconds: f64,
     pub criteria: Option<Criteria>,
     /// It belongs to a conversation (`m_BD1B6F64`, `0D0`): an opening or a
     /// reply that makes sense only with the other heroes' lines.
@@ -146,6 +150,7 @@ impl VoiceCatalog {
                             .map(|line| {
                                 Ok(Line {
                                     key: guid_of(&line.key)?,
+                                    seconds: f64::from(line.ms) * 0.001,
                                     criteria: line.criteria.map(RawCriteria::read).transpose()?,
                                     conversation: !line.conversations.is_empty(),
                                 })
@@ -195,6 +200,8 @@ struct RawStimulus {
 #[derive(Deserialize)]
 struct RawLine {
     key: String,
+    #[serde(default)]
+    ms: u32,
     criteria: Option<RawCriteria>,
     #[serde(default)]
     conversations: Vec<String>,
