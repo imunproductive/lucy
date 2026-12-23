@@ -2627,6 +2627,7 @@ mod tests {
         assert_eq!(vitals.lock().unwrap().total(), 200.0);
         let change = AuraChange::Apply {
             source: None,
+            host: ENTITY,
             target: ENTITY,
             aura: 0x04a0_0000_0000_0191,
             instigator: 0xa000_0201,
@@ -3134,6 +3135,7 @@ mod tests {
             let landed = 130;
             let aura = AuraChange::Apply {
                 source: None,
+                host: ENTITY,
                 target: ENTITY,
                 aura: BIOTIC_GRENADE,
                 instigator: ANA,
@@ -3252,6 +3254,7 @@ mod tests {
             );
             let change = AuraChange::Apply {
                 source: None,
+                host: ENTITY,
                 target: ENTITY,
                 aura: 0x04a0_0000_0000_0000 | aura,
                 instigator: APPLIER,
@@ -3366,6 +3369,7 @@ mod tests {
         bot.set_target_candidates(&targets);
         let change = AuraChange::Apply {
             source: None,
+            host: ENTITY,
             target: ENTITY,
             aura: 0x04a0_0000_0000_0169,
             instigator: APPLIER,

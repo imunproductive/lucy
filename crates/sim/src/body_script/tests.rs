@@ -3606,6 +3606,7 @@ fn the_biotic_field_aura_heals_the_body_through_its_own_graph() {
     runtime
         .change_aura(&AuraChange::Apply {
             source: Some(source),
+            host: spawn.entity,
             target: spawn.entity,
             aura: 0x04a0_0000_0000_025f,
             instigator: FIELD,
@@ -3620,6 +3621,7 @@ fn the_biotic_field_aura_heals_the_body_through_its_own_graph() {
     runtime
         .change_aura(&AuraChange::Remove {
             source,
+            host: spawn.entity,
             target: spawn.entity,
         })
         .unwrap();
@@ -3698,6 +3700,7 @@ fn the_healing_orbs_aura_heals_an_ally_for_its_thrower() {
     runtime
         .change_aura(&AuraChange::Apply {
             source: Some(source),
+            host: spawn.entity,
             target: spawn.entity,
             aura: 0x04a0_0000_0000_02a1,
             instigator: ORB,
@@ -3709,6 +3712,7 @@ fn the_healing_orbs_aura_heals_an_ally_for_its_thrower() {
     runtime
         .change_aura(&AuraChange::Remove {
             source,
+            host: spawn.entity,
             target: spawn.entity,
         })
         .unwrap();
@@ -3774,6 +3778,7 @@ fn crossfade_follows_foreign_song_and_amp_changes() {
     runtime
         .change_aura(&AuraChange::Apply {
             source: Some(source),
+            host: spawn.entity,
             target: spawn.entity,
             aura: 0x04a0_0000_0000_00a4,
             instigator: LUCIO,
@@ -4103,6 +4108,147 @@ fn a_hurt_body_on_a_health_pack_asks_it_for_its_heal() {
         "{:?}",
         snapshot.assumptions
     );
+}
+
+/// Death Blossom and Deadeye put an aura on each enemy in reach whose graph
+/// runs on the shooter (ApplyAura's `m_3273B2AB`): one instance of `0045` or
+/// `01EE` for each enemy, in the shooter's own component, whose shots leave
+/// from him toward that enemy. An enemy who dies takes his instance along,
+/// and the ability's end the rest.
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog"]
+fn death_blossom_and_deadeye_run_an_instance_for_each_enemy_on_the_shooter() {
+    use lucy_wire::commands::FIRE;
+
+    const ABILITY_3: u32 = 0x20;
+    const REAPER: u64 = 0x02e0_0000_0000_0002;
+    const CASSIDY: u64 = 0x02e0_0000_0000_0042;
+    const NEAR: u32 = 0xa000_0401;
+    const SIDE: u32 = 0xa000_0501;
+    const TRAINING_BOT: u64 = 0x0400_0000_0000_1403;
+    const CHEST: u64 = 0x0dc0_0000_0000_0001;
+    let hitboxes = crate::hitboxes::HitboxCatalog::load(
+        lucy_testkit::runtime_dir().join("data/game_hitboxes_174.json"),
+    )
+    .unwrap();
+    let hardpoints = hitboxes.hardpoints(TRAINING_BOT).unwrap();
+    // The aura's graph, when the shooter fires (Deadeye locks on first), and
+    // when the first enemy dies.
+    for (hero, graph, fire_at, dies_at) in [
+        (REAPER, 0x0045, None, 80),
+        (CASSIDY, 0x01ee, Some(150), 130),
+    ] {
+        let full = Variables::from([(13024, Value::Bool(true))]);
+        let (mut runtime, spawn) = hero_body(hero, Some(full), None);
+        let [x, y, z] = spawn.pose.position;
+        let enemies = [(NEAR, [x + 1.0, y, z + 5.0]), (SIDE, [x - 2.0, y, z + 4.0])];
+        let bodies = |near_dead: bool| {
+            let mut bodies = vec![standing(
+                spawn.entity,
+                0,
+                spawn.controller,
+                spawn.pose.position,
+            )];
+            bodies.extend(enemies.map(|(entity, feet)| TargetCandidate {
+                dead: near_dead && entity == NEAR,
+                filter: crate::scene::body_filter(
+                    lucy_script::vm::BodyRole::Hero,
+                    0x100_0000,
+                    near_dead && entity == NEAR,
+                ),
+                health: Some(lucy_script::vitals::Vitals::new(600.0, 0.0, 0.0).health_snapshot()),
+                hardpoints: Some(Arc::clone(&hardpoints)),
+                ..standing(entity, 1, entity & !0xff, feet)
+            }));
+            bodies
+        };
+        runtime.set_target_candidates(&bodies(false));
+        let mover = Mover::new(
+            MoverSettings::default(),
+            Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+            spawn.pose.position,
+            0,
+            0x18,
+        )
+        .unwrap();
+        let running = |runtime: &PlayerBodyRuntime| {
+            let snapshot = runtime.snapshot().unwrap();
+            let mut targets: Vec<_> = snapshot
+                .instances
+                .values()
+                .filter(|instance| instance.graph == graph)
+                .map(|instance| instance.variables.get(&536).cloned())
+                .collect();
+            targets.sort_by_key(|target| format!("{target:?}"));
+            targets
+        };
+        let mut struck = BTreeSet::new();
+        for step in 1..=300 {
+            if step == dies_at {
+                assert_eq!(
+                    running(&runtime),
+                    [NEAR, SIDE].map(|enemy| Some(Value::Entity(enemy))),
+                    "{graph:04X}"
+                );
+                runtime.set_target_candidates(&bodies(true));
+            }
+            if step == dies_at + 15 {
+                assert_eq!(
+                    running(&runtime),
+                    [Some(Value::Entity(SIDE))],
+                    "{graph:04X}"
+                );
+            }
+            let buttons = if step == 30 {
+                ABILITY_3
+            } else if Some(step) == fire_at {
+                FIRE
+            } else {
+                0
+            };
+            let command = Command {
+                frame: spawn.frame + step,
+                buttons,
+                ..Command::default()
+            };
+            runtime.advance(command, &mover, BodyStep::Posed).unwrap();
+            for change in runtime.take_aura_changes() {
+                if change.host() == spawn.entity {
+                    runtime.change_aura(&change).unwrap();
+                } else {
+                    let AuraChange::Apply { aura, .. } = change else {
+                        continue;
+                    };
+                    assert_ne!(runtime.world.graphs.aura(aura).unwrap().graph, Some(graph));
+                }
+            }
+            for shot in runtime.take_shots(Some(command), &mover) {
+                let PosedShot::Hitscan(shot) = shot else {
+                    continue;
+                };
+                // The shot's line passes through an enemy's chest.
+                let enemy = enemies.iter().find(|(_, feet)| {
+                    let to: [f64; 3] =
+                        std::array::from_fn(|k| feet[k] + hardpoints[&CHEST][k] - shot.origin[k]);
+                    let length = to.iter().map(|part| part * part).sum::<f64>().sqrt();
+                    (0..3).all(|k| (shot.direction[k] - to[k] / length).abs() < 1e-5)
+                });
+                struck.extend(enemy.map(|&(entity, _)| entity));
+            }
+        }
+        // Reaper shot both before the first died; Cassidy only the living.
+        let expected: &[u32] = if graph == 0x0045 {
+            &[NEAR, SIDE]
+        } else {
+            &[SIDE]
+        };
+        assert_eq!(
+            struck.into_iter().collect::<Vec<_>>(),
+            expected,
+            "{graph:04X}"
+        );
+        assert_eq!(running(&runtime), [], "{graph:04X}");
+    }
 }
 
 /// Soldier: 76's Tactical Visor aims his rifle on the server as on his

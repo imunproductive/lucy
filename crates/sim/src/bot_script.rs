@@ -799,7 +799,7 @@ impl BotScripts {
     /// `lucy_script`: Biotic Grenade's `0267`, an ApplyAura's) at world
     /// tick `tick`; its changed frame goes to the clients as a live frame.
     pub(crate) fn change_aura(&mut self, change: &AuraChange, tick: u32) {
-        let entity = change.target();
+        let entity = change.host();
         let Some(slot) = self.slot(entity) else {
             return;
         };

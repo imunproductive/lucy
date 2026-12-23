@@ -1411,6 +1411,7 @@ mod tests {
         };
         let apply = |target| AuraChange::Apply {
             source: Some(source),
+            host: target,
             target,
             aura: 0x04a0_0000_0000_025f,
             instigator: FIELD_FIRST,
@@ -1465,7 +1466,11 @@ mod tests {
             }
             let auras = fields.take_auras();
             if !fields.take_ended().is_empty() {
-                let remove = |target| AuraChange::Remove { source, target };
+                let remove = |target| AuraChange::Remove {
+                    source,
+                    host: target,
+                    target,
+                };
                 assert_eq!(auras, [remove(SOLDIER), remove(ALLY)]);
                 ended = Some(tick - OPEN);
                 break;

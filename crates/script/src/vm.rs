@@ -3944,11 +3944,15 @@ struct Machine {
     hero_selects: BTreeMap<StateKey, hero_select::HeroLimits>,
     /// Motions started or ended since the mover took them.
     motions: Vec<Motion>,
-    /// The auras ApplyAura states elsewhere put on this body, by who put
-    /// them there: their instances (`vm/auras.rs`).
-    applied_auras: BTreeMap<AuraSource, u16>,
-    /// Mode-2 auras' reusable root instances, keyed by aura asset.
-    aura_instances: BTreeMap<u64, u16>,
+    /// The auras of ApplyAura states that run here, by who applied them
+    /// and the body they are on: their instances (`vm/auras.rs`).
+    applied_auras: BTreeMap<(AuraSource, u32), u16>,
+    /// Mode-2 auras' reusable root instances, by aura asset and the body
+    /// they are on.
+    aura_instances: BTreeMap<(u64, u32), u16>,
+    /// Where the auras this component's ApplyAura states put on a body run,
+    /// when not on the body.
+    aura_hosts: BTreeMap<(AuraSource, u32), u32>,
     /// The scope instances scope states elsewhere opened here, by who
     /// opened them: the instance and whether its state keeps it
     /// (`vm/scopes.rs`).

@@ -1477,6 +1477,7 @@ fn an_invincible_body_takes_a_hit_as_the_contact_its_barrier_aura_forwards() {
             state: 18,
             activation: 1,
         }),
+        host: body,
         target: body,
         aura: 0x04a0_0000_0000_00a2,
         instigator: ZARYA,
