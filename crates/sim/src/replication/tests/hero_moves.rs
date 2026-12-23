@@ -382,7 +382,9 @@ fn tracer_blinks_spends_charges_and_recalls() {
             .movement
             .position
     };
+    // Her client's predicted mover follows the records through all of it.
     while tracer.rewind().is_some() {
+        assert!(tracer.pose_waits(), "{}", tracer.frame - press);
         tracer.idle(1, open);
     }
     // 900 ms end within the 56th frame after the press.

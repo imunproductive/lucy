@@ -255,7 +255,11 @@ const RECORD_TAIL_MS: u32 = 250;
 /// A movement recorder (`STU_CF950CB5`, Recall's `001A` st4) samples the
 /// movement time of component 28, which his client's prediction does not
 /// advance: without records Recall has no path to go back along
-/// (TracerMovement.md).
+/// (TracerMovement.md). Its rewind (`STU_41B3FC2B`, st0), which begins in
+/// the frame the recorder ends, writes only that component on his client:
+/// his predicted mover follows the records, and shows again when the
+/// rewind ends. Without them it stood still, and the view jumped back to
+/// it.
 pub(crate) fn server_shows_owner_movement(
     snapshot: &Snapshot,
     graphs: &GraphStore,
@@ -265,7 +269,7 @@ pub(crate) fn server_shows_owner_movement(
     if modifiers.is_some_and(|modifiers| modifiers.scalars.values().any(Modifier::replaces_input)) {
         return true;
     }
-    const READERS: [&str; 2] = ["STU_4773DA56", "STU_CF950CB5"];
+    const READERS: [&str; 3] = ["STU_4773DA56", "STU_CF950CB5", "STU_41B3FC2B"];
     snapshot.instances.values().any(|instance| {
         let Some(graph) = graphs.graph(instance.graph) else {
             return false;
