@@ -300,10 +300,7 @@ fn dva_leaves_her_mech_where_it_stands_and_calls_a_new_one() {
 
     // Call Mech.
     play.wait(&server, &mut dva, 0.5);
-    eprintln!(
-        "SCRATCH before: {}",
-        server.bodies(MATCH).unwrap()[0].debug
-    );
+    eprintln!("SCRATCH before: {}", server.bodies(MATCH).unwrap()[0].debug);
     let pressed = server.now();
     play.hold(&server, &mut dva, 0.1, (ULTIMATE, false), |_, _| false);
     play.until(&server, &mut dva, ("a new mech", 4.0), in_mech);
