@@ -1570,7 +1570,7 @@ fn a_body_that_dies_raises_its_dead_flag() {
     assert!(runtime.component.owner_dead());
 }
 
-/// Death ends Reinhardt's Charge (`007D` rid90) and not Lúcio's Sound
+/// Death ends Moira's Coalescence (`1007` rid2) and not Lúcio's Sound
 /// Barrier (`073A` rid22, `m_E9420655` true): the only one of the game's
 /// 115 abilities that goes on.
 #[test]
@@ -1583,7 +1583,7 @@ fn death_stops_a_running_ability_but_not_sound_barrier() {
     };
 
     for (hero, graph, button, goes_on) in [
-        (0x02e0_0000_0000_0007, 0x007d, 0x08, false),
+        (0x02e0_0000_0000_01a2, 0x1007, 0x20, false),
         (0x02e0_0000_0000_0079, 0x073a, 0x20, true),
     ] {
         let (mut runtime, spawn) = hero_body(hero, None, None);
