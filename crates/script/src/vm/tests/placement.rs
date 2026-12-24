@@ -47,6 +47,8 @@ impl MapRays for Floor {
             normal: [0.0, 1.0, 0.0],
             entity: 0,
             surface: if self.no_placement { 0x10000 } else { 0 },
+            fraction,
+            shape: 0,
         }))
     }
 
@@ -86,6 +88,9 @@ fn selector(secondary: bool) -> Json {
         "m_9AC8B314":var(22, false), "m_40191117":var(23, false),
         "m_A7A6FBE7":var(24, false), "m_B747F285":var(25, false),
         "m_68FB80DA":var(26, false),
+        "m_2D3A077F":var(27, false), "m_3D226439":var(28, false),
+        "m_F6955E81":plug(&[(5, "m_inPlug")], &[]),
+        "m_425337C6":plug(&[(6, "m_inPlug")], &[]),
     });
     if secondary {
         fields["m_D14637AE"] = ray(7.0);
@@ -105,6 +110,20 @@ fn component(world: &mut Floor, secondary: bool) -> Component {
             }),
         )
     };
+    // How often the confirmation followed a plug.
+    let count = |position, id| {
+        node(
+            position,
+            "STUStatescriptActionSetVar",
+            None,
+            json!({
+                "m_out_Var":var(id, false),
+                "m_value":{"$":"STU_919FD47C","m_expression":{
+                    "$":"STUConfigVarExpressionData","m_opcodes":[8,0,6,0,23,0],
+                    "m_dynamicVars":[var(id, false)],"m_D99EF254":[1.0]}},
+            }),
+        )
+    };
     let graphs = store(vec![graph(
         42,
         vec![
@@ -113,12 +132,16 @@ fn component(world: &mut Floor, secondary: bool) -> Component {
             message(2, "m_6647ED22"),
             message(3, ABORT_PLUG),
             message(4, "m_beginPlug"),
+            count(5, 30),
+            count(6, 31),
         ],
         json!([1]),
         json!([0, 2, 3, 4]),
     )]);
     let mut root = Root::new(1, 42);
     root.variables.insert(20, Value::Vector([99.0; 3]));
+    root.variables.insert(30, Value::Float(0.0));
+    root.variables.insert(31, Value::Float(0.0));
     Component::start(
         Arc::new(graphs),
         42,
@@ -190,6 +213,63 @@ fn selector_outputs_keep_geometry_but_distinguish_a_miss_from_a_blocked_placemen
             Value::Entity(0),
         ]
     );
+}
+
+#[test]
+fn a_confirmation_writes_the_spot_searched_not_the_drawn_preview() {
+    for blocked in [false, true] {
+        let mut world = Floor {
+            blocked,
+            ..Floor::default()
+        };
+        let mut component = component(&mut world, true);
+        // The preview shows the second ray's floor, x = 7.
+        assert_eq!(values(&component)[0], Value::Vector([7.0, 0.0, 4.0]));
+        message(&mut component, &mut world, 2);
+        let variables = &component.snapshot().unwrap().instances[&1].variables;
+        let confirmed = [27, 28].map(|id| variables.get(&id).cloned());
+        if blocked {
+            assert_eq!(confirmed, [None, None], "a rejection writes nothing");
+        } else {
+            assert_eq!(
+                confirmed,
+                [Some(Value::Vector([3.0, 0.0, 4.0])), Some(Value::Entity(0))]
+            );
+        }
+    }
+}
+
+#[test]
+fn a_confirmation_follows_success_or_rejection_once_per_begin() {
+    // Every hit has room or not: the retained result picks the plug.
+    for (blocked, expected) in [(false, [1.0, 0.0]), (true, [0.0, 1.0])] {
+        let mut world = Floor {
+            blocked,
+            ..Floor::default()
+        };
+        let mut component = component(&mut world, false);
+        let counts = |component: &Component| {
+            let snapshot = component.snapshot().unwrap();
+            [30, 31].map(|id| snapshot.instances[&1].variables[&id].clone())
+        };
+        assert_eq!(counts(&component), [0.0; 2].map(Value::Float));
+        // The byte's edge fires it; the world changing after doesn't.
+        message(&mut component, &mut world, 2);
+        world.blocked = !blocked;
+        message(&mut component, &mut world, 2);
+        assert_eq!(counts(&component), expected.map(Value::Float));
+        // Ended, it takes no confirmation; begun again it takes one more.
+        world.blocked = blocked;
+        message(&mut component, &mut world, 3);
+        message(&mut component, &mut world, 2);
+        assert_eq!(counts(&component), expected.map(Value::Float));
+        message(&mut component, &mut world, 4);
+        message(&mut component, &mut world, 2);
+        assert_eq!(
+            counts(&component),
+            expected.map(|count| Value::Float(2.0 * count))
+        );
+    }
 }
 
 #[test]

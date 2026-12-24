@@ -1613,6 +1613,7 @@ impl<'a> SnapshotEncoder<'a> {
                                     state.kind,
                                     StateKind::Ray
                                         | StateKind::Placement { .. }
+                                        | StateKind::PlacementProbe { .. }
                                         | StateKind::FreePlace(_)
                                 )
                             })
@@ -1698,6 +1699,7 @@ impl<'a> SnapshotEncoder<'a> {
                     | (StateKind::Ray, 0..=3)
                     | (StateKind::Anim, 0..=12)
                     | (StateKind::Placement { .. }, 0..=6)
+                    | (StateKind::PlacementProbe { .. }, 0..=3)
                     | (StateKind::FreePlace(_), 0..=1) => true,
                     _ => return Err(invalid()),
                 },
@@ -3194,6 +3196,7 @@ fn state_payload(
             // st79/st80 were the server's values a round trip late
             // (`refs/reports/Doomfist.md` §15).
             | StateKind::Ray
+            | StateKind::PlacementProbe { .. }
             | StateKind::WallCheck
             // StateCreateEntity (record #1699, reader nullsub): the entity
             // it made goes to the clients as an entity of its own.
@@ -3228,7 +3231,7 @@ fn state_payload(
         (StateKind::Landing, Some("none+u8")) => {
             StatePayload::from([("value".into(), Value::Integer(0))])
         }
-        (StateKind::Placement { frozen, .. }, Some("none+u8")) => {
+        (StateKind::Placement { frozen, .. } | StateKind::PlacementPrompt { frozen }, Some("none+u8")) => {
             StatePayload::from([("value".into(), Value::Integer(i64::from(frozen)))])
         }
         // Shockwave (`STU_01D67FA0`, Doomfist's slam `0B27` st44,

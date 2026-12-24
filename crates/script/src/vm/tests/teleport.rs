@@ -89,6 +89,8 @@ impl MapRays for Shaft {
                     normal: [0.0, 1.0, 0.0],
                     entity: 0,
                     surface: 0,
+                    fraction: (from - y) / (from - to),
+                    shape: 0,
                 }),
         )
     }

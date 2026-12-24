@@ -175,12 +175,23 @@ const ASSUMED_NO_OPS: &[&str] = &[
     "STU_7947FBE4",
     "STU_5B025A5D",
     "STU_8A8255AF",
+    // Server-only (no registration of its own): three numbers
+    // (`m_2B82763B`, `m_22248C37`, `m_5C22817C`) for `m_targets`, always
+    // itself. On the deployables, the RIP-Tire and D.Va's mech, mostly from
+    // their entry; the first two grow with Torbjörn's turret's level
+    // (`1688` rid70/rid72/rid73: 0.25/0.4, 0.5/0.6, 1/1). Meaning unknown.
+    "STU_A90C5991",
 ];
 
 /// Melee's states (graph 0043): knockback and three unnamed ones. The client
 /// reads them as on/off only ("none" codec); the server doesn't run their
 /// effect yet, like the Python VM.
 const ASSUMED_INERT_STATES: &[&str] = &[
+    // Both Teleporter ends' test for solid geometry in the actor's body
+    // (`157D` rid52, `158E` rid53): server-only (no registration of its
+    // own), and it never fires here. docs/dev/loose-ends.md, "Deployables
+    // aren't crushed by moving geometry".
+    "STU_57BDCAB6",
     "STU_23A00A53",
     "STU_0A6BE10E",
     "STUStatescriptStatePhysicsExplosion",
@@ -308,7 +319,22 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                         continue;
                     }
                     if target.class == "STU_43DB06B1" && input == "m_6647ED22" {
-                        self.freeze_placement(key);
+                        self.confirm_placement(key, target, depth + 1)?;
+                        taken = true;
+                        continue;
+                    }
+                    if target.class == "STU_4C96470A"
+                        && !landing::is_landing(target)
+                        && input == "m_6647ED22"
+                    {
+                        self.confirm_placement_prompt(key, target, depth + 1)?;
+                        taken = true;
+                        continue;
+                    }
+                    if matches!(target.class.as_str(), "STU_6C7C71D8" | "STU_41484EE1")
+                        && input == "m_C721B06C"
+                    {
+                        self.input_placement_probe(key, target, depth + 1)?;
                         taken = true;
                         continue;
                     }
@@ -1282,8 +1308,9 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             // [INFERENCE] Only Lucy's explicit collapsed firing host admits
             // these no-remote-index AI states (`0B92` positions 6 and 16).
             // E88BA88B has NO own client registration: its inherited base160,
-            // all-null empty codec proves no retail-server behavior. Keep only
-            // base plugs/lifetime; native Rust already supplies firing/aim.
+            // all-null empty codec proves no retail-server behavior. Keep
+            // base plugs/lifetime and the direction it aims along
+            // (`Component::ai_facing`); native Rust supplies the firing.
             // Their authored client/server flags still make is_networked()
             // true; the absent remote index is the transport boundary here.
             "STU_E88BA88B" | "STU_066B4605"
@@ -1393,7 +1420,9 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             interception::CLASS => StateKind::Interception,
             "STU_FBFF5DE7" => StateKind::WallCheck,
             "STU_96F571ED" => StateKind::AreaResidency,
-            "STU_4C96470A" => StateKind::Landing,
+            "STU_4C96470A" if landing::is_landing(node) => StateKind::Landing,
+            "STU_4C96470A" => StateKind::PlacementPrompt { frozen: 0 },
+            "STU_6C7C71D8" | "STU_41484EE1" => StateKind::PlacementProbe { values: [0; 4] },
             "STU_C3CA88AA" => StateKind::FreePlace(teleport::FreePlace::default()),
             "STU_746F8777" => StateKind::Teleport(teleport::Teleport::default()),
             "STU_43DB06B1" => StateKind::Placement {
@@ -1534,6 +1563,15 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                     &node.class,
                     "[INFERENCE] collapsed AI-host lifetime",
                 );
+                // Read at the begin only: `0B92` pos6 names #7139, which its
+                // pos11 sets once, before the state can start.
+                let direction = field(&node.fields, "m_EDA78B80");
+                if node.class == "STU_E88BA88B" && !direction.is_null() {
+                    if let Some(Value::Vector(direction)) = self.evaluate(id, node, direction, None)
+                    {
+                        self.machine.ai_facings.insert(key, direction);
+                    }
+                }
             }
             StateKind::Plain if node.class == "STU_066B4605" => {
                 // The absent AI relation finishes through the current clock's event queue.
@@ -1637,6 +1675,8 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             StateKind::WallCheck => self.begin_wall_check(key, node)?,
             StateKind::AreaResidency => self.begin_area_residency(key, node)?,
             StateKind::Landing => self.begin_landing(key, node)?,
+            StateKind::PlacementPrompt { .. } => self.begin_placement_prompt(key),
+            StateKind::PlacementProbe { .. } => self.begin_placement_probe(key, node, depth)?,
             StateKind::Placement { .. } => self.begin_placement(key, node, depth)?,
             StateKind::FreePlace(_) => self.begin_free_place(key, node, depth)?,
             StateKind::Teleport(_) => self.begin_teleport(key, node)?,
