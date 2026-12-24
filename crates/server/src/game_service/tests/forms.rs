@@ -335,14 +335,16 @@ fn dva_leaves_her_mech_where_it_stands_and_calls_a_new_one() {
         flat(left, stood) < 0.05,
         "she left at {left:?}, the mech at {stood:?}"
     );
-    // Until just before its blast, which ends it.
-    play.wait(&server, &mut dva, 3.0);
-    let mut gaps = mech_gaps(&server, mech);
+    // The blast comes 3 s after the press (`0B2F` st6); it goes 0.3 s later.
+    play.wait(&server, &mut dva, 2.8);
     assert_eq!(enemy_health(&server), Some([200.0, 200.0]));
+    play.until(&server, &mut dva, ("the blast", 0.4), |server, _| {
+        enemy_health(server) == Some([0.0, 200.0])
+    });
+    let mut gaps = mech_gaps(&server, mech);
     play.until(&server, &mut dva, ("the mech's end", 5.0), |_, dva| {
         destroyed(dva, mech)
     });
-    assert_eq!(enemy_health(&server).map_or(0.0, |[health, _]| health), 0.0);
     assert_eq!(
         server.bodies(MATCH).unwrap()[0].health_totals,
         Some([150.0, 150.0]),

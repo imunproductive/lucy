@@ -1109,16 +1109,21 @@ impl World for PlayerWorld {
             .map(|point| point.is_some())
     }
 
-    /// The body's team from its filter bits, and its controller's; the
-    /// others' as listed.
+    /// The body's team from its filter bits; the others' as listed. Its
+    /// controller without a listed body (a free-for-all lists none) has
+    /// the body's.
     fn entity_team(&self, site: Site, entity: u32) -> Option<i64> {
         if !self.is_player_site(site) {
             return None;
         }
-        if entity == self.entity || (valid_entity(entity) && entity == self.controller) {
-            return Some(team_from_filter(self.body_filter));
+        let own = team_from_filter(self.body_filter);
+        if entity == self.entity {
+            return Some(own);
         }
-        crate::vm::listed_team(self.targets.as_deref()?, entity)
+        self.targets
+            .as_deref()
+            .and_then(|bodies| crate::vm::listed_team(bodies, entity))
+            .or_else(|| (valid_entity(entity) && entity == self.controller).then_some(own))
     }
 
     fn target_candidates(&self, site: Site) -> Option<&[TargetCandidate]> {
