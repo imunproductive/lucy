@@ -1593,7 +1593,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 self.register_tick(key, self.machine.now_ms);
             }
             StateKind::AiMove => self.resolve_ai_move(key, node),
-            StateKind::Recorder => self.begin_recorder(key, node, depth)?,
+            StateKind::Recorder => self.begin_recorder(key, node)?,
             StateKind::Rewind { .. } => self.begin_rewind(key, node)?,
             StateKind::WaitFrames { .. } => self.arm_frame_wait(key, node)?,
             StateKind::AiCandidate { .. } => {

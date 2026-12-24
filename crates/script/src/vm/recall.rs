@@ -7,12 +7,12 @@ use lucy_physics::mover::{
 };
 
 impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W> {
-    pub(super) fn begin_recorder(
-        &mut self,
-        key: StateKey,
-        node: &Node,
-        depth: usize,
-    ) -> Result<(), InitFault> {
+    /// The begin writes the state's handle to its variable
+    /// (`0x7FF789BA2160` → `0x7FF78AAB4A10`), a value and no link, so it
+    /// stays when the state ends: the rewind looks its recorder up by it
+    /// every frame (`0x7FF789BB2660`) after that state has ended, on her
+    /// client too.
+    pub(super) fn begin_recorder(&mut self, key: StateKey, node: &Node) -> Result<(), InitFault> {
         let (Some(seconds), Some(rate)) = (
             self.movement_number(key.instance, node, field(&node.fields, "m_9943A997"), 10.0),
             self.movement_number(key.instance, node, field(&node.fields, "m_4EBED643"), 10.0),
@@ -34,32 +34,13 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             key: identity,
             config,
         });
-        let target = match expr::lvalue(field(&node.fields, "m_1DEF59FA")) {
-            Ok(Some(target)) => source_key(key.instance, target),
-            Ok(None) => return Ok(()),
-            Err(error) => {
-                self.report(self.site(key.instance, node), Issue::Expression(error));
-                return Ok(());
-            }
+        let handle = Value::Handle {
+            kind: 2,
+            instance: u32::from(key.instance),
+            state: key.raw,
+            extra: 0,
         };
-        self.state_mut(key)
-            .expect("active recorder")
-            .linked_variable = Some(target);
-        self.insert_link(
-            target,
-            VariableLink {
-                state: key,
-                priority: LINK_PRIORITY,
-                stack: false,
-                output: LinkValue::Fixed(Value::Handle {
-                    kind: 2,
-                    instance: u32::from(key.instance),
-                    state: key.raw,
-                    extra: 0,
-                }),
-            },
-            depth,
-        )
+        self.put(key.instance, node, "m_1DEF59FA", handle)
     }
 
     /// The recorders of an instance that goes. The state's own end keeps

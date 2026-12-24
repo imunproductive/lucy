@@ -73,9 +73,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 self.exit_subgraph(id, node, "m_underSubgraphPlug", depth + 1)?;
                 self.unlink_single_output(key, depth + 1)?;
             }
-            StateKind::CosmeticEntity | StateKind::Recorder => {
-                self.unlink_single_output(key, depth + 1)?;
-            }
+            StateKind::CosmeticEntity => self.unlink_single_output(key, depth + 1)?,
             StateKind::Anim => {
                 self.machine.animations.remove(&key);
                 if let Some(events) = self.machine.animation_events.as_mut() {

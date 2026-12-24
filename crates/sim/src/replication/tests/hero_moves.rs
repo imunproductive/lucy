@@ -382,7 +382,9 @@ fn tracer_blinks_spends_charges_and_recalls() {
             .movement
             .position
     };
+    // Her client's predicted mover follows the records through all of it.
     while tracer.rewind().is_some() {
+        assert!(tracer.pose_waits(), "{}", tracer.frame - press);
         tracer.idle(1, open);
     }
     // 900 ms end within the 56th frame after the press.
@@ -420,6 +422,37 @@ fn tracer_blink_stops_at_a_wall() {
     assert!(moved < 6.0, "{moved}");
     assert!((moved - expected).abs() < 0.05, "{moved} vs {expected}");
     assert_eq!(tracer.charges(), 2);
+}
+
+/// A Blink out of a jump into the narrow spot by Hanamura's first arch, as
+/// played (2026-12-23, frames 14047 to 14059 of
+/// `refs/evidence/PharahEmote/tracer-2/12-air-blink-into-a-wall-3`): her
+/// feet where her client had them.
+#[test]
+#[ignore = "requires the derived 104319 data and the Hanamura collision"]
+fn tracer_blinks_out_of_a_jump_into_a_narrow_spot_as_her_client_did() {
+    let mut tracer = Player::on_hanamura(TRACER, [23.0, 0.0, 5.5], 0);
+    let play = |tracer: &mut Player, frames: u32, buttons: u32, forward: i8| {
+        for _ in 0..frames {
+            tracer.step(Command {
+                buttons,
+                forward,
+                ..Command::default()
+            });
+        }
+        tracer.position()
+    };
+    play(&mut tracer, 6, JUMP, 0);
+    play(&mut tracer, 3, 0, 0);
+    assert_eq!(play(&mut tracer, 1, BLINK, 0), [23.0, 0.713_867_187_5, 5.5]);
+    assert_eq!(
+        play(&mut tracer, 1, BLINK, 127),
+        [22.811_523_437_5, 1.400_390_625, 12.979_492_187_5]
+    );
+    assert_eq!(
+        play(&mut tracer, 1, BLINK, 127),
+        [22.811_523_437_5, 1.395_507_812_5, 12.990_234_375]
+    );
 }
 
 /// The target of Widowmaker's grapple pull (`005A` st1, a `MoveTo` with

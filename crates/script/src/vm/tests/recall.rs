@@ -117,27 +117,30 @@ fn recall_recorder_publishes_a_live_kind_two_handle_and_its_authored_sampling() 
         }
         motions => panic!("{motions:?}"),
     };
-    assert_eq!(
+    let handle = |component: &Component| {
         component.resolved_variable(
             1,
             Variable {
                 scope: Scope::Entity,
-                id: 29347
-            }
-        ),
-        Some(Value::Handle {
-            kind: 2,
-            instance: 1,
-            state: 4,
-            extra: 0
-        })
-    );
+                id: 29347,
+            },
+        )
+    };
+    let recorder = Some(Value::Handle {
+        kind: 2,
+        instance: 1,
+        state: 4,
+        extra: 0,
+    });
+    assert_eq!(handle(&component), recorder);
     component
         .queue_message(1, STOP_RECORDER, Variables::new())
         .unwrap();
     component.run_now(&mut EmptyWorld).unwrap();
-    // The state's end leaves the recording alone; it goes with its instance.
+    // The state's end leaves the recording and its handle alone; the
+    // recording goes with its instance.
     assert!(!component.snapshot().unwrap().instances[&1].states[&4].active);
+    assert_eq!(handle(&component), recorder);
     assert_eq!(component.take_motions(), []);
     component.destroy_instance(1, &mut EmptyWorld).unwrap();
     assert_eq!(
