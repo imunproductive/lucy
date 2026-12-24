@@ -55,6 +55,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1 = "0.10"
 sha2 = "0.10"
+smallvec = { version = "1", features = ["const_generics"] }
 tempfile = "3"
 toml = "1.2.1"
 tracing = "0.1.44"

@@ -140,7 +140,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             StateKind::HeroSelect => {
                 self.machine.hero_selects.remove(&key);
             }
-            StateKind::Rewind { .. } => self.machine.motions.push(Motion::EndRewind { finished }),
+            StateKind::Rewind { .. } => self.end_rewind(id, node),
             StateKind::Status => {
                 self.world.set_status(self.site(id, node), None);
             }
@@ -367,15 +367,20 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                     _ => None,
                 })
                 .collect();
-            if self.machine.snapshot.instances[&id]
+            let rewinds: Vec<_> = self.machine.snapshot.instances[&id]
                 .states
-                .values()
-                .any(|state| state.active && matches!(state.kind, StateKind::Rewind { .. }))
-            {
-                self.machine
-                    .motions
-                    .push(Motion::EndRewind { finished: false });
+                .iter()
+                .filter(|(_, state)| state.active && matches!(state.kind, StateKind::Rewind { .. }))
+                .map(|(&raw, _)| raw)
+                .collect();
+            for raw in rewinds {
+                let node = self
+                    .graph(id)
+                    .state(usize::from(raw))
+                    .expect("active rewind");
+                self.end_rewind(id, node);
             }
+            self.drop_recorders(id);
             // What its live states hold on the world lets go, as when they
             // end ([`Self::end`]): a scope instance closed from outside
             // (the Immortality Field's floor `1763` on a body, when the

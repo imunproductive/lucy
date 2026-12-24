@@ -21,6 +21,7 @@ mod placement;
 mod placement_probes;
 mod placement_prompt;
 mod rays;
+mod recall;
 mod track;
 mod voice;
 

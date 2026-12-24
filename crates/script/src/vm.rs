@@ -36,6 +36,7 @@ mod play;
 mod pools;
 mod presenter;
 mod rays;
+mod recall;
 mod residency;
 mod scopes;
 mod shockwave;
@@ -1866,19 +1867,31 @@ pub struct AiMoveRequest {
     pub target: [f64; 3],
 }
 
-/// A movement of the body's own that the graphs start and the mover carries out
-/// ([`Component::take_motions`]). No Python reference modelled these; the
-/// meaning of the authored values is an assumption, recorded at each node.
+/// Native movement actions handed from the authored graphs to the mover
+/// ([`Component::take_motions`]). State movement rows use their own API.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Motion {
-    /// Tracer's Blink (`STU_A807207A`): `distance` metres along the movement
-    /// input over `seconds`.
-    Dash { distance: f64, seconds: f64 },
-    /// Recall's rewind (`STU_41B3FC2B`) began: back along the last `seconds`
-    /// of the path over `duration` seconds.
-    Rewind { seconds: f64, duration: f64 },
-    /// The rewind state ended: finished (the path is done) or aborted.
-    EndRewind { finished: bool },
+    /// C3C810's kind4 ACTION, identified by its full owner start frame.
+    Blink {
+        key: lucy_physics::mover::MoveKey,
+        start_frame: u32,
+        config: lucy_physics::mover::blink::Blink,
+    },
+    /// The recorder state begins. Its samples stay when it ends and go on
+    /// when it begins again.
+    Record {
+        key: lucy_physics::mover::MoveKey,
+        config: lucy_physics::mover::recorder::Recording,
+    },
+    /// The recorder's instance is gone, its samples with it.
+    EndRecord { key: lucy_physics::mover::MoveKey },
+    /// Recall uses the referenced recorder's cursor and authored easing.
+    Rewind {
+        key: lucy_physics::mover::MoveKey,
+        config: lucy_physics::mover::recorder::RewindConfig,
+    },
+    /// 7FE0E0 reevaluates the authored lookback on either kind of end.
+    EndRewind { seconds: f32 },
     /// An element of a velocity action (`STU_FF3471E9`) for the next pose.
     Velocity(VelocityElement),
 }
@@ -2125,6 +2138,8 @@ pub enum StateKind {
     /// An AI movement state (`STU_ECAEE401`): the point its move goal names
     /// for the server's walker, in [`Component::ai_move_requests`].
     AiMove,
+    /// `CF950CB5`: native 10 Hz movement recorder, with its output handle.
+    Recorder,
     /// Recall's rewind (`STU_41B3FC2B`): finishes after its duration; its
     /// begin and end are [`Motion`]s for the mover. Its frames carry when it
     /// ends (ms) and the frames of history it rewinds along.
@@ -3660,7 +3675,13 @@ impl Component {
             .collect()
     }
 
-    /// The dashes and rewinds begun or ended since the last call, in order,
+    /// Native movement events awaiting the mover. The authoritative health
+    /// history hook inspects Recall after its authored on-begin graph ran.
+    pub fn pending_motions(&self) -> &[Motion] {
+        &self.machine.motions
+    }
+
+    /// The movements of its own begun or ended since the last call, in order,
     /// for the mover.
     pub fn take_motions(&mut self) -> Vec<Motion> {
         std::mem::take(&mut self.machine.motions)
@@ -4171,6 +4192,9 @@ struct Machine {
     ai_facings: BTreeMap<StateKey, [f64; 3]>,
     /// The running HeroSelect states' hero limits (`vm/hero_select.rs`).
     hero_selects: BTreeMap<StateKey, hero_select::HeroLimits>,
+    /// The recorders begun in the instances that run, ended or not; the
+    /// mover owns their samples.
+    recorders: BTreeMap<StateKey, lucy_physics::mover::MoveKey>,
     /// Motions started or ended since the mover took them.
     motions: Vec<Motion>,
     /// The auras of ApplyAura states that run here, by who applied them

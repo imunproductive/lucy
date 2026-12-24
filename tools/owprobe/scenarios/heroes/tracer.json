@@ -27,6 +27,52 @@
    ]
   },
   {
+   "name": "Three Blinks and one in the air",
+   "input": "wait 500ms; right 200ms; right+ability1 50ms; back 300ms; back+ability1 50ms; wait 300ms; left+jump 100ms; left 200ms; left+ability1 50ms; wait 1500ms",
+   "seconds": 4,
+   "shots": [
+    2.0
+   ]
+  },
+  {
+   "name": "Blink into a wall",
+   "at": [
+    24.0,
+    0.0,
+    4.0
+   ],
+   "input": "wait 500ms; walk 100ms; walk+ability1 50ms; wait 1500ms",
+   "seconds": 3,
+   "shots": [
+    1.0
+   ]
+  },
+  {
+   "name": "Blink along a slanted wall",
+   "facing": [
+    0.866,
+    0.0,
+    -0.5
+   ],
+   "input": "wait 500ms; walk 100ms; walk+ability1 50ms; wait 1500ms",
+   "seconds": 3,
+   "shots": [
+    1.0
+   ]
+  },
+  {
+   "name": "Recall after damage",
+   "cue": [
+    "Wait(2, Ignore Condition);",
+    "Damage(Event Player, Null, 60);"
+   ],
+   "input": "wait 1500ms; walk 1500ms; ability2 100ms; wait 2500ms",
+   "seconds": 6,
+   "shots": [
+    3.6
+   ]
+  },
+  {
    "name": "Recall",
    "input": "walk 1s; wait 500ms; ability2 100ms; wait 2500ms",
    "seconds": 5,
