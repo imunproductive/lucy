@@ -3774,6 +3774,7 @@ mod tests {
                 .unwrap();
         let volley = crate::combat::DirectHitVolley::new(lucy_script::vm::ShotEvent {
             entity: 0xa000_0101,
+            creator: 0xa000_0101,
             instance: 3,
             graph: 0x1513,
             raw_state: 38,

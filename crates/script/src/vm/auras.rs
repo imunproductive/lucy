@@ -69,8 +69,8 @@
 //! "while listed" part: the auras of 28 uses have 0 s and graphs that never
 //! end (Biotic Field `0258` st7 → `025F` → `0B3C`: a heal rate while the
 //! body is in the field), and Nano Boost's (`0B9E` st12 → `0269`) has
-//! 99999 s, so the state's end must take it off. `m_6D7701B7`
-//! (`STU_2B2E2F6D` of the owner, kind 2; `0CCC`, `1100`) is not read.
+//! 99999 s, so the state's end must take it off. `m_6D7701B7` (in `0CCC`
+//! and `1100` the creator of the owner's shot) is not read.
 //! The aura goes to the target's own component through the match
 //! ([`World::change_aura`]); the same body can be the target.
 
@@ -234,6 +234,14 @@ impl Component {
 }
 
 impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
+    /// The instance's `#27`: written, else the entity it was created with.
+    pub(super) fn creator_of(&self, id: u16) -> u32 {
+        match self.machine.value(VarKey::Instance(id, CREATOR), None) {
+            Value::Null => self.source_of(id),
+            written => expr::to_entity(&written).unwrap_or(0),
+        }
+    }
+
     /// Each "aura applied" entry of the new instance takes the instigator,
     /// the creator and its parameters, then runs.
     fn start_aura(
@@ -340,10 +348,7 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
                     .and_then(|value| expr::to_entity(&value))
                     .filter(|&entity| expr::valid_entity(entity)),
             };
-            let creator = match self.machine.value(VarKey::Instance(id, CREATOR), None) {
-                Value::Null => self.source_of(id),
-                written => expr::to_entity(&written).unwrap_or(0),
-            };
+            let creator = self.creator_of(id);
             if !field(&node.fields, "m_6D7701B7").is_null() {
                 self.assume(site, "STU_431F3FCC m_6D7701B7", "not read");
             }

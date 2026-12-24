@@ -1438,6 +1438,7 @@ fn a_projectile_deals_with_the_modifiers_of_its_launch() {
 fn rifle_source() -> ShotEvent {
     ShotEvent {
         entity: SHOOTER.source,
+        creator: SHOOTER.source,
         instance: 1,
         graph: 0x0b94,
         raw_state: 0,
@@ -1667,6 +1668,7 @@ fn zero_amount_healing_hits_deliver_aura_without_enemy_damage_or_combat_credit()
 fn direct_force_event() -> ShotEvent {
     ShotEvent {
         entity: SHOOTER.source,
+        creator: SHOOTER.source,
         instance: 3,
         graph: 0x1513,
         raw_state: 38,

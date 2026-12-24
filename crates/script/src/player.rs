@@ -253,6 +253,9 @@ pub struct PlayerWorld {
     /// component) and optional projectile source. None for a possessed body.
     pub actor_owner: Option<u32>,
     pub projectile_shooter: Option<u32>,
+    /// The creator of the script that shot it
+    /// ([`EntityRelation::ShotCreator`]).
+    pub shot_creator: Option<u32>,
     pub projectile_speed: f64,
     entity_changes: Vec<EntityChange>,
     created_entities: BTreeMap<u32, [f64; 3]>,
@@ -1194,6 +1197,7 @@ impl World for PlayerWorld {
             return match relation {
                 EntityRelation::Owner => self.actor_owner,
                 EntityRelation::Shooter => Some(self.projectile_shooter.unwrap_or(0)),
+                EntityRelation::ShotCreator => Some(self.shot_creator.unwrap_or(0)),
                 EntityRelation::Controller | EntityRelation::CurrentPossessor => Some(0),
                 _ => crate::vm::listed_relation(self.targets.as_deref()?, relation, entity),
             };
@@ -1399,6 +1403,7 @@ impl PlayerWorld {
             knockbacks: Vec::new(),
             actor_owner: None,
             projectile_shooter: None,
+            shot_creator: None,
             projectile_speed: 1.0,
             entity_changes: Vec::new(),
             created_entities: BTreeMap::new(),
