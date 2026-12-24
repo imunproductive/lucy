@@ -538,7 +538,7 @@ fn query_only_native_parts_follow_original_groups_and_model_lifecycle() {
         )
         .unwrap(),
     );
-    let map_rays = SceneRays::shared(&empty_scene, &rays, &profiles);
+    let map_rays = SceneRays::shared(&empty_scene, &rays, &profiles, None);
     let placement = |profile, ignore: &[u32]| {
         map_rays
             .placement_cast(&lucy_script::vm::placement::PlacementCast {

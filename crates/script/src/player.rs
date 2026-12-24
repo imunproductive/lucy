@@ -970,6 +970,30 @@ impl World for PlayerWorld {
         Some((body.eye_position?, [body.yaw_units(), 0]))
     }
 
+    /// The prompt selector's view (`0x7FF789C2D280`): the body's eye and aim,
+    /// its level right, and the masks its team's casts take. Free for all
+    /// (team 4) samples the ground with both team walls.
+    fn placement_prompt_frame(
+        &self,
+        site: Site,
+        entity: u32,
+    ) -> Option<crate::vm::placement_prompt::PlacementPromptFrame> {
+        let (eye, angles) = self.eye(site, entity)?;
+        let team = crate::expr::team_from_filter(self.body_filter);
+        Some(crate::vm::placement_prompt::PlacementPromptFrame {
+            eye: eye.map(|value| value as f32),
+            aim: crate::expr::aim(angles).map(|value| value as f32),
+            right: crate::expr::aim([angles[0].wrapping_add(16_384), 0]).map(|value| value as f32),
+            up: [0.0, 1.0, 0.0],
+            map_mask: match team {
+                0 => 8,
+                1 => 16,
+                _ => 24,
+            },
+            body_mask: if team == 4 { 0x1099 } else { 0x1081 },
+        })
+    }
+
     /// The body's own mover's, as the match gives it each move.
     fn speed_scale(&self, site: Site, entity: u32) -> Option<f64> {
         (self.is_player_site(site) && entity == self.entity)
@@ -1137,6 +1161,10 @@ impl World for PlayerWorld {
             .find_map(|(source, velocity)| (*source == parent).then_some(*velocity))
     }
 
+    fn hero_body(&self, _site: Site, hero: u64) -> Option<u64> {
+        self.graphs.hero_body(hero)
+    }
+
     /// This hero body's component 123 and its controller's selected hero
     /// (component 75). A bundle's template hero is not evidence that an
     /// arbitrary entity has either component: foreign bodies/NPCs stay unknown.
@@ -1163,7 +1191,8 @@ impl World for PlayerWorld {
             return Some((self.hero != 0).then_some(self.hero));
         }
         if entity != self.entity {
-            return None;
+            // Another body's is what its create published, its component 123.
+            return self.listed(entity)?.published_hero;
         }
         let body = self.graphs.bodies().get(&self.body?)?;
         let hero = body.hero.as_deref().and_then(lucy_core::guid::parse_guid)?;
@@ -1187,8 +1216,8 @@ impl World for PlayerWorld {
             return match relation {
                 EntityRelation::Owner => self.actor_owner,
                 EntityRelation::Shooter => Some(self.projectile_shooter.unwrap_or(0)),
-                EntityRelation::Controller | EntityRelation::CurrentPossessor => Some(0),
-                _ => crate::vm::listed_relation(self.targets.as_deref()?, relation, entity),
+                // Nobody possesses it, and it has no component 44.
+                _ => relation.possession(entity, None, None),
             };
         }
         if !self.is_player_site(site)
@@ -1209,12 +1238,14 @@ impl World for PlayerWorld {
             EntityRelation::CurrentPossessor if entity == self.entity => Some(self.controller),
             // The body's primary possessor (component 44): a human's
             // controller, an AI hero's AI entity (`crate::ai_definitions`).
-            // A possessor is its own.
-            EntityRelation::Controller if entity == self.entity => {
-                Some(ai.unwrap_or(self.controller))
+            EntityRelation::Controller | EntityRelation::PossessedBody if known => {
+                let controller = if entity == self.entity {
+                    ai.unwrap_or(self.controller)
+                } else {
+                    entity
+                };
+                relation.possession(entity, Some(controller), Some(self.entity))
             }
-            EntityRelation::Controller if known => Some(entity),
-            EntityRelation::PossessedBody if known && entity != self.entity => Some(self.entity),
             // Neither a body nor a controller has component 72.
             EntityRelation::Owner if known => Some(0),
             // A human's body has no AI entity. An AI hero's runs none of
@@ -1684,6 +1715,12 @@ mod tests {
                 world.related_entity(site, EntityRelation::CurrentPossessor, CASTER_BODY),
                 Some(CASTER_CONTROLLER),
             );
+            // A body has no component 44; whether another entity has one is
+            // unknown.
+            assert_eq!(
+                world.related_entity(site, EntityRelation::PossessedBody, CASTER_BODY),
+                Some(0)
+            );
             assert_eq!(
                 world.related_entity(site, EntityRelation::PossessedBody, UNLISTED),
                 None
@@ -1965,6 +2002,20 @@ mod tests {
         assert_eq!(world.entity_hero(site, BODY), Some(Some(HERO)));
         assert_eq!(world.entity_hero(site, 0xa000_0102), None);
         assert_eq!(world.entity_hero(site, 0xa000_0104), None);
+        assert_eq!(world.hero_body(site, HERO), Some(DEFINITION));
+        assert_eq!(world.hero_body(site, HERO + 1), None);
+        // Another body's hero is the one its create published, or none.
+        for published in [Some(Some(HERO + 1)), Some(None)] {
+            let mut bodies = world.targets.clone().unwrap();
+            let other = bodies
+                .iter_mut()
+                .find(|body| body.entity == 0xa000_0102)
+                .unwrap();
+            other.published_hero = published;
+            let unpublished = world.targets.replace(bodies);
+            assert_eq!(world.entity_hero(site, 0xa000_0102), published);
+            world.targets = unpublished;
+        }
         assert_eq!(world.entity_hero(other_site, BODY), None);
 
         let component = Component::start(

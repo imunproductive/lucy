@@ -1104,6 +1104,16 @@ impl BotBody {
         self.component.ai_move_requests().into_iter().next()
     }
 
+    /// The direction its firing behavior holds the body to
+    /// ([`Component::ai_facing`]): `0B92` pos6 the aim it started with,
+    /// while the body stands at its place; none on its way back there.
+    pub fn facing(&self) -> Option<[f64; 3]> {
+        if self.component.owner_dead() {
+            return None;
+        }
+        self.component.ai_facing()
+    }
+
     /// The walker's report that the walk to `goal` ended at world tick
     /// `frame` ([`Component::ai_move_arrived`]); the graph takes it at that
     /// frame's time, when the body next runs.
@@ -2418,6 +2428,43 @@ mod tests {
         );
         assert_eq!(bot.world.position(ENTITY), [4.0, 5.0, 6.0]);
         assert_eq!(bot.world.owner_position, Some([4.0, 5.0, 6.0]));
+    }
+
+    /// `0B92`: pos7 and pos11 save the place and aim it starts with; pos10
+    /// has it walk back there (pos22) from more than 0.4 m away, and hold
+    /// that aim (pos6) once it is back, whichever way it came.
+    #[test]
+    #[ignore = "requires the derived game data's bot graph bundle"]
+    fn a_firing_bot_pulled_away_walks_back_and_faces_as_before() {
+        let data = lucy_testkit::runtime_dir().join("data");
+        let graphs =
+            Arc::new(GraphStore::load_runtime(&data, "game_graphs_bots_174.json.gz").unwrap());
+        let home = [0.0, 0.0, 3.0];
+        let mut bot = BotBody::start(
+            graphs,
+            BotSpawn {
+                yaw: 16_384,
+                ..spawn(Some(home))
+            },
+            Unknowns::Tolerate,
+        )
+        .unwrap();
+        let mut frame = 100;
+        let mut stand = |bot: &mut BotBody, position, yaw, frames| {
+            bot.positioned(position, yaw);
+            for _ in 0..frames {
+                frame += 1;
+                assert!(bot.advance_live(frame, Some(position)).unwrap());
+            }
+            (bot.move_goal().map(|goal| goal.target), bot.facing())
+        };
+        let aim = Some(crate::expr::aim([16_384, 0]));
+        // pos8 waits 0.5 s (32 frames) before it saves them.
+        assert_eq!(stand(&mut bot, home, 16_384, 40), (None, aim));
+        // Pulled 5 m off and turned about.
+        let away = [5.0, 0.0, 3.0];
+        assert_eq!(stand(&mut bot, away, -16_384, 5), (Some(home), None));
+        assert_eq!(stand(&mut bot, home, -16_384, 5), (None, aim));
     }
 
     /// Every authored Range spawner must start without diagnostics and

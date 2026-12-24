@@ -160,6 +160,35 @@ fn a_walk_sets_off_when_asked_and_ends_still_on_its_point() {
     assert_eq!(bot.target, Some(origin));
 }
 
+/// A bot back at its place turns to the direction its script holds it to
+/// (`0B92` pos6), at 60° a second on the spot: 90° is 16384 units at
+/// 65536 / 6 × 0.016 s = 174.76 a tick, so 94 ticks. Asked on the way
+/// already, as the script does in the last 0.4 m, it turns while it walks,
+/// and the walk ends in the same tick on the same point.
+#[test]
+fn a_bot_back_at_its_place_turns_to_the_facing_its_script_asks_for() {
+    let home = [0.0, 0.0, -20.0];
+    let mut bot = walker(home);
+    assert_eq!(walk_to(&mut bot, Some(home), 1..=400), [311]);
+    assert_eq!(bot.yaw, -32768.0);
+    bot.face(Some([1.0, 0.0, 0.0]));
+    assert!(walk_to(&mut bot, None, 401..=493).is_empty());
+    let turned = 32768.0 - 93.0 * 65536.0 / 6.0 * 0.016;
+    assert!((bot.yaw - turned).abs() < 1e-6, "{} not {turned}", bot.yaw);
+    assert!(walk_to(&mut bot, None, 494..=600).is_empty());
+    assert_eq!(bot.yaw, 16384.0);
+    assert_eq!(bot.position, home);
+    assert_eq!(bot.velocity, [0.0; 3]);
+    assert_eq!(bot.movement(600).throttles, [0; 2]);
+
+    let mut early = walker(home);
+    assert!(walk_to(&mut early, Some(home), 1..=300).is_empty());
+    early.face(Some([1.0, 0.0, 0.0]));
+    assert_eq!(walk_to(&mut early, None, 301..=600), [311]);
+    assert_eq!(early.position, home);
+    assert_eq!(early.yaw, 16384.0);
+}
+
 #[test]
 fn skipped_ticks_catch_up_without_replaying_a_duplicate_tick() {
     let goal = Some([0.0, 0.0, 10.0]);

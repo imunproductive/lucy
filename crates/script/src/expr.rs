@@ -87,11 +87,11 @@ pub enum EntityRelation {
     Owner,
     /// `STU_F7262B36`: the entity that currently possesses the body.
     CurrentPossessor,
-    /// `STU_0AC15F78`: the body the entity possesses.
+    /// `STU_0AC15F78`: the body the entity possesses ([`Self::possession`]).
     PossessedBody,
-    /// `STU_DB742151`: the entity itself if it has component 44 (it
-    /// possesses a body: a controller), else its possessor from the
-    /// client's reverse table of component 44 (`0x7FF789CB7F10`).
+    /// `STU_DB742151`: the entity itself if it has component 44 (a
+    /// controller), else its possessor from the client's reverse table of
+    /// component 44 (`0x7FF789CB7F10`; [`Self::possession`]).
     Controller,
     /// The AI entity that drives the body (`STU_066B4605`'s target): none for
     /// a human player's body. Not a native of its own; the server's.
@@ -107,6 +107,32 @@ pub enum EntityRelation {
     /// (component 31 state +0xB0, else component 28 +0x380;
     /// `Eval_STU_42259244` 0x7FF789BE5950), null when unparented.
     MovementParent,
+}
+
+impl EntityRelation {
+    /// What component 44 says of `entity`, which is `controller` or an
+    /// entity without that component; `body` is the one the controller
+    /// possesses. Only a controller has the component, with or without a
+    /// body: it is its own controller (`0x7FF789AE7F10`) and names its body,
+    /// while a body possesses nothing (`0x7FF789BFDBD0` answers entity 0
+    /// without the component). None: another relation, a controller's own
+    /// current possessor, or a possessor that isn't known.
+    pub fn possession(
+        self,
+        entity: u32,
+        controller: Option<u32>,
+        body: Option<u32>,
+    ) -> Option<u32> {
+        let own = controller == Some(entity);
+        match self {
+            Self::PossessedBody => Some(body.filter(|_| own).unwrap_or(0)),
+            Self::Controller if own => controller,
+            Self::CurrentPossessor if own => None,
+            Self::Controller | Self::CurrentPossessor if body == Some(entity) => controller,
+            Self::Controller | Self::CurrentPossessor => Some(0),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1735,6 +1761,25 @@ impl<'t> Evaluator<'t> {
         Ok(point.map(|part| part as f32))
     }
 
+    /// A hardpoint operand of `config`; None when unset or zero.
+    fn hardpoint(
+        &mut self,
+        config: &Json,
+        name: &str,
+        context: &mut impl Context,
+        depth: usize,
+    ) -> Result<Option<u64>, EvalError> {
+        let operand = child(config, name);
+        if operand.is_null() {
+            return Ok(None);
+        }
+        let hardpoint = match self.config(operand, context, depth)? {
+            Value::Asset(hardpoint) => hardpoint,
+            value => to_int(&value, 0) as u64,
+        };
+        Ok((hardpoint != 0).then_some(hardpoint))
+    }
+
     /// The +28 read of [`evaluate_value`]: a config list collects the rows
     /// of each of its configs in order.
     fn value(
@@ -2172,7 +2217,9 @@ impl Evaluator<'_> {
             // An entity definition (`003`): the health packs' `0216`/`0217`
             // pass their visual (`005F`/`0060`) to `0046` as #1206, which
             // its StateCreateEntity makes (`vm/entities.rs`).
-            "STU_8556841E" => literal_asset(config, class, "m_entityDef", 0x0400)
+            // `STU_43CF7A79` is the same literal (evaluator AA95C30): the
+            // body a hero's is compared with (`25B4` rid3).
+            "STU_8556841E" | "STU_43CF7A79" => literal_asset(config, class, "m_entityDef", 0x0400)
                 .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?,
             // Resource evaluator AA95C30 returns the full identifier. Native
             // attachment reads it with E75540, then stores its low DWORD.
@@ -3054,17 +3101,9 @@ impl Evaluator<'_> {
                 let entity = to_entity(&self.config(child(config, "m_entity"), context, nested)?)
                     .filter(|&entity| valid_entity(entity))
                     .ok_or_else(unsupported)?;
-                let bone = child(config, "m_hardPoint");
-                let bone = if bone.is_null() {
-                    0
-                } else {
-                    match self.config(bone, context, nested)? {
-                        Value::Asset(bone) => bone,
-                        value => to_int(&value, 0) as u64,
-                    }
-                };
+                let bone = self.hardpoint(config, "m_hardPoint", context, nested)?;
                 let mut transform = context
-                    .entity_transform(entity, None, (bone != 0).then_some(bone))
+                    .entity_transform(entity, None, bone)
                     .or_else(|| context.entity_transform(entity, None, None))
                     .ok_or_else(unsupported)?;
                 let vector = child(config, "m_64E06CA4");
@@ -3088,6 +3127,27 @@ impl Evaluator<'_> {
                     transform.inverse_point(vector).ok_or_else(unsupported)?
                 };
                 Value::Vector(result.map(rounded))
+            }
+            // A point of an entity's own frame in the world (`0x7FF789BFB190`):
+            // the matrix's rows times the point plus its translation, of the
+            // hardpoint `m_bone` when set. Without an entity (0: the map) the
+            // lookup `0x7FF789C26C80` gives the identity, so the point is
+            // the world's already. A placement prompt's position is relative
+            // to what it was placed on, and read back through this.
+            "STU_C5148EFE" if native_fields(config, &["m_entity", "m_BD631144", "m_bone"]) => {
+                let point = self.point(config, "m_BD631144", [0.0; 3], context, nested)?;
+                let entity = to_entity(&self.config(child(config, "m_entity"), context, nested)?)
+                    .filter(|&entity| valid_entity(entity));
+                let bone = self.hardpoint(config, "m_bone", context, nested)?;
+                let point = point.map(f64::from);
+                Value::Vector(match entity {
+                    Some(entity) => context
+                        .entity_transform(entity, None, bone)
+                        .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?
+                        .place(point)
+                        .map(rounded),
+                    None => point,
+                })
             }
             // Where a body looks: 2200A66D along its aim, 021D01CD along the
             // ground, C8C4C20D its heading in degrees, atan2(x, z) of the

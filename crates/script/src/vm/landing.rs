@@ -12,9 +12,8 @@
 //! (`m_1549F0F9`) unless the ground under it is an entity's (the server's
 //! search meets the static map only), writes the point and true; a miss
 //! writes false and keeps the last point. The search is
-//! [`lucy_physics::mover::landing`]. The selector's other form (a
-//! summoner's placement, confirmed by its input plug `m_6647ED22`) runs as
-//! a plain state, recorded.
+//! [`lucy_physics::mover::landing`]. The selector's nongated placement
+//! form is handled separately by `vm/placement_prompt.rs`.
 
 use super::*;
 use lucy_physics::mover::landing::LandingSearch;
@@ -24,19 +23,14 @@ const SELECTOR: &str = "STU_4C96470A";
 const LENGTH: &str = "m_6386E7B4";
 const GATE: &str = "m_B02B1FD7";
 
+pub(super) fn is_landing(node: &Node) -> bool {
+    !field(&node.fields, LENGTH).is_null() && !field(&node.fields, GATE).is_null()
+}
+
 impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
-    /// The landing form ticks while it runs; the other form is plain.
+    /// The gated landing form ticks while it runs.
     pub(super) fn begin_landing(&mut self, key: StateKey, node: &Node) -> Result<(), InitFault> {
         let id = key.instance;
-        if field(&node.fields, LENGTH).is_null() || field(&node.fields, GATE).is_null() {
-            let site = self.site(id, node);
-            self.assume(
-                site,
-                SELECTOR,
-                "a placement without a landing search does nothing",
-            );
-            return Ok(());
-        }
         if !self.flag_or(id, node, "m_A6BB0869") {
             return Ok(());
         }

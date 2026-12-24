@@ -1101,6 +1101,15 @@ impl BotScripts {
             .flatten()
     }
 
+    /// The direction the script of the bot in `slot` holds it to now
+    /// ([`BotBody::facing`]).
+    pub(crate) fn facing(&self, slot: usize, entity: u32) -> Option<[f64; 3]> {
+        let script = self.slots.get(slot)?.as_ref()?;
+        (script.entity == entity)
+            .then(|| script.body.facing())
+            .flatten()
+    }
+
     /// The walker ended the bot's walk to `goal` at world tick `tick`; the
     /// script takes it when it next runs ([`BotBody::move_arrived`]).
     pub(crate) fn move_arrived(
