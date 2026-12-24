@@ -243,7 +243,7 @@ fn teleporting(destination: Json) -> (Component, GraphStore) {
             node(
                 1,
                 "STU_746F8777",
-                Some(8),
+                Some(0),
                 json!({
                     "m_AF774F7D":destination, "m_E3779CD0":float(90.0),
                     "m_2B98273A":float(0.2),
@@ -283,14 +283,14 @@ fn a_teleport_moves_at_once_and_lasts_for_its_seconds() {
         .project(component.snapshot().unwrap(), View::Owner)
         .unwrap();
     assert_eq!(
-        owner.state_payload(1, 8),
+        owner.state_payload(1, 0),
         Some(&BTreeMap::from([
             ("end".into(), Value::Integer(200)),
             ("first".into(), Value::Vector([3.0, 1.0, 4.0])),
         ]))
     );
     let active =
-        |component: &Component| component.snapshot().unwrap().instances[&1].states[&8].active;
+        |component: &Component| component.snapshot().unwrap().instances[&1].states[&0].active;
     // 0.2 s end in the frame from 192 to 208 ms.
     for frame in 1..=11 {
         component.advance_frame(frame, &mut EmptyWorld).unwrap();

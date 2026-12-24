@@ -295,7 +295,8 @@ mod tests {
     };
 
     /// A ball of radius 0.5 at the origin; the capsule is 0.4 m wide, so
-    /// 0.5 m in the push-out: it has to stand 1 m from the ball's centre.
+    /// 0.5 m in the push-out: it has to stand 1 m from the ball's centre,
+    /// less the [`TOUCH`] the plane solver leaves (`project_target`).
     #[test]
     fn a_push_out_ends_beside_what_the_wider_capsule_overlaps() {
         let ball = StaticGeometry::Round {
@@ -325,7 +326,7 @@ mod tests {
         };
         let place = [0.9, -1.0, 0.0];
         let [x, y, z] = trial.make_room(place, capsule, filter(1)).unwrap().unwrap();
-        assert!((1.0..=1.0 + TOUCH).contains(&x), "{x}");
+        assert!((x - (1.0 - TOUCH)).abs() < 1e-6, "{x}");
         assert!((y + 1.0).abs() < 1e-5 && z == 0.0, "{y} {z}");
         // Nothing the filter admits: it stays, through its three sizes.
         let [x, y, z] = trial.make_room(place, capsule, filter(2)).unwrap().unwrap();
