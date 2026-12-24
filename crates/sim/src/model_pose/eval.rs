@@ -16,7 +16,8 @@ use super::math::{
     self, DefaultMaskBlend, Mask, MaskedBlend, MathError, NativeTrig, Quaternion, Sqt,
 };
 use super::source::{
-    AliasProgram, Catalog, Child, Compiled, Condition, Driver, Node, NodeKind, ProgramId, Set,
+    AliasProgram, BooleanRecord, Catalog, Child, Compiled, Condition, Driver, Node, NodeKind,
+    ProgramId, Set,
 };
 
 pub const MAX_OPERATIONS: usize = 32;
@@ -1403,9 +1404,16 @@ impl Emit<'_> {
                 if operation & 1 != 0 { !value } else { value }
             }
             Condition::Constant(byte) => *byte != 0,
-            Condition::Boolean { .. } => {
-                return Err(EvalError::Failed("compiled Boolean predicate (kind 25)"));
-            }
+            Condition::Boolean {
+                records,
+                leaves,
+                inverted_leaves,
+            } => compiled_boolean(records, &mut |leaf| {
+                let condition = leaves
+                    .get(leaf)
+                    .ok_or(EvalError::Failed("Boolean predicate leaf"))?;
+                Ok(self.condition(frame, *condition)? != (inverted_leaves >> leaf & 1 != 0))
+            })?,
         })
     }
 
@@ -1484,6 +1492,37 @@ impl Emit<'_> {
     }
 }
 
+/// Predicate kind 25 (`E61F70` from record 0; without records, leaf 0): each
+/// record joins two operands by AND (operation 0) or OR, the second one read
+/// only when it decides, and may invert the result. An operand names a
+/// record from 1 up, a leaf by its complement, and 0 is false.
+fn compiled_boolean(
+    records: &[BooleanRecord],
+    leaf: &mut impl FnMut(usize) -> Result<bool, EvalError>,
+) -> Result<bool, EvalError> {
+    fn operand(
+        records: &[BooleanRecord],
+        child: i16,
+        leaf: &mut impl FnMut(usize) -> Result<bool, EvalError>,
+    ) -> Result<bool, EvalError> {
+        match usize::try_from(child) {
+            Err(_) => leaf(!child as usize),
+            Ok(0) => Ok(false),
+            Ok(record) => {
+                let record = records
+                    .get(record - 1)
+                    .ok_or(EvalError::Failed("Boolean predicate record"))?;
+                let mut value = operand(records, record.lhs, leaf)?;
+                if (record.operation == 0) == value {
+                    value = operand(records, record.rhs, leaf)?;
+                }
+                Ok(value != (record.invert != 0))
+            }
+        }
+    }
+    operand(records, if records.is_empty() { !0 } else { 1 }, leaf)
+}
+
 /// `E61630`.
 fn quantized(intervals: &[i8], children: &[u8], value: f32) -> i32 {
     if children.is_empty() {
@@ -1545,5 +1584,48 @@ fn sample_command(
         weights: out_weights,
         count: count as i16,
         indices: out_indices,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Echo's tree (set `004:08E8`): leaf 0, or leaves 1 and 2. The last
+    /// record inverted makes it leaf 0, or not both.
+    #[test]
+    fn a_compiled_boolean_joins_its_leaves_and_reads_only_what_decides() {
+        let record = |operation, invert, lhs, rhs| BooleanRecord {
+            operation,
+            invert,
+            lhs,
+            rhs,
+        };
+        for invert in [0, 1] {
+            let records = [record(1, 0, -1, 2), record(0, invert, -2, -3)];
+            for bits in 0..8_usize {
+                let on = |leaf: usize| bits >> leaf & 1 != 0;
+                let mut read = Vec::new();
+                let value = compiled_boolean(&records, &mut |leaf| {
+                    read.push(leaf);
+                    Ok(on(leaf))
+                })
+                .unwrap();
+                assert_eq!(
+                    value,
+                    on(0) || (on(1) && on(2)) != (invert != 0),
+                    "{bits:03b}"
+                );
+                let needed: &[usize] = match (on(0), on(1)) {
+                    (true, _) => &[0],
+                    (false, false) => &[0, 1],
+                    (false, true) => &[0, 1, 2],
+                };
+                assert_eq!(read, needed, "{bits:03b}");
+            }
+        }
+        // Operand 0 is false; without records leaf 0 alone decides.
+        assert!(!compiled_boolean(&[record(1, 0, 0, 0)], &mut |_| Ok(true)).unwrap());
+        assert!(compiled_boolean(&[], &mut |leaf| Ok(leaf == 0)).unwrap());
     }
 }

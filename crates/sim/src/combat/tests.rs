@@ -1334,6 +1334,36 @@ fn the_biotic_rifle_heals_hurt_allies_and_damages_enemies() {
     assert_eq!(fire(&mut combat, &mut scene).unwrap().bot, enemy_bot);
     assert!(combat.take_player_hits().is_empty());
 
+    // Her real shots carry an aura that makes the change itself (`0B95`
+    // over half a second), so the shot makes none: neither on a bot nor on
+    // a player. The Sleep Dart's aura takes no amount: its 5 stay its own.
+    let takes = |aura| scene.graphs().aura(aura).unwrap().takes_amount;
+    const SCOPED: u64 = 0x04a0_0000_0000_027b;
+    assert!([SCOPED, 0x04a0_0000_0000_0266, 0x04a0_0000_0000_0267].map(takes) == [true; 3]);
+    assert!(!takes(0x04a0_0000_0000_026f));
+    let mut handed = shot.clone();
+    handed.hit.aura = Some(SCOPED);
+    let left = combat.targets[enemy].vitals.lock().unwrap().total();
+    for body in [enemy_bot, 0xa000_0201] {
+        combat.record_poses(&scene, &[player(body != enemy_bot)], context.tick);
+        combat.take_auras();
+        let predicate = rifle_predicate(&combat, &scene);
+        let hit = combat
+            .hitscan(
+                &mut scene,
+                handed.clone(),
+                SHOOTER,
+                context,
+                |_| true,
+                predicate,
+            )
+            .unwrap();
+        assert!(hit.is_none() && combat.take_player_hits().is_empty());
+        let [aura] = combat.take_auras().try_into().unwrap();
+        assert_eq!((aura.body, aura.aura), (body, SCOPED));
+    }
+    assert_eq!(combat.targets[enemy].vitals.lock().unwrap().total(), left);
+
     // The hip dart flies (125 m/s) and heals the same.
     combat.record_poses(&scene, &[], context.tick);
     combat.targets[friendly]

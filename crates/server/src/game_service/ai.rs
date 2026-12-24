@@ -79,9 +79,8 @@ pub(super) struct AiSeat {
     /// His AI entity ([`ai_entity`]), which possesses each body he plays,
     /// and the difficulty identifier it plays at; none for a dummy bot.
     pub(super) possessor: Option<(u32, u64)>,
-    /// His roster hero, by name, until the scene names its GUID.
-    name: &'static str,
-    hero: Option<u64>,
+    /// The hero he plays.
+    hero: u64,
     /// When he may ask for his hero again, while his body isn't the one he
     /// asked for (a pick before his controller arrived goes nowhere).
     ask_again: u32,
@@ -124,22 +123,22 @@ impl Room {
                 .filter(|player| player.info.team == team)
                 .count();
             let missing = usize::from(size).saturating_sub(players);
-            for (rank, name) in pick_heroes(missing, &[], random).into_iter().enumerate() {
+            for (rank, hero) in pick_heroes(missing, random).into_iter().enumerate() {
                 let slot = self.players.len();
                 let account = Identity::for_account(u32::MAX - slot as u32).account_id();
                 self.players.push(Player {
                     info: MatchPlayer {
-                        name: name.into(),
+                        name: hero.name.into(),
                         team,
                         tournament: false,
                         ranked: false,
                     },
                     card: PlayerCard {
                         account,
-                        battle_tag: name.into(),
+                        battle_tag: hero.name.into(),
                         ..PlayerCard::default()
                     },
-                    hero: SOLDIER,
+                    hero: hero.guid,
                     entity: player_entity(slot),
                     gone: false,
                     stats: PlayerStats::default(),
@@ -152,8 +151,7 @@ impl Room {
                     AiSeat {
                         plays: Plays::Ai(Box::new(controller)),
                         possessor: Some((ai_entity(slot), difficulty.identifier())),
-                        name,
-                        hero: None,
+                        hero: hero.guid,
                         ask_again: 0,
                     },
                 ));
@@ -204,8 +202,7 @@ impl AiSeat {
             // and the graphs tell a dummy (#23689e) from an AI (component
             // 92) apart (`lucy_script::controller::DUMMY_BOT`).
             possessor: None,
-            name: "",
-            hero: Some(hero),
+            hero,
             ask_again: 0,
         }
     }
@@ -242,12 +239,7 @@ impl AiSeat {
         if room.assembled {
             delivery.end_assemble(scene, tick)?;
         }
-        let hero = *self.hero.get_or_insert_with(|| {
-            scene
-                .heroes()
-                .find_hero(self.name)
-                .map_or(SOLDIER, |hero| hero.guid)
-        });
+        let hero = self.hero;
         // A hero whose statescript could not start has no weapons:
         // Soldier: 76 instead. A dummy bot never fires: he keeps the hero
         // his graph asked for.

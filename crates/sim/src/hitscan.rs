@@ -1130,13 +1130,22 @@ impl HitShapes {
         }
     }
 
+    /// Whether the body has a hit list here; without one it is its capsule
+    /// ([`HitPose::shapes`]).
+    fn listed(&self) -> bool {
+        match self {
+            Self::Placed(_) => true,
+            Self::Posed { ticks, .. } => ticks.iter().all(|tick| tick.shapes().is_some()),
+        }
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = HitShape> + '_ {
         let (from, to, share): (&[HitShape], &[HitShape], f64) = match self {
             Self::Placed(shapes) => (shapes, shapes, 0.0),
-            Self::Posed { ticks, share } if *share == 0.0 => {
-                (ticks[0].shapes(), ticks[0].shapes(), 0.0)
+            Self::Posed { ticks, share } => {
+                let [from, to] = ticks.each_ref().map(|tick| tick.shapes().unwrap_or(&[]));
+                (from, to, *share)
             }
-            Self::Posed { ticks, share } => (ticks[0].shapes(), ticks[1].shapes(), *share),
         };
         let mix = move |a: f64, b: f64| a + (b - a) * share;
         from.iter().zip(to).map(move |(from, to)| HitShape {
@@ -1149,6 +1158,11 @@ impl HitShapes {
 }
 
 impl TargetPose {
+    /// Whether the body is hit as its capsule, for want of shapes.
+    fn is_capsule(&self) -> bool {
+        !self.shapes.as_ref().is_some_and(HitShapes::listed)
+    }
+
     pub(crate) fn segment(&self) -> [Vec3; 2] {
         let [x, y, z] = self.feet;
         [
@@ -1203,17 +1217,17 @@ impl TargetPose {
         length: f64,
         size: f64,
     ) -> Option<(f64, Option<bool>)> {
-        if self.shapes.is_none() {
-            let [a, b] = self.segment();
-            return capsule_entry_distance(origin, direction, length, a, b, self.radius + size)
-                .map(|distance| (distance, None));
-        }
         // Only a hero the ray can touch is posed.
         if let Some(reach) = self.shapes.as_ref().and_then(HitShapes::reach) {
             let end = std::array::from_fn(|k| origin[k] + direction[k] * length);
             if segment_distance(self.feet, origin, end) > reach + size {
                 return None;
             }
+        }
+        if self.is_capsule() {
+            let [a, b] = self.segment();
+            return capsule_entry_distance(origin, direction, length, a, b, self.radius + size)
+                .map(|distance| (distance, None));
         }
         self.placed()
             .filter_map(|(a, b, radius, critical, fixed)| {
@@ -1234,7 +1248,7 @@ impl TargetPose {
 
     /// How far a point is from the body's surface, 0 inside it.
     pub(crate) fn surface_distance(&self, point: Vec3) -> f64 {
-        if self.shapes.is_none() {
+        if self.is_capsule() {
             let [a, b] = self.segment();
             return (segment_distance(point, a, b) - self.radius).max(0.0);
         }
@@ -2400,6 +2414,7 @@ mod tests {
             crate::hitboxes::HitboxCatalog::load(data.join("game_hitboxes_174.json")).unwrap();
         let pose = catalog.body(ROADHOG).unwrap();
         let rig = HitRig::new(
+            "Roadhog",
             Arc::clone(&pose),
             Arc::clone(&catalog),
             NATIVE_SWITCHES,

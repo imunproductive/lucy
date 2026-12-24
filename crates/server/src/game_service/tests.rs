@@ -5267,8 +5267,9 @@ fn echos_tri_shot_confirms_and_releases_each_bolt_under_the_lease() {
 
 /// Ana's Biotic Rifle (graph `0B94`) over the wire, after leafall903/ORPHEUS
 /// (MIT) `test_game_ana.py` (c239a84): a Friendly Bot below full health
-/// heals 70 a dart (to full at most), with no 25001 to Ana; an enemy takes
-/// the dart's 70 with her 25001. An enemy Soldier: 76 wounds the bot: he
+/// heals 70 a dart, with no 25001 to Ana; an enemy takes 70 a dart, with
+/// her 25001s. Both come over half a second from the dart's aura (`0B95`),
+/// and nothing from the dart itself. An enemy Soldier: 76 wounds the bot: he
 /// walks ahead of the spawn both share and fires at it, 8 m out along their
 /// facing. They share the practice spawn, and as enemies their capsules
 /// push them apart (one of them about 1 m sideways: which one depends on
@@ -5379,7 +5380,8 @@ fn anas_rifle_heals_a_hurt_friendly_bot_and_damages_an_enemy() {
         (degrees * 65536.0 / 360.0).round() as i32 as i16
     };
     let deadline = server.now() + Duration::from_secs(10);
-    while !bot_health(&ana).is_some_and(|health| health < full) {
+    // Two darts' worth and more, so that a dart that counts twice shows.
+    while !bot_health(&ana).is_some_and(|health| health <= full - 145.0) {
         assert!(server.now() < deadline, "waiting for the bot's wound");
         let soldier_at = server.bodies(MATCH).unwrap()[1].position.unwrap();
         command(
@@ -5394,7 +5396,7 @@ fn anas_rifle_heals_a_hurt_friendly_bot_and_damages_an_enemy() {
     }
     settle([&mut ana, &mut soldier], &mut frames, yaw, &schemas, 0.5);
     let wounded = bot_health(&ana).unwrap();
-    assert!(wounded < full, "wounded to {wounded}");
+    assert!(wounded > 0.0, "wounded to {wounded}");
 
     // Ana fires from where the push left her: at the Soldier until a dart
     // strikes him, then at the bot. Bodies: Ana's, then the Soldier's.
@@ -5418,11 +5420,21 @@ fn anas_rifle_heals_a_hurt_friendly_bot_and_damages_an_enemy() {
         command(&mut ana, &mut frames[0], aim, FIRE);
         settle([&mut ana, &mut soldier], &mut frames, aim, &schemas, 1.0);
     }
-    assert_eq!(bot_health(&ana), Some((wounded + 70.0).min(full)));
+    let healed = bot_health(&ana).unwrap() - wounded;
+    assert!((healed - 70.0).abs() < 0.1, "one dart heals {healed}");
     let hits = hits_of(&ana, fired);
+    assert!(!hits.is_empty(), "no 25001 for the enemy");
+    let soldier_health = soldier
+        .datagrams
+        .iter()
+        .flat_map(|(_, records)| records)
+        .filter(|record| record.entity == soldier.owner | 1)
+        .filter_map(|record| record.base_health)
+        .next_back()
+        .unwrap();
     assert!(
-        hits.contains(&(soldier_body.clone(), Value::Unsigned(70))),
-        "the enemy takes 70: {hits:?}"
+        (soldier_health - 130.0).abs() < 0.1,
+        "one dart leaves the enemy {soldier_health} of 200: {hits:?}"
     );
     assert!(
         hits.iter().all(|(target, _)| *target == soldier_body),
@@ -6637,7 +6649,6 @@ fn slow_a_practice_vs_ai_match_plays_its_ai_heroes_to_the_end() {
             .map(|body| body.name.as_str())
             .collect();
         assert_eq!(names.len(), 5 + usize::from(team));
-        assert!(names.iter().all(|name| ROSTER.contains(name)));
         let mut unique = names.clone();
         unique.sort_unstable();
         unique.dedup();
@@ -6686,6 +6697,19 @@ fn slow_a_practice_vs_ai_match_plays_its_ai_heroes_to_the_end() {
         1,
         PICK_HERO,
         SOLDIER.to_le_bytes().to_vec(),
+    );
+    // He gets the hero he picks, though an AI beside him plays him too: the
+    // hero limit is among the players (`0C90` st69).
+    assert!(
+        roster
+            .iter()
+            .any(|body| body.ai && body.team == 0 && body.name == "Soldier: 76")
+    );
+    pump_until(
+        &mut [&mut watcher],
+        &schemas,
+        "the player's body",
+        |watchers| watchers[0].created(owner | 1).is_some(),
     );
 
     // The match: a sample of the bodies every quarter second until the
@@ -6767,14 +6791,27 @@ fn slow_a_practice_vs_ai_match_plays_its_ai_heroes_to_the_end() {
             body.name
         );
     }
-    // Every AI hero played a hero with its weapons.
-    for slot in 1..12 {
-        assert!(
-            samples
+    // Every AI hero played his own hero, and none another, with its weapons;
+    // the player his pick.
+    for (slot, body) in roster.iter().enumerate() {
+        let hero = if body.ai {
+            ROSTER
                 .iter()
-                .any(|bodies| bodies[slot].hero.is_some() && bodies[slot].scripted),
-            "{} has no hero",
-            roster[slot].name
+                .find(|hero| hero.name == body.name)
+                .unwrap_or_else(|| panic!("{} is no roster hero", body.name))
+                .guid
+        } else {
+            SOLDIER
+        };
+        let played: std::collections::BTreeSet<_> = samples
+            .iter()
+            .filter_map(|bodies| bodies[slot].hero)
+            .collect();
+        assert_eq!(Vec::from_iter(played), [hero], "{}", body.name);
+        assert!(
+            samples.iter().any(|bodies| bodies[slot].scripted),
+            "{} has no weapons",
+            body.name
         );
     }
     // The attackers walked toward point A: each came far closer than his

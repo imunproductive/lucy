@@ -32,7 +32,7 @@ use crate::{
     },
     placed_script::{MadeView, PlacedFrame, PlacedViews},
     pools::FALLBACK_POOLS,
-    projectile_flight::{FlightEnd, ProjectileFlight},
+    projectile_flight::{FlightEnd, ProjectileFlight, ProjectileImpactCreation},
     projectiles::{
         FieldCopies, FieldDeliver, FieldDelivery, FiredProjectile, OwnerProjectiles,
         ProjectileActorKey, ProjectileDelivery, ProjectileEvent, ProjectileLeases, ProjectileToken,
@@ -1186,23 +1186,12 @@ impl BodyScript {
             projectile.pellets
         );
         let token = match (&mut self.projectiles, definition) {
-            (Some(projectiles), Some(definition)) if projectile.leased => {
-                match (projectile.field, projectile.spawn) {
-                    (true, _) => {
-                        projectiles.admit_field(projectile.shot, definition, bound, projectile.feet)
-                    }
-                    (false, Some(_)) => {
-                        projectiles.admit_spawning(projectile.shot, definition, bound)
-                    }
-                    (false, None) => projectiles.admit_volley(
-                        projectile.shot,
-                        definition,
-                        bound,
-                        projectile.projectiles,
-                    ),
-                }
-                .map(|token| (token, definition))
+            (Some(projectiles), Some(definition)) if projectile.leased => if projectile.field {
+                projectiles.admit_field(projectile.shot, definition, bound, projectile.feet)
+            } else {
+                projectiles.admit_volley(projectile.shot, definition, bound, projectile.projectiles)
             }
+            .map(|token| (token, definition)),
             (_, Some(definition)) if projectile.server_shown => {
                 self.server_shots += 1;
                 Some((ProjectileToken::server(self.server_shots), definition))
@@ -1234,6 +1223,17 @@ impl BodyScript {
         let lift = projectile.lift;
         let leased = projectile.leased;
         let expiry = projectile.expiry_volley;
+        // Every physical projectile leaves its own entity where it lands;
+        // the Biotic Field keeps its own path (`projectiles::FieldCopies`).
+        let impact_spawn = projectile
+            .spawn
+            .filter(|_| !projectile.field)
+            .map(|recipe| ProjectileImpactCreation {
+                recipe,
+                hero: self.projectile_birth.hero,
+                team: self.projectile_birth.team,
+                owner: self.projectile_birth.owner,
+            });
         let mut launch = |index, direction, ballistics, expiry| {
             let Some(mut flight) = ProjectileFlight::new(
                 ballistics,
@@ -1260,6 +1260,9 @@ impl BodyScript {
             if let Some((captured_entity, volley)) = expiry {
                 flight.set_expiry_volley(volley, entity.unwrap_or(captured_entity), shot.frame);
             }
+            if let Some(impact) = &impact_spawn {
+                flight.set_impact_spawn(impact.clone());
+            }
             self.flights.push(PhysicalProjectile {
                 token: token.map(|(token, _)| token),
                 shot,
@@ -1285,7 +1288,7 @@ impl BodyScript {
         if token.is_some() && self.runtime.projectile_output_due(&shot) {
             self.output_birth = true;
         }
-        if let Some((token, definition)) = token.filter(|_| projectile.spawn.is_none()) {
+        if let Some((token, definition)) = token.filter(|_| !projectile.field) {
             let entities = if leased {
                 (0..projectile.projectiles)
                     .map(|index| {
@@ -4385,6 +4388,7 @@ impl WorldDelivery {
                 scene.shared_graphs(),
                 self.owner,
                 viewer.team,
+                self.ai.is_some(),
                 scene.heroes(),
                 tick,
             )
@@ -7589,6 +7593,8 @@ impl WorldDelivery {
         self.generation = generation;
         self.bodies.insert(entity, (generation, Lifetime::Live));
         self.created.remove(&entity);
+        // The hero he had picked: Echo's copy is a body of another one.
+        let old_hero = self.selected_hero();
         self.retire_retained();
         let old = self.body.replace(body);
         self.shield.0 = false;
@@ -7645,11 +7651,11 @@ impl WorldDelivery {
         // to the player's controller script, whose `0C90` rid220 keeps it
         // for the chat line (`crate::notices`). Other clients take it from
         // this player's view.
-        if let Some(old) = old.filter(|old| old.hero != hero.guid) {
+        if let Some(old) = old_hero.filter(|&old| old != hero.guid) {
             let kept = self
                 .controller_script
                 .as_mut()
-                .map(|controller| controller.hero_switched(tick, old.hero, hero.guid, self.owner));
+                .map(|controller| controller.hero_switched(tick, old, hero.guid, self.owner));
             match kept {
                 Some(Ok(Some(kept))) => {
                     self.switches += 1;
@@ -7673,7 +7679,7 @@ impl WorldDelivery {
         // committed first possession or hero change, hold its `06E4`
         // notification through the existing statescript message path.
         // A same-hero respawn keeps that send (and the picked state).
-        if old.is_none_or(|old| old.hero != hero.guid)
+        if old_hero != Some(hero.guid)
             && let Some(controller) = &mut self.controller_script
             && let Err(error) = controller.hero_ready(tick)
         {

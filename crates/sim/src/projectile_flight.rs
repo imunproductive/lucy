@@ -36,7 +36,9 @@ use lucy_physics::{collision::index::IndexError, static_ray::Vec3};
 use lucy_script::{
     vitals::PoolKinds,
     vm::CombatMod,
-    weapons::{DamageTags, ExpiryVolley, HitDefinition, ProjectileBallistics},
+    weapons::{
+        DamageTags, ExpiryVolley, HitDefinition, ProjectileBallistics, ProjectileImpactSpawn,
+    },
 };
 
 /// Where a map query meets its obstacle. `point` is the obstacle's witness,
@@ -130,6 +132,19 @@ pub struct ProjectileFlight {
     source: Option<lucy_script::vm::ShotEvent>,
     release_expiry: bool,
     direct_volley: Option<Arc<crate::combat::DirectHitVolley>>,
+    /// The entity it leaves where it lands, until a contact takes it
+    /// ([`Self::take_impact_spawn`]).
+    impact_spawn: Option<ProjectileImpactCreation>,
+}
+
+/// The entity a flight leaves where it lands, with its shooter's hero, team
+/// and controller as they were when he fired it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ProjectileImpactCreation {
+    pub recipe: Arc<ProjectileImpactSpawn>,
+    pub hero: u64,
+    pub team: i64,
+    pub owner: u32,
 }
 
 struct ExpiryBurst {
@@ -199,11 +214,13 @@ pub struct FlightContact {
 }
 
 /// What happened to a flight, bound to its existing canonical actor.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ProjectileActorEvent {
     pub key: crate::projectiles::ProjectileActorKey,
     pub entity: u32,
     pub event: FlightEvent,
+    /// The entity this contact leaves ([`ProjectileFlight::take_impact_spawn`]).
+    pub impact_spawn: Option<ProjectileImpactCreation>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -315,7 +332,28 @@ impl ProjectileFlight {
             release_expiry: false,
             source: None,
             direct_volley: None,
+            impact_spawn: None,
         })
+    }
+
+    pub(crate) fn set_impact_spawn(&mut self, impact: ProjectileImpactCreation) {
+        self.impact_spawn = Some(impact);
+    }
+
+    /// The entity it leaves, once: at its first contact that ends or
+    /// sticks it, never at a bounce, a pass, or the end of its range or
+    /// lifetime (a server inference, `refs/reports/Deployables.md`
+    /// "Impact-spawn migration": `STU_78BF9026` has no client code).
+    pub(crate) fn take_impact_spawn(
+        &mut self,
+        contact: &FlightContact,
+    ) -> Option<ProjectileImpactCreation> {
+        matches!(
+            contact.disposition,
+            ContactDisposition::End | ContactDisposition::Stick
+        )
+        .then(|| self.impact_spawn.take())
+        .flatten()
     }
 
     pub fn set_source(&mut self, source: lucy_script::vm::ShotEvent) {
@@ -1775,6 +1813,59 @@ mod tests {
             frame,
         );
         flight
+    }
+
+    /// The entity a flight leaves goes with its first contact that ends or
+    /// sticks it, once; a bounce or a pass keeps it.
+    #[test]
+    fn a_flight_leaves_its_entity_once_at_the_first_contact_that_ends_or_sticks_it() {
+        let impact = ProjectileImpactCreation {
+            recipe: Arc::new(ProjectileImpactSpawn {
+                source: lucy_script::vm::Site {
+                    entity: 0xa000_0101,
+                    instance: 1,
+                    graph: 0x09ba,
+                    node: Some(7),
+                },
+                definition: 0x0400_0000_0000_103a,
+                graph: Some(0x09bb),
+                variables: Default::default(),
+                native_fields: Default::default(),
+            }),
+            hero: 0x02e0_0000_0000_0065,
+            team: 2,
+            owner: 0xa000_0100,
+        };
+        let mut flight =
+            ProjectileFlight::new(helix(), [0.0; 3], [0.0, 0.0, 1.0], Some(0)).unwrap();
+        flight.set_impact_spawn(impact.clone());
+        let contact = |disposition| FlightContact {
+            frame: 7,
+            centre: [1.0, 2.0, 3.0],
+            kind: ContactKind::Map {
+                witness: [1.0, 1.9, 3.0],
+                normal: [0.0, 1.0, 0.0],
+                entity: 0,
+                node: 0,
+            },
+            disposition,
+        };
+        assert_eq!(
+            flight.take_impact_spawn(&contact(ContactDisposition::Bounce)),
+            None
+        );
+        assert_eq!(
+            flight.take_impact_spawn(&contact(ContactDisposition::Continue)),
+            None
+        );
+        assert_eq!(
+            flight.take_impact_spawn(&contact(ContactDisposition::Stick)),
+            Some(impact)
+        );
+        assert_eq!(
+            flight.take_impact_spawn(&contact(ContactDisposition::End)),
+            None
+        );
     }
 
     #[test]

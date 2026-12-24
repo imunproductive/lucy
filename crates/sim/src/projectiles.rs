@@ -289,10 +289,6 @@ struct PendingProjectile {
     /// The Biotic Field it leaves, and the shooter's feet when he fired
     /// (projectiles.py `Shot.spawn`, `Shot.where`).
     field: Option<(FieldSchedule, [f64; 3])>,
-    /// It leaves another entity where it lands (projectiles.py `Shot.spawn`
-    /// other than the field: Torbjörn's turret, Zarya's Graviton Surge):
-    /// its flight schedules no release, and its end releases no explosion.
-    spawning: bool,
     /// The projectiles of its shot the owner's client shot under consecutive
     /// ids of a lease frame (`m_numProjectilesPerShot`): each is confirmed
     /// and released.
@@ -501,25 +497,6 @@ impl OwnerProjectiles {
         out
     }
 
-    /// A projectile that leaves another entity where it lands (projectiles.py
-    /// `fired` with a spawn other than the field): it is confirmed as any
-    /// projectile and ends `bound` ticks after its confirmation went
-    /// (`_step`: `created_tick + bound`, as `flown` schedules nothing),
-    /// without an explosion (`_end`: a release needs `shot.spawn is None`).
-    /// The server makes no entity where it lands, as Python made none.
-    pub fn admit_spawning(
-        &mut self,
-        shot: ShotEvent,
-        definition: u64,
-        flight_bound_ticks: u32,
-    ) -> Option<ProjectileToken> {
-        let token = self.admit(shot, definition, flight_bound_ticks)?;
-        if let Some(pending) = self.pending.last_mut() {
-            pending.spawning = true;
-        }
-        Some(token)
-    }
-
     /// Admit one native volley, reserving independent physical completion
     /// and owner aliases for every projectile in native order.
     pub fn admit_volley(
@@ -586,7 +563,6 @@ impl OwnerProjectiles {
             created_at: None,
             physical: vec![PhysicalProjectile::default()],
             field: None,
-            spawning: false,
             projectiles: 1,
         });
         Some(token)
@@ -778,7 +754,7 @@ impl OwnerProjectiles {
         else {
             return;
         };
-        if pending.field.is_none() && !pending.spawning {
+        if pending.field.is_none() {
             if let Some(physical) = pending.physical.get_mut(usize::from(index)) {
                 if physical.flown.is_none() {
                     let point = exploded.map(|point| point.map(|value| value as f32));
@@ -822,7 +798,7 @@ impl OwnerProjectiles {
                 return true;
             }
             confirm(leases, occupied, pending, tick, &mut out);
-            // Each acknowledged, non-spawning id completes with count-only
+            // Each acknowledged id completes with count-only
             // state: zero for a quiet flight, one for an explosion. Native
             // A42960 adds an explosion only above the consumed count, so zero
             // cannot turn quiet completion into a hidden-position explosion.
@@ -851,7 +827,7 @@ impl OwnerProjectiles {
                 out.push(ProjectileDelivery::Destroy {
                     token,
                     entity,
-                    release: (arrived && !pending.spawning).then(|| ProjectileRelease {
+                    release: arrived.then(|| ProjectileRelease {
                         frame: tick.saturating_add(RELEASE_AHEAD),
                         impacts,
                         position,
@@ -2514,58 +2490,6 @@ mod tests {
             }]
         );
         assert_eq!(out[0].update().unwrap().ch2, None);
-    }
-
-    /// projectiles.py `fired` with a spawn other than the field (Torbjörn's
-    /// turret): confirmed as any projectile; its landing schedules nothing
-    /// (`flown`), so it ends `bound` + RELEASE_MARGIN ticks after its
-    /// confirmation went, destroyed without the explosion's release
-    /// (`_end`: only a shot without a spawn releases one).
-    #[test]
-    fn a_spawning_projectile_ends_on_its_bound_without_an_explosion() {
-        let frame = 1000;
-        let shot = shot(frame);
-        let leases = ProjectileLeases::new(0, frame, [(HELIX, 1)]).unwrap();
-        let entity = leases.entity(HELIX, frame, 0).unwrap();
-        let mut tracker = OwnerProjectiles::new(BODY, leases);
-        let token = tracker.admit_spawning(shot, HELIX, 20).unwrap();
-        tracker.owner_sent(
-            2,
-            frame + 1,
-            |_, _| Some((shot.activation, shot.activation_ms)),
-            |_, _| false,
-        );
-        tracker.owner_arrival(2, true);
-        let created = frame + 3;
-        assert_eq!(
-            tracker.advance(created),
-            [ProjectileDelivery::Confirm {
-                token,
-                entity,
-                definition: HELIX
-            }]
-        );
-        tracker.create_arrived(token, entity);
-        tracker.flight_ended(token, 0, frame + 5, Some(LANDED));
-        let due = created + 20 + RELEASE_MARGIN;
-        assert!(tracker.advance(due - 1).is_empty());
-        assert_eq!(
-            tracker.advance(due),
-            [ProjectileDelivery::Destroy {
-                token,
-                entity,
-                release: None
-            }]
-        );
-        assert_eq!(
-            tracker.take_events(),
-            [ProjectileEvent::Ended {
-                token,
-                index: 0,
-                drain: true,
-                explode: true
-            }]
-        );
     }
 
     /// The release is due when the server's flight ends, on the server's

@@ -13,7 +13,10 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use lucy_physics::contact::world::{ContactWorld, SceneCast, SceneFilter};
+use lucy_physics::{
+    contact::world::{ContactWorld, SceneCast, SceneFilter},
+    mover::CROUCHED,
+};
 use lucy_script::expr::ModelFrames;
 
 use super::{
@@ -612,7 +615,11 @@ impl BodyPose {
             &RequestInputs::default(),
             &AuxRows::default(),
         );
-        Some(Arc::new(HitPose::new(rig, cells.into_boxed_slice())))
+        Some(Arc::new(HitPose::new(
+            rig,
+            cells.into_boxed_slice(),
+            movement.flags & CROUCHED != 0,
+        )))
     }
 
     /// The parameter cells of the last publication, by compiled declaration.

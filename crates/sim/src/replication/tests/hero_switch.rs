@@ -94,4 +94,31 @@ fn a_hero_switch_takes_its_notice_from_the_controller_graph() {
         // Two asset values and an entity value with their presence bits.
         assert!(notice.bit_len() > plain.bit_len() + 3 * 4 + 2 * 17 + 32);
     }
+
+    // He controls a body of Ana's (as Echo her copy) and picks Ana: he
+    // leaves the hero he had picked, Soldier: 76.
+    let own = world.body.unwrap();
+    let copy = Body {
+        id: BodyId {
+            entity: 0x8f00_0001,
+            generation: 99,
+        },
+        hero: ANA,
+        ..own
+    };
+    let site = lucy_script::vm::Site {
+        entity: own.id.entity,
+        instance: 1,
+        graph: 0x19eb,
+        node: Some(5),
+    };
+    let mut stored = StoredBody::default();
+    stored.body = Some(own);
+    world.possessions.hold(site, own.id.entity, copy.id.entity);
+    world.retained.insert(own.id.entity, stored);
+    world.body = Some(copy);
+    pick(&mut world, FIRST_TICK + 300, 4, ANA);
+    let switch = world.switch.unwrap();
+    assert_eq!((switch.kept.old, switch.kept.new), (SOLDIER, ANA));
+    assert_eq!(switch.serial, 3);
 }

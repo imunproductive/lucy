@@ -699,6 +699,29 @@ pub struct Aura {
     /// target instance. Mei's 0169 accumulates hits in that instance;
     /// Flashbang/Helix must still receive 000F for every application.
     pub reapply: bool,
+    /// Whether its graph makes the health change of the hit that puts it on
+    /// a body, so the hit makes none of its own: its "aura applied" entry
+    /// takes the hit's amount ([`HIT_AMOUNT`]). Inference: the three auras
+    /// that do are Ana's (her darts' `0266` and `027B`, her grenade's
+    /// `0267`), whose graphs change the health by the public 70, 60 and 100
+    /// themselves; the other hits' auras (Sleep Dart, Mei's spray, Biotic
+    /// Grasp) take no amount and change none, or add to it.
+    pub takes_amount: bool,
+}
+
+/// The parameter in which an "aura applied" message carries its hit's
+/// amount (`0A4:002A`).
+const HIT_AMOUNT: u64 = 0x0a40_0000_0000_002a;
+
+fn takes_hit_amount(graph: &Graph) -> bool {
+    graph.message_nodes(crate::vm::AURA_APPLIED).any(|node| {
+        node.field("m_params")
+            .and_then(Value::as_array)
+            .is_some_and(|rows| {
+                rows.iter()
+                    .any(|row| row.get("m_B5051BCE").and_then(asset_guid) == Some(HIT_AMOUNT))
+            })
+    })
 }
 
 #[derive(Debug)]
@@ -791,12 +814,16 @@ impl GraphStore {
                     .and_then(Value::as_f64)
                     .unwrap_or(0.0);
                 let reapply = fields.get("m_CBBA4249").and_then(Value::as_i64) == Some(2);
+                let takes_amount = graph
+                    .and_then(|graph| graphs.get(&graph))
+                    .is_some_and(|graph| takes_hit_amount(graph));
                 (
                     guid,
                     Aura {
                         graph,
                         seconds,
                         reapply,
+                        takes_amount,
                     },
                 )
             })

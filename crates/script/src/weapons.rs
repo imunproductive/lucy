@@ -1,6 +1,11 @@
 //! Damage and ballistics read from authored weapon volley nodes in build 104319.
 
-use std::{collections::HashMap, fs, io, path::Path, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs, io,
+    path::Path,
+    sync::Arc,
+};
 
 use serde::Deserialize;
 use serde_json::Value as Json;
@@ -9,7 +14,8 @@ use crate::{
     expr::{EvalError, to_float, truthy},
     graph::{Node, asset_guid, field_at},
     vitals::PoolKinds,
-    wire::Value,
+    vm::Site,
+    wire::{Value, Variables},
 };
 
 /// What a direct hit does to a breakable map prop, apart from the health it
@@ -435,6 +441,110 @@ impl Stick {
     }
 }
 
+/// The entity a projectile leaves where it lands (`m_49CBA3BC`, data class
+/// `STU_78BF9026`), evaluated once in its firing state: its definition
+/// (`m_entityDefinition`), the graph it plays on it with that graph's
+/// overrides (`m_410BF8BD`), and the 20 other options, kept as they are.
+/// The class has no client registration, so what the retail server did
+/// with them is not known; nothing here gives them a meaning
+/// (`refs/reports/Deployables.md` "Impact-spawn migration").
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProjectileImpactSpawn {
+    pub source: Site,
+    pub definition: u64,
+    pub graph: Option<u32>,
+    pub variables: Variables,
+    pub native_fields: BTreeMap<u32, Value>,
+}
+
+impl ProjectileImpactSpawn {
+    /// The 20 options other than the definition and the graph, by hash.
+    const OPTIONS: [(u32, &str); 20] = [
+        (0xe299_0e7c, "m_E2990E7C"),
+        (0x40cd_1657, "m_40CD1657"),
+        (0x6e3b_6397, "m_6E3B6397"),
+        (0xf73f_9d67, "m_F73F9D67"),
+        (0x698a_7b7f, "m_698A7B7F"),
+        (0x953f_f192, "m_953FF192"),
+        (0x9ea7_1dcc, "m_9EA71DCC"),
+        (0x4fe1_1ee9, "m_4FE11EE9"),
+        (0xc176_aa10, "m_C176AA10"),
+        (0xeb03_e1c2, "m_EB03E1C2"),
+        (0x52fe_7b8e, "m_52FE7B8E"),
+        (0x4dcf_fc1a, "m_4DCFFC1A"),
+        (0x262d_ee2f, "m_262DEE2F"),
+        (0x62d8_0e40, "m_62D80E40"),
+        (0x21b0_9bfc, "m_21B09BFC"),
+        (0xc298_d18c, "m_C298D18C"),
+        (0x3f87_88f4, "m_3F8788F4"),
+        (0x5aaf_f322, "m_5AAFF322"),
+        (0x8a07_6920, "m_8A076920"),
+        (0x9a52_02cb, "m_9A5202CB"),
+    ];
+
+    /// None when the volley leaves nothing (a null `m_49CBA3BC`).
+    pub fn from_authored(
+        config: &Json,
+        source: Site,
+        mut evaluate: impl FnMut(&Json) -> Result<Value, EvalError>,
+    ) -> Result<Option<Self>, EvalError> {
+        if config.is_null() {
+            return Ok(None);
+        }
+        if config.get("$").and_then(Json::as_str) != Some("STU_78BF9026") {
+            return Err(EvalError::UnsupportedConfig("impact spawn".into()));
+        }
+        let field = |name| config.get(name).unwrap_or(&Json::Null);
+        let Value::Asset(definition) = evaluate(field("m_entityDefinition"))? else {
+            return Err(EvalError::MalformedConfig("impact spawn definition"));
+        };
+        if definition >> 48 != 0x0400 {
+            return Err(EvalError::MalformedConfig("impact spawn definition"));
+        }
+        let mut graph = None;
+        let mut variables = Variables::new();
+        match evaluate(field("m_410BF8BD"))? {
+            // No reference, or an empty one (Torbjörn's turret, `16C5`
+            // pos3: the zero asset).
+            Value::Null | Value::Asset(0) => {}
+            Value::Asset(guid) => graph = Some(guid),
+            // A graph with overrides: the graph under 0x4065, then the
+            // overridden variables.
+            Value::Map(entries) => {
+                for (key, value) in entries {
+                    match (key, value) {
+                        (Value::Integer(0x4065), Value::Asset(guid)) => graph = Some(guid),
+                        (Value::Integer(key), value) => {
+                            let key = u32::try_from(key)
+                                .map_err(|_| EvalError::MalformedConfig("impact spawn override"))?;
+                            variables.insert(key, value);
+                        }
+                        _ => return Err(EvalError::MalformedConfig("impact spawn graph")),
+                    }
+                }
+                if graph.is_none() {
+                    return Err(EvalError::MalformedConfig("impact spawn graph"));
+                }
+            }
+            _ => return Err(EvalError::MalformedConfig("impact spawn graph")),
+        }
+        if graph.is_some_and(|guid| guid >> 48 != 0x0580) {
+            return Err(EvalError::MalformedConfig("impact spawn graph"));
+        }
+        let mut native_fields = BTreeMap::new();
+        for (key, name) in Self::OPTIONS {
+            native_fields.insert(key, evaluate(field(name))?);
+        }
+        Ok(Some(Self {
+            source,
+            definition,
+            graph: graph.map(|guid| guid as u32),
+            variables,
+            native_fields,
+        }))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProjectileBallistics {
     pub speed: f64,
@@ -811,8 +921,9 @@ pub struct Blast {
     /// The aura its ModifyHealth puts on each body it reaches
     /// (`m_277A4ECA`): Biotic Grenade's (`0B97` st0) names `0267`, whose
     /// graphs deal its damage (60, `0C72`) and its heal (100, `0B99`).
-    /// Assumption: an explosion with an aura deals none of its own amount
-    /// (the grenade's 50), as those are the public numbers; it reaches
+    /// An explosion with an aura deals none of its own amount (the
+    /// grenade's 50): the aura takes it ([`crate::graph::Aura`]
+    /// `takes_amount`), and no other explosion has one. It reaches
     /// every living body in its rings, allies, enemies and its shooter.
     pub aura: Option<u64>,
     /// The ray profile of the sight test that decides whether the explosion
@@ -1583,6 +1694,84 @@ mod tests {
     use super::*;
     use crate::expr::{Context, EmptyContext, evaluate};
     use serde_json::json;
+
+    #[test]
+    fn impact_spawn_keeps_its_graph_overrides_and_every_other_option() {
+        let source = Site {
+            entity: 0xa000_0101,
+            instance: 3,
+            graph: 0x09ba,
+            node: Some(7),
+        };
+        let config = json!({
+            "$":"STU_78BF9026",
+            "m_entityDefinition":{"$":"STU_8556841E","m_entityDef":"0x040000000000103A"},
+            "m_410BF8BD":{"$":"STU_9DB46B98","m_6525E98B":{
+                "m_graph":"0x05800000000009BB",
+                "m_1EB5A024":[{"m_0D09D2D9":"0x0A40000000000044",
+                    "m_value":{"$":"STUConfigVarInt","m_value":321}}]
+            }},
+            "m_E2990E7C":{"$":"STUConfigVarBool","m_value":false},
+            "m_4DCFFC1A":{"$":"STUConfigVarFloat","m_value":0.25}
+        });
+        let mut context = EmptyContext;
+        let captured = ProjectileImpactSpawn::from_authored(&config, source, |field| {
+            evaluate(field, &mut context)
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(captured.source, source);
+        assert_eq!(captured.definition, 0x0400_0000_0000_103a);
+        assert_eq!(captured.graph, Some(0x09bb));
+        assert_eq!(
+            captured.variables,
+            Variables::from([(0x44, Value::Integer(321))])
+        );
+        assert_eq!(captured.native_fields.len(), 20);
+        assert_eq!(captured.native_fields[&0xe299_0e7c], Value::Bool(false));
+        assert_eq!(captured.native_fields[&0x4dcf_fc1a], Value::Float(0.25));
+        assert_eq!(captured.native_fields[&0x52fe_7b8e], Value::Null);
+    }
+
+    #[test]
+    fn impact_spawn_reads_an_empty_graph_as_none_and_refuses_one_that_is_not_a_graph() {
+        let source = Site {
+            entity: 0xa000_0101,
+            instance: 1,
+            graph: 0x1761,
+            node: Some(21),
+        };
+        let mut context = EmptyContext;
+        assert_eq!(
+            ProjectileImpactSpawn::from_authored(&Json::Null, source, |field| evaluate(
+                field,
+                &mut context
+            )),
+            Ok(None)
+        );
+        let empty = json!({"$":"STU_78BF9026",
+            "m_entityDefinition":{"$":"STU_8556841E","m_entityDef":"0x04000000000028B7"},
+            "m_410BF8BD":{"$":"STU_105E1BCC","m_graph":null}});
+        let turret = ProjectileImpactSpawn::from_authored(&empty, source, |field| {
+            evaluate(field, &mut context)
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            (turret.definition, turret.graph),
+            (0x0400_0000_0000_28b7, None)
+        );
+        let config = json!({"$":"STU_78BF9026",
+            "m_entityDefinition":{"$":"STU_8556841E","m_entityDef":"0x04000000000029A9"},
+            "m_410BF8BD":{"$":"STUConfigVarInt","m_value":17}});
+        assert_eq!(
+            ProjectileImpactSpawn::from_authored(&config, source, |field| evaluate(
+                field,
+                &mut context
+            )),
+            Err(EvalError::MalformedConfig("impact spawn graph"))
+        );
+    }
 
     #[test]
     #[ignore = "requires the derived 104319 statescript catalog"]

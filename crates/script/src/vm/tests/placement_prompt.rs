@@ -461,6 +461,8 @@ fn all_five_authored_search_shapes_can_confirm_real_ground() {
 #[test]
 fn candidate_condition_reads_scoped_instance_120_and_does_not_publish_it() {
     let mut world = Scene::new(0);
+    // Off the origin: the point itself is the condition, and (0, 0, 0) is false.
+    world.eye[0] = 1.0;
     let mut component = component_with(&mut world, json!({"m_73D52CDF":var(120, false)}));
     assert_eq!(value(&component, 21), Value::Null);
     assert_eq!(value(&component, 120), Value::Bool(false));

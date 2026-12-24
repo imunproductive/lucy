@@ -35,7 +35,7 @@ pub(super) struct Possessions {
 }
 
 impl Possessions {
-    fn hold(&mut self, site: Site, current: u32, body: u32) -> bool {
+    pub(super) fn hold(&mut self, site: Site, current: u32, body: u32) -> bool {
         if self.holds.iter().any(|hold| hold.site == site) {
             return false;
         }
@@ -274,6 +274,7 @@ impl WorldDelivery {
         self.current_body() == Some(entity) || self.retained.contains_key(&entity)
     }
 
+    /// The hero he picked: his own body's, whatever body he controls.
     pub(super) fn selected_hero(&self) -> Option<u64> {
         self.possessions
             .holds
