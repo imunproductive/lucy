@@ -96,6 +96,11 @@ pub struct ProjectileFlight {
     /// gravity into a launch direction and accumulated fall changes f32
     /// rounding and repeats normalization after every contact.
     velocity: [f32; 3],
+    /// The direction it was launched in. The client turns a projectile to
+    /// it at its creation (component 50 `+0x100`, `0x7FF789C7E590`) and
+    /// from then on only by its own spin (`0x7FF789C8C0C0`), never along
+    /// its velocity.
+    launch_direction: Vec3,
     /// Physical seconds flown and held.
     travelled: f64,
     /// Metres flown so far, along its path ([`ProjectileBallistics::range`]).
@@ -309,6 +314,7 @@ impl ProjectileFlight {
         }
         Some(Self {
             velocity: direction.map(|part| (part as f32) * ballistics.speed as f32),
+            launch_direction: direction,
             ballistics,
             position,
             travelled: 0.0,
@@ -487,6 +493,12 @@ impl ProjectileFlight {
     /// Where it is now.
     pub fn position(&self) -> Vec3 {
         self.position
+    }
+
+    /// The direction it was launched in, which its entity faces. Its own
+    /// spin is left out: only Hanzo's arrow `034F` reads its facing.
+    pub fn launch_direction(&self) -> Vec3 {
+        self.launch_direction
     }
 
     /// Its entity definition (`m_projectileEntity`), if the volley names

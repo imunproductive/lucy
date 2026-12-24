@@ -811,6 +811,7 @@ impl PhysicalProjectile {
             entity: self.entity?,
             definition: self.flight.definition()?,
             position: self.flight.position(),
+            direction: self.flight.launch_direction(),
             hero: birth.hero,
             owner: birth.owner,
             team: birth.team,

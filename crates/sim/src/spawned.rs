@@ -38,6 +38,8 @@ pub(crate) struct ProjectileActorFlight {
     pub entity: u32,
     pub definition: u64,
     pub position: [f64; 3],
+    /// Its launch direction, which its entity faces.
+    pub direction: [f64; 3],
     pub hero: u64,
     pub owner: u32,
     pub team: i64,
@@ -518,6 +520,11 @@ impl SpawnedEntities {
                 EntityCreation {
                     definition: flight.definition,
                     position: Some(flight.position),
+                    forward: Some(flight.direction),
+                    up: Some(
+                        crate::path_follower::launch_up(flight.direction.map(|part| part as f32))
+                            .map(f64::from),
+                    ),
                     ..EntityCreation::default()
                 },
                 flight.hero,
@@ -1218,6 +1225,7 @@ mod tests {
             entity: 0x8001_0000,
             definition,
             position: [1.0, 2.0, 3.0],
+            direction: [0.0, 0.0, 1.0],
             hero: 0,
             owner: 0xa000_0100,
             team: 0,
@@ -1225,6 +1233,62 @@ mod tests {
         spawned.advance(0, vec![body(SOURCE, 0, [0.0; 3])], [], &[flight]);
         assert_eq!(spawned.entities(), [flight.entity]);
         (spawned, flight)
+    }
+
+    /// Hanzo's dragon flies along `#634`, which `0BA6` rid10 reads from the
+    /// facing of the Dragonstrike arrow `034F` at its end: the direction it
+    /// was shot in, with its heading (`#501`) and pitch (`#502`) beside it.
+    #[test]
+    #[ignore = "requires the derived 104319 data"]
+    fn the_dragon_takes_the_direction_its_arrow_was_shot_in() {
+        let graphs = installed_graphs();
+        for [yaw, pitch] in [
+            [0.0, 0.0],
+            [90.0, 0.0],
+            [-135.0, 25.0],
+            [40.0, -60.0],
+            [180.0, 0.0],
+            [0.0, 90.0],
+        ] {
+            let (yaw_sin, yaw_cos) = f64::to_radians(yaw).sin_cos();
+            let (pitch_sin, pitch_cos) = f64::to_radians(pitch).sin_cos();
+            let direction = [yaw_sin * pitch_cos, -pitch_sin, yaw_cos * pitch_cos];
+            let (_, arrow) = contact_actor_in(0x0400_0000_0000_034f, Arc::clone(&graphs));
+            let arrow = ProjectileActorFlight { direction, ..arrow };
+            let mut spawned =
+                SpawnedEntities::new(Arc::clone(&graphs), Arc::default(), 0, 0, 0.0, None);
+            spawned.advance(0, vec![body(0xa000_0101, 0, [0.0; 3])], [], &[arrow]);
+            spawned.receive_projectile_events(0, [flight_end(arrow, [1.0, 2.0, 13.0])]);
+            let snapshot = spawned
+                .actors()
+                .next()
+                .unwrap()
+                .component
+                .snapshot()
+                .unwrap();
+            let instance = snapshot
+                .instances
+                .values()
+                .find(|instance| instance.graph == 0x0ba6)
+                .unwrap();
+            let Value::Vector(taken) = &instance.variables[&634] else {
+                panic!("no direction for {yaw} {pitch}")
+            };
+            // Straight down is the loosest: the arcsine of an f32 next to 1.
+            for (taken, wanted) in taken.iter().zip(direction) {
+                assert!((taken - wanted).abs() < 5e-4, "{yaw} {pitch}: {taken}");
+            }
+            // The turn, not its number: 180 and -180 are one heading.
+            let angle = |id, wanted: f64| {
+                let Value::Float(taken) = instance.variables[&id] else {
+                    panic!("no angle #{id} for {yaw} {pitch}")
+                };
+                let off = (taken - wanted + 180.0).rem_euclid(360.0) - 180.0;
+                assert!(off.abs() < 0.02, "#{id} for {yaw} {pitch}: {taken}");
+            };
+            angle(501, yaw);
+            angle(502, -pitch);
+        }
     }
 
     fn flight_end(flight: ProjectileActorFlight, point: [f64; 3]) -> ProjectileActorEvent {
@@ -2147,6 +2211,7 @@ mod tests {
             hero: MOIRA_HERO,
             definition: orb.definition,
             position: [0.0, 1.0, 0.0],
+            direction: [0.0, 0.0, 1.0],
         }];
         spawned.advance(100, candidates(&spawned), [], &flight);
         assert_eq!(
@@ -2247,6 +2312,7 @@ mod tests {
             entity: 0x8001_0000,
             definition,
             position: [1.0, 2.0, 3.0],
+            direction: [0.0, 0.0, 1.0],
             hero: 0,
             owner: 0xa000_0100,
             team: 2,
