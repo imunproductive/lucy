@@ -2,7 +2,21 @@
 //! as the mover, but with script profiles and exact per-proxy body categories.
 
 use crate::hitscan::SceneRays;
-use lucy_script::vm::placement::{PlacementCast, PlacementHit, PlacementOverlap};
+use lucy_physics::contact::{
+    math::Vec3,
+    placement::{geometry_segment_sweep, placement_geometry_ground, sweep_bounds},
+    world::StaticGeometry,
+};
+use lucy_script::vm::{
+    placement::{PlacementCast, PlacementHit, PlacementOverlap},
+    placement_prompt::{PlacementPromptAttachment, PlacementPromptCast},
+};
+
+/// The top bit of a model part's id ([`crate::hitscan::PlaceableRays`]); the
+/// contact world's proxies are below it.
+const MODEL_PART: u32 = 0x8000_0000;
+/// The type `011` of a model's attachment GUID.
+const ATTACHMENT: u64 = 0x0080_0000_0000_0000;
 
 /// `query_parts` is sorted by contact-world proxy id, and contains every
 /// entity-owned shape, fixed or moving. Absence means static map geometry;
@@ -17,14 +31,13 @@ fn part(map: &SceneRays, shape: u32) -> Option<(u32, u16)> {
         .filter(|&(entity, _)| !crate::map_breakables::client_made(entity))
 }
 
-fn category(map: &SceneRays, id: u32, profile: Option<u64>, ignore: &[u32]) -> u16 {
+fn category(map: &SceneRays, id: u32, maps: u16, bodies: u16, ignore: &[u32]) -> u16 {
     let shape = &map
         .placeables
         .contacts
         .as_ref()
         .expect("query has contact world")
         .shapes()[id as usize];
-    let bodies = map.profiles.body_mask(profile);
     match part(map, id) {
         Some((entity, category)) => {
             if ignore.contains(&entity) || category & bodies == 0 {
@@ -38,15 +51,27 @@ fn category(map: &SceneRays, id: u32, profile: Option<u64>, ignore: &[u32]) -> u
         // The static world's proxies: `0x7FF789D077A0` with the profile's
         // body word (a chunk sensor's 0x800 is outside every profile's).
         None if shape.body_category() & bodies == 0 => 0,
-        None => shape.filter().mask & map.profiles.map_mask(profile),
+        None => shape.filter().mask & maps,
     }
 }
 
 pub(crate) fn cast(map: &SceneRays, query: &PlacementCast<'_>) -> Option<Option<PlacementHit>> {
+    let maps = map.profiles.map_mask(query.profile);
+    let bodies = map.profiles.body_mask(query.profile);
+    sweep(map, query, [0.0; 3], maps, bodies)
+}
+
+fn sweep(
+    map: &SceneRays,
+    query: &PlacementCast<'_>,
+    segment: Vec3,
+    maps: u16,
+    bodies: u16,
+) -> Option<Option<PlacementHit>> {
     let contacts = map.placeables.contacts.as_ref()?;
     let found = contacts
-        .placement_sweep(query.start, query.end, query.radius, |shape| {
-            category(map, shape, query.profile, query.ignore)
+        .placement_segment_sweep(query.start, query.end, segment, query.radius, |shape| {
+            category(map, shape, maps, bodies, query.ignore)
         })
         .ok()?;
     Some(found.map(|found| PlacementHit {
@@ -54,14 +79,123 @@ pub(crate) fn cast(map: &SceneRays, query: &PlacementCast<'_>) -> Option<Option<
         normal: found.hit.normal,
         entity: part(map, found.shape).map_or(0, |(entity, _)| entity),
         surface: found.surface,
+        fraction: found.hit.fraction,
+        shape: found.shape,
     }))
+}
+
+/// A cast of the prompt selector (`STU_4C96470A`), which names its masks
+/// itself. With `hit_shapes` it also meets the models' hit shapes, which are
+/// no proxies of the contact world.
+pub(crate) fn prompt_cast(
+    map: &SceneRays,
+    query: &PlacementPromptCast<'_>,
+) -> Option<Option<PlacementHit>> {
+    let PlacementCast {
+        start,
+        end,
+        radius,
+        ignore,
+        ..
+    } = query.cast;
+    let segment = query.segment;
+    let mut best = sweep(map, &query.cast, segment, query.map_mask, query.body_mask)?;
+    if !query.hit_shapes {
+        return Some(best);
+    }
+    let mut available = true;
+    map.placeables.for_each_model_part_in(
+        sweep_bounds(start, end, segment, radius),
+        None,
+        |id, entity, _, _, category, frame, geometry, flags| {
+            if category != 0 || ignore.contains(&entity) {
+                return;
+            }
+            match geometry_segment_sweep(
+                geometry,
+                Some(frame),
+                u32::from(flags.unwrap_or(0)) << 16,
+                [start, end, segment],
+                radius,
+                u16::MAX,
+                best.map_or(1.0, |hit| hit.fraction),
+            ) {
+                Ok(Some((hit, surface))) => {
+                    best = Some(PlacementHit {
+                        point: hit.point,
+                        normal: hit.normal,
+                        entity,
+                        surface,
+                        fraction: hit.fraction,
+                        shape: id,
+                    });
+                }
+                Ok(None) => {}
+                Err(_) => available = false,
+            }
+        },
+    );
+    available.then_some(best)
+}
+
+pub(crate) fn prompt_ground(
+    map: &SceneRays,
+    hit: &PlacementHit,
+    radius: f32,
+    allow_no_ground: bool,
+    map_mask: u16,
+) -> Option<bool> {
+    let ground = |geometry: &StaticGeometry, frame| {
+        placement_geometry_ground(
+            geometry,
+            frame,
+            hit.point,
+            hit.normal,
+            hit.surface,
+            radius,
+            allow_no_ground,
+            map_mask,
+        )
+    };
+    if hit.shape & MODEL_PART == 0 {
+        let contacts = map.placeables.contacts.as_ref()?;
+        let shape = contacts.shapes().get(hit.shape as usize)?;
+        return ground(shape.geometry(), shape.frame());
+    }
+    map.placeables
+        .with_model_part(hit.shape, |_, _, _, _, _, frame, geometry, _| {
+            ground(geometry, Some(frame))
+        })?
+}
+
+/// `0x7FF789BC6BA0`: the hit in the entity's component-1 frame, and the
+/// attachment its model node names (a name, not a second bone transform).
+pub(crate) fn prompt_attachment(
+    map: &SceneRays,
+    hit: &PlacementHit,
+) -> Option<PlacementPromptAttachment> {
+    let root = map.placeables.entity_frame(hit.entity, None)?;
+    let node = map.placeables.shape_node(hit.shape)?;
+    Some(PlacementPromptAttachment {
+        point: root
+            .inverse_point(hit.point.map(f64::from))?
+            .map(|lane| lane as f32),
+        entity: hit.entity,
+        attachment: if node == 0 {
+            0
+        } else {
+            ATTACHMENT | u64::from(node)
+        },
+    })
 }
 
 pub(crate) fn overlap(map: &SceneRays, query: &PlacementOverlap<'_>) -> Option<Option<u32>> {
     let contacts = map.placeables.contacts.as_ref()?;
+    let maps = map.profiles.map_mask(query.profile);
+    let bodies = map.profiles.body_mask(query.profile);
     let found = contacts
         .placement_overlap(query.a, query.b, query.radius, |shape| {
-            category(map, shape, query.profile, query.ignore)
+            category(map, shape, maps, bodies, query.ignore)
         })
         .ok()?;
     Some(found.map(|shape| part(map, shape).map_or(0, |(entity, _)| entity)))

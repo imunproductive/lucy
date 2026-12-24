@@ -276,6 +276,7 @@ fn current_health_watch_metadata_is_only_collected_for_a_new_watcher() {
             reads: Vec::new(),
             foreign_reads: Vec::new(),
             parameters: None,
+            variable_override: None,
             candidate: None,
             weapon_source: None,
             sender: None,
