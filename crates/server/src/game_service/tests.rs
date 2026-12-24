@@ -2476,8 +2476,8 @@ fn two_players_in_one_practice_range_see_each_other() {
     }
 
     // The first player switches to Tracer: the second client loses his old
-    // body and gets the new one, its possession and a new team list entry.
-    // Tracer's body runs no statescript.
+    // body and gets the new one, its possession, a new team list entry and
+    // Tracer's statescript.
     let switched = second.datagrams.len();
     send_player_message(
         &mut first.client,
@@ -2521,12 +2521,21 @@ fn two_players_in_one_practice_range_see_each_other() {
                 && record.movement)
             .is_some()
     );
-    assert!(
-        second
-            .find(0, |record| record.entity == new_body
-                && record.script.is_some())
-            .is_none()
-    );
+    // Her statescript as Soldier's above: a plain full frame once the create
+    // arrived.
+    let full = second
+        .find(0, |record| {
+            record.entity == new_body && record.script.is_some()
+        })
+        .expect("Tracer's statescript");
+    assert!(full > created);
+    let chunk = second.datagrams[full]
+        .1
+        .iter()
+        .find_map(|record| record.script.as_ref().filter(|_| record.entity == new_body))
+        .unwrap();
+    assert_eq!(chunk.first, 0);
+    assert_eq!(chunk.bits().bits(2).unwrap(), 0, "an H=0 frame");
 
     // The first player leaves: "left the game", then his body and entity go.
     let left = second.datagrams.len();

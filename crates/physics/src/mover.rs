@@ -60,6 +60,7 @@
 //! `heavy_assault.py` `_push`), not the client's code. The capsule rests
 //! 5 mm out of a wall (the engine's contact skin).
 
+pub mod blink;
 pub mod correction;
 #[cfg(any(test, feature = "fixtures"))]
 pub mod fixtures;
@@ -81,6 +82,7 @@ pub mod platform;
 mod ported_tests;
 pub(crate) mod posture;
 pub mod profiles;
+pub mod recorder;
 pub mod rise;
 pub mod settings;
 pub mod trial;
@@ -116,7 +118,7 @@ use crate::{
 pub use hover::Hover;
 use lucy_wire::{
     commands::Command,
-    entity::{Movement, MovementParent, NO_INPUT, POSITION_UNITS, TURNING},
+    entity::{Movement, MovementParent, NO_INPUT, TURNING},
 };
 pub use move_to::{MoveEnd, MoveKey, MoveTo, Speed};
 pub use path_walk::PathWalk;
@@ -158,8 +160,6 @@ impl Behaviour {
 
 const ABYSS: f64 = 100.0;
 const EPSILON: f64 = 1.1754943508222875e-36;
-/// Positions and velocities are on a 1/1024 grid (`STEP` in `ow174/game/mover.py`).
-const STEP: f64 = 1.0 / POSITION_UNITS;
 
 /// Project the owner's current movement record into the authored 13-bit sample.
 pub fn sample_movement_flags(pose: &Movement) -> Option<u16> {
@@ -233,9 +233,9 @@ pub struct Mover {
     zones: Option<Arc<dyn DeathZones>>,
     /// The map's navigation, whose AI cells a path walk searches.
     navigation: Option<Arc<Navigation>>,
-    /// A dash or rewind the body's graphs started ([`motion`]).
-    motion: Option<motion::Motion>,
-    /// Recent feet positions for a rewind.
+    /// Native Recall playback; Blink is a scheduled kind4 action row.
+    motion: Option<motion::Rewind>,
+    /// The authored recorder and the state handle identifying it.
     history: motion::History,
     /// The velocity [`Mover::push`] adds at the next posed frame.
     push: Option<[f64; 3]>,
@@ -295,7 +295,7 @@ impl Mover {
             zones: None,
             navigation: None,
             motion: None,
-            history: motion::History::with_capacity(motion::HISTORY),
+            history: None,
             push: None,
             scheduled_pushes: VecDeque::new(),
             once: Vec::new(),

@@ -21,6 +21,7 @@ pub(super) enum Run {
     Rise(Rise),
     Wall(wall_climb::Run),
     Ledge(ledge::Run),
+    Blink(blink::Blink),
     Flight(flight::Flight),
 }
 
@@ -46,6 +47,7 @@ impl Row {
             Run::MoveTo(_) => 1,
             Run::Ledge(_) => 2,
             Run::Wall(_) => 3,
+            Run::Blink(_) => 4,
             Run::Hover(_) => 6,
             Run::Turn(_) => 7,
             Run::Path(_) => 10,
@@ -117,6 +119,27 @@ pub(super) struct Rows {
 }
 
 impl Rows {
+    /// C3C810: priority0, packed identity at ownerF+1, stop at ownerF+2.
+    /// Unlike state requests, an ACTION remains installed until that stop.
+    pub fn blink(&mut self, key: MoveKey, start_frame: u32, config: blink::Blink) {
+        let row = Row {
+            key,
+            priority: 0.0,
+            start_frame,
+            end_frame: Some(start_frame.wrapping_add(1)),
+            run: Run::Blink(config),
+            posture_claimed: false,
+        };
+        if let Some(index) = self
+            .rows
+            .iter()
+            .position(|old| same_native_identity(old.key, key))
+        {
+            self.rows[index] = row;
+        } else {
+            self.insert(row);
+        }
+    }
     pub fn sync<'a>(
         &mut self,
         mover: &mut Mover,
@@ -176,9 +199,11 @@ impl Rows {
         // making its active-row view. Ends must not be batched first:
         // a later ended row can clear a buffer an earlier active row uses.
         for row in &mut self.rows {
-            let present = requests.clone().any(|request| {
-                same_native_identity(request.key, row.key) && request.params.kind() == row.kind()
-            });
+            let present = matches!(row.run, Run::Blink(_))
+                || requests.clone().any(|request| {
+                    same_native_identity(request.key, row.key)
+                        && request.params.kind() == row.kind()
+                });
             let held =
                 present && frame >= row.start_frame && frame < row.end_frame.unwrap_or(u32::MAX);
             if held {
@@ -244,12 +269,13 @@ impl Rows {
             // or records, and without applying the ordinary exit clamp.
         }
         self.rows.retain(|row| {
-            requests.clone().any(|request| {
-                same_native_identity(request.key, row.key)
-                    && request.params.kind() == row.kind()
-                    && frame >= row.start_frame
-                    && frame < row.end_frame.unwrap_or(u32::MAX)
-            })
+            matches!(row.run, Run::Blink(_)) && frame < row.end_frame.unwrap_or(u32::MAX)
+                || requests.clone().any(|request| {
+                    same_native_identity(request.key, row.key)
+                        && request.params.kind() == row.kind()
+                        && frame >= row.start_frame
+                        && frame < row.end_frame.unwrap_or(u32::MAX)
+                })
         });
         self.ends.reserve(self.rows.len());
         Ok(())
@@ -354,7 +380,7 @@ mod activation_tests {
                 instance: 1,
                 raw_state: 3,
                 node_rid: 9,
-                activation: u16::MAX,
+                activation: u32::from(u16::MAX),
             },
             priority: 2.0,
             start_frame: Some(1),
@@ -367,7 +393,8 @@ mod activation_tests {
         rows.wall.identifier = 0x4ea;
         let next = Request {
             key: MoveKey {
-                activation: first.key.activation.wrapping_add(1),
+                // The VM counter wraps at 16 bits before native-key widening.
+                activation: u32::from(u16::MAX.wrapping_add(1)),
                 ..first.key
             },
             start_frame: Some(2),
@@ -477,7 +504,7 @@ mod activation_tests {
                     instance: 1,
                     raw_state: 3,
                     node_rid: 9,
-                    activation: u16::MAX,
+                    activation: u32::from(u16::MAX),
                 },
                 priority: 2.0,
                 start_frame: Some(frame.wrapping_sub(10)),

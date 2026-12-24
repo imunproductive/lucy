@@ -158,7 +158,8 @@ impl RoomState {
     /// The game messages the room's entities sent since the last tick
     /// (`lucy_sim::messages`): from the players' and AI heroes' bodies
     /// and controllers, the mode graph and the match flow in its place
-    /// (`Room::mail`), the placed scripts, the hits' modifier notices
+    /// (`Room::mail`), the placed scripts, the Training Bots' body scripts,
+    /// the hits' modifier notices
     /// (`Combat::take_messages`) and the Biotic Fields, to the entity each
     /// names or to every entity that runs graphs, the Training Bots too.
     /// After the players' steps, so a pick's hero limit broadcasts reach
@@ -190,6 +191,7 @@ impl RoomState {
             messages.append(&mut room.mail);
             let (placed, mut ends) = world.scene.take_placed_messages();
             messages.extend(placed);
+            messages.extend(world.scene.take_bot_messages());
             ends.extend(player_ends);
             if let Some(mode) = &mut room.mode {
                 ends.extend(mode.take_message_ends());

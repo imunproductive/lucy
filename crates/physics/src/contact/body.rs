@@ -59,7 +59,7 @@ pub struct BodyMove<'a> {
 pub struct CharacterBody {
     world: Arc<ContactWorld>,
     pose: CapsulePose,
-    category: u16,
+    filter: SceneFilter,
     fat: ContactBounds,
     proxy_moved: bool,
     contacts: Vec<(u32, ProxyContact)>,
@@ -83,7 +83,7 @@ impl fmt::Debug for CharacterBody {
         formatter
             .debug_struct("CharacterBody")
             .field("position", &self.pose.position)
-            .field("category", &self.category)
+            .field("filter", &self.filter)
             .finish_non_exhaustive()
     }
 }
@@ -94,7 +94,7 @@ impl CharacterBody {
             epoch: world.epoch(),
             world,
             pose,
-            category,
+            filter: SceneFilter::mover(category),
             fat: expanded(pose.bounds(), PROXY_MARGIN),
             proxy_moved: true,
             contacts: Vec::new(),
@@ -145,6 +145,12 @@ impl CharacterBody {
         self.pose.radius
     }
 
+    /// ADAA70's actual 8/16/24 mover category. Blink's sphere queries use
+    /// this value; its separate triangle helper uses fixed category 64.
+    pub fn category(&self) -> u16 {
+        self.filter.mask
+    }
+
     pub fn world(&self) -> &ContactWorld {
         &self.world
     }
@@ -166,7 +172,14 @@ impl CharacterBody {
     /// A new body in this one's world, of its mask, with the capsule
     /// `pose` (a temporary character, `0x7FF789CCAB30`).
     pub fn fresh(&self, pose: CapsulePose) -> Self {
-        Self::new(Arc::clone(&self.world), pose, self.category)
+        Self::new(Arc::clone(&self.world), pose, self.category())
+    }
+
+    /// This new body, meeting only the `bodies` categories
+    /// ([`SceneFilter::bodies`]).
+    pub fn meeting(mut self, bodies: u16) -> Self {
+        self.filter.bodies = bodies;
+        self
     }
 
     /// The world it moves in, shared.
@@ -181,7 +194,7 @@ impl CharacterBody {
             radius: self.pose.radius,
             start,
             end,
-            category: self.category,
+            category: self.category(),
         })
     }
 
@@ -235,8 +248,8 @@ impl CharacterBody {
         let bounds = segment_bounds(capsule.a, capsule.b, reach);
         for id in self.world.query(bounds) {
             let shape = &self.world.shapes()[id as usize];
-            if SceneFilter::mover(self.category).admits(shape.filter())
-                && overlaps_segment(shape, [capsule.a, capsule.b], reach, self.category)?
+            if self.filter.admits(shape.filter())
+                && overlaps_segment(shape, [capsule.a, capsule.b], reach, self.category())?
             {
                 return Ok(false);
             }
@@ -310,7 +323,7 @@ impl CharacterBody {
                 };
                 if let Some(fat) = shape.fat_bounds() {
                     self.peers
-                        .push((fat, ProxyContact::new(&shape, self.category)));
+                        .push((fat, ProxyContact::new(&shape, self.category())));
                 }
             }
         }
@@ -375,7 +388,7 @@ impl CharacterBody {
         }
         if switched {
             self.epoch = epoch;
-            let (world, pairs, category) = (&self.world, &mut self.pairs, self.category);
+            let (world, pairs, category) = (&self.world, &mut self.pairs, self.filter.mask);
             self.contacts.retain_mut(|(id, contact)| {
                 if !world.shape_enabled(*id) {
                     pairs.remove(id);
@@ -391,9 +404,9 @@ impl CharacterBody {
         let before = self.contacts.len();
         for id in self.world.query(self.fat) {
             let shape = &self.world.shapes()[id as usize];
-            if SceneFilter::mover(self.category).admits(shape.filter()) && self.pairs.insert(id) {
+            if self.filter.admits(shape.filter()) && self.pairs.insert(id) {
                 self.contacts
-                    .push((id, ProxyContact::new(shape, self.category)));
+                    .push((id, ProxyContact::new(shape, self.filter.mask)));
             }
         }
         let new = self.contacts.len() - before;

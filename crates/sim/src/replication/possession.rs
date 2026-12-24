@@ -593,6 +593,7 @@ fn hang(
     attachment: &ModelAttachment,
     parent: Option<&Movement>,
     frame: u32,
+    dt: f64,
 ) -> io::Result<()> {
     Attachment::validate(attachment)?;
     let parent = parent
@@ -610,6 +611,7 @@ fn hang(
             .angle
             .map(|angle| root.authored_facing(angle as f32).0),
         frame,
+        dt,
     );
     Ok(())
 }
@@ -883,7 +885,7 @@ impl WorldDelivery {
                     .iter()
                     .find(|(entity, _)| *entity == attachment.parent)
                     .map(|(_, pose)| pose);
-                hang(mover, &attachment, parent, command.frame)?;
+                hang(mover, &attachment, parent, command.frame, dt)?;
                 let hits = script.advance(mover, command, BodyStep::Posed, None)?;
                 self.shots.extend(hits);
                 continue;

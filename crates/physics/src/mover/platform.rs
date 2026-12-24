@@ -320,7 +320,8 @@ impl Mover {
     /// from it (native action 8, `0x7FF789B584C0`): the body takes no step
     /// of its own, its stored velocity is zero and its feet snap to the
     /// parent's grid. The next step taken lets go, the parent being no
-    /// platform of the world.
+    /// platform of the world. A running recorder takes the tick, `dt`
+    /// seconds long.
     pub fn attach(
         &mut self,
         [entity, node]: [u32; 2],
@@ -328,6 +329,7 @@ impl Mover {
         offset: Vec3,
         yaw: Option<i32>,
         tick: u32,
+        dt: f64,
     ) {
         let local = AttachmentFrame::snap(offset);
         let feet = frame.place(local);
@@ -350,7 +352,7 @@ impl Mover {
             velocity: [0.0; 3],
             carry: [0.0; 3],
         });
-        self.record_history();
+        self.record_history(dt);
     }
 
     /// Leave the platform outside the tick's probe (a behaviour or an

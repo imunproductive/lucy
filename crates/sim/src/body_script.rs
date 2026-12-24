@@ -541,6 +541,7 @@ impl PlayerBodyFactory {
             respawn_counter,
             counts_respawn,
             pose,
+            recall_vitals: None,
         };
         runtime.log_assumptions();
         Ok(runtime)
@@ -684,6 +685,8 @@ pub struct PlayerBodyRuntime {
     counts_respawn: bool,
     /// The body's live gameplay pose ([`crate::model_pose::body`]).
     pose: Option<crate::model_pose::body::BodyPose>,
+    /// The body's health while a movement recorder runs, which Recall restores.
+    recall_vitals: Option<recall::RecallVitals>,
 }
 
 impl PlayerBodyRuntime {
@@ -788,6 +791,7 @@ impl PlayerBodyRuntime {
         self.world.movement_fresh = fresh;
         if fresh {
             self.world.movement = pose;
+            self.record_recall_health();
         }
         // The native relationship is the mover's current parent even
         // when a timer-only advance retains the previous movement sample.
@@ -913,6 +917,8 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         }
         self.frame = command.frame;
         self.tick_pose(command.frame, mover);
+        self.record_recall_health();
+        self.apply_recall_health_motions(mover)?;
         self.log_assumptions();
         Ok(())
     }
@@ -969,6 +975,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
     /// bot. Clearing it on revival lets `01CB` end its death-camera subgraph
     /// and `0C8E` return to its living path, on the existing instances.
     fn health_changed(&mut self) -> io::Result<()> {
+        self.record_recall_health();
         for (variable, value) in self.world.vitals.health_variables() {
             self.component
                 .set_entity_variable(variable, Value::Float(value), &mut self.world)
@@ -1731,6 +1738,8 @@ pub fn fixture_graph_factory(graph: Json, variables: Variables) -> PlayerBodyFac
     factory.variables.extend(variables);
     factory
 }
+
+mod recall;
 
 #[cfg(test)]
 mod fault_tests;

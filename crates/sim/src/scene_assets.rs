@@ -2204,6 +2204,12 @@ impl PreparedScene {
         self.bot_scripts.take_knockbacks()
     }
 
+    /// The game messages the bots' graphs sent other entities, for the
+    /// room to route ([`crate::messages`]).
+    pub fn take_bot_messages(&mut self) -> Vec<lucy_script::vm::GameMessage> {
+        self.bot_scripts.take_messages()
+    }
+
     /// Body placements requested by the bots' graphs, for the room to route.
     pub fn take_bot_body_moves(&mut self) -> Vec<lucy_script::vm::BodyMove> {
         self.bot_scripts.take_body_moves()

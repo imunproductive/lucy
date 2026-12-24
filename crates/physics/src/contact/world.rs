@@ -1295,6 +1295,102 @@ impl ContactWorld {
         Ok(nearest)
     }
 
+    /// B61660: a fixed three-support-point convex scene query, with a
+    /// genuinely zero authored radius. This is not the legacy movement
+    /// sweep: only CDBA70's own proxy margins apply. Do not expand this
+    /// triangle into a capsule or add the mover's skin to its support set.
+    /// Its scene-admission flags are0x1001, not the sphere wrapper's0x1081.
+    pub fn scene_triangle_cast(
+        &self,
+        points: &[Vec3; 3],
+        start: Vec3,
+        end: Vec3,
+        filter: SceneFilter,
+    ) -> Result<Option<SceneCastHit>, PointSetSize> {
+        use crate::contact::gjk::sweep::{mesh_sweep_with_initial, scene_shape_cast};
+        let extent = points.iter().flatten().map(|v| v.abs()).fold(0.0, f32::max);
+        let reach = f64::from(extent) + SWEEP_REACH;
+        let low = std::array::from_fn(|k| f64::from(minps(start[k], end[k])) - reach);
+        let high = std::array::from_fn(|k| f64::from(maxps(start[k], end[k])) + reach);
+        let probe = CastShape {
+            points,
+            radius: 0.0,
+            frame: Some(
+                ContactFrame {
+                    translation: start,
+                    ..ContactFrame::IDENTITY
+                }
+                .into(),
+            ),
+        };
+        let mut nearest = None;
+        let mut limit = 1.0;
+        for id in self.scene_candidates(low, high, filter) {
+            let shape = &self.shapes[id as usize];
+            let placed = shape.placed();
+            let options = CastOptions {
+                translation: sub(end, start),
+                max_fraction: limit,
+                hit_touching: false,
+                shrink: false,
+            };
+            let cast = |vertices, radius| {
+                scene_shape_cast(
+                    CastShape {
+                        points: vertices,
+                        radius,
+                        frame: placed.matrix,
+                    },
+                    probe,
+                    options,
+                )
+            };
+            let result = match &shape.geometry {
+                StaticGeometry::Mesh(mesh) => mesh_sweep_with_initial(
+                    mesh,
+                    placed.frame.unwrap_or(ContactFrame::IDENTITY),
+                    MeshProbe {
+                        points,
+                        radius: 0.0,
+                        start,
+                        end,
+                        category: filter.mask,
+                    },
+                    limit,
+                    false,
+                )?
+                .map(|hit| (hit.hit, Some(hit.triangle))),
+                StaticGeometry::Hull(hull) => cast(&hull.vertices, SKIN)?.map(|hit| (hit, None)),
+                StaticGeometry::Round {
+                    shape: RoundShape::Capsule(capsule),
+                    ..
+                } => cast(&[capsule.a, capsule.b], capsule.radius)?.map(|hit| (hit, None)),
+                StaticGeometry::Round {
+                    shape: RoundShape::Sphere(sphere),
+                    ..
+                } => cast(&[sphere.center], sphere.radius)?.map(|hit| (hit, None)),
+            };
+            if let Some((hit, triangle)) = result {
+                let properties = match (&shape.geometry, triangle) {
+                    (StaticGeometry::Mesh(mesh), Some(triangle)) => mesh
+                        .properties(triangle)
+                        .expect("mesh cast returned a valid triangle"),
+                    _ => shape.properties,
+                };
+                limit = hit.fraction;
+                nearest = Some(SceneCastHit {
+                    point: hit.point,
+                    normal: hit.normal,
+                    fraction: hit.fraction,
+                    properties,
+                    shape: id,
+                    triangle,
+                });
+            }
+        }
+        Ok(nearest)
+    }
+
     /// The frame of the platform a shape belongs to as it stands now: the
     /// shape's frame after its node's place ([`Platform::node_place`]).
     pub fn platform_frame(&self, shape: u32) -> Option<ContactFrame> {
@@ -1648,6 +1744,36 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(hit.point, [0.0, 0.0, 1.5]);
+    }
+
+    /// Blink's clearance cast (`0x7FF789B61660`) asks for category 0x40 on
+    /// bodies 0x1001: it passes the 0x80 model parts and 0x400 bodies the
+    /// sphere casts' 0x1081 or the mover would meet.
+    #[test]
+    fn a_triangle_cast_meets_only_the_bodies_and_masks_its_filter_admits() {
+        let points = [[-0.1, -0.1, 0.0], [0.1, -0.1, 0.0], [0.0, 0.1, 0.0]];
+        for (body, mask, met) in [
+            (0x1, 0x40, true),
+            (0x1000, 0x40, true),
+            (0x80, 0x40, false),
+            (0x400, 0x40, false),
+            (0x1, 0x10, false),
+        ] {
+            let shape = StaticShape::new(sphere([0.0, 0.0, 2.0], 0.5, 0x40), None, 0)
+                .unwrap()
+                .with_body_category(body);
+            let world = ContactWorld::new(vec![shape]).unwrap();
+            let filter = SceneFilter {
+                mask,
+                bodies: 0x1001,
+                group: 0,
+                skip_mask: false,
+            };
+            let hit = world
+                .scene_triangle_cast(&points, [0.0; 3], [0.0, 0.0, 4.0], filter)
+                .unwrap();
+            assert_eq!(hit.is_some(), met, "body {body:#x}, mask {mask:#x}");
+        }
     }
 
     #[test]

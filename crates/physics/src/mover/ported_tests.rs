@@ -12,7 +12,7 @@ use std::{
 
 use lucy_wire::commands::{CROUCH, Command, JUMP};
 
-use super::{Mover, STEP, ground::standing_capsule, posture::snap, settings::MoverSettings};
+use super::{Mover, ground::standing_capsule, posture::snap, settings::MoverSettings};
 use crate::{
     collision::{
         cache::{HalfEdge, Hull, Mesh, Triangle},
@@ -30,6 +30,8 @@ use crate::{
     },
 };
 
+/// Positions and velocities use the reference mover's exact 1/1024 grid.
+const STEP: f64 = 1.0 / lucy_wire::entity::POSITION_UNITS;
 const TICK: f64 = 0.016;
 /// The team proxy categories (`MOVER` in `ow174/game/collision.py`).
 const MOVER: u16 = 0x18;
