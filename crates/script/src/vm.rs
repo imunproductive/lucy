@@ -3952,21 +3952,28 @@ impl Volley {
             .max(0)
     }
 
-    /// The normalized spread (0 to 1, not an angle) of launch
-    /// `STU_239B571E`: the completed shots plus one over the ramp, added to
-    /// the spread the volley began with, at most 1; a ramp below 1e-7 is
-    /// full spread at once. Client PC104319 `D80A50`-`D80A99`, the shots
-    /// from `D5F979`-`D5F996`, as leafall903/ORPHEUS (MIT) has it in
-    /// `nodes.py` `WeaponVolley.spread_at` (commit e5463e3).
+    /// The spread output's value (0x7FF789C6F920): the spread after the
+    /// shots fired by `now_ms`, the one at the volley's start included.
+    /// leafall903/ORPHEUS (MIT) `nodes.py` `WeaponVolley.spread_at` (commit
+    /// e5463e3).
     fn spread_at(&self, now_ms: u64) -> f64 {
+        self.spread_after(self.shots_at(now_ms).map_or(0, |shots| shots + 1))
+    }
+
+    /// The normalized spread (0 to 1, not an angle) of launch
+    /// `STU_239B571E` after `shots` shots (0x7FF789C90A50): `shots` over the
+    /// ramp, added to the spread the volley began with, at most 1; a ramp
+    /// below 1e-7 is full spread at once. A shot leaves with the spread of
+    /// those before it, so a rested gun's first is exact (the shot step
+    /// 0x7FF7899F6DF0 passes its 0-based number to 0x7FF789C6FF60).
+    fn spread_after(&self, shots: i64) -> f64 {
         let Some(ramp) = self.ramp else {
             return self.spread0;
         };
         if ramp < 1e-7 {
             return 1.0;
         }
-        let shots = self.shots_at(now_ms).map_or(0, |shots| (shots + 1).max(0));
-        let increase = (shots as f64 / f64::from(ramp)) as f32;
+        let increase = (shots.max(0) as f64 / f64::from(ramp)) as f32;
         f64::from((increase + self.spread0 as f32).min(1.0))
     }
 

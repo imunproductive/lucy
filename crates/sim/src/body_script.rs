@@ -473,7 +473,7 @@ pub(crate) fn log_assumption(graph: u32, node: Option<u16>, class: &str, answer:
 /// The directions of a shot's `count` projectiles or pellets around
 /// `direction` as its launch lays them out on the client: rings
 /// (`weapon_spread::ring_directions`; their jitter and an unset roll draw
-/// from the tables at the shot's reconstructed seed) or a fan
+/// from the tables at the volley's seed) or a fan
 /// (`weapon_spread::fan_directions`), for a volley of several a shot; else
 /// none.
 fn launch_layout(
@@ -484,14 +484,6 @@ fn launch_layout(
     mut evaluate: impl FnMut(&Json) -> Result<Value, EvalError>,
 ) -> Result<Option<Vec<[f64; 3]>>, EvalError> {
     if let Some(rings) = pellet_rings(node, &mut evaluate)? {
-        if rings.jitter != 0.0 || rings.roll.is_none() {
-            log_assumption(
-                shot.graph,
-                Some(node.pos),
-                "STU_613BDDB0",
-                "ring jitter and roll seeded from the body, instance, state and counter",
-            );
-        }
         let base = shot_seed(shot, node.state.unwrap_or_default());
         return Ok(Some(ring_directions(
             direction,
@@ -1161,23 +1153,13 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                     .flatten()
                     .unwrap_or(aim);
                 // The volley's growing spread turns the aim, each pellet its
-                // own way (a guessed seed; `weapon_spread::shot_directions`).
+                // own way (`weapon_spread::shot_directions`).
                 let pellets = projectiles_per_shot(node, &mut evaluate).ok()?;
                 let mut spreads = shot_directions(&shot, node, aim, pellets, &mut evaluate).ok()?;
                 let spread = spreads[0];
                 // Every direction the shot leaves along takes its launch's
                 // lift last (`weapon_spread::lifted`).
                 let lift = launch_lift(node, &mut evaluate).ok()?;
-                let log_spread = || {
-                    if spreads.iter().any(|&spread| spread != aim) {
-                        log_assumption(
-                            shot.graph,
-                            Some(node.pos),
-                            "STU_239B571E",
-                            "spread seeded from the body, instance, state and counter",
-                        );
-                    }
-                };
                 let speed = node.field("m_projectileSpeed").unwrap_or(&Json::Null);
                 if !speed.is_null() && to_float(&evaluate(speed).ok()?) != 0.0 {
                     let projectiles = pellets;
@@ -1275,12 +1257,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                         });
                     // A leased or server-shown volley leaves along the aim,
                     // as the clients see it; another along the spread.
-                    let direction = if leased || server_shown {
-                        aim
-                    } else {
-                        log_spread();
-                        spread
-                    };
+                    let direction = if leased || server_shown { aim } else { spread };
                     // Rings (Doomfist's Hand Cannon, Roadhog's Scrap Gun,
                     // Torbjörn's secondary, Echo's Tri-Shot) or a fan
                     // (Genji's Fan of Blades), never of one projectile:
@@ -1331,7 +1308,6 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                 } else {
                     to_float(&evaluate(reach).ok()?)
                 };
-                log_spread();
                 let ray_profile = ray_profile(node, &mut evaluate);
                 // A hitscan shotgun (D.Va's Fusion Cannons `050A` n6,
                 // Reaper's Hellfire Shotguns `0019` n10) fires a ray per
