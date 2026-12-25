@@ -94,8 +94,8 @@ pub enum Admission {
     Moving,
 }
 
-/// A sweep of the hull of a moving point and `points` (from it) through the
-/// map and the entities `admit` gives.
+/// A sweep of the hull of `points`, each from a moving point (that point
+/// alone when there are none), through the map and the entities `admit` gives.
 pub struct HullCast<'a> {
     pub start: Vec3,
     pub end: Vec3,
