@@ -528,9 +528,11 @@ impl ProjectileRoom {
 
 /// Sombra's Translocator (`0C19`): the second press puts her where her
 /// beacon is, out of its flight or from the floor it came to rest on, and
-/// takes the beacon away. Her throw from (24, 0, -7) along Hanamura's yard
-/// came down at (24, 0.01, 4.985) in the game too (2026-12-24,
-/// `refs/evidence/PharahEmote/sombra-1/02-translocator`).
+/// takes the beacon away. The graph listens for it only 0.25 s (st21) after
+/// the beacon is out, which is 0.1 s (st1) after the first press: 22
+/// frames; a tap before that does nothing. Her throw from (24, 0, -7) along
+/// Hanamura's yard came down at (24, 0.01, 4.985) in the game too
+/// (2026-12-24, `refs/evidence/PharahEmote/sombra-1/02-translocator`).
 #[test]
 #[ignore = "requires the derived 104319 data and the Hanamura collision"]
 fn sombras_translocator_takes_her_to_her_beacon_in_flight_and_at_rest() {
@@ -540,7 +542,7 @@ fn sombras_translocator_takes_her_to_her_beacon_in_flight_and_at_rest() {
         buttons: ABILITY_2,
         ..Command::default()
     };
-    for (flight, landed) in [(20, false), (80, true)] {
+    for (flight, landed) in [(24, false), (80, true)] {
         let mut room = ProjectileRoom::new(Player::on_hanamura(SOMBRA, START, 0));
         room.step(press);
         for _ in 0..flight {
@@ -586,14 +588,21 @@ fn sombras_translocator_takes_her_to_her_beacon_in_flight_and_at_rest() {
             command = Command::default();
             path.push((room.player.position(), beacon));
         }
-        let Some(&(there, Some(beacon))) =
-            path.iter().find(|(feet, _)| horizontal(*feet, START) > 0.1)
+        // The press runs before the frame's search: she goes where the
+        // search of the frame before found room, which over a free spot is
+        // the beacon's own place (to the position grid).
+        let Some(at) = path
+            .iter()
+            .position(|(feet, _)| horizontal(*feet, START) > 0.1)
         else {
             panic!("landed {landed}: she stays: {path:?}");
         };
+        let (there, beacon) = (path[at].0, path[at - 1].1.expect("the beacon is out"));
+        // On the floor her capsule stands beside the beacon's 0.01 m.
+        let height = if landed { 0.011 } else { 1.0 / 1024.0 };
         assert!(
-            horizontal(there, beacon) < 1.0 / 1024.0 && there[1] >= beacon[1],
-            "landed {landed}: {there:?} for {beacon:?}: {path:?}"
+            horizontal(there, beacon) < 1.0 / 1024.0 && (there[1] - beacon[1]).abs() < height,
+            "landed {landed}, frame {at}: {there:?} for {beacon:?}: {path:?}"
         );
         assert!(teleport_records, "landed {landed}: no records for her");
         // She comes to rest under it, and it is gone.
