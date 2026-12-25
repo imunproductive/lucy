@@ -45,6 +45,7 @@ mod stats;
 mod statuses;
 mod switches;
 mod targets;
+pub mod teleport;
 mod time_scale;
 mod timers;
 mod track;
@@ -433,6 +434,7 @@ pub struct OwnedEntity {
     /// A projectile the body shot (component 50, whose `+0x18` names the
     /// body); else an entity it left (the Biotic Field).
     pub projectile: bool,
+    pub position: [f64; 3],
     /// Its pools (component 51), for the natives that read them from
     /// another entity's graph ([`World::listed_health`]): Reinhardt's
     /// `0095` pos21 keeps its barrier's health in #586 from
@@ -584,6 +586,21 @@ impl TargetCandidate {
     }
 }
 
+/// Where `entity` stands, as far as the listed bodies tell: a body's feet,
+/// or the place of an entity the match runs for one (its projectile in
+/// flight, then where it landed).
+pub fn listed_position(bodies: &[TargetCandidate], entity: u32) -> Option<[f64; 3]> {
+    bodies.iter().find_map(|body| {
+        if body.entity == entity {
+            return Some(body.feet);
+        }
+        body.spawned
+            .iter()
+            .find(|owned| owned.entity == entity)
+            .map(|owned| owned.position)
+    })
+}
+
 /// How `entity` relates, as far as the listed bodies tell: a listed body's
 /// controller, which also possesses it now; a listed controller or player
 /// is its own (it has component 44) and possesses its body; a spawned
@@ -691,6 +708,9 @@ pub trait MapRays: fmt::Debug + Send + Sync {
     /// The map's collision categories a cast of ray profile `profile` (none:
     /// the default profile) meets.
     fn map_mask(&self, profile: Option<u64>) -> u16;
+
+    /// The body categories it meets, as [`Self::map_mask`].
+    fn body_mask(&self, profile: Option<u64>) -> u16;
 
     /// Native selector casts retain the hit entity and scene flags and
     /// accept an exact radius and exclusion list. None means unavailable.
@@ -1087,12 +1107,10 @@ pub trait World {
             .then_some(true)
     }
 
-    /// Where `entity` stands; by default a listed body's feet.
+    /// Where `entity` stands; by default what the listed bodies tell
+    /// ([`listed_position`]).
     fn entity_position(&self, site: Site, entity: u32) -> Option<[f64; 3]> {
-        self.target_candidates(site)?
-            .iter()
-            .find(|body| body.entity == entity)
-            .map(|body| body.feet)
+        listed_position(self.target_candidates(site)?, entity)
     }
 
     /// `STU_A851EEDD`: the movement parent's component 1 +0x1D0
@@ -1263,6 +1281,20 @@ pub trait World {
         _search: &lucy_physics::mover::landing::LandingSearch,
         _profile: Option<u64>,
     ) -> Option<Option<[f64; 3]>> {
+        None
+    }
+
+    /// Where `capsule` fits when pushed out of what it overlaps at `place`,
+    /// meeting the world as ray profile `profile` does
+    /// ([`TrialMove::make_room`](lucy_physics::mover::trial::TrialMove::make_room)):
+    /// Some(None) when nowhere near. None: unknown here.
+    fn make_room(
+        &self,
+        _site: Site,
+        _place: [f32; 3],
+        _capsule: lucy_physics::mover::trial::PlacedCapsule,
+        _profile: Option<u64>,
+    ) -> Option<Option<[f32; 3]>> {
         None
     }
 
@@ -1899,6 +1931,12 @@ pub enum Motion {
     EndRewind { seconds: f32 },
     /// An element of a velocity action (`STU_FF3471E9`) for the next pose.
     Velocity(VelocityElement),
+    /// The body stands at `position` at rest from now on, facing `yaw`
+    /// (movement units) when given (`STU_746F8777`).
+    Teleport {
+        position: [f64; 3],
+        yaw: Option<i32>,
+    },
 }
 
 /// Where a graph puts a body ([`World::move_body`]): its place and, when
@@ -2032,6 +2070,11 @@ pub enum StateKind {
     /// A placement selector's landing search (`STU_4C96470A`,
     /// `vm/landing.rs`): it searches each tick while its gate holds.
     Landing,
+    /// The search for a free place for a capsule (`STU_C3CA88AA`,
+    /// `vm/teleport.rs`) and what it found last.
+    FreePlace(teleport::FreePlace),
+    /// A teleport (`STU_746F8777`, `vm/teleport.rs`).
+    Teleport(teleport::Teleport),
     /// Native `STU_43DB06B1` selector: frozen byte and retained outputs.
     Placement {
         frozen: u8,

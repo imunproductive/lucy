@@ -2951,6 +2951,23 @@ impl Evaluator<'_> {
                     _ => Value::Null,
                 }
             }
+            // Where a projectile's entity is (Eval 0x7FF78982A8F0): the
+            // projectile's own position while it flies free, else the
+            // entity's; zero without an entity or once it is gone
+            // (0x7FF78982A9CE). The Translocator's beacon (`0C19` rid15),
+            // whose position here follows its flight.
+            "STU_0F9E2904" if native_shape(config, class, Some("m_81A364DE")) => {
+                match to_entity(&self.config(child(config, "m_81A364DE"), context, nested)?) {
+                    Some(entity) if valid_entity(entity) => match context.entity_position(entity) {
+                        Some(position) => Value::Vector(position),
+                        None if context.entity_exists(entity) == Some(false) => {
+                            Value::Vector([0.0; 3])
+                        }
+                        None => return Err(EvalError::UnsupportedConfig(class.into())),
+                    },
+                    _ => Value::Vector([0.0; 3]),
+                }
+            }
             // The movement parent's cached translation vector, not the
             // body's own velocity. Eval 0x7FF789BD79D0 -> 0x7FF789C2F7F0
             // resolves component 28's parent and copies its comp1+0x1D0;
@@ -3258,8 +3275,11 @@ impl Evaluator<'_> {
             // Where a body looks: 2200A66D along its aim, 021D01CD along the
             // ground, C8C4C20D its heading in degrees, atan2(x, z) of the
             // ground direction (`BodyWorld.native` in leafall903/ORPHEUS,
-            // commit c239a84). A world's own answer comes first.
-            "STU_2200A66D" | "STU_021D01CD" | "STU_C8C4C20D"
+            // commit c239a84). A world's own answer comes first. CC53F52B
+            // is the heading of the mover's own orientation (Eval
+            // 0x7FF789BE4990: component 28, 0x7FF789B72940, 0 without an
+            // entity): Meteor Strike's landing `0C51` rid9.
+            "STU_2200A66D" | "STU_021D01CD" | "STU_C8C4C20D" | "STU_CC53F52B"
                 if native_shape(config, class, Some("m_entity")) =>
             {
                 if let Some(value) = context.native(config) {
@@ -3267,14 +3287,17 @@ impl Evaluator<'_> {
                 }
                 let unsupported = || EvalError::UnsupportedConfig(class.into());
                 let entity = to_entity(&self.config(child(config, "m_entity"), context, nested)?)
-                    .filter(|&entity| valid_entity(entity))
-                    .ok_or_else(unsupported)?;
+                    .filter(|&entity| valid_entity(entity));
+                if entity.is_none() && class == "STU_CC53F52B" {
+                    return Ok(Value::Float(0.0));
+                }
+                let entity = entity.ok_or_else(unsupported)?;
                 let facing = if class == "STU_2200A66D" {
                     aim(context.entity_facing(entity).ok_or_else(unsupported)?)
                 } else {
                     aim([context.entity_yaw(entity).ok_or_else(unsupported)?, 0])
                 };
-                if class == "STU_C8C4C20D" {
+                if matches!(class, "STU_C8C4C20D" | "STU_CC53F52B") {
                     let [x, _, z] = facing;
                     Value::Float(rounded(rounded(x.atan2(z)) * DEGREES))
                 } else {

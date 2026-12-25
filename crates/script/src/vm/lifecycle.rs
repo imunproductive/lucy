@@ -128,7 +128,10 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 self.machine.grapples.remove(&key);
                 self.unlink_outputs(key, depth + 1)?;
             }
-            StateKind::Ray | StateKind::Placement { .. } | StateKind::PlacementProbe { .. } => {
+            StateKind::Ray
+            | StateKind::Placement { .. }
+            | StateKind::PlacementProbe { .. }
+            | StateKind::FreePlace(_) => {
                 self.unlink_outputs(key, depth + 1)?;
             }
             StateKind::AiMove => {

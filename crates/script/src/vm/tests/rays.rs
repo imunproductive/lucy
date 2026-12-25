@@ -88,6 +88,10 @@ impl MapRays for Range {
     fn map_mask(&self, _profile: Option<u64>) -> u16 {
         u16::MAX
     }
+
+    fn body_mask(&self, _profile: Option<u64>) -> u16 {
+        u16::MAX
+    }
 }
 
 /// A search's line of sight (`m_95FFC3C5`) casts its first ray to the

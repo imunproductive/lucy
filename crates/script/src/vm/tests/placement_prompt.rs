@@ -160,6 +160,9 @@ impl MapRays for Scene {
     fn map_mask(&self, _: Option<u64>) -> u16 {
         0x18
     }
+    fn body_mask(&self, _: Option<u64>) -> u16 {
+        u16::MAX
+    }
     fn placement_cast(&self, query: &PlacementCast<'_>) -> Option<Option<PlacementHit>> {
         self.query(query, [0.0; 3])
     }

@@ -188,6 +188,7 @@ impl SpawnedEntities {
             .map(|item| OwnedEntity {
                 entity: item.actor.entity,
                 projectile: matches!(item.origin, ActorOrigin::Projectile(_)),
+                position: item.actor.world.position,
                 health: Some(item.actor.world.vitals.health_snapshot()),
             })
             .collect()
@@ -2390,6 +2391,7 @@ mod tests {
             [OwnedEntity {
                 entity: ORB,
                 projectile: true,
+                position: [0.0, 1.0, 0.0],
                 // The orb has no pools.
                 health: Some(lucy_script::vitals::HealthSnapshot::default()),
             }]

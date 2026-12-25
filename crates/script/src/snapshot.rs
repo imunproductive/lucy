@@ -1625,6 +1625,7 @@ impl<'a> SnapshotEncoder<'a> {
                                     StateKind::Ray
                                         | StateKind::Placement { .. }
                                         | StateKind::PlacementProbe { .. }
+                                        | StateKind::FreePlace(_)
                                 )
                             })
                 };
@@ -1709,7 +1710,8 @@ impl<'a> SnapshotEncoder<'a> {
                     | (StateKind::Ray, 0..=3)
                     | (StateKind::Anim, 0..=12)
                     | (StateKind::Placement { .. }, 0..=6)
-                    | (StateKind::PlacementProbe { .. }, 0..=3) => true,
+                    | (StateKind::PlacementProbe { .. }, 0..=3)
+                    | (StateKind::FreePlace(_), 0..=1) => true,
                     _ => return Err(invalid()),
                 },
                 _ => return Err(invalid()),
@@ -3221,6 +3223,9 @@ fn state_payload(
             | StateKind::Ray
             | StateKind::PlacementProbe { .. }
             | StateKind::WallCheck
+            // The Translocator's search (`0C19` st7): left out, Sombra's
+            // client ended the one it had begun after three frames.
+            | StateKind::FreePlace(_)
             // StateCreateEntity (record #1699, reader nullsub): the entity
             // it made goes to the clients as an entity of its own.
             | StateKind::CreateEntity { .. }
@@ -3347,6 +3352,17 @@ fn state_payload(
         (StateKind::Rewind { end_ms, frames }, Some("time16+s64")) => StatePayload::from([
             ("end".into(), Value::Integer(i64::try_from(end_ms).ok()?)),
             ("frames".into(), Value::Integer(i64::from(frames))),
+        ]),
+        // A teleport (`codecs.rs` `project_two_vectors`): when it ends and
+        // where to. The second vector (`+0x1C0`) and the flag stay as its
+        // begin clears them.
+        (StateKind::Teleport(teleport), Some("two_vectors+s64")) => StatePayload::from([
+            (
+                "end".into(),
+                Value::Integer(i64::try_from(teleport.end_ms).ok()?),
+            ),
+            ("first".into(), Value::Vector(teleport.position())),
+            ("second".into(), Value::Vector(teleport.start())),
         ]),
         (StateKind::LogicalButton { .. }, Some("button")) => StatePayload::from([(
             "counter".into(),

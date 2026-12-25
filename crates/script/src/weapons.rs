@@ -877,7 +877,7 @@ pub fn ray_profile(
 
 /// A ray profile config (`m_C1903771`, `m_8DA39175`): a literal reference,
 /// or a config var that holds the asset; None for none or an empty one.
-fn profile_reference(
+pub(crate) fn profile_reference(
     config: Option<&Json>,
     mut evaluate: impl FnMut(&Json) -> Result<Value, EvalError>,
 ) -> Option<u64> {

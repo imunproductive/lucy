@@ -3347,8 +3347,16 @@ pub fn deliver_projectiles(
         .receive_projectile_events(tick, combat.projectile_events.drain(..));
     let births: Vec<_> = combat.spawned.take_projectile_births().collect();
     // The output's dependent graph may test the actor's existence at once
-    // (`STU_E72F6348`): every script world sees this tick's live births
-    // before any output is written, not from the next tick's snapshot.
+    // (`STU_E72F6348`), who shot it (`STU_2B2E2F6D`) and where it is
+    // (`STU_0F9E2904`, Sombra's `0C19` st4 and st7): every script world
+    // sees this tick's live births before any output is written, not from
+    // the next tick's snapshot.
+    if !births.is_empty() {
+        let candidates = combat.target_candidates(scene);
+        for world in worlds.iter_mut().flatten() {
+            world.set_target_candidates(&candidates);
+        }
+    }
     if !births.is_empty()
         && let Some(current) = worlds
             .iter()

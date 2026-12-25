@@ -1431,6 +1431,8 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             "STU_4C96470A" if landing::is_landing(node) => StateKind::Landing,
             "STU_4C96470A" => StateKind::PlacementPrompt { frozen: 0 },
             "STU_6C7C71D8" | "STU_41484EE1" => StateKind::PlacementProbe { values: [0; 4] },
+            "STU_C3CA88AA" => StateKind::FreePlace(teleport::FreePlace::default()),
+            "STU_746F8777" => StateKind::Teleport(teleport::Teleport::default()),
             "STU_43DB06B1" => StateKind::Placement {
                 frozen: 0,
                 result: placement::PlacementResult::default(),
@@ -1684,6 +1686,8 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             StateKind::PlacementPrompt { .. } => self.begin_placement_prompt(key),
             StateKind::PlacementProbe { .. } => self.begin_placement_probe(key, node, depth)?,
             StateKind::Placement { .. } => self.begin_placement(key, node, depth)?,
+            StateKind::FreePlace(_) => self.begin_free_place(key, node, depth)?,
+            StateKind::Teleport(_) => self.begin_teleport(key, node)?,
             StateKind::ViewLimits { .. } => self.refresh_view_limits(key),
             StateKind::Shockwave => self.begin_shockwave(key, node)?,
             StateKind::ModifyHealth { .. } => self.begin_modify_health(key, node)?,
