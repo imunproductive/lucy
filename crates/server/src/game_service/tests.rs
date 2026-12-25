@@ -571,13 +571,14 @@ impl ControllerFrames {
     ) -> Option<(u32, ControllerShows)> {
         use lucy_script::wire::read_full_head;
         assert!(chunk.part.is_none(), "a whole controller chunk");
-        // An owner frame without the correction bit: the full frame, the
-        // acks and the data alike (`DeltaKind::Update`; with the bit the
-        // client replayed the close and left the hero preview behind).
         assert_eq!(
             chunk.bits().bits(3).unwrap(),
-            2,
-            "lead 0, owner 1, correction 0"
+            if chunk.first == 0 || chunk.owner_ack() {
+                2
+            } else {
+                6
+            },
+            "full/ACK header 2, sparse controller data header 6"
         );
         let last = chunk.first + chunk.span;
         if last <= self.last {
@@ -1467,7 +1468,14 @@ fn exercise_prepared_world(fixture: PreparedFixture) {
                 assert!(*controller, "a sparse update only after the whole frame");
             }
             let mut bits = script.bits();
-            assert_eq!(bits.bits(3).unwrap(), 2, "no correction bit");
+            assert_eq!(
+                bits.bits(3).unwrap(),
+                if script.first == 0 || script.owner_ack() {
+                    2
+                } else {
+                    6
+                }
+            );
             assert!(bits.w_var().unwrap() >= lucy_core::tick::FIRST_TICK);
             controller_frames.apply(assets.graphs(), script);
             *controller = true;
@@ -1743,7 +1751,7 @@ fn exercise_hero_selection(
         send_game_message(client, schemas, ordinal, guid, parameters);
     };
     // Only empty-body owner chunks are ACKs. Sparse controller data has a
-    // nonzero first chunk and header 2 too (no correction bit), but a body.
+    // nonzero first chunk too, but header 6 rather than full/ACK header 2.
     let ack = |record: &WorldRecord| {
         record.entity == OWNER && record.script.as_ref().is_some_and(ReceivedChunk::owner_ack)
     };
@@ -1761,7 +1769,7 @@ fn exercise_hero_selection(
             .filter_map(|record| record.script.as_ref())
         {
             assert_ne!(script.first, 0, "the controller bootstrap was acknowledged");
-            assert_eq!(script.bits().bits(3).unwrap(), 2, "sparse owner data");
+            assert_eq!(script.bits().bits(3).unwrap(), 6, "sparse owner data");
         }
         let frames = controller.records(assets.graphs(), OWNER, records);
         assert_eq!(

@@ -1162,8 +1162,6 @@ pub struct SnapshotEncoder<'a> {
     hidden: &'a [u16],
     /// Observer frames carry UX presenters ([`Self::with_presenters`]).
     presenters: bool,
-    /// The actions that make an update a correction ([`Self::correcting`]).
-    correcting: &'a [(u32, u16)],
 }
 
 impl<'a> SnapshotEncoder<'a> {
@@ -1174,16 +1172,7 @@ impl<'a> SnapshotEncoder<'a> {
             unknowns: Unknowns::for_build(),
             hidden: &[],
             presenters: false,
-            correcting: &[],
         }
-    }
-
-    /// The networked actions (graph, node rid) that undo what the owner's
-    /// client predicted: a [`DeltaKind::Update`] carrying one goes as a
-    /// [`DeltaKind::Correction`], so that the client rolls its prediction
-    /// back before it applies the frame.
-    pub fn correcting(self, correcting: &'a [(u32, u16)]) -> Self {
-        Self { correcting, ..self }
     }
 
     /// The graphs it projects with.
@@ -1996,14 +1985,12 @@ impl<'a> SnapshotEncoder<'a> {
         let (_, base) = stream.base().ok_or(StreamError::BaselinePending)?;
         let view = match kind {
             DeltaKind::Observer { .. } => View::Observer,
-            DeltaKind::InitialOwner(_) | DeltaKind::Correction(_) | DeltaKind::Update(_) => {
-                View::Owner
-            }
+            DeltaKind::InitialOwner(_) | DeltaKind::Correction(_) => View::Owner,
         };
         if base.entity != snapshot.entity || base.view != view || snapshot.view != view {
             return Err(SnapshotError::DifferentStream);
         }
-        if matches!(kind, DeltaKind::Correction(_) | DeltaKind::Update(_))
+        if matches!(kind, DeltaKind::Correction(_))
             && !stream.resend_due()
             && !self.owner_changed(stream, snapshot)?
         {
@@ -2059,16 +2046,6 @@ impl<'a> SnapshotEncoder<'a> {
         // The frame lists the values the actions' remote sync lists had as
         // they ran (upstream `seed_callout`), and the delivered projection
         // holds them, so that the next delta lists the current ones again.
-        let kind = match kind {
-            DeltaKind::Update(frame)
-                if actions
-                    .iter()
-                    .any(|(_, action)| self.correcting.contains(&(action.graph, action.raw))) =>
-            {
-                DeltaKind::Correction(frame)
-            }
-            kind => kind,
-        };
         let (seeded, seeded_keys) = seed_action_values(snapshot, &actions);
         let current = seeded.as_ref().unwrap_or(snapshot);
         touched.extend(seeded_keys);
@@ -2437,9 +2414,7 @@ impl<'a> SnapshotEncoder<'a> {
     ) -> Result<BitWriter, SnapshotError> {
         let (cmfd, correction, mode) = match kind {
             DeltaKind::Observer { .. } => (None, false, PayloadMode::Remote { full: false }),
-            DeltaKind::InitialOwner(frame)
-            | DeltaKind::Correction(frame)
-            | DeltaKind::Update(frame) => {
+            DeltaKind::InitialOwner(frame) | DeltaKind::Correction(frame) => {
                 if frame == 0 {
                     return Err(WireError::ZeroCommandFrame.into());
                 }

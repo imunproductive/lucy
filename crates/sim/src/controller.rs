@@ -88,33 +88,6 @@ const SWITCH_OLD_HERO: u32 = 4513;
 const SWITCH_NEW_HERO: u32 = 4514;
 const SWITCH_PLAYER: u32 = 4515;
 
-/// What the owner's client predicts on its controller, and the only
-/// controller frames that correct it. The client's own picks and opens are
-/// game messages its client-only nodes post to its own `288B`, whose
-/// networked entries run at once on the client as on the server: rid22
-/// (`1360`, #2438) sets #2438e, rid24 (`1361`, #13161) sets #13161e and
-/// #2114e, and after a pick st95 closes the screen (#2438e off) once the
-/// body is ready. Every other message to a controller instance runs the
-/// same networked nodes on both sides. The server's frames for these
-/// agree with the prediction (it runs the same nodes on the same
-/// messages), and the rest of the controller (#940e, the switch notice,
-/// `288D`, #25377, `0215`) is the server's alone, so a controller frame
-/// goes without the correction bit ([`DeltaKind::Update`]). Only a refusal
-/// the server's natives made where the client's let it through contradicts
-/// the prediction: `288B` rid174 (`1399`, the pick refused) and rid217
-/// (`13EF`, the open refused); a frame carrying one is a correction, whose
-/// rollback undoes the client's predicted pick or open.
-///
-/// A correction for anything else hurt: the client applies it with a
-/// rollback and replays to the present, and the client-made preview
-/// (`2906` and the loading effect `28FE` st12) that the close ends inside
-/// that replay never runs its cleanup (CosmeticEntity end `0x7FF7898BB760`
-/// skips `0x7FF7898BC010` while the host replays, `+0xCF3`), so the
-/// preview model stayed on the map and the loading effect on screen
-/// (refs/reports/ControllerWorld.md, "Loading effect and model left after
-/// a quick pick").
-const CORRECTING: &[(u32, u16)] = &[(HERO_SELECT_SCREEN, 174), (HERO_SELECT_SCREEN, 217)];
-
 /// The mode's controller graphs and how the players' controller scripts run
 /// and are projected.
 #[derive(Clone, Debug)]
@@ -252,9 +225,8 @@ impl Controller {
         if stream.data_in_flight() && stream.base().is_none() {
             return Ok(None);
         }
-        let encoder = SnapshotEncoder::new(script.graphs(), &self.codecs)
-            .with_unknowns(self.unknowns)
-            .correcting(CORRECTING);
+        let encoder =
+            SnapshotEncoder::new(script.graphs(), &self.codecs).with_unknowns(self.unknowns);
         let frame_ms = u32::try_from(FRAME_MS).map_err(|_| SnapshotError::FrameTime)?;
         if stream.base().is_none() {
             return encoder
@@ -262,7 +234,7 @@ impl Controller {
                 .map(Some);
         }
         let frame = stream.next_owner_frame(newest)?;
-        match encoder.queue_delta(stream, projected, DeltaKind::Update(frame), frame_ms) {
+        match encoder.queue_delta(stream, projected, DeltaKind::Correction(frame), frame_ms) {
             Err(SnapshotError::ReboundInstance(_)) => {
                 // Sparse frames cannot change an existing instance's graph
                 // or ownership descriptor. Replace that layout in full.
