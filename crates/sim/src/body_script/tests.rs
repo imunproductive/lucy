@@ -3392,7 +3392,7 @@ fn anas_ultimate_puts_nano_boost_on_the_ally_in_her_sights() {
         .iter()
         .filter_map(|change| match change {
             AuraChange::Apply { target, aura, .. } => Some((*target, *aura)),
-            AuraChange::Remove { .. } => None,
+            AuraChange::Renew { .. } | AuraChange::Remove { .. } => None,
         })
         .collect();
     assert_eq!(
@@ -3421,6 +3421,161 @@ fn anas_ultimate_puts_nano_boost_on_the_ally_in_her_sights() {
             Some(vec![spawn.entity, FAR_ALLY]),
         )
     );
+}
+
+/// Infra-Sight (`0067` st1) holds aura `0015` on an enemy for its 15 s;
+/// the aura's own limit is 5 s, which ends it on a body that never hears
+/// from the state again.
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog"]
+fn infra_sight_holds_its_aura_past_the_auras_own_limit() {
+    use lucy_content::heroes::WIDOWMAKER;
+
+    const ULTIMATE: u32 = 0x20;
+    const ENEMY: u32 = 0xa000_0201;
+    const INFRA_SIGHT: u64 = 0x04a0_0000_0000_0015;
+    let full = Variables::from([(13024, Value::Bool(true))]);
+    let (mut widow, spawn) = hero_body(WIDOWMAKER, Some(full), None);
+    let (mut held, _) = hero_body(SOLDIER, None, None);
+    let (mut forgotten, _) = hero_body(SOLDIER, None, None);
+    let [x, y, z] = spawn.pose.position;
+    widow.set_target_candidates(&[
+        standing(spawn.entity, 0, spawn.controller, spawn.pose.position),
+        standing(ENEMY, 1, 0xa000_0200, [x, y, z + 20.0]),
+    ]);
+    let mover = Mover::new(
+        MoverSettings::default(),
+        Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+        spawn.pose.position,
+        0,
+        0x18,
+    )
+    .unwrap();
+    let marked = |runtime: &PlayerBodyRuntime| {
+        runtime
+            .snapshot()
+            .unwrap()
+            .instances
+            .values()
+            .any(|instance| instance.graph == 0x006a)
+    };
+    // The frames each body wore the aura.
+    let mut worn = [0, 0];
+    let mut applied = 0;
+    for frame in spawn.frame + 1..=spawn.frame + 1100 {
+        for (runtime, buttons) in [
+            (
+                &mut widow,
+                if frame == spawn.frame + 30 {
+                    ULTIMATE
+                } else {
+                    0
+                },
+            ),
+            (&mut held, 0),
+            (&mut forgotten, 0),
+        ] {
+            runtime
+                .advance(
+                    Command {
+                        frame,
+                        buttons,
+                        ..Command::default()
+                    },
+                    &mover,
+                    BodyStep::Posed,
+                )
+                .unwrap();
+        }
+        for change in widow.take_aura_changes() {
+            assert_eq!(change.host(), ENEMY);
+            if let AuraChange::Apply { aura, .. } = change {
+                assert_eq!(aura, INFRA_SIGHT);
+                applied += 1;
+                forgotten.change_aura(&change).unwrap();
+            }
+            held.change_aura(&change).unwrap();
+        }
+        worn[0] += u32::from(marked(&held));
+        worn[1] += u32::from(marked(&forgotten));
+    }
+    assert_eq!(
+        applied,
+        1,
+        "assumptions: {:#?}",
+        widow.snapshot().unwrap().assumptions
+    );
+    // 15 s and 5 s in 16 ms frames.
+    assert!((937..=940).contains(&worn[0]), "{worn:?}");
+    assert!((312..=314).contains(&worn[1]), "{worn:?}");
+}
+
+/// The other auras with a 5 s limit that a state may hold for longer
+/// (Mercy's beams, Sonic Arrow) run the same way on the body that has them.
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog"]
+fn held_auras_with_a_limit_end_only_without_renewal() {
+    use lucy_script::vm::AuraSource;
+
+    const HOLDER: u32 = 0xa000_0201;
+    let source = AuraSource {
+        entity: HOLDER,
+        instance: 1,
+        state: 1,
+        activation: 1,
+    };
+    for (aura, graph) in [
+        (0x04a0_0000_0000_0016, 0x006c),
+        (0x04a0_0000_0000_0019, 0x0079),
+        (0x04a0_0000_0000_003e, 0x010e),
+    ] {
+        for renews in [false, true] {
+            let (mut runtime, spawn) = hero_body(SOLDIER, None, None);
+            let target = spawn.entity;
+            runtime
+                .change_aura(&AuraChange::Apply {
+                    source: Some(source),
+                    host: target,
+                    target,
+                    aura,
+                    instigator: HOLDER,
+                    creator: HOLDER,
+                    parameters: Vec::new(),
+                })
+                .unwrap();
+            let runs = |runtime: &PlayerBodyRuntime| {
+                runtime
+                    .snapshot()
+                    .unwrap()
+                    .instances
+                    .values()
+                    .any(|instance| instance.graph == graph)
+            };
+            assert!(runs(&runtime), "{aura:#x}");
+            // 3.2 s, then as much again.
+            run_frames(&mut runtime, spawn, 200);
+            assert!(runs(&runtime), "{aura:#x}");
+            if renews {
+                runtime
+                    .change_aura(&AuraChange::Renew {
+                        source,
+                        host: target,
+                        target,
+                        aura,
+                    })
+                    .unwrap();
+            }
+            run_frames(
+                &mut runtime,
+                OwnerBodySpawn {
+                    frame: spawn.frame + 200,
+                    ..spawn
+                },
+                200,
+            );
+            assert_eq!(runs(&runtime), renews, "{aura:#x}");
+        }
+    }
 }
 
 /// A standing body in a body's target search.
@@ -3626,7 +3781,7 @@ fn mercys_staff_acquires_and_beams_a_human_players_ally() {
                 .into_iter()
                 .filter_map(|change| match change {
                     AuraChange::Apply { target, aura, .. } => Some((target, aura)),
-                    AuraChange::Remove { .. } => None,
+                    AuraChange::Renew { .. } | AuraChange::Remove { .. } => None,
                 }),
         );
     }

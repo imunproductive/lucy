@@ -244,6 +244,136 @@ fn a_body_runs_an_applied_aura_until_its_applier_takes_it_off() {
     assert!(world.changes.is_empty());
 }
 
+/// An aura with a time limit (0.1 s here) stays on a body for as long as
+/// its ApplyAura lists it, one instance whose entry runs once; when the
+/// state goes without taking it off, the limit ends it.
+#[test]
+fn a_held_aura_outlives_its_time_limit() {
+    let source = graph(
+        42,
+        vec![
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({"m_outPlug":plug(&[(1, "m_beginPlug")], &[])}),
+            ),
+            node(
+                1,
+                "STU_431F3FCC",
+                Some(0),
+                json!({
+                    "m_A76A8CF6":{"$":"STU_0E766B33","m_A76A8CF6":"0x04A0000000000001"},
+                    "m_targets":var(375, true),
+                }),
+            ),
+        ],
+        json!([1]),
+        json!([0]),
+    );
+    let aura = graph(
+        50,
+        vec![
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({"m_outPlug":plug(&[(1, "m_beginPlug")], &[])}),
+            ),
+            node(1, "STUStatescriptState", Some(0), json!({})),
+            node(
+                2,
+                "STUStatescriptEntryGameMessage",
+                None,
+                json!({
+                    "m_gameMessage":{"m_gameMessage":"0x024000000000000F"},
+                    "m_outPlug":plug(&[(3, "m_inPlug")], &[]),
+                }),
+            ),
+            node(
+                3,
+                "STUStatescriptActionSetVar",
+                None,
+                json!({
+                    "m_out_Var":var(200, true),
+                    "m_value":{"$":"STU_919FD47C","m_expression":{
+                        "m_opcodes":[8,0,6,0,23,0],
+                        "m_dynamicVars":[var(200, true)],"m_D99EF254":[1.0],
+                    }},
+                }),
+            ),
+        ],
+        json!([1]),
+        json!([0, 2]),
+    );
+    let graphs = Arc::new(
+        GraphStore::from_json(
+            &serde_json::to_vec(&json!({
+                "version":1,"graphs":[source, aura],"bodies":{},"missing":[],
+                "auras":{"0x04A0000000000001":{
+                    "m_5A4051BC":"0x0580000000000032","m_7DAE8F10":0.1,"m_CBBA4249":0,
+                }},
+            }))
+            .unwrap(),
+        )
+        .unwrap(),
+    );
+    let mut world = Applier::default();
+    let start = |entity, variables, roots, world: &mut Applier| {
+        Component::start(
+            graphs.clone(),
+            entity,
+            variables,
+            roots,
+            0,
+            world,
+            MAX_INIT_WORK,
+        )
+        .unwrap()
+    };
+    let mut target = start(ENEMY, Variables::new(), Vec::new(), &mut world);
+    let mut holder = start(
+        SEARCHER,
+        Variables::from([(375, Value::Entity(ENEMY))]),
+        vec![Root::new(1, 42)],
+        &mut world,
+    );
+    let instances = |target: &Component| -> Vec<u16> {
+        target
+            .snapshot()
+            .unwrap()
+            .instances
+            .keys()
+            .copied()
+            .collect()
+    };
+    for change in std::mem::take(&mut world.changes) {
+        assert!(target.change_aura(&change, &mut EmptyWorld).unwrap());
+    }
+    let held = instances(&target);
+    assert_eq!(held.len(), 1);
+    // 20 frames of 16 ms are three limits.
+    let mut renewed = 0;
+    for frame in 1..=20 {
+        holder.advance_frame(frame, &mut world).unwrap();
+        for change in std::mem::take(&mut world.changes) {
+            assert!(
+                matches!(change, AuraChange::Renew { target: ENEMY, .. }),
+                "{change:?}"
+            );
+            assert!(target.change_aura(&change, &mut EmptyWorld).unwrap());
+            renewed = frame;
+        }
+        target.advance_frame(frame, &mut EmptyWorld).unwrap();
+        assert_eq!(instances(&target), held, "frame {frame}");
+    }
+    assert_eq!(target.entity_value(200), Value::Float(1.0));
+    for frame in 21..=renewed + 7 {
+        target.advance_frame(frame, &mut EmptyWorld).unwrap();
+    }
+    assert!(instances(&target).is_empty());
+}
+
 #[test]
 fn reapplying_an_aura_keeps_its_meter_and_refreshes_expiry_but_repeats_its_entry() {
     for mode in [1, 2] {
