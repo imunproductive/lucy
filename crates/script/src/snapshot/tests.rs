@@ -1405,6 +1405,80 @@ fn initial_owner_and_corrections_match_python_bytes_in_both_views() {
     );
 }
 
+/// A controller update is the correction without its correction bit, so
+/// the client applies it without a rollback; a rollback's replay ended the
+/// client-made hero preview without its cleanup
+/// (refs/reports/ControllerWorld.md). One carrying an action that undoes
+/// the client's prediction (`288B`'s refusals), or one that removes an
+/// instance the client's undo journal may name, is the correction itself.
+#[test]
+fn an_owner_update_goes_without_the_correction_bit_unless_it_corrects() {
+    let (graphs, snapshot) = fixture();
+    let codecs = CodecTable::from_json(CODECS).unwrap();
+    let plain = SnapshotEncoder::new(&graphs, &codecs);
+    let (correcting, elsewhere) = ([(42, 1)], [(42, 2)]);
+    let refusing = SnapshotEncoder::new(&graphs, &codecs).correcting(&correcting);
+    let other = SnapshotEncoder::new(&graphs, &codecs).correcting(&elsewhere);
+    let owner = plain.project(&snapshot, View::Owner).unwrap();
+    let mut changed = owner.clone();
+    instance_mut(&mut changed, 1)
+        .variables
+        .values
+        .insert(100, Value::Integer(99));
+    let removed = after_body_change(owner.clone());
+    let action = ProjectedAction {
+        serial: 1,
+        instance: 1,
+        graph: 42,
+        raw: 1,
+        remote: 1,
+        values: Arc::new(vec![(1, 100, Value::Integer(99))]),
+    };
+    let mut refused = changed.clone();
+    refused.actions = vec![action];
+    let chunk = |encoder: &SnapshotEncoder<'_>, current: &ProjectedSnapshot, kind| {
+        let mut stream = BodyStream::new(ENTITY);
+        stream.create_arrived();
+        let full = encoder
+            .queue_owner_full(&mut stream, &owner, 1000, 16)
+            .unwrap();
+        assert!(stream.arrived(full.last).advanced);
+        let chunk = encoder
+            .queue_delta(&mut stream, current, kind, 16)
+            .unwrap()
+            .unwrap();
+        chunk.update.chunk.unwrap().as_bytes().to_vec()
+    };
+    let differing = |a: &[u8], b: &[u8]| -> Vec<(usize, u8)> {
+        assert_eq!(a.len(), b.len());
+        a.iter()
+            .zip(b)
+            .enumerate()
+            .filter(|(_, (a, b))| a != b)
+            .map(|(at, (a, b))| (at, a ^ b))
+            .collect()
+    };
+    for (encoder, current) in [
+        (&refusing, &changed),
+        (&plain, &refused),
+        (&other, &refused),
+    ] {
+        let correction = chunk(encoder, current, DeltaKind::Correction(1016));
+        let update = chunk(encoder, current, DeltaKind::Update(1016));
+        let bits = differing(&correction, &update);
+        assert_eq!(bits.len(), 1);
+        let (at, bit) = bits[0];
+        assert_eq!(bit.count_ones(), 1);
+        assert_eq!(correction[at] & bit, bit, "the correction has the bit");
+    }
+    for (encoder, current) in [(&refusing, &refused), (&plain, &removed)] {
+        assert_eq!(
+            chunk(encoder, current, DeltaKind::Update(1016)),
+            chunk(encoder, current, DeltaKind::Correction(1016))
+        );
+    }
+}
+
 /// Both chases begin as the Python VM wrote them. The one toward a constant
 /// (state 0: 0.5 to 3.0 in 0.125 s, on #100) runs as a timer, as the client's
 /// does (`0x7FF78AAB0400`): its payload keeps the value and time it began

@@ -1162,6 +1162,8 @@ pub struct SnapshotEncoder<'a> {
     hidden: &'a [u16],
     /// Observer frames carry UX presenters ([`Self::with_presenters`]).
     presenters: bool,
+    /// The actions that make an update a correction ([`Self::correcting`]).
+    correcting: &'a [(u32, u16)],
 }
 
 impl<'a> SnapshotEncoder<'a> {
@@ -1172,7 +1174,16 @@ impl<'a> SnapshotEncoder<'a> {
             unknowns: Unknowns::for_build(),
             hidden: &[],
             presenters: false,
+            correcting: &[],
         }
+    }
+
+    /// The networked actions (graph, node rid) that undo what the owner's
+    /// client predicted: a [`DeltaKind::Update`] carrying one goes as a
+    /// [`DeltaKind::Correction`], so that the client rolls its prediction
+    /// back before it applies the frame.
+    pub fn correcting(self, correcting: &'a [(u32, u16)]) -> Self {
+        Self { correcting, ..self }
     }
 
     /// The graphs it projects with.
@@ -1985,12 +1996,14 @@ impl<'a> SnapshotEncoder<'a> {
         let (_, base) = stream.base().ok_or(StreamError::BaselinePending)?;
         let view = match kind {
             DeltaKind::Observer { .. } => View::Observer,
-            DeltaKind::InitialOwner(_) | DeltaKind::Correction(_) => View::Owner,
+            DeltaKind::InitialOwner(_) | DeltaKind::Correction(_) | DeltaKind::Update(_) => {
+                View::Owner
+            }
         };
         if base.entity != snapshot.entity || base.view != view || snapshot.view != view {
             return Err(SnapshotError::DifferentStream);
         }
-        if matches!(kind, DeltaKind::Correction(_))
+        if matches!(kind, DeltaKind::Correction(_) | DeltaKind::Update(_))
             && !stream.resend_due()
             && !self.owner_changed(stream, snapshot)?
         {
@@ -2050,6 +2063,29 @@ impl<'a> SnapshotEncoder<'a> {
         let current = seeded.as_ref().unwrap_or(snapshot);
         touched.extend(seeded_keys);
         let mut delta = self.differences(base, current, &touched, &known)?;
+        // An update goes as a correction when it carries an action that
+        // undoes the client's prediction, or when it removes an instance or
+        // writes one's descriptor: the dispatcher (`0x7FF78991EE10`) would
+        // destroy at the present an instance the client's undo journal may
+        // still name, and its next rollback looks the instance up without a
+        // check (`0x7FF78991F86A` → `0x7FF78AA9D3B0`, crash at
+        // `0x7FF78AAA31C3`; D.Va leaving her mech, HeroForms'
+        // `refs/evidence/HeroForms/dva-crash2`). The correction's rollback
+        // empties the journal first.
+        let kind = match kind {
+            DeltaKind::Update(frame)
+                if actions
+                    .iter()
+                    .any(|(_, action)| self.correcting.contains(&(action.graph, action.raw)))
+                    || delta
+                        .instances
+                        .values()
+                        .any(|instance| instance.current.is_none() || instance.descriptor) =>
+            {
+                DeltaKind::Correction(frame)
+            }
+            kind => kind,
+        };
         for (stamp, action) in &actions {
             delta.keys.insert(ChangeKey::Action {
                 serial: action.serial,
@@ -2414,7 +2450,9 @@ impl<'a> SnapshotEncoder<'a> {
     ) -> Result<BitWriter, SnapshotError> {
         let (cmfd, correction, mode) = match kind {
             DeltaKind::Observer { .. } => (None, false, PayloadMode::Remote { full: false }),
-            DeltaKind::InitialOwner(frame) | DeltaKind::Correction(frame) => {
+            DeltaKind::InitialOwner(frame)
+            | DeltaKind::Correction(frame)
+            | DeltaKind::Update(frame) => {
                 if frame == 0 {
                     return Err(WireError::ZeroCommandFrame.into());
                 }
