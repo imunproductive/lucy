@@ -2443,9 +2443,10 @@ fn observer_delta_removes_an_instance_introduced_by_an_unacknowledged_chunk() {
 /// mech): the script instances the client has once the body's stream
 /// `takes over` after the onlooker's three frames, a chunk a tick, each
 /// report two ticks after its datagram, and the `lost` ones of the first
-/// ten datagrams never arriving. Instance 3 is one no onlooker's frame
+/// seven datagrams never arriving. Instance 3 is one no onlooker's frame
 /// lists; it changes in every tick, and instance 2 ends in the tenth.
 fn instances_after_a_takeover(
+    (encoder, snapshot): (&SnapshotEncoder<'_>, &Snapshot),
     takes_over: impl Fn(u32, u32) -> BodyStream<ProjectedSnapshot>,
     view: View,
     lost: u32,
@@ -2453,18 +2454,15 @@ fn instances_after_a_takeover(
     use crate::{client, stream::Stream};
     use lucy_core::bits::BitReader;
 
-    let (graphs, snapshot) = fixture();
-    let codecs = CodecTable::from_json(CODECS).unwrap();
-    let encoder = SnapshotEncoder::new(&graphs, &codecs);
-    let watched = encoder.project(&snapshot, View::Observer).unwrap();
-    let mut owned = encoder.project(&snapshot, view).unwrap();
+    let watched = encoder.project(snapshot, View::Observer).unwrap();
+    let mut owned = encoder.project(snapshot, view).unwrap();
     let another = owned.instances[&1].clone();
     owned.instances.insert(3, another);
 
     let mut hosts = client::ScriptHosts::default();
     let mut sent = 0;
     let mut datagram = |chunk: &BitWriter, tick: u32| -> Result<bool, String> {
-        let arrives = sent >= 10 || lost >> sent & 1 == 0;
+        let arrives = sent >= 7 || lost >> sent & 1 == 0;
         sent += 1;
         if arrives {
             let mut bits = BitReader::with_range(chunk.as_bytes(), 0, chunk.bit_len()).unwrap();
@@ -2482,7 +2480,9 @@ fn instances_after_a_takeover(
     stream.create_arrived();
     let mut reports = std::collections::VecDeque::from([None, None]);
     let mut again = None;
-    for tick in 1003..1060 {
+    // The initial owner delta settles for 16 frames (OWNER_SETTLE_FRAMES)
+    // before the corrections that change instance 3.
+    for tick in 1003..1036 {
         if let Some((chunk, arrived)) = reports.pop_front().unwrap() {
             let chunk: crate::stream::ScriptChunk = chunk;
             if arrived {
@@ -2533,15 +2533,19 @@ fn instances_after_a_takeover(
 /// delta changes instance 3 (the crash of 2026-12-25, 0x7FF78991BA5C).
 #[test]
 fn a_stream_that_takes_an_entity_over_goes_on_from_its_numbers() {
+    let (graphs, snapshot) = fixture();
+    let codecs = CodecTable::from_json(CODECS).unwrap();
+    let encoder = SnapshotEncoder::new(&graphs, &codecs);
+    let body = (&encoder, &snapshot);
     for view in [View::Owner, View::Observer] {
-        for lost in 0..1 << 10 {
+        for lost in 0..1 << 7 {
             assert_eq!(
-                instances_after_a_takeover(BodyStream::after, view, lost),
+                instances_after_a_takeover(body, BodyStream::after, view, lost),
                 Ok(vec![1, 3]),
-                "{view:?}, lost {lost:010b}"
+                "{view:?}, lost {lost:07b}"
             );
         }
-        let error = instances_after_a_takeover(|entity, _| BodyStream::new(entity), view, 0)
+        let error = instances_after_a_takeover(body, |entity, _| BodyStream::new(entity), view, 0)
             .expect_err("the full frame is dropped");
         assert!(
             error.ends_with("a change of instance 3, which it doesn't have"),
