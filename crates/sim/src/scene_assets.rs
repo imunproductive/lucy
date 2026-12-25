@@ -809,6 +809,7 @@ impl SceneAssets {
             &placeable_rays,
             &self.ray_profiles,
             self.map_areas.placement_regions(&map, identifiers),
+            &self.spawn_geometry,
         );
         let bot_scripts = BotScripts::new(
             scripts.bot_graphs.clone(),

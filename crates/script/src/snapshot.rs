@@ -3235,11 +3235,17 @@ fn state_payload(
         // Shockwave (`STU_01D67FA0`, Doomfist's slam `0B27` st44,
         // `vm/shockwave.rs`): its block's list (8-byte records,
         // `Read_STU_01D67FA0` 0x7FF789BA11B0 replaces the client's with it)
-        // is empty: a 0 bit. The hit pass writes its hits to the node's
-        // array variable, not to the list; no form the VM runs fills it.
-        // Left out, the owner's client ended the shockwave it predicted at
-        // its next rollback.
-        (StateKind::Shockwave, Some("shockwave")) => StatePayload::new(),
+        // is empty, a 0 bit, but for a timed wave's front and its reach
+        // (`vm/wave_front.rs`). Left out, the owner's client ended the
+        // shockwave it predicted at its next rollback.
+        (StateKind::Shockwave, Some("shockwave")) => {
+            state.front.as_ref().map_or_else(StatePayload::new, |running| {
+                StatePayload::from([
+                    ("items".into(), Value::Array(running.rows())),
+                    ("m_6A79BD98".into(), Value::Float(running.reach.into())),
+                ])
+            })
+        }
         (StateKind::Blink { frame }, Some("blink")) => StatePayload::from([(
             "id".into(),
             Value::Integer(i64::from(frame)),

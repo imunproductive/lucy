@@ -3,11 +3,16 @@
 
 use crate::hitscan::SceneRays;
 use lucy_physics::contact::{
+    gjk::{PointSetSize, sweep::ShapeHit},
     math::Vec3,
-    placement::{geometry_segment_sweep, placement_geometry_ground, sweep_bounds},
+    placement::{
+        geometry_points_sweep, geometry_segment_sweep, placement_geometry_ground,
+        points_sweep_bounds, sweep_bounds,
+    },
     world::StaticGeometry,
 };
 use lucy_script::vm::{
+    Admission, HullCast,
     placement::{PlacementCast, PlacementHit, PlacementOverlap},
     placement_prompt::{PlacementPromptAttachment, PlacementPromptCast},
 };
@@ -82,6 +87,126 @@ fn sweep(
         fraction: found.hit.fraction,
         shape: found.shape,
     }))
+}
+
+/// The moving shapes of a payload, all of it a query that carries its tag
+/// meets (`vm/wave_front.rs`).
+const MOVING: u16 = 0x1000;
+
+/// A scene query (`0x7FF789AFEEB0`) of a hull: the map and its entities,
+/// the models' hit shapes when the ray profile meets them, and the entities
+/// the match made; the nearest hit.
+pub(crate) fn hull_cast(map: &SceneRays, query: &HullCast<'_>) -> Option<Option<PlacementHit>> {
+    let &HullCast {
+        start,
+        end,
+        points,
+        radius,
+        profile,
+        admit,
+        ..
+    } = query;
+    let maps = map.profiles.map_mask(profile);
+    let bodies = map.profiles.body_mask(profile);
+    let contacts = map.placeables.contacts.as_ref()?;
+    let mut best = contacts
+        .placement_points_sweep(start, end, points, radius, |id| match part(map, id) {
+            Some((entity, category)) => {
+                let bodies = match admit(entity) {
+                    Admission::Passes => 0,
+                    Admission::Meets { .. } => bodies,
+                    Admission::Moving => MOVING,
+                };
+                if category & bodies == 0 { 0 } else { u16::MAX }
+            }
+            None => self::category(map, id, maps, bodies, &[]),
+        })
+        .ok()?
+        .map(|found| PlacementHit {
+            point: found.hit.point,
+            normal: found.hit.normal,
+            entity: part(map, found.shape).map_or(0, |(entity, _)| entity),
+            surface: found.surface,
+            fraction: found.hit.fraction,
+            shape: found.shape,
+        });
+    let hit_shapes = map.profiles.meets_bodies(profile);
+    let mut available = true;
+    let mut meet = |found: Result<Option<(ShapeHit, u32)>, PointSetSize>, entity, shape| {
+        match found {
+            Ok(Some((hit, surface))) => {
+                best = Some(PlacementHit {
+                    point: hit.point,
+                    normal: hit.normal,
+                    entity,
+                    surface,
+                    fraction: hit.fraction,
+                    shape,
+                });
+            }
+            Ok(None) => {}
+            Err(_) => available = false,
+        }
+        best.map_or(1.0, |hit| hit.fraction)
+    };
+    let mut limit = meet(Ok(None), 0, 0);
+    if hit_shapes {
+        map.placeables.for_each_model_part_in(
+            points_sweep_bounds(start, end, points, radius),
+            None,
+            |id, entity, _, _, category, frame, geometry, flags| {
+                if category != 0 || !matches!(admit(entity), Admission::Meets { .. }) {
+                    return;
+                }
+                let found = geometry_points_sweep(
+                    geometry,
+                    Some(frame),
+                    u32::from(flags.unwrap_or(0)) << 16,
+                    [start, end],
+                    points,
+                    radius,
+                    u16::MAX,
+                    limit,
+                );
+                limit = meet(found, entity, id);
+            },
+        );
+    }
+    let deny = map.profiles.deny_mask(profile);
+    for actor in query.actors {
+        if actor.filter & deny != 0 {
+            continue;
+        }
+        let Admission::Meets { hostile } = admit(actor.entity) else {
+            continue;
+        };
+        let found = map.actors.sweep(
+            actor.definition,
+            actor.frame,
+            query,
+            bodies,
+            hit_shapes && actor.filter & 0x1_0000 != 0,
+            hostile,
+            limit,
+        );
+        limit = meet(found, actor.entity, MODEL_PART);
+    }
+    available.then_some(best)
+}
+
+/// The top of the moving shapes of the map's `entity`.
+pub(crate) fn entity_top(map: &SceneRays, entity: u32) -> Option<f32> {
+    let contacts = map.placeables.contacts.as_ref()?;
+    map.placeables
+        .query_parts
+        .iter()
+        .filter(|&&(_, owner, category)| owner == entity && category & MOVING != 0)
+        .filter_map(|&(shape, _, _)| {
+            let shape = contacts.shapes().get(shape as usize)?;
+            shape.geometry().bounds(shape.frame())
+        })
+        .map(|bounds| bounds.high[1])
+        .reduce(f32::max)
 }
 
 /// A cast of the prompt selector (`STU_4C96470A`), which names its masks

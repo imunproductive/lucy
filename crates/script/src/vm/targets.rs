@@ -590,6 +590,22 @@ impl BodyFilter {
             .passes(candidate.filter_word(), !hostile || searcher, searcher)
     }
 
+    /// Whether an entity that is no body passes, as a scene query tests it
+    /// (`0x7FF789C1DA20`): its filter word, its relation, and `tagged` for
+    /// its target tags. A filter without masks passes it by its tags alone.
+    pub(super) fn passes_entity(
+        &self,
+        word: u64,
+        hostile: bool,
+        tagged: impl Fn(u64) -> bool,
+    ) -> bool {
+        let [any, all, none] = &self.tags;
+        (self.masks.is_empty() || self.masks.passes(word, !hostile, false))
+            && (any.is_empty() || any.iter().any(|&tag| tagged(tag)))
+            && all.iter().all(|&tag| tagged(tag))
+            && !none.iter().any(|&tag| tagged(tag))
+    }
+
     fn relations(&self) -> bool {
         self.masks.relations()
     }

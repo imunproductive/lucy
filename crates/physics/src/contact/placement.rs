@@ -55,7 +55,26 @@ impl ContactWorld {
         radius: f32,
         category: impl Fn(u32) -> u16,
     ) -> Result<Option<PlacementQueryHit>, PointSetSize> {
-        let bounds = sweep_bounds(start, end, segment, radius);
+        let points = [segment];
+        let points = if segment == [0.0; 3] {
+            &[]
+        } else {
+            &points[..]
+        };
+        self.placement_points_sweep(start, end, points, radius, category)
+    }
+
+    /// The sweep of the hull of the moving point and `points`, which are
+    /// from it (query `+0x1A8`).
+    pub fn placement_points_sweep(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        points: &[Vec3],
+        radius: f32,
+        category: impl Fn(u32) -> u16,
+    ) -> Result<Option<PlacementQueryHit>, PointSetSize> {
+        let bounds = points_sweep_bounds(start, end, points, radius);
         let mut best: Option<PlacementQueryHit> = None;
         for id in self.query(bounds) {
             let mask = category(id);
@@ -64,11 +83,12 @@ impl ContactWorld {
             }
             let shape = &self.shapes()[id as usize];
             let limit = best.map_or(1.0, |hit| hit.hit.fraction);
-            if let Some((hit, surface)) = geometry_segment_sweep(
+            if let Some((hit, surface)) = geometry_points_sweep(
                 shape.geometry(),
                 shape.frame(),
                 shape.properties(),
-                [start, end, segment],
+                [start, end],
+                points,
                 radius,
                 mask,
                 limit,
@@ -201,10 +221,25 @@ impl ContactWorld {
 
 /// The bounds a sphere (or a segment with a radius) sweeps.
 pub fn sweep_bounds(start: Vec3, end: Vec3, segment: Vec3, radius: f32) -> ContactBounds {
+    points_sweep_bounds(start, end, &[segment], radius)
+}
+
+/// The bounds the hull of a moving point and `points` with a radius sweeps.
+pub fn points_sweep_bounds(start: Vec3, end: Vec3, points: &[Vec3], radius: f32) -> ContactBounds {
     let extent = radius + SKIN;
+    let least = |k: usize| {
+        points
+            .iter()
+            .fold(0.0, |least: f32, point| least.min(point[k]))
+    };
+    let most = |k: usize| {
+        points
+            .iter()
+            .fold(0.0, |most: f32, point| most.max(point[k]))
+    };
     ContactBounds {
-        low: std::array::from_fn(|k| start[k].min(end[k]) + segment[k].min(0.0) - extent),
-        high: std::array::from_fn(|k| start[k].max(end[k]) + segment[k].max(0.0) + extent),
+        low: std::array::from_fn(|k| start[k].min(end[k]) + least(k) - extent),
+        high: std::array::from_fn(|k| start[k].max(end[k]) + most(k) + extent),
     }
 }
 
@@ -225,10 +260,44 @@ pub fn geometry_segment_sweep(
     category: u16,
     max_fraction: f32,
 ) -> Result<Option<(ShapeHit, u32)>, PointSetSize> {
+    let points = [segment];
+    let points = if segment == [0.0; 3] {
+        &[]
+    } else {
+        &points[..]
+    };
+    geometry_points_sweep(
+        geometry,
+        frame,
+        properties,
+        [start, end],
+        points,
+        radius,
+        category,
+        max_fraction,
+    )
+}
+
+/// The most points beside the moving one a query brings (the triangle under
+/// a shockwave's front, `crate::shock_front`).
+const MOST_POINTS: usize = 3;
+
+/// [`geometry_segment_sweep`] of the hull of the moving point and `points`.
+#[allow(clippy::too_many_arguments)]
+pub fn geometry_points_sweep(
+    geometry: &StaticGeometry,
+    frame: Option<ContactFrame>,
+    properties: u32,
+    [start, end]: [Vec3; 2],
+    points: &[Vec3],
+    radius: f32,
+    category: u16,
+    max_fraction: f32,
+) -> Result<Option<(ShapeHit, u32)>, PointSetSize> {
     if geometry.mask() & category == 0 {
         return Ok(None);
     }
-    let found = if segment == [0.0; 3] {
+    let found = if points.is_empty() {
         let query = SceneCast {
             start,
             end,
@@ -245,14 +314,18 @@ pub fn geometry_segment_sweep(
         };
         cast_shape(geometry, frame, query, max_fraction)?
     } else {
-        let points = [[0.0; 3], segment];
+        let mut hull = [[0.0; 3]; 1 + MOST_POINTS];
+        hull.get_mut(1..=points.len())
+            .ok_or(PointSetSize)?
+            .copy_from_slice(points);
+        let points = &hull[..=points.len()];
         let frame = frame.unwrap_or(ContactFrame::IDENTITY);
         let point;
         let capsule;
         let (obstacle, padding): (&[Vec3], f32) = match geometry {
             StaticGeometry::Mesh(mesh) => {
                 let probe = MeshProbe {
-                    points: &points,
+                    points,
                     radius,
                     start,
                     end,
@@ -287,7 +360,7 @@ pub fn geometry_segment_sweep(
                 frame: Some(frame.into()),
             },
             CastShape {
-                points: &points,
+                points,
                 radius: radius.max(SKIN),
                 frame: Some(
                     ContactFrame {

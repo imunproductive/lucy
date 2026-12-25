@@ -538,6 +538,13 @@ impl RoomState {
             let candidates = combat.target_candidates(&world.scene);
             world.scene.set_bot_target_candidates(&candidates);
             world.scene.set_placed_target_candidates(&candidates);
+            let surroundings = match combat.surroundings(&world.scene) {
+                Ok(around) => Arc::new(around),
+                Err(error) => {
+                    eprintln!("the match's entities can't be listed for its waves ({error})");
+                    Arc::default()
+                }
+            };
             // One coherent snapshot: linked values override stored bases,
             // and every script sees bodies, controllers and spawned actors.
             let pickups = world.scene.pickups();
@@ -572,6 +579,7 @@ impl RoomState {
             }
             for peer in self.peers.values_mut() {
                 peer.world.set_target_candidates(&candidates);
+                peer.world.set_surroundings(&surroundings);
                 peer.world.set_pickups(&pickups);
                 peer.world.set_map_variables(&map_variables);
                 peer.world.set_invincible(&invincible);

@@ -19,6 +19,8 @@ use lucy_wire::{
 };
 use std::collections::BTreeSet;
 
+mod earthshatter;
+
 const TRACER: u64 = 0x02e0_0000_0000_0003;
 const PHARAH: u64 = 0x02e0_0000_0000_0008;
 const ECHO: u64 = 0x02e0_0000_0000_0206;
