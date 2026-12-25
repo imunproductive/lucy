@@ -194,10 +194,6 @@ pub fn bind_values<'a>(
     context: &mut impl Context,
 ) -> Result<(), InitFault> {
     for field in entries {
-        let key = field
-            .get("m_0D09D2D9")
-            .and_then(asset_guid)
-            .map_or(0, |guid| guid as u16);
         let value = expr::evaluate(field.get("m_value").unwrap_or(&Json::Null), context).map_err(
             |error| InitFault::RootBinding {
                 id: root.id,
@@ -205,7 +201,7 @@ pub fn bind_values<'a>(
                 error,
             },
         )?;
-        root.variables.insert(u32::from(key), value);
+        root.variables.insert(schema_variable(field), value);
     }
     Ok(())
 }
@@ -214,23 +210,27 @@ pub fn bind_values<'a>(
 /// into the root for the variables no binding set: a binding names only
 /// what it changes. Hero bodies: `004B` declares the emote camera's
 /// distance #2286 3.0, height #2287 0.25 and bone #2296 `0003`, which
-/// Soldier: 76's binding leaves out (EmoteWalk, refs `Emotes.md`).
+/// Soldier: 76's binding leaves out (EmoteWalk, refs `Emotes.md`). A
+/// default a binding replaces isn't read: `1241`'s entity to make (#2012)
+/// is null there, and each of its placeables names one.
 pub fn bind_defaults(root: &mut Root, graph: &Graph) -> Result<(), InitFault> {
     let entries = graph
         .fields
         .get("m_publicSchema")
         .and_then(|schema| schema.get("m_entries"))
         .and_then(Json::as_array);
-    let mut defaults = Root::new(root.id, root.graph);
-    bind_values(
-        &mut defaults,
-        entries.into_iter().flatten(),
-        &mut EmptyContext,
-    )?;
-    for (key, value) in defaults.variables {
-        root.variables.entry(key).or_insert(value);
-    }
-    Ok(())
+    let unbound: Vec<&Json> = entries
+        .into_iter()
+        .flatten()
+        .filter(|entry| !root.variables.contains_key(&schema_variable(entry)))
+        .collect();
+    bind_values(root, unbound, &mut EmptyContext)
+}
+
+/// The variable a schema entry names.
+fn schema_variable(entry: &Json) -> u32 {
+    let guid = entry.get("m_0D09D2D9").and_then(asset_guid);
+    u32::from(guid.map_or(0, |guid| guid as u16))
 }
 
 /// [`bind_defaults`] for each of a body's roots whose graph is known.
@@ -4660,14 +4660,6 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             .is_some_and(|value| value == Value::Asset(message))
     }
 
-    /// Parameter `id` of the message being delivered: `0009` is its
-    /// sender, whatever the message carries (the dispatch's parameter
-    /// source `sub_7FF78AAA32F0` answers it from the message's `+152`
-    /// before its own parameters), the others the message's.
-    fn message_parameter(&self, id: u32) -> Value {
-        held_parameter(self.sender, self.parameters.as_deref(), id)
-    }
-
     /// Whether a message entry's filter (`m_filter`) lets the message in.
     /// The client tests the message's sender with
     /// `ScriptHost_EntityPassesFilter` (an EntryGameMessage in the dispatch
@@ -4876,7 +4868,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                         })
                         .collect(),
                 ),
-                None => self.message_parameter(parameter),
+                None => held_parameter(self.sender, self.parameters.as_deref(), parameter),
             };
             if !self.write_output(id, node, target, value)? {
                 return Ok(false);
@@ -5245,19 +5237,8 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         } else {
             self.evaluate(id, node, target, None)?
         };
-        let mut entities: Vec<u32> = match value {
-            Value::Entity(entity) if entity != 0 => vec![entity],
-            Value::Array(items) => items
-                .into_iter()
-                .filter_map(|value| {
-                    let Value::Entity(entity) = value else {
-                        return None;
-                    };
-                    (entity != 0 && entity & 0x1fff_ffff != 0x1fff_ffff).then_some(entity)
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
+        let mut entities = Vec::new();
+        named_entities(&value, &mut entities);
         entities.dedup();
         Some(Recipients {
             message,
@@ -5810,15 +5791,36 @@ fn parameter_id(config: &Json) -> u32 {
         .map_or(0, |guid| u32::from(guid as u16))
 }
 
-/// One parameter of a message from `sender` with `parameters`: `0009` is
-/// the sender, the others the message's own.
+/// The entities a message's target names: one, or a list's, its lists'
+/// too (the client's value iterator goes into an array's arrays,
+/// `0x7FF78AA8F700`; the send's target dispatch `0x7FF789C5C3E0` runs it).
+/// `0F4A` st101 collects each payload's and point's list of doors
+/// (`097B`), a list of lists, and st99/st100 send the doors `0702`.
+fn named_entities(value: &Value, entities: &mut Vec<u32>) {
+    match value {
+        Value::Entity(entity) if expr::valid_entity(*entity) => entities.push(*entity),
+        Value::Array(items) => {
+            for item in items {
+                named_entities(item, entities);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// One parameter a receiver takes into its output, of a message from
+/// `sender` with `parameters`: the message's own row, a `0009` it carries
+/// too (the client copies the message's rows, `0x7FF78AAA55F0`), else
+/// `0009` is the sender. A waypoint's `121E` tells every entity which
+/// payload reached it so (`007C`), and `1225` rid56 counts it only when
+/// that is itself. A filter's `0009` is the sender always
+/// ([`MESSAGE_SENDER`]).
 fn held_parameter(sender: Option<u32>, parameters: Option<&Variables>, id: u32) -> Value {
-    match sender {
-        Some(sender) if id == MESSAGE_SENDER => Value::Entity(sender),
-        _ => parameters
-            .and_then(|parameters| parameters.get(&id))
-            .cloned()
-            .unwrap_or(Value::Null),
+    let own = parameters.and_then(|parameters| parameters.get(&id));
+    match (own, sender) {
+        (Some(value), _) => value.clone(),
+        (None, Some(sender)) if id == MESSAGE_SENDER => Value::Entity(sender),
+        _ => Value::Null,
     }
 }
 

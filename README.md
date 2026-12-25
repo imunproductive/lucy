@@ -21,7 +21,7 @@ Overwatch 1 was shut down in 2022 and replaced by Overwatch 2, and the game it w
 | **Modes** | Practice Range (Training Bots, Training Partner) | Works | |
 | | Practice vs AI | Works | AI heroes on both teams |
 | | Assault | Works | Runs on the game's own mode graph, with the end-of-match cards |
-| | Escort, Hybrid | Partial | Payload runs on a stand-in; moving to the game's payload graph |
+| | Escort, Hybrid | Works | Run on the game's own mode and payload graphs; you can ride the payload |
 | | Control, Elimination, Deathmatch, Team Deathmatch | Partial | Not checked in the game |
 | | Workshop | Works | Full rule engine; Doomfist parkour playable start to finish |
 | | Play of the Game, replays | Not yet | |

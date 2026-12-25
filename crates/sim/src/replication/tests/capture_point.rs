@@ -28,6 +28,11 @@ const TICK: f64 = 0.016;
 const POINT_A: u32 = 0x8000_0332;
 const PROGRESS: u32 = 9866;
 const ON_POINT: [u32; 2] = [9836, 9837];
+/// How long a body of the point's own team counts once its aura knows it is
+/// off the point or dead, in ticks: `0F00` waits `0E8E`'s #12049 (st4),
+/// whose public default is 1 s, 62.5 ticks. The other team's bodies go at
+/// once (rid9 compares the teams).
+const LINGER: u32 = 63;
 
 struct Player {
     team: u8,
@@ -230,13 +235,14 @@ impl Match {
         ends.extend(mode.take_message_ends());
         let mut updates = bodies.take_message_updates();
         updates.extend(mode.take_message_updates());
+        updates.extend(scene.take_placed_message_updates());
         scene.set_placed_mode_variables(mode.entity_variables().unwrap());
         let held = held(Some(mode));
         let (_, placed) = scene.message_recipients(tick);
         let mut recipients: [&mut dyn Recipients; 3] = [&mut bodies, placed, mode];
         deliver_held(&held, held_reach, &mut recipients);
         deliver(backlog, messages, ends, &mut recipients);
-        deliver_updates(&updates, &mut recipients);
+        deliver_updates(backlog, updates, &mut recipients);
     }
 
     /// Ticks until `done`, within `limit` seconds: how many.
@@ -336,16 +342,16 @@ fn viewer(entity: u32, team: u8, card: &PlayerCard) -> PlayerAppearance<'_> {
     }
 }
 
-/// A defender who dies on the point stops counting in the tick after, and
-/// doesn't count again when he revives in his spawn room 10 s later: the
+/// A defender who dies on the point counts for [`LINGER`] more, and doesn't
+/// count again when he revives in his spawn room 10 s after his death: the
 /// attacker's capture runs through his respawn at one attacker's rate, a
 /// thirtieth of A a second (`0E8E` #12395). `0F00`'s `08AE` once came back
 /// for one tick as he revived, and the point kept him, so the capture
 /// stopped until he walked on and off again.
 ///
-/// Before that, every other way off the point: a defender leaves the match,
-/// another is moved away, and one who changes his hero counts once, with
-/// his new body.
+/// Before that, every other way off the point: a defender leaves the match
+/// (gone at once), another is moved away (he counts for [`LINGER`] more),
+/// and one who changes his hero counts once, with his new body.
 #[test]
 #[ignore = "requires the derived 104319 data and the install (Anubis' collision)"]
 fn a_defender_who_died_on_the_point_does_not_hold_it_from_his_spawn() {
@@ -368,18 +374,19 @@ fn a_defender_who_died_on_the_point_does_not_hold_it_from_his_spawn() {
     let [x, y, z] = game.point_a;
     let world = &mut game.players[moved].world;
     world.teleport_current([x, y, z - 40.0], None);
-    game.step();
-    assert_eq!(game.on_point(), [vec![defender], vec![attacker]]);
+    let alone = [vec![defender], vec![attacker]];
+    // His aura tests the area again in the next tick.
+    assert_eq!(game.until(2, |game| game.on_point() == alone), 1 + LINGER);
     game.change_hero(defender);
     game.step();
     game.step();
     assert_eq!(game.on_point(), [vec![defender], vec![attacker]]);
 
     game.kill(defender);
-    game.step();
-    assert_eq!(game.on_point(), [vec![], vec![attacker]]);
+    let empty = [vec![], vec![attacker]];
+    assert_eq!(game.until(2, |game| game.on_point() == empty), LINGER);
     let (released, before) = (game.tick, game.progress());
-    assert_eq!(game.until(11, |game| game.alive(defender)), 625);
+    assert_eq!(game.until(11, |game| game.alive(defender)), 626 - LINGER);
     for _ in 0..62 {
         game.step();
         assert_eq!(game.on_point(), [vec![], vec![attacker]]);

@@ -14,13 +14,14 @@
 //! The opcode table was read in the PS4 build and checked against the PC
 //! interpreter.
 
-use std::{error::Error, fmt};
+use std::{error::Error, fmt, sync::Arc};
 
 use serde_json::Value as Json;
 
 pub use crate::wire::Value;
 use crate::{
     graph::{asset_guid, member, target_tag_guid},
+    track::Track,
     vitals::{HealthScope, PoolKind},
     wheel::{self, Cosmetic},
 };
@@ -336,6 +337,12 @@ pub trait Context {
     /// 75, else 123; never its possessor's or creator's hero. Some(None):
     /// known no resource/components; None: component metadata is unknown.
     fn entity_hero(&mut self, _entity: u32) -> Option<Option<u64>> {
+        None
+    }
+
+    /// The track of an entity (`STU_C5B280AA`, `STU_B252507B`,
+    /// `STU_700B1181`). None: it has none.
+    fn track(&mut self, _entity: u32) -> Option<Arc<Track>> {
         None
     }
 
@@ -1577,6 +1584,9 @@ fn resource_field(class: &str) -> Option<&'static str> {
         "STUConfigVarLoadout" => Some("m_loadout"),
         "STUConfigVarHardPoint" => Some("m_hardPoint"),
         "STUConfigVarGameMode" => Some("m_gamemode"),
+        // A map (`096C` rid63 compares the match's map, `STU_90CFE6AF`,
+        // with Hollywood's Halloween one, 06AB.002).
+        "STUConfigVarMap" => Some("m_map"),
         "STU_BCD1C634" => Some("m_id"),
         "STU_8A491388" => Some("m_priority"),
         // A graph resource (`180A`'s phase script lists; upstream keeps an
@@ -1742,6 +1752,22 @@ impl<'t> Evaluator<'t> {
             }
             result => result,
         }
+    }
+
+    /// The track of the entity in `config`'s field `name` (a track class's
+    /// entity, [`Context::track`]); an entity with none fails the class.
+    fn entity_track(
+        &mut self,
+        config: &Json,
+        name: &str,
+        class: &str,
+        context: &mut impl Context,
+        depth: usize,
+    ) -> Result<Arc<Track>, EvalError> {
+        to_entity(&self.config(child(config, name), context, depth)?)
+            .filter(|&entity| valid_entity(entity))
+            .and_then(|entity| context.track(entity))
+            .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))
     }
 
     /// A point operand of `config` as float32 (0x7FF789806DE0): a vector,
@@ -2626,6 +2652,81 @@ impl Evaluator<'_> {
                     _ => Value::Bool(false),
                 }
             }
+            // A payload's track (server-only, no registration of their own;
+            // `Payloads.md` "ModeGraph4 client pass" §3, [`crate::track`]):
+            // `STU_C5B280AA` its stored length (`1225` rid224/rid209 into
+            // #7583e).
+            "STU_C5B280AA" if native_shape(config, class, Some("m_entity")) => {
+                let track = self.entity_track(config, "m_entity", class, context, nested)?;
+                Value::Float(track.length())
+            }
+            // `STU_B252507B` asks the track at the checkpoint of objective
+            // order `m_E37C05FB` (`1225` rid226: the leg's start, the
+            // objective before the current one): `m_7567E07D` 0 its waypoint
+            // (#12648, which `STU_4A4BEDAA` puts the payload on), 1 its
+            // distance along the track (#479e), 2, 3 and 4 the position, the
+            // heading and the pitch in degrees (as `STU_71A87E92`,
+            // `STU_C8C4C20D` and `STU_40AC5AE4` give them: `1225` rid111-113
+            // fill the same slots of the `15F5` create) at `m_AEE4E389`.
+            // `1225` rid214 passes #7879e there, a share of the whole track
+            // (rid122: the other team's best distance over the length), so
+            // the pose is taken that share along it [inference: the index
+            // is not used for the pose]. A checkpoint the track lacks: no
+            // entity, no distance.
+            "STU_B252507B"
+                if native_fields(
+                    config,
+                    &["m_entity", "m_E37C05FB", "m_AEE4E389", "m_7567E07D"],
+                ) =>
+            {
+                let track = self.entity_track(config, "m_entity", class, context, nested)?;
+                let index = to_int(
+                    &self.config(child(config, "m_E37C05FB"), context, nested)?,
+                    -1,
+                );
+                let share = match child(config, "m_AEE4E389") {
+                    Json::Null => 0.0,
+                    share => to_float(&self.config(share, context, nested)?),
+                };
+                let checkpoint = track.checkpoint(index);
+                let at = share.clamp(0.0, 1.0) * track.length();
+                let [x, y, z] = track.direction(at);
+                match child(config, "m_7567E07D").as_i64() {
+                    Some(0) => {
+                        checkpoint.map_or(Value::Null, |waypoint| Value::Entity(waypoint.entity))
+                    }
+                    Some(1) => {
+                        checkpoint.map_or(Value::Null, |waypoint| Value::Float(waypoint.distance))
+                    }
+                    Some(2) => Value::Vector(track.position(at)),
+                    Some(3) => Value::Float(rounded(rounded(x.atan2(z)) * DEGREES)),
+                    Some(4) => Value::Float(rounded((-y).clamp(-1.0, 1.0).asin() * DEGREES)),
+                    _ => return Err(EvalError::UnsupportedConfig(class.into())),
+                }
+            }
+            // `STU_700B1181`: the waypoints of `m_D60F5620`'s track before
+            // the waypoint `m_D138BE0E`, in track order (`1225` rid235 sends
+            // each `0B3A`, which a waypoint's `121E` answers with its spawn
+            // tags, `0938`: the payload restored past them). [inference:
+            // every waypoint, `121E` or not; a plain waypoint `0122` runs no
+            // graph and takes no message.] No such waypoint: none.
+            "STU_700B1181" if native_fields(config, &["m_D138BE0E", "m_D60F5620"]) => {
+                let track = self.entity_track(config, "m_D60F5620", class, context, nested)?;
+                let waypoint =
+                    to_entity(&self.config(child(config, "m_D138BE0E"), context, nested)?);
+                let before = waypoint.and_then(|entity| track.waypoint(entity)).map_or(
+                    Vec::new(),
+                    |waypoint| {
+                        track
+                            .waypoints()
+                            .iter()
+                            .take_while(|earlier| earlier.entity != waypoint.entity)
+                            .map(|earlier| Value::Entity(earlier.entity))
+                            .collect()
+                    },
+                );
+                Value::Array(before)
+            }
             // May a controller play a hero (`0C90` rid3/rid43, `288B` rid28):
             // the world's answer for a bound controller and a hero asset; no
             // hero is never available. Inferred from its uses, not read in
@@ -3500,15 +3601,14 @@ impl Evaluator<'_> {
             // `m_A8D12F28`, then each entity of `m_entity` (a value or an
             // array) through the host (vtable +0x168) and tests the point
             // against that entity's volume (0x7FF789CC4E40); true at the
-            // first that holds it, false for none or no point. The spawn
-            // room `0D62` asks it of its own entity for each hero its search
-            // finds (where its feet are, `STU_8CBDD81C`).
+            // first that holds it, false for none. The spawn room `0D62`
+            // asks it of its own entity for each hero its search finds
+            // (where its feet are, `STU_8CBDD81C`), the setup's area `0BF9`
+            // for each body itself.
             "STU_73E1C5F0" if native_fields(config, &["m_A8D12F28", "m_entity"]) => {
-                let Value::Vector(point) =
-                    self.config(child(config, "m_A8D12F28"), context, nested)?
-                else {
-                    return Ok(Value::Bool(false));
-                };
+                let point = self
+                    .point(config, "m_A8D12F28", [0.0; 3], context, nested)?
+                    .map(f64::from);
                 let entities = match self.config(child(config, "m_entity"), context, nested)? {
                     Value::Array(items) => items,
                     value => vec![value],

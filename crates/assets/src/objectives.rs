@@ -1,37 +1,30 @@
-//! `data/game_objectives_174.json`: what the objectives' native components
-//! and map placeables hold that the server reads.
+//! `data/game_objectives_174.json`: what the capture points' map placeables
+//! hold that the server reads, and the parametric tracks the map entities'
+//! derivation (`map_areas`) takes from here.
 //!
-//! - The capture area's progress marks: entity `0x37.003` is the only entity
-//!   definition with an `STUCaptureAreaComponent`, and its `m_segments` list
-//!   the marks (each an `STUCaptureAreaSegment`'s float `m_4A9567C6`, 1/3 and
-//!   2/3 in 1.74) that a capture never falls below.
-//! - Per map (keyed like `game_maps_174.json`, its objectives by the same flat
-//!   placeable index), from the map's chunks (`crate::map_chunk`):
-//!   - `points`: every capture point (an entity running graph `0E8E`): its
-//!     base capture and decay seconds (`0E8E` v12395 / v12396, the placeable's
-//!     override or the graph's default) and its capture volume. The volume is
-//!     the area placeable (chunk kind `0x0A`, placeable type 8) whose UUID the
-//!     entity's `STUTargetTagInstanceData.m_2746D7E4` (+24, a teUUID) holds: a
-//!     body of `{u32 ×3, u32 box count (low 16 bits), u32, u32 flags, u32
-//!     offsets [6..13] from the body start}`, the boxes from offset [6] to [7],
-//!     each 40 bytes: rotation `{x, y, z, w}`, world centre, half extents.
-//!     That this area is the capture volume is a strong guess (refs report
-//!     `CaptureAreas.md` §3: no reader seen).
-//!   - `objectives`: every objective (graph `0F4C`): its order (v10548) and
-//!     the time it adds when it becomes the current one (`0F4A` uids
-//!     646-648): v10552 with "Competitive Rules" in rounds 1-2, v10553 in
-//!     later rounds, v10803 without them (`Payloads.md` §1).
-//!   - `payloads`: every payload (graph `1225`): its speed factor (v7779),
-//!     its waits after it becomes active (v2102, v2118), whether it starts
-//!     with a run of its own (v1362), and its track. The track is the linked
-//!     list of `STUWaypointInstanceData` (0xB1B9C667) entities from the
-//!     payload's `STUParametricMovementComponentInstanceData.m_destination`
-//!     (0xE42D9464, +8): per waypoint the cubic `a t³ + b t² + c t + d` to the
-//!     next one (+16, +32, +48, +64; d is the waypoint's position, +80), the
-//!     next waypoint's UUID (+128), the stored segment length (+160) and the
-//!     barrier flag (+164). A waypoint that runs graph `121E` stops the
-//!     payload for its v955 seconds, and with v3572 set sends it on alone to
-//!     the next such waypoint (`Payloads.md` §4).
+//! Per map (keyed like `game_maps_174.json`, its objectives by the same flat
+//! placeable index), from the map's chunks (`crate::map_chunk`), `points`:
+//! every capture point (an entity running graph `0E8E`): its base capture and
+//! decay seconds (`0E8E` v12395 / v12396, the placeable's override or the
+//! graph's default) and its capture volume. The volume is the area placeable
+//! (chunk kind `0x0A`, placeable type 8) whose UUID the entity's
+//! `STUTargetTagInstanceData.m_2746D7E4` (+24, a teUUID) holds: a body of
+//! `{u32 ×3, u32 box count (low 16 bits), u32, u32 flags, u32 offsets [6..13]
+//! from the body start}`, the boxes from offset [6] to [7], each 40 bytes:
+//! rotation `{x, y, z, w}`, world centre, half extents. That this area is the
+//! capture volume is a strong guess (refs report `CaptureAreas.md` §3: no
+//! reader seen).
+//!
+//! A track (a payload's or a lift's, [`placed_track`]) is the linked list of
+//! `STUWaypointInstanceData` (0xB1B9C667) entities from the placeable's
+//! `STUParametricMovementComponentInstanceData.m_destination` (0xE42D9464,
+//! +8): per waypoint the cubic `a t³ + b t² + c t + d` to the next one (+16,
+//! +32, +48, +64; d is the waypoint's position, +80), the next waypoint's
+//! UUID (+128), the stored segment length (+160) and the barrier flag (+164).
+//!
+//! What the objectives' graphs read from their placeables themselves (an
+//! objective's order and times, a payload's speed and waits, a waypoint's
+//! pause) comes from the placeables' bindings (`map_areas`), not from here.
 //!
 //! Field offsets follow OWLib's `STUWaypointInstanceData` and
 //! `STUParametricMovementComponentInstanceData` (MIT); the rest is from the
@@ -48,50 +41,24 @@ use lucy_stu::{Asset, Value};
 use serde_json::{Map, Value as Json, json};
 
 use crate::{
-    Install, Output, Result,
-    ai_spawners::component,
-    asset_error,
+    Install, Output, Result, asset_error,
     game_maps::{
         self, GraphVars, Placed, TARGET_AREA, TARGET_TAG_DATA, chunk_index, graph_vars, instance,
         map_chunks, read_map,
     },
-    guid_hex,
     map_chunk::{areas, name_index, short},
 };
 
 pub(crate) const OBJECTIVES: &str = "data/game_objectives_174.json";
 
-/// The capture area entity definition (`0x37.003`).
-const CAPTURE_AREA: u64 = 0x0400_0000_0000_0037;
-
 /// The asset type of statescript graphs.
 const GRAPH: u16 = 0x01B;
-/// The objective graph (order and times), the capture point graph, the
-/// payload graph and the payload event waypoint graph.
-const OBJECTIVE_GRAPH: u64 = 0x0F4C;
+/// The capture point graph.
 const POINT_GRAPH: u64 = 0x0E8E;
-const PAYLOAD_GRAPH: u64 = 0x1225;
-const WAYPOINT_GRAPH: u64 = 0x121E;
 
-/// 0F4C: the order, the competitive times (rounds 1-2, later rounds) and
-/// the time without Competitive rules.
-const ORDER: u64 = 10548;
-const COMPETITIVE_TIME: u64 = 10552;
-const COMPETITIVE_EXTRA_TIME: u64 = 10553;
-const QUICK_PLAY_TIME: u64 = 10803;
 /// 0E8E: the base capture and decay seconds.
 const CAPTURE_TIME: u64 = 12395;
 const DECAY_TIME: u64 = 12396;
-/// 1225: the speed factor, the two waits after it becomes active, and the
-/// run of its own at activation.
-const SPEED_FACTOR: u64 = 7779;
-const UNLOCK_WAIT: u64 = 2102;
-const UNLOCK_ANIMATION: u64 = 2118;
-const AUTO_START: u64 = 1362;
-/// 121E: the pause and the run of its own to the next event waypoint.
-const PAUSE: u64 = 955;
-const AUTO_NEXT: u64 = 3572;
-
 /// STUv1 instance data classes.
 const WAYPOINT_DATA: u32 = 0xB1B9_C667;
 const MOVEMENT_DATA: u32 = 0xE42D_9464;
@@ -101,22 +68,13 @@ const DESTINATION: usize = 8;
 /// How far a waypoint's curve may end from the next waypoint, in metres.
 const CURVE_TOLERANCE: f32 = 0.01;
 
-const SOURCE: &str = "Build 1.74.0.0.104319: entity 0x37.003's STUCaptureAreaComponent.m_segments, each \
-STUCaptureAreaSegment's m_4A9567C6 (the capture progress marks). maps: per map (game_maps_174.json keys and \
-placeable indexes) its capture points (graph 0E8E: capture = v12395, decay = v12396 seconds; boxes = the chunk \
-0x0A area placeable named by STUTargetTagInstanceData.m_2746D7E4, centre, half extents, rotation x y z w), its \
-objectives (graph 0F4C: objective = v10548, competitive = v10552, competitive_extra = v10553 (rounds 3+), \
-quick_play = v10803), its payloads (graph 1225: speed = v7779, unlock = [v2102, v2118], auto_start = v1362) with \
-their tracks (STUWaypointInstanceData from STUParametricMovementComponentInstanceData.m_destination: curve = \
-cubic coefficients a, b, c of the segment to the next waypoint, d = position; length = the stored segment length; \
-event = graph 121E: pause = v955, auto_next = v3572). Values a placeable doesn't override are the graph's \
-defaults.";
+const SOURCE: &str = "Build 1.74.0.0.104319: maps: per map (game_maps_174.json keys and placeable indexes) its \
+capture points (graph 0E8E: capture = v12395, decay = v12396 seconds, the graph's default where the placeable \
+doesn't override it; boxes = the chunk 0x0A area placeable named by STUTargetTagInstanceData.m_2746D7E4, centre, \
+half extents, rotation x y z w).";
 
 pub(crate) fn derive(install: &Install, out: &Path) -> Result<Vec<Output>> {
-    let asset = install.stu(CAPTURE_AREA)?;
-    let segments = capture_segments(&asset)
-        .map_err(|reason| asset_error(format!("{}: {reason}", guid_hex(CAPTURE_AREA))))?;
-    let defaults = Defaults::read(install)?;
+    let defaults = point_defaults(install)?;
     let maps_path = out.join(game_maps::PATH);
     let maps: Map<String, Json> = serde_json::from_slice(&fs::read(&maps_path)?)
         .map_err(|error| asset_error(format!("{}: {error}", game_maps::PATH)))?;
@@ -139,80 +97,34 @@ pub(crate) fn derive(install: &Install, out: &Path) -> Result<Vec<Output>> {
         OBJECTIVES,
         &json!({
             "source": SOURCE,
-            "capture_area": {"entity": guid_hex(CAPTURE_AREA), "segments": segments},
             "maps": derived,
         }),
     )])
 }
 
-/// The marks of the entity's capture area component, in order.
-fn capture_segments(asset: &Asset) -> Result<Vec<Json>, String> {
-    let component =
-        component(asset, "STUCaptureAreaComponent").ok_or("no STUCaptureAreaComponent")?;
-    let Some(Value::Array(segments)) = component.get("m_segments") else {
-        return Err("the capture area has no m_segments".into());
-    };
-    if segments.is_empty() {
-        return Err("the capture area has no segments".into());
-    }
-    segments
-        .iter()
-        .map(|segment| {
-            let segment = asset
-                .resolve(segment)
-                .filter(|segment| segment.class_name() == Some("STUCaptureAreaSegment"))
-                .ok_or("a segment is not an STUCaptureAreaSegment")?;
-            match segment.get("m_4A9567C6") {
-                Some(&Value::Float(mark)) => Ok(float(mark)),
-                _ => Err("a segment has no float m_4A9567C6".into()),
-            }
-        })
-        .collect()
+/// The capture point graph's public schema defaults.
+fn point_defaults(install: &Install) -> Result<HashMap<u64, f32>> {
+    let guid = install
+        .guids(GRAPH)
+        .into_iter()
+        .find(|&guid| name_index(guid) == POINT_GRAPH)
+        .ok_or_else(|| asset_error(format!("the install has no graph {POINT_GRAPH:04X}")))?;
+    let asset = install.stu(guid)?;
+    schema_defaults(&asset)
+        .map_err(|reason| asset_error(format!("graph {POINT_GRAPH:04X}: {reason}")))
 }
 
-/// An `f32` as DataTool prints it, read back as a double (as `game_modes`).
-fn float(value: f64) -> Json {
-    let shortest: f64 = (value as f32).to_string().parse().expect("a float");
-    json!(shortest)
-}
-
-/// The public schema defaults of the graphs whose variables this reads.
-struct Defaults(HashMap<u64, HashMap<u64, f32>>);
-
-impl Defaults {
-    fn read(install: &Install) -> Result<Self> {
-        let wanted = [OBJECTIVE_GRAPH, POINT_GRAPH, PAYLOAD_GRAPH, WAYPOINT_GRAPH];
-        let mut out = HashMap::new();
-        for guid in install.guids(GRAPH) {
-            let index = name_index(guid);
-            if !wanted.contains(&index) {
-                continue;
-            }
-            let asset = install.stu(guid)?;
-            let defaults = schema_defaults(&asset)
-                .map_err(|reason| asset_error(format!("graph {index:04X}: {reason}")))?;
-            out.insert(index, defaults);
-        }
-        if let Some(missing) = wanted.iter().find(|graph| !out.contains_key(graph)) {
-            return Err(asset_error(format!(
-                "the install has no graph {missing:04X}"
-            )));
-        }
-        Ok(Self(out))
+/// A capture point graph variable's value on a placeable: its override,
+/// else the graph's default.
+fn number(defaults: &HashMap<u64, f32>, vars: &GraphVars<'_>, key: u64) -> Result<f32> {
+    if let Some(value) = vars.number(key)? {
+        return Ok(value);
     }
-
-    /// A graph variable's value on a placeable: its override, else the
-    /// graph's default.
-    fn number(&self, graph: u64, vars: &GraphVars<'_>, key: u64) -> Result<f32> {
-        if let Some(value) = vars.number(key)? {
-            return Ok(value);
-        }
-        self.0[&graph].get(&key).copied().ok_or_else(|| {
-            asset_error(format!(
-                "graph {graph:04X} has no number variable {key} in its public schema"
-            ))
-        })
-    }
+    defaults.get(&key).copied().ok_or_else(|| {
+        asset_error(format!(
+            "graph {POINT_GRAPH:04X} has no number variable {key} in its public schema"
+        ))
+    })
 }
 
 /// The number defaults (int, float, bool) of a graph's public schema, by
@@ -255,32 +167,20 @@ struct Waypoint {
     next: [u8; 16],
     length: f32,
     barrier: bool,
-    event: Option<(f32, bool)>,
 }
 
-/// The points, objectives and payloads of a map.
-fn map_objectives(chunks: &[(u64, Vec<u8>)], defaults: &Defaults) -> Result<Map<String, Json>> {
+/// The capture points of a map.
+fn map_objectives(
+    chunks: &[(u64, Vec<u8>)],
+    defaults: &HashMap<u64, f32>,
+) -> Result<Map<String, Json>> {
     let (base, entities) = read_map(chunks)?;
     let areas = areas(chunks)?;
     let mut points = Vec::new();
-    let mut objectives = Vec::new();
-    let mut payloads = Vec::new();
-    let mut waypoints: HashMap<[u8; 16], Waypoint> = HashMap::new();
-    let mut destinations = Vec::new();
-    for (number, placed) in entities.iter().enumerate() {
-        let flat = base + number;
+    for (index, placed) in entities.iter().enumerate() {
+        let flat = base + index;
         let graphs = graph_vars(&placed.instances);
         let position: Vec<f64> = placed.entity.translation.map(short).to_vec();
-        if let Some(vars) = graphs.get(&OBJECTIVE_GRAPH) {
-            let number = |key| defaults.number(OBJECTIVE_GRAPH, vars, key);
-            objectives.push(json!({
-                "placeable": flat,
-                "objective": number(ORDER)? as i64,
-                "competitive": short(number(COMPETITIVE_TIME)?),
-                "competitive_extra": short(number(COMPETITIVE_EXTRA_TIME)?),
-                "quick_play": short(number(QUICK_PLAY_TIME)?),
-            }));
-        }
         if let Some(vars) = graphs.get(&POINT_GRAPH) {
             let area = instance(placed, TARGET_TAG_DATA)
                 .and_then(|(stu, root)| stu.uuid(root + TARGET_AREA))
@@ -292,68 +192,23 @@ fn map_objectives(chunks: &[(u64, Vec<u8>)], defaults: &Defaults) -> Result<Map<
                 .get(&area)
                 .ok_or_else(|| asset_error(format!("capture point {flat} names a missing area")))?
                 .only_boxes(&format!("capture point {flat}"))?;
-            let number = |key| defaults.number(POINT_GRAPH, vars, key);
             points.push(json!({
                 "placeable": flat,
                 "position": position,
-                "capture": short(number(CAPTURE_TIME)?),
-                "decay": short(number(DECAY_TIME)?),
+                "capture": short(number(defaults, vars, CAPTURE_TIME)?),
+                "decay": short(number(defaults, vars, DECAY_TIME)?),
                 "boxes": boxes,
             }));
         }
-        if let Some(vars) = graphs.get(&PAYLOAD_GRAPH) {
-            let destination = instance(placed, MOVEMENT_DATA)
-                .and_then(|(stu, root)| stu.uuid(root + DESTINATION))
-                .filter(|uuid| *uuid != [0; 16])
-                .ok_or_else(|| asset_error(format!("payload {flat} has no first waypoint")))?;
-            let number = |key| defaults.number(PAYLOAD_GRAPH, vars, key);
-            let mut payload = Map::new();
-            payload.insert("placeable".into(), json!(flat));
-            payload.insert("speed".into(), json!(short(number(SPEED_FACTOR)?)));
-            payload.insert(
-                "unlock".into(),
-                json!([
-                    short(number(UNLOCK_WAIT)?),
-                    short(number(UNLOCK_ANIMATION)?)
-                ]),
-            );
-            payload.insert("auto_start".into(), json!(number(AUTO_START)? != 0.0));
-            destinations.push(destination);
-            payloads.push(payload);
-        }
-        if let Some(mut waypoint) = read_waypoint(placed, flat)? {
-            waypoint.event = match graphs.get(&WAYPOINT_GRAPH) {
-                Some(vars) => {
-                    let number = |key| defaults.number(WAYPOINT_GRAPH, vars, key);
-                    Some((number(PAUSE)?, number(AUTO_NEXT)? != 0.0))
-                }
-                None => None,
-            };
-            waypoints.insert(placed.entity.uuid(), waypoint);
-        }
-    }
-    for (payload, destination) in payloads.iter_mut().zip(destinations) {
-        let track = track(&waypoints, destination)
-            .map_err(|reason| asset_error(format!("payload {}: {reason}", payload["placeable"])))?;
-        payload.insert("track".into(), Json::Array(track));
     }
     let mut out = Map::new();
     if !points.is_empty() {
         out.insert("points".into(), Json::Array(points));
     }
-    if !objectives.is_empty() {
-        out.insert("objectives".into(), Json::Array(objectives));
-    }
-    if !payloads.is_empty() {
-        out.insert(
-            "payloads".into(),
-            Json::Array(payloads.into_iter().map(Json::Object).collect()),
-        );
-    }
     Ok(out)
 }
 
-/// Read the native waypoint once for both payloads and placed lifts.
+/// A placeable's waypoint data, when it is one.
 fn read_waypoint(placed: &Placed<'_>, flat: usize) -> Result<Option<Waypoint>> {
     let Some((stu, root)) = instance(placed, WAYPOINT_DATA) else {
         return Ok(None);
@@ -374,12 +229,14 @@ fn read_waypoint(placed: &Placed<'_>, flat: usize) -> Result<Option<Waypoint>> {
         next: stu.uuid(root + 128).unwrap_or_default(),
         length: stu.f32(root + 160).unwrap_or_default(),
         barrier: stu.u8(root + 164).unwrap_or_default() != 0,
-        event: None,
     }))
 }
 
-/// A state-placed model's native parametric track, in the same format as
-/// a payload's. No objective or mode behavior is enabled by deriving it.
+/// The track of a placeable the parametric movement moves (a payload, a
+/// lift): the waypoints of its instance data's list. None without one, when
+/// its first waypoint isn't on the map (a menu map's payload), or when the
+/// list comes back to a waypoint: a track the server can't measure from its
+/// start to its end (`lucy_script::track`).
 pub(crate) fn placed_track(
     placed: &Placed<'_>,
     base: usize,
@@ -397,9 +254,25 @@ pub(crate) fn placed_track(
             waypoints.insert(placed.entity.uuid(), waypoint);
         }
     }
+    if !waypoints.contains_key(&destination) || loops(&waypoints, destination) {
+        return Ok(None);
+    }
     track(&waypoints, destination)
         .map(|points| Some(Json::Array(points)))
         .map_err(asset_error)
+}
+
+/// Whether the waypoints from `first` along the next links come back to one.
+fn loops(waypoints: &HashMap<[u8; 16], Waypoint>, first: [u8; 16]) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut at = first;
+    while let Some(waypoint) = waypoints.get(&at) {
+        if !seen.insert(at) {
+            return true;
+        }
+        at = waypoint.next;
+    }
+    false
 }
 
 fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -408,20 +281,14 @@ fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
 
 /// The track from its first waypoint along the next links: each waypoint
 /// with the curve to the next one (none on the last), checked to end there.
+/// It must end ([`loops`]).
 fn track(waypoints: &HashMap<[u8; 16], Waypoint>, first: [u8; 16]) -> Result<Vec<Json>, String> {
     let mut out = Vec::new();
-    let mut seen = BTreeSet::new();
     let mut at = first;
     loop {
         let waypoint = waypoints
             .get(&at)
             .ok_or_else(|| format!("waypoint {} is not on the map", hex(&at)))?;
-        if !seen.insert(at) {
-            return Err(format!(
-                "the track loops at waypoint {}",
-                waypoint.placeable
-            ));
-        }
         let mut entry = Map::new();
         entry.insert("placeable".into(), json!(waypoint.placeable));
         entry.insert("position".into(), json!(waypoint.position.map(short)));
@@ -460,12 +327,6 @@ fn track(waypoints: &HashMap<[u8; 16], Waypoint>, first: [u8; 16]) -> Result<Vec
             entry.insert("length".into(), json!(short(waypoint.length)));
         }
         entry.insert("barrier".into(), json!(waypoint.barrier));
-        if let Some((pause, auto_next)) = waypoint.event {
-            entry.insert(
-                "event".into(),
-                json!({"pause": short(pause), "auto_next": auto_next}),
-            );
-        }
         out.push(Json::Object(entry));
         if next.is_none() {
             return Ok(out);
@@ -478,27 +339,20 @@ fn hex(uuid: &[u8; 16]) -> String {
     uuid.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// Every objective `game_maps` lists for the map has its data here, under
-/// the same placeable index.
+/// Every capture point `game_maps` lists for the map has its data here,
+/// under the same placeable index.
 fn check_placeables(entry: &Json, derived: &Map<String, Json>) -> Result<()> {
-    let listed = |list: &str| -> Vec<u64> {
-        derived
-            .get(list)
-            .and_then(Json::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|item| item["placeable"].as_u64())
-            .collect()
-    };
-    let (points, objectives, payloads) =
-        (listed("points"), listed("objectives"), listed("payloads"));
+    let points: Vec<u64> = derived
+        .get("points")
+        .and_then(Json::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item["placeable"].as_u64())
+        .collect();
     for objective in entry["objectives"].as_array().into_iter().flatten() {
         let placeable = objective["placeable"].as_u64().unwrap_or(u64::MAX);
         let found = match objective["kind"].as_str() {
-            Some("point") => points.contains(&placeable) && objectives.contains(&placeable),
-            Some("checkpoint") => objectives.contains(&placeable),
-            Some("control point") => points.contains(&placeable),
-            Some("payload") => payloads.contains(&placeable),
+            Some("point" | "control point") => points.contains(&placeable),
             _ => true,
         };
         if !found {

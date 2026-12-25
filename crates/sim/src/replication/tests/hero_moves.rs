@@ -2750,18 +2750,25 @@ fn doomfists_meteor_strike_flies_over_the_range_and_lands_where_his_client_did()
 /// landing (4645-4647, 4825-4826: his client's feet 2-3 cm along it);
 /// 4771 (the feet one 1/1024 step apart in the bob) and the first two in
 /// the air after the jump (4783, 4784: 2 mm, the platform velocity's
-/// precision); the step off the edge, where his client left the ground a
-/// frame sooner (4956-4962). Before the flag his client turned the stored
+/// precision); 4958-4963, where the live server corrected him: that server
+/// put the probe's disc a tick of the platform's motion ahead (2026-12-23,
+/// `lucy_physics::mover::ground`), so it had him step down the edge at 4957
+/// and leave the ground at 4961, a frame after his client's own 4956 and
+/// 4960. The replay equals his client's own first two frames down the edge,
+/// is corrected at 4963 as he was, and equals him again until the floor.
+/// Before the flag his client turned the stored
 /// velocity by the platform's rotation and dropped its velocity on the
 /// jump: refs `MapEntities.md` "PlatformExit".
 #[test]
 #[ignore = "requires the derived 104319 data and the install"]
 fn soldier_jumps_and_walks_off_a_range_platform_as_his_client_did() {
     const PLATFORM: u32 = 0x8000_00C2;
-    const UNEQUAL: [u32; 18] = [
-        4627, 4628, 4629, 4645, 4646, 4647, 4771, 4783, 4784, 4825, 4826, 4956, 4957, 4958, 4959,
-        4960, 4961, 4962,
+    const UNEQUAL: [u32; 16] = [
+        4627, 4628, 4629, 4645, 4646, 4647, 4771, 4783, 4784, 4825, 4826, 4958, 4959, 4960, 4961,
+        4962,
     ];
+    /// The frame from which his client has the live server's fall.
+    const CORRECTED: u32 = 4963;
     let lines: Vec<Vec<&str>> = include_str!("../../../fixtures/range_platform_jump.txt")
         .lines()
         .map(|line| line.split_whitespace().collect())
@@ -2800,6 +2807,13 @@ fn soldier_jumps_and_walks_off_a_range_platform_as_his_client_did() {
             continue;
         }
         let value = |at: usize| line[at].parse::<f64>().unwrap();
+        if frame == CORRECTED {
+            player.world.mover.as_mut().unwrap().corrected_fall(
+                [value(8), value(9), value(10)],
+                [value(11), value(12), value(13)],
+            );
+            continue;
+        }
         let record = player.world.mover.as_ref().unwrap().record();
         let riding = record.parent.map(|parent| (parent.entity, parent.node));
         let expected = match number(7) {
@@ -2820,7 +2834,7 @@ fn soldier_jumps_and_walks_off_a_range_platform_as_his_client_did() {
         );
         compared += 1;
     }
-    assert_eq!(compared, 379);
+    assert_eq!(compared, 380);
 }
 
 /// `0157` owns the one extra jump: its LogicalButton11 press runs a

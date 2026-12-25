@@ -121,7 +121,7 @@ use crate::{
     },
     guid_hex,
     hitboxes::Skeleton,
-    map_chunk::{COLLISION, StuV1, areas, chunk_kind, guid_of, name_index, short},
+    map_chunk::{Area, COLLISION, StuV1, areas, chunk_kind, guid_of, name_index, short},
     props::{self, Shape},
 };
 
@@ -268,7 +268,10 @@ path: speed (+0x18), mode (+0x1C), offset (+0x20), pause (+0x24), orient (u8 +0x
 the first waypoint m_6545E9B3, each STUWaypointInstanceData's cubic coefficients a, b, c, d from +0x10 \
 while its next waypoint, m_2D9F5A0A at +0x80, has a next) and rotations (each waypoint's, the last's \
 too); when its definition has STU_FBBC6291 and any of STU_E272A026, STU_6235CCE1, STU_496257B5, \
-STUMirroredIdleAnimComponent or STU_66A032BC, platform: STU_FBBC6291 m_2F528438 (1 without it); its \
+STUMirroredIdleAnimComponent or STU_66A032BC, platform: STU_FBBC6291 m_2F528438 (1 without it); when its \
+STUParametricMovementComponentInstanceData names a waypoint of the map (m_destination: a payload, a lift), \
+track: from there along the links each STUWaypointInstanceData's placeable, position, cubic coefficients \
+a, b, c to the next, stored length and barrier flag; its \
 models: each such definition's shapes in model space with the \
 category the client files each under (0x1000 for a state_placed definition's category 1 shapes) \
 (meshes: holder mask, vertices, triangles as corners, wings, \
@@ -322,7 +325,17 @@ pub(crate) fn derive(install: &Install, _out: &Path) -> Result<Vec<Output>> {
             Ok((base, entities)) => (
                 damage_areas(&data, base, &entities)
                     .map_err(|error| asset_error(format!("map {map:X}: {error}")))?,
-                server_placeables(install, &mut components, &mut models, base, &entities)
+                areas(&data)
+                    .and_then(|areas| {
+                        server_placeables(
+                            install,
+                            &mut components,
+                            &mut models,
+                            base,
+                            &entities,
+                            &areas,
+                        )
+                    })
                     .map_err(|error| asset_error(format!("map {map:X}: {error}")))?,
                 tagged(&components, base, &entities),
                 entity_references(&components, base, &entities),
@@ -593,6 +606,7 @@ fn server_placeables(
     models: &mut Models,
     base: usize,
     entities: &[Placed<'_>],
+    areas: &HashMap<[u8; 16], Area>,
 ) -> Result<Vec<Json>> {
     components.load(
         install,
@@ -654,6 +668,16 @@ fn server_placeables(
         if let Some(script) = placed_script(&placed.instances) {
             entry.insert("script".into(), script);
         }
+        // The area its graphs test bodies against (`STU_73E1C5F0`), named
+        // as a spawn room's is. One that isn't boxes only is left out, so
+        // the test stays unsupported.
+        if let Some(boxes) = instance(placed, TARGET_TAG_DATA)
+            .and_then(|(stu, root)| stu.uuid(root + TARGET_AREA))
+            .and_then(|area| areas.get(&area))
+            .and_then(|area| area.only_boxes("its area").ok())
+        {
+            entry.insert("boxes".into(), json!(boxes));
+        }
         if moving {
             entry.insert("moving".into(), json!(true));
             if let Some((stu, root)) = instance(placed, IDLE_START_DATA) {
@@ -671,8 +695,7 @@ fn server_placeables(
         }
         if state_placed {
             entry.insert("state_placed".into(), json!(true));
-            if !posed && let Some(track) = crate::objectives::placed_track(placed, base, entities)?
-            {
+            if let Some(track) = crate::objectives::placed_track(placed, base, entities)? {
                 entry.insert("track".into(), track);
             }
         }

@@ -103,6 +103,17 @@ impl Mover {
         self.last_input = Some(frame);
         self
     }
+
+    /// This falling body corrected to a record of one that fell a tick
+    /// less: its feet and velocity, and the fall without the last tick's.
+    pub fn corrected_fall(&mut self, feet: [f64; 3], velocity: [f64; 3]) {
+        let lift = f64::from(self.lift());
+        let [x, y, z] = feet;
+        self.body.teleport([x as f32, (y + lift) as f32, z as f32]);
+        self.pose.position = feet;
+        self.pose.velocity = velocity;
+        self.posture.fall_a_tick_less();
+    }
 }
 
 // Preserve the historical scalar projection independently of B4F530.
@@ -182,8 +193,6 @@ fn reference_pose(
     mover.both_teams = active.intent(BOTH_TEAMS, 0.0) > CAP_TINY;
     let input = MotionInput::new(&command, &active, &active_vectors);
     let start = mover.ride_in_world(dt as f32);
-    let [sx, sy, sz] = start.shift.map(f64::from);
-    let [x, y, z] = mover.pose.position;
     let probe = mover
         .probe
         .probe_in(
@@ -191,7 +200,8 @@ fn reference_pose(
             mover.body.query_world(),
             &settings,
             ProbePose {
-                feet: [x + sx, y + sy, z + sz],
+                feet: mover.pose.position,
+                shift: start.shift.map(f64::from),
                 velocity: mover.pose.velocity,
                 spring: mover.posture.spring_offset(),
                 crouched: mover.posture.crouched(),

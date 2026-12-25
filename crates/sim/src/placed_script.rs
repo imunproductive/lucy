@@ -45,6 +45,7 @@ use lucy_script::{
     },
     snapshot::{ProjectedSnapshot, SnapshotEncoder, SnapshotError, View},
     stream::{ScriptChunk, Stream, StreamError},
+    track::Tracks,
     vm::{
         AuraChange, GameMessage, HealthChange, MapRays, MessageEnd, ParentWrite, Pickup,
         ScopeChange, ScopeSource, TargetCandidate, Unknowns,
@@ -132,12 +133,18 @@ pub struct PlacedScripts {
     map_rays: Arc<dyn MapRays>,
     /// The areas of the map's rooms and capture points.
     volumes: Arc<dyn EntityVolumes>,
+    /// The map's GUID and the placeables' tracks
+    /// ([`crate::map_areas::tracks`]).
+    map: (u64, Tracks),
     world: Option<MapEntityWorld>,
     /// The rooms that hold the mode's `0724`, with the team it gave each.
     held: BTreeMap<u32, Option<u8>>,
     /// The complete scripts' messages and ends for the match to route.
     messages: Vec<GameMessage>,
     ends: Vec<MessageEnd>,
+    /// The running scripts' held sends' new parameters for the match to
+    /// route.
+    updates: Vec<GameMessage>,
     /// The last projection and frame of each complete script.
     frames: BTreeMap<u32, (ProjectedSnapshot, PlacedFrame)>,
     /// The same for the entities the graphs made.
@@ -163,6 +170,7 @@ impl PlacedScripts {
         references: EntityReferences,
         map_rays: Arc<dyn MapRays>,
         volumes: Arc<dyn EntityVolumes>,
+        map: (u64, Tracks),
     ) -> Self {
         Self {
             graphs,
@@ -175,10 +183,12 @@ impl PlacedScripts {
             references,
             map_rays,
             volumes,
+            map,
             world: None,
             held: BTreeMap::new(),
             messages: Vec::new(),
             ends: Vec::new(),
+            updates: Vec::new(),
             frames: BTreeMap::new(),
             made_frames: BTreeMap::new(),
             next_dummy: None,
@@ -226,14 +236,9 @@ impl PlacedScripts {
                 // The clients get what the graphs make (`update_placed`).
                 world.make_entities();
                 world.set_next_dummy(self.next_dummy);
-                world.set_tracks(
-                    self.placed
-                        .iter()
-                        .filter_map(|placed| {
-                            Some((placed.entity(), Arc::clone(placed.track.as_ref()?)))
-                        })
-                        .collect(),
-                );
+                let (map, tracks) = &self.map;
+                world.set_map(*map);
+                world.set_tracks(tracks.clone());
                 world.place(
                     self.placed
                         .iter()
@@ -273,6 +278,12 @@ impl PlacedScripts {
         let ends = world.take_message_ends();
         self.ends
             .extend(ends.into_iter().filter(|end| running(world, end.sender)));
+        let updates = world.take_message_updates();
+        self.updates.extend(
+            updates
+                .into_iter()
+                .filter(|update| running(world, update.sender)),
+        );
         self.take_dummies();
         // The placeables that removed themselves (a health pack the
         // ruleset turns off): their graphs ended, and they send no more.
@@ -430,6 +441,13 @@ impl PlacedScripts {
             std::mem::take(&mut self.messages),
             std::mem::take(&mut self.ends),
         )
+    }
+
+    /// The running scripts' held sends' new parameters since the last call,
+    /// for the match to route after its messages
+    /// ([`crate::messages::deliver_updates`]).
+    pub fn take_message_updates(&mut self) -> Vec<GameMessage> {
+        std::mem::take(&mut self.updates)
     }
 
     /// The player and first body the next dummy bot the scripts make gets

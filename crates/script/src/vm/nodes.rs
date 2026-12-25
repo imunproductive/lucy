@@ -134,6 +134,14 @@ const SERVER_NO_OPS: &[&str] = &[
     "STU_43B63AD0",
     "STU_E160831C",
     "STU_F9F42280",
+    // `0F4A` rid473 (remote 89), while the current objective is a
+    // checkpoint (`#20257` the payload, rid474): `Action_STU_B49F8723`
+    // 0x7FF7897F3340 takes the world's movement system (component 28's
+    // slot of `world+0x140`) and passes it each entity with component 52
+    // (`sub_7FF789B0D760` → `sub_7FF789AEDCD0`): the client's own mover
+    // bookkeeping, which the server's mover has no counterpart of
+    // [inference: nothing the server tracks].
+    "STU_B49F8723",
 ];
 
 /// Unnamed actions the server runs as no-ops without knowing what they do,

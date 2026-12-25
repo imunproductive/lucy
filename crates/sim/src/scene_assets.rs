@@ -49,7 +49,7 @@ use crate::{
 };
 use lucy_content::{
     heroes::{EyeCatalog, Hero, HeroCatalog, SOLDIER},
-    maps::{GameMap, GameModes, MODES_FILE, SpawnChoice},
+    maps::{GameMap, GameModes, MODES_FILE, ObjectiveKind, SpawnChoice},
     stats::{BoardStats, PlayerStats, StatRules, StatsCatalog, initial_on_fire},
 };
 use lucy_core::{bits::BitWriter, guid::parse_guid, tick::TICK_PERIOD};
@@ -347,7 +347,7 @@ impl Scripts {
         let bot_graphs = bot_graphs.map(Arc::new);
         Ok(Self {
             pools: Arc::new(PoolCatalog::from_graphs(&graphs)?),
-            mode_rules: ModeRulesData::load(&graphs, data)?,
+            mode_rules: ModeRulesData::load(&graphs)?,
             mode_graph_values: ModeGraphValues::read(&graphs)?,
             body_tags: Arc::new(body_tags(&graphs, bot_graphs.as_deref())),
             script_anims: Arc::new(
@@ -839,10 +839,9 @@ impl SceneAssets {
             None => crate::scene::MatchDraws::random(),
         };
         let mode_random = draws.mode_random;
-        let mode_rules =
-            scripts
-                .mode_rules
-                .rules(scripts.graphs.rulesets(), map.mode_guid, mode_random)?;
+        let mode_rules = scripts
+            .mode_rules
+            .rules(scripts.graphs.rulesets(), map.mode_guid)?;
         let objectives = self.objectives.map(&map)?;
         let spawn_rooms = self.map_areas.spawn_rooms(&map);
         let lethal_areas = self.map_areas.lethal_areas(&map, identifiers);
@@ -862,17 +861,22 @@ impl SceneAssets {
             .and_then(|below| map_areas::kill_height(ground.triangles().triangles(), below));
         let safety_net = ground.triangles().lowest() - map_areas::FALL_LIMIT;
         // A mode that plays for objectives needs their data, checked here
-        // rather than when the match begins.
-        if Mode::of(map.mode_guid).is_some_and(Mode::has_objectives)
-            && MatchFlow::new(
-                &map,
-                false,
-                scripts.mode_graph_values,
-                mode_rules,
-                Arc::clone(&objectives),
-                Timers::default(),
-            )
-            .is_none()
+        // rather than when the match begins: the flow's points, and the
+        // payload's track.
+        let tracks = map_areas::tracks(&map, &server_placeables);
+        let trackless = map
+            .objectives_of(ObjectiveKind::Payload)
+            .any(|payload| !tracks.contains_key(&(0x8000_0000 | payload.placeable)));
+        if trackless
+            || Mode::of(map.mode_guid).is_some_and(Mode::has_objectives)
+                && MatchFlow::new(
+                    &map,
+                    scripts.mode_graph_values,
+                    mode_rules,
+                    Arc::clone(&objectives),
+                    Timers::default(),
+                )
+                .is_none()
         {
             return Err(invalid(format!(
                 "{}: the objective data doesn't fit the map's objectives in mode {:016X}",
@@ -883,6 +887,7 @@ impl SceneAssets {
             Arc::clone(&spawn_rooms),
             &map,
             &objectives,
+            &server_placeables,
         ));
         let placed_scripts = PlacedScripts::new(
             Arc::clone(&scripts.graphs),
@@ -894,6 +899,7 @@ impl SceneAssets {
             self.map_areas.entity_references(&map, identifiers),
             Arc::clone(&map_rays),
             Arc::clone(&volumes),
+            (map.map_guid, tracks),
         );
         let mut scene = PreparedScene {
             respawn: self.respawns.for_mode(map.mode_guid),
@@ -1395,6 +1401,7 @@ impl PreparedScene {
     pub fn advance_placed(&mut self, tick: u32, holds: &[(u32, Option<u8>)]) {
         self.placed_scripts.advance(tick, holds);
         self.moving_bodies.record_tracks(
+            &self.server_placeables,
             self.placed_scripts.world(),
             f64::from(tick) * TICK_PERIOD.as_secs_f64(),
         );
@@ -1547,6 +1554,12 @@ impl PreparedScene {
     /// call, for the match to route ([`crate::messages`]).
     pub fn take_placed_messages(&mut self) -> (Vec<GameMessage>, Vec<MessageEnd>) {
         self.placed_scripts.take_messages()
+    }
+
+    /// The placed scripts' held sends' new parameters since the last call
+    /// ([`crate::messages::deliver_updates`]).
+    pub fn take_placed_message_updates(&mut self) -> Vec<GameMessage> {
+        self.placed_scripts.take_message_updates()
     }
 
     /// The player and first body the next dummy bot the placed scripts
@@ -2252,6 +2265,7 @@ impl PreparedScene {
         }
         // After the placeables, the player and the mode, before the bots.
         let place_doors = self.mode_doors_placed.load(Ordering::Relaxed);
+        let world = self.placed_scripts.world();
         let at = self.map.placeables.len() + 2;
         updates.splice(
             at..at,
@@ -2260,7 +2274,11 @@ impl PreparedScene {
                 operation: Some(Operation::Placeable(
                     placed.placeable,
                     placeable_components(placed),
-                    placeable_movement(placed, place_doors),
+                    placeable_movement(
+                        placed,
+                        world.and_then(|world| world.entity(placed.entity())),
+                        place_doors,
+                    ),
                 )),
                 ..EntityUpdate::default()
             }),
@@ -2391,6 +2409,155 @@ mod tests {
     use crate::{bots::BOT_ENTITY, instance::RETAIL_QUANTA, scene::team_bit};
     use lucy_content::heroes::SOLDIER;
     use lucy_core::tick::FIRST_TICK;
+
+    /// A player rides Watchpoint: Gibraltar's payload as his client did in
+    /// two sessions (`refs/evidence/ModeGraph5`, `escort1` and `platform1`),
+    /// at the speed each match drew: his place on the deck at distances
+    /// along the track, his client's numbers in steps of 1/1024 m. In the
+    /// first, from the track's start and with a stop on the climb at
+    /// 48.97 m, the probe's disc holds him (the centre ray finds no ground
+    /// where he will be a tick on), and he keeps his height up and down the
+    /// slopes. In the second the ray does, and he rides 11 steps higher up
+    /// the climb and 12 lower down the slope before it: the deck's way in a
+    /// tick. His velocity stays 0.
+    #[test]
+    #[ignore = "requires the derived 104319 data and the install"]
+    fn a_player_rides_the_payload_as_his_client_did() {
+        use lucy_content::maps::MapCatalog;
+
+        const TICK: f64 = 0.016;
+        let runtime = lucy_testkit::runtime_dir();
+        let assets = SceneAssets::load(&runtime)
+            .unwrap()
+            .with_collision_build(install_collision_build(lucy_testkit::game_dir()));
+        let map = MapCatalog::load(runtime.join("data"))
+            .unwrap()
+            .game_map(
+                0x0800_0000_0000_0184,
+                crate::match_flow::ESCORT,
+                "Escort",
+                false,
+                &[6, 6],
+            )
+            .unwrap();
+        let payload = 0x8000_0000
+            | map
+                .objectives_of(ObjectiveKind::Payload)
+                .next()
+                .unwrap()
+                .placeable;
+        // The speed, where the payload stands until he has landed (his feet
+        // there over the deck), where it stops for 2 s, and his places.
+        type Ride = (f64, f64, [f32; 3], f64, &'static [(f64, [i32; 3])]);
+        let rides: [Ride; 2] = [
+            (
+                1.733_25,
+                0.0,
+                [32.959_96, -0.705_078, -139.030_27],
+                48.97,
+                &[
+                    (3.0, [-4, 1138, -2809]),
+                    (18.0, [-4, 1138, -2809]),
+                    (22.5, [-4, 1140, -2809]),
+                    (34.0, [-4, 1140, -2813]),
+                    (45.0, [-4, 1140, -2810]),
+                    (48.97, [-4, 1140, -2810]),
+                    (54.0, [-4, 1140, -2810]),
+                    (57.5, [-4, 1140, -2809]),
+                ],
+            ),
+            (
+                1.558_06,
+                7.0,
+                [0.0; 3],
+                0.0,
+                &[
+                    (13.0, [-7, 1136, -2635]),
+                    (22.0, [-7, 1140, -2635]),
+                    (29.7, [-7, 1128, -2633]),
+                    (45.0, [-7, 1140, -2636]),
+                    (52.0, [-7, 1151, -2631]),
+                    (55.0, [-7, 1151, -2631]),
+                ],
+            ),
+        ];
+        for (speed, start, feet, stop, places) in rides {
+            let scene = assets.prepare(map.clone()).unwrap();
+            let track =
+                Arc::clone(&map_areas::tracks(scene.map(), scene.server_placeables())[&payload]);
+            let place = |distance: f64| {
+                map_areas::StatePlace::along(track.position(distance), track.direction(distance))
+            };
+            let mut distance = start;
+            let mut time = 1.0;
+            scene
+                .moving_bodies
+                .record_place(payload, time, place(distance));
+            scene.pose_moving_at(time as f32, time);
+            let feet = if feet == [0.0; 3] {
+                // 0.05 m over his place.
+                let [x, y, z] = place(distance)
+                    .frame()
+                    .place([-7.0, 1138.0, -2635.0].map(|step: f32| step / 1024.0));
+                [x, y + 0.05, z]
+            } else {
+                feet
+            };
+            let body = scene.heroes().get(SOLDIER).unwrap().body;
+            let mut mover = scene
+                .player_mover_at(body, 1, feet.map(f64::from), 0)
+                .unwrap();
+            let mut last = [0; 3];
+            let mut places = places.iter().peekable();
+            let mut stands = 60;
+            let mut tick = 0;
+            while places.peek().is_some() {
+                tick += 1;
+                time += TICK;
+                if stands > 0 {
+                    stands -= 1;
+                } else {
+                    let before = distance;
+                    distance += speed * TICK;
+                    if before < stop && stop <= distance {
+                        distance = stop;
+                        stands = 125;
+                    }
+                }
+                scene
+                    .moving_bodies
+                    .record_place(payload, time, place(distance));
+                scene.pose_moving_at(time as f32, time);
+                mover
+                    .step(
+                        scene.ground.triangles(),
+                        Command {
+                            frame: 101 + tick,
+                            ..Command::default()
+                        },
+                        TICK,
+                        |_, _| {},
+                    )
+                    .unwrap();
+                let record = mover.record();
+                let local = record.position.map(|axis| (axis * 1024.0).round() as i32);
+                if local != last {
+                    println!("RIDE {speed} tick {tick} {distance:.2} m: {local:?}");
+                    last = local;
+                }
+                if places
+                    .next_if(|(at, _)| *at <= distance && (*at != stop || stands == 1))
+                    .is_some_and(|(_, place)| *place != local)
+                {
+                    println!("RIDE UNEQUAL");
+                }
+                if distance > start + 1.0 {
+                    assert_eq!(record.parent.map(|parent| parent.entity), Some(payload));
+                    assert_eq!(record.velocity, [0.0; 3], "tick {tick}, {distance} m");
+                }
+            }
+        }
+    }
 
     /// The mode graph's tag queries find the map's tagged placeables: on
     /// Hanamura's Assault, `0F4A`'s child `0C8F` lists each team's spawn

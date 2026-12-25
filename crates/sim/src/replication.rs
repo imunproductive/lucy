@@ -7831,7 +7831,12 @@ impl WorldDelivery {
 
     /// The movement records of this send frame: every other player's body
     /// from the frame after its create (match.py `remote_movements`), then
-    /// the training bots once their creates had time to arrive.
+    /// the training bots once their creates had time to arrive, then each
+    /// placeable its track placed (a payload, a lift) once its create went:
+    /// the client's mover (component 28) takes channel-3 movement records
+    /// for it as for a bot and keeps the last one (refs `Payloads.md`
+    /// "ModeGraph5 payload position", checked in the game). Every tick, as
+    /// the bots': a lost record costs nothing.
     pub fn movement(&self, scene: &PreparedScene, tick: u32) -> Vec<EntityUpdate> {
         let mut records = self.others.movements().to_vec();
         records.extend(self.actor_movements());
@@ -7853,21 +7858,14 @@ impl WorldDelivery {
         }
         if let Some(world) = scene.placed_scripts().world() {
             records.extend(scene.server_placeables().iter().filter_map(|placed| {
-                placed.track.as_ref()?;
                 let native = world.entity(placed.entity())?;
                 native.track_distance()?;
-                let place = placed.state_place?;
+                let place = placed.state_now(Some(native))?;
                 self.created
                     .contains(&placed.entity())
                     .then(|| EntityUpdate {
                         entity: placed.entity(),
-                        movement: Some(Movement {
-                            position: native.position,
-                            yaw: place.yaw,
-                            input_frame: Some(lucy_wire::entity::NO_INPUT),
-                            frame: None,
-                            ..Movement::default()
-                        }),
+                        movement: Some(place.movement()),
                         ..EntityUpdate::default()
                     })
             }));

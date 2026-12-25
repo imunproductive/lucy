@@ -1362,8 +1362,9 @@ impl ModeScript {
                     self.routed_ends.push(end);
                 }
             }
-            // The made entities' persistent sends end nowhere yet.
+            // The made entities' persistent sends end and change nowhere yet.
             self.entities.take_message_ends();
+            self.entities.take_message_updates();
             let removed = std::mem::take(&mut self.world.destroyed);
             for &entity in &removed {
                 self.entities.remove(entity);
@@ -1541,6 +1542,18 @@ impl ModeScript {
     /// go ([`Component::end_message`]).
     pub fn end_message(&mut self, sender: u32, message: u64) -> Result<(), InitFault> {
         self.component.end_message(sender, message, &mut self.world)
+    }
+
+    /// A persistent sender (`sender`) that the mode entity holds changed
+    /// its parameters ([`Component::update_message`]).
+    pub fn update_message(
+        &mut self,
+        sender: u32,
+        message: u64,
+        parameters: Variables,
+    ) -> Result<(), InitFault> {
+        self.component
+            .update_message(sender, message, parameters, &mut self.world)
     }
 }
 

@@ -570,6 +570,10 @@ impl RoomState {
             RoomRequest::WorkshopReport { reply, .. } => {
                 let _ = reply.send(self.workshop_report());
             }
+            #[cfg(test)]
+            RoomRequest::Payload { reply, .. } => {
+                let _ = reply.send(self.payload_sample());
+            }
             #[cfg(all(test, unwinds))]
             RoomRequest::Fail { reply, .. } => {
                 self.fail = true;
@@ -1340,7 +1344,6 @@ impl Room {
         if self.flow.is_some() {
             return;
         }
-        let competitive = self.players.iter().any(|player| player.info.ranked);
         let graph_values = scene.mode_graph_values();
         let rules = scene.mode_rules();
         let objectives = scene.map_objectives();
@@ -1351,18 +1354,10 @@ impl Room {
                 mode_guid: lucy_sim::match_flow::SKIRMISH,
                 ..self.map.clone()
             };
-            MatchFlow::new(
-                &map,
-                competitive,
-                graph_values,
-                rules,
-                Arc::clone(&objectives),
-                timers,
-            )
+            MatchFlow::new(&map, graph_values, rules, Arc::clone(&objectives), timers)
         };
         let Some(mut flow) = MatchFlow::new(
             &self.map,
-            competitive,
             graph_values,
             rules,
             Arc::clone(&objectives),

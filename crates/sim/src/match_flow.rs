@@ -5,39 +5,39 @@
 //! In retail the mode's own graph drives this on the game mode entity
 //! (`0F4A` for Assault, Escort and Hybrid, `0EC2` for Control): its phase
 //! variable v59 (`003B`), its clock v1303 (`0517`) and its phase messages.
-//! Assault runs on `0F4A` here too (`crate::mode_script`): the flow only
-//! follows it ([`MatchFlow::follow`]) and plays no Assault of its own. The
-//! VM can't run the other modes' graphs whole yet, so for them this
+//! Assault, Escort and Hybrid run on `0F4A` here too (`crate::mode_script`;
+//! the payload on its own graph `1225`, `lucy_script::track`): the flow
+//! only follows it ([`MatchFlow::follow`]) and plays none of their rounds.
+//! The VM can't run the other modes' graphs whole yet, so for them this
 //! machine drives the same phases and publishes what the HUD and the
-//! bodies read: the clock, the phase banner text, the objective's name,
-//! the attacking team, and the phase messages. Its phase values are v59's
-//! (ow1-preservation `Assault flow on Anubis`): 0 waiting, 1 assemble,
-//! 2 setup, 3 round, 4 round end, 5 match end.
+//! bodies read: the clock, the objective's name and the phase messages. Its
+//! phase values are v59's (ow1-preservation `Assault flow on Anubis`): 0
+//! waiting, 1 assemble, 2 setup, 3 round, 4 round end, 5 match end.
 //!
 //! Where the rules leave a value open, the machine takes an assumption,
 //! named where it is used.
 //!
 //! Spawn rooms: the flow names the rooms each team uses
-//! ([`MatchFlow::spawn_choice`]): in Escort and Hybrid the current
-//! objective's attackers' or defenders' rooms (they move forward as the
-//! objectives fall, and swap with the sides), in Control the stage's, in
-//! Assault the mode graph's objective's.
+//! ([`MatchFlow::spawn_choice`]): in Assault, Escort and Hybrid the mode
+//! graph's objective's attackers' or defenders' rooms (they move forward
+//! as the objectives fall, and swap with the sides), in Control the
+//! stage's.
 //! Spawn doors: the doors are server placeables that run `0D32` (map
 //! entities stage A); the mode graph holds them open with `0702`. Where
 //! the flow drives, no `0702` goes, and the server's mover has no door
 //! collision either way (docs/dev/loose-ends.md, refs `ModeGraphGaps.md`
 //! "ModeGraph4"): nothing holds a human attacker in during setup.
 
-use std::{collections::VecDeque, sync::Arc};
+use std::sync::Arc;
 
-use lucy_content::maps::{GameMap, MapObjective, ObjectiveKind, SpawnChoice};
+use lucy_content::maps::{GameMap, ObjectiveKind, SpawnChoice};
 use lucy_script::wire::{Value, Variables};
 
 use crate::{
     mode_graph_values::ModeGraphValues,
     mode_rules_data::ModeRules,
     objective_data::MapObjectives,
-    objectives::{CapturePoint, ControlPoint, Participant, Payload, Presence},
+    objectives::{ControlPoint, Participant},
 };
 
 /// The game modes (`0C5`) whose flow the server runs.
@@ -55,16 +55,12 @@ pub const ASSAULT_TEST: u64 = 0x0230_0000_0000_0067;
 /// The mode entity's clock, which the HUD reads as `A3DEF368.v0517`
 /// (0F4A's ChaseVar at node 15 counts it down).
 pub const CLOCK: u32 = 1303;
-/// The phase banner text 0F4A sets on the mode entity (v1923 = `0783`,
-/// nodes 13, 18 and 27: a `UXDisplayText` per phase).
-pub const BANNER: u32 = 1923;
 /// The objective's name (v7643 = `1DDB`), which the objective HUD (1FEB)
 /// shows.
 pub const OBJECTIVE_NAME: u32 = 7643;
-/// The attacking and the defending team (v10795/v10796 = `2A2B`/`2A2C`):
-/// 1FEB's ATTACK/DEFEND header compares the player's team with `2A2B`.
+/// The attacking team (v10795 = `2A2B`): 1FEB's ATTACK/DEFEND header
+/// compares the player's team with it.
 pub const ATTACKERS: u32 = 10795;
-pub const DEFENDERS: u32 = 10796;
 
 /// The phase messages 0F4A's SendMessage states send (`025` GUIDs; the
 /// parameter keys are `0A4` indexes). Which phase sends which is read
@@ -98,13 +94,6 @@ pub const DECLARED_TEAM: u32 = 0x008d;
 const ROUND_STARTED: u32 = 0x085a;
 const WINNER: u32 = 0x03a6;
 
-/// The banner texts of 0F4A's phases 1, 2 and 3 (`0DE` GUIDs).
-const BANNERS: [(Phase, u64); 3] = [
-    (Phase::Assemble, 0x0de0_0000_0000_6114),
-    (Phase::Setup, 0x0de0_0000_0000_6115),
-    (Phase::Round, 0x0de0_0000_0000_6116),
-];
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Mode {
     Assault,
@@ -132,20 +121,16 @@ impl Mode {
         })
     }
 
-    /// One team attacks and the other defends.
-    fn sided(self) -> bool {
-        matches!(self, Self::Assault | Self::Escort | Self::Hybrid)
-    }
-
     /// The mode plays for the map's objectives (points, payload).
     pub fn has_objectives(self) -> bool {
-        self.sided() || matches!(self, Self::Control | Self::Elimination)
+        self.graph_driven() || matches!(self, Self::Control | Self::Elimination)
     }
 
-    /// The mode's own graph drives its matches (`0F4A`, Assault): the flow
+    /// The mode's own graph drives its matches (`0F4A`: Assault, Escort and
+    /// Hybrid, one team attacking and the other defending): the flow
     /// follows it ([`MatchFlow::follow`]) and never plays it itself.
     pub fn graph_driven(self) -> bool {
-        self == Self::Assault
+        matches!(self, Self::Assault | Self::Escort | Self::Hybrid)
     }
 }
 
@@ -207,7 +192,8 @@ pub enum FlowEvent {
         message: u64,
         parameters: Variables,
     },
-    /// An objective fell (its order), or the payload reached a checkpoint.
+    /// The mode graph's objective fell (its order): a point taken, or the
+    /// payload at a checkpoint.
     Objective(u32),
     Overtime(bool),
     /// A round was decided: its winning team, or a draw.
@@ -217,124 +203,6 @@ pub enum FlowEvent {
     MatchOver,
     /// The end screen is over: the players go home.
     Finished,
-}
-
-/// What the attackers of a sided round play for.
-#[derive(Clone, Debug)]
-enum Course {
-    /// Hybrid: the point, then the payload (rule 51), which waits parked
-    /// until the point falls.
-    Hybrid {
-        point: Box<CapturePoint>,
-        payload: Option<Payload>,
-        parked: Option<Box<Payload>>,
-    },
-    Payload(Payload),
-}
-
-impl Course {
-    /// Progress for the tiebreak (rules 63-65): the objectives taken and
-    /// the share of the next one that counts, its last capture mark.
-    fn progress(&self) -> (u32, f64) {
-        match self {
-            Self::Hybrid { point, payload, .. } => match payload {
-                Some(payload) => (1 + payload.reached() as u32, payload.best()),
-                None => (0, point.mark()),
-            },
-            Self::Payload(payload) => (payload.reached() as u32, payload.best()),
-        }
-    }
-
-    /// The objective (its order, 0x2934) the attackers play for now, whose
-    /// rooms the teams spawn in: the next point, or the checkpoint the
-    /// payload heads for (a Hybrid's point is objective 0, its
-    /// checkpoints 1 and 2). The derived orders run 0, 1, 2 in the map.
-    fn objective(&self) -> u32 {
-        match self {
-            Self::Hybrid { payload: None, .. } => 0,
-            Self::Hybrid {
-                payload: Some(payload),
-                ..
-            } => (1 + payload.reached()).min(payload.checkpoints()) as u32,
-            Self::Payload(payload) => payload
-                .reached()
-                .min(payload.checkpoints().saturating_sub(1))
-                as u32,
-        }
-    }
-
-    fn complete(&self) -> bool {
-        match self {
-            Self::Hybrid { payload, .. } => payload.as_ref().is_some_and(Payload::delivered),
-            Self::Payload(payload) => payload.delivered(),
-        }
-    }
-
-    fn name(&self) -> Option<&str> {
-        match self {
-            Self::Hybrid {
-                point,
-                payload: None,
-                ..
-            } => point.name.as_deref(),
-            _ => None,
-        }
-    }
-
-    /// Where the attackers play: the next point, or the payload.
-    fn position(&self) -> Option<[f64; 3]> {
-        match self {
-            Self::Hybrid {
-                payload: Some(payload),
-                ..
-            }
-            | Self::Payload(payload) => Some(payload.position()),
-            Self::Hybrid { point, .. } => Some(point.position),
-        }
-    }
-
-    /// Whether an attacker stands on the objective (it keeps overtime).
-    fn presence(&self, participants: &[Participant], attackers: u8) -> Presence {
-        match self {
-            Self::Hybrid {
-                payload: Some(payload),
-                ..
-            }
-            | Self::Payload(payload) => payload.area().presence(participants, attackers),
-            Self::Hybrid { point, .. } => point.area.presence(participants, attackers),
-        }
-    }
-}
-
-/// One side's round of Escort or Hybrid.
-///
-/// The clock: each objective adds its own time when it becomes the current
-/// one (`objective_data.rs`, 0F4A uids 646-648), the first one's to the
-/// team's bank at the round's start (0 in rounds 1 and 2, uid 620). With
-/// Competitive rules: 4:00, +2:30, +1:30; without them: 5:00, +3:00,
-/// +2:00; nothing in the extra rounds. Assumption: a match with a ranked
-/// player plays the Competitive rulesets, whose "Competitive Rules"
-/// (ruleset entry 9544) is on (`Payloads.md` §1); others play with it off.
-#[derive(Clone, Debug)]
-struct SidedRound {
-    attackers: u8,
-    course: Course,
-    /// The clock it starts with, in unscaled seconds.
-    time: f64,
-    /// An extra round of the time bank (rules 67-69, 0F4A's v7901 at least
-    /// 2).
-    extra: bool,
-    /// The round's result for the tiebreak.
-    result: Option<(u32, f64)>,
-    /// The time left when the attackers completed the map (unscaled).
-    bank: Option<f64>,
-}
-
-#[derive(Clone, Debug)]
-struct Overtime {
-    elapsed: f64,
-    /// Fuse seconds left.
-    fuse: f64,
 }
 
 /// The match as the mode's own graph keeps it
@@ -366,28 +234,15 @@ pub struct MatchFlow {
     /// The mode's timers and thresholds as the install has them.
     rules: ModeRules,
     timers: Timers,
-    /// The mode graphs' values: the wait after a round, the overtime fuse
-    /// and the capture points' rates.
+    /// The mode graphs' values: the wait after a round and the capture
+    /// points' rates.
     graph_values: ModeGraphValues,
-    /// The map's objective data: the points' areas and times, the time
-    /// each objective adds, the payload's track.
+    /// The map's objective data: the points' areas and times.
     objectives: Arc<MapObjectives>,
-    /// Competitive: both teams attack (sided modes); otherwise one round.
-    competitive: bool,
     phase: Phase,
     /// Seconds left in the phase; for a round, its clock.
     left: f64,
     round: u8,
-    sided: Option<SidedRound>,
-    /// Competitive: the sides still to play in this set (the second side,
-    /// or the extra rounds), each its attackers and time bank.
-    upcoming: VecDeque<(u8, f64)>,
-    /// The sides played in this set.
-    played: Vec<SidedRound>,
-    /// The set is rule 69's single attack: its attackers win with a tick.
-    single: bool,
-    /// Whether the set's sides are extra rounds.
-    extra: bool,
     /// Elimination: the capture tiebreaker's point (rule 100).
     tiebreak: Option<ControlPoint>,
     control: Option<ControlPoint>,
@@ -397,7 +252,9 @@ pub struct MatchFlow {
     seen_alive: [bool; 2],
     /// Team Deathmatch per team; Deathmatch per slot.
     scores: Vec<i64>,
-    overtime: Option<Overtime>,
+    /// Control's overtime: the owner held at the hold percentage while the
+    /// other team contests.
+    overtime: bool,
     /// The match's result per team or, in a free-for-all, per slot.
     standings: Vec<Standing>,
     events: Vec<FlowEvent>,
@@ -415,47 +272,32 @@ impl MatchFlow {
     /// follows the graph.
     pub fn new(
         map: &GameMap,
-        competitive: bool,
         graph_values: ModeGraphValues,
         rules: ModeRules,
         objectives: Arc<MapObjectives>,
         timers: Timers,
     ) -> Option<Self> {
         let mode = Mode::of(map.mode_guid)?;
-        let mut flow = Self {
+        let flow = Self {
             mode,
             map: map.clone(),
             rules,
             timers,
             graph_values,
             objectives,
-            competitive,
             phase: Phase::Waiting,
             left: 0.0,
             round: 0,
-            sided: None,
-            upcoming: VecDeque::new(),
-            played: Vec::new(),
-            single: false,
-            extra: false,
             tiebreak: None,
             control: None,
             rounds_won: [0; 2],
             seen_alive: [false; 2],
             scores: Vec::new(),
-            overtime: None,
+            overtime: false,
             standings: Vec::new(),
             events: Vec::new(),
             graph: None,
         };
-        if mode.sided() && !mode.graph_driven() {
-            // game_maps.rs: team 1 attacks first; in Competitive team 0
-            // attacks second, both from an empty bank.
-            flow.sided = Some(flow.sided_round(1, 0.0, false)?);
-            if competitive {
-                flow.upcoming.push_back((0, 0.0));
-            }
-        }
         if mode == Mode::Control {
             let mut stages = map.objectives_of(ObjectiveKind::ControlPoint).peekable();
             stages.peek()?;
@@ -467,87 +309,6 @@ impl MatchFlow {
             flow.arena_point()?;
         }
         Some(flow)
-    }
-
-    /// A side's round: its course and its clock, the team's bank plus the
-    /// first objective's time. None when an objective lacks its data.
-    fn sided_round(&self, attackers: u8, bank: f64, extra: bool) -> Option<SidedRound> {
-        let course = self.course()?;
-        let objectives = self.map.objectives.iter().filter(|objective| {
-            matches!(
-                objective.kind,
-                ObjectiveKind::Point | ObjectiveKind::Checkpoint
-            )
-        });
-        for objective in objectives {
-            self.objectives.times(objective.placeable)?;
-        }
-        Some(SidedRound {
-            attackers,
-            course,
-            time: bank + self.objective_time(0, extra)?,
-            extra,
-            result: None,
-            bank: None,
-        })
-    }
-
-    /// The objectives of one side's round.
-    fn course(&self) -> Option<Course> {
-        let points: Vec<_> = self.map.objectives_of(ObjectiveKind::Point).collect();
-        let capture = self.graph_values.sided_capture;
-        let marks = self.rules.capture_marks;
-        let point = |objective: &MapObjective| {
-            let data = self.objectives.point(objective.placeable)?;
-            Some(CapturePoint::new(objective, data, capture, marks))
-        };
-        match self.mode {
-            Mode::Hybrid => Some(Course::Hybrid {
-                point: Box::new(point(points.first()?)?),
-                payload: None,
-                parked: Some(Box::new(self.payload()?)),
-            }),
-            Mode::Escort => Some(Course::Payload(self.payload()?)),
-            _ => None,
-        }
-    }
-
-    /// The map's payload as it becomes active, heading for its checkpoints.
-    fn payload(&self) -> Option<Payload> {
-        let placeable = self
-            .map
-            .objectives_of(ObjectiveKind::Payload)
-            .next()?
-            .placeable;
-        let checkpoints: Vec<u32> = self
-            .map
-            .objectives_of(ObjectiveKind::Checkpoint)
-            .map(|checkpoint| checkpoint.placeable)
-            .collect();
-        Payload::new(
-            self.objectives.payload(placeable)?,
-            self.rules.payload?,
-            &checkpoints,
-            self.timers.scale,
-        )
-    }
-
-    /// The unscaled seconds the objective of `order` adds when it becomes
-    /// the current one.
-    fn objective_time(&self, order: u32, extra: bool) -> Option<f64> {
-        let objective = self
-            .map
-            .objectives
-            .iter()
-            .filter(|objective| {
-                matches!(
-                    objective.kind,
-                    ObjectiveKind::Point | ObjectiveKind::Checkpoint
-                )
-            })
-            .find(|objective| objective.order == order)?;
-        let times = self.objectives.times(objective.placeable)?;
-        Some(times.seconds(self.competitive, extra))
     }
 
     /// Elimination's tiebreaker point: the arena's one capture point (the
@@ -575,7 +336,7 @@ impl MatchFlow {
     pub fn in_overtime(&self) -> bool {
         match &self.graph {
             Some(graph) => graph.overtime,
-            None => self.overtime.is_some(),
+            None => self.overtime,
         }
     }
 
@@ -587,27 +348,24 @@ impl MatchFlow {
 
     /// The seconds the clock shows.
     pub fn clock(&self) -> f64 {
-        if self.overtime.is_some() || (self.mode == Mode::Control && self.phase == Phase::Round) {
+        if self.overtime || (self.mode == Mode::Control && self.phase == Phase::Round) {
             // Rule 58: Control has no round clock.
             return 0.0;
         }
         self.left.max(0.0)
     }
 
-    /// The attacking team of a sided round: the mode graph's (#10795e)
-    /// while the flow follows it.
+    /// The attacking team: the mode graph's (#10795e) while the flow
+    /// follows it.
     pub fn attackers(&self) -> Option<u8> {
-        match &self.graph {
-            Some(graph) => graph.attackers,
-            None => self.sided.as_ref().map(|round| round.attackers),
-        }
+        self.graph.as_ref().and_then(|graph| graph.attackers)
     }
 
-    /// The spawn rooms `team` uses now: the current objective's attackers'
-    /// or defenders' (rules 36 and 47: they move forward as objectives
-    /// fall; the teams swap them with the sides), the Control stage's
-    /// (rule 60), else the first round's. While the flow follows the mode
-    /// graph, its objective (#10548e) and attackers (#10795e) name them.
+    /// The spawn rooms `team` uses now: while the flow follows the mode
+    /// graph, its objective's (#10548e) attackers' or defenders' (#10795e;
+    /// rules 36 and 47: they move forward as objectives fall, the teams
+    /// swap them with the sides); the Control stage's (rule 60); else the
+    /// first round's.
     pub fn spawn_choice(&self, team: u8) -> SpawnChoice {
         if let Some(graph) = &self.graph
             && let Some(attackers) = graph.attackers
@@ -615,12 +373,6 @@ impl MatchFlow {
             return SpawnChoice::Objective {
                 objective: self.graph_objective(graph.objective),
                 attack: team == attackers,
-            };
-        }
-        if let Some(round) = &self.sided {
-            return SpawnChoice::Objective {
-                objective: round.course.objective(),
-                attack: team == round.attackers,
             };
         }
         if self.mode == Mode::Control {
@@ -653,6 +405,24 @@ impl MatchFlow {
             .max()
             .unwrap_or(0);
         order.min(last)
+    }
+
+    /// The mode graph's current objective (its order) while the flow
+    /// follows it, as the map places it: a point, or a checkpoint (where
+    /// the payload heads; the payload itself is its graph's,
+    /// `crate::placed_script`).
+    pub fn graph_target(&self) -> Option<&lucy_content::maps::MapObjective> {
+        let order = self.graph_objective(self.graph.as_ref()?.objective);
+        self.map
+            .objectives
+            .iter()
+            .filter(|objective| {
+                matches!(
+                    objective.kind,
+                    ObjectiveKind::Point | ObjectiveKind::Checkpoint
+                )
+            })
+            .find(|objective| objective.order == order)
     }
 
     /// Whether the dead come back: not within an Elimination round (rule
@@ -691,43 +461,14 @@ impl MatchFlow {
         self.control.as_ref().map(|point| point.percent(team))
     }
 
-    /// The current objective's capture progress (0 to 1), or the payload's
-    /// distance in metres.
-    pub fn objective_progress(&self) -> Option<f64> {
-        match &self.sided.as_ref()?.course {
-            Course::Hybrid {
-                payload: Some(payload),
-                ..
-            }
-            | Course::Payload(payload) => Some(payload.distance()),
-            Course::Hybrid { point, .. } => Some(point.progress()),
-        }
-    }
-
     /// Where the round is played, for the AI heroes (`crate::ai`): the
-    /// attackers' next point or the payload, the Control point (the next
-    /// round's stage between rounds). `None` in the modes without an
-    /// objective. While the flow follows the mode graph: its current
-    /// objective where the map places it (a payload's checkpoint, not the
-    /// payload).
+    /// Control point (the next round's stage between rounds). While the
+    /// flow follows the mode graph: its current objective where the map
+    /// places it ([`Self::graph_target`]). `None` in the modes without an
+    /// objective.
     pub fn objective(&self) -> Option<[f64; 3]> {
-        if let Some(graph) = &self.graph {
-            let order = self.graph_objective(graph.objective);
-            return self
-                .map
-                .objectives
-                .iter()
-                .filter(|objective| {
-                    matches!(
-                        objective.kind,
-                        ObjectiveKind::Point | ObjectiveKind::Checkpoint
-                    )
-                })
-                .find(|objective| objective.order == order)
-                .map(|objective| objective.position);
-        }
-        if let Some(round) = &self.sided {
-            return round.course.position();
+        if self.graph.is_some() {
+            return self.graph_target().map(|objective| objective.position);
         }
         if let Some(point) = &self.control {
             return Some(point.position);
@@ -743,18 +484,6 @@ impl MatchFlow {
     /// The variables of the mode entity the HUD reads.
     pub fn variables(&self) -> Variables {
         let mut variables = Variables::from([(CLOCK, Value::Float(self.clock()))]);
-        let banner = BANNERS.iter().find(|(phase, _)| *phase == self.phase);
-        if let (true, Some((_, text))) = (self.mode.sided(), banner) {
-            // 0F4A's texts; the other mode graphs' aren't read.
-            variables.insert(BANNER, Value::Asset(*text));
-        }
-        if let Some(round) = &self.sided {
-            variables.insert(ATTACKERS, Value::Integer(i64::from(round.attackers)));
-            variables.insert(DEFENDERS, Value::Integer(i64::from(1 - round.attackers)));
-            if let Some(name) = round.course.name() {
-                variables.insert(OBJECTIVE_NAME, Value::String(name.into()));
-            }
-        }
         if let Some(name) = self
             .control
             .as_ref()
@@ -784,10 +513,10 @@ impl MatchFlow {
         }
     }
 
-    /// A message to the mode entity that 0F4A takes and the flow stands in
-    /// for. Set Match Time ([`SET_MATCH_TIME_MESSAGE`]) gives the current
-    /// phase that many seconds left (the Workshop's "Set Match Time":
-    /// assembling heroes, setup or the round). A declared winner or draw
+    /// A message to the mode entity that the mode graph takes and the flow
+    /// stands in for. Set Match Time ([`SET_MATCH_TIME_MESSAGE`]) gives the
+    /// current phase that many seconds left (the Workshop's "Set Match
+    /// Time": assembling heroes or the round). A declared winner or draw
     /// ([`DECLARE_VICTORY_MESSAGE`]: team 0 or 1, or -1) decides a team
     /// match that is on, as the graph's `#7525` does; a free-for-all's
     /// graph (`0F73`) has no such entry. Others are left to the mode
@@ -859,17 +588,8 @@ impl MatchFlow {
         }
         self.left -= seconds;
         match self.phase {
-            Phase::Waiting => {}
+            Phase::Waiting | Phase::Setup => {}
             Phase::Assemble => {
-                if self.left <= 0.0 {
-                    if self.mode.sided() {
-                        self.enter(Phase::Setup, self.rules.setup);
-                    } else {
-                        self.begin_round();
-                    }
-                }
-            }
-            Phase::Setup => {
                 if self.left <= 0.0 {
                     self.begin_round();
                 }
@@ -986,12 +706,13 @@ impl MatchFlow {
 
     fn begin_round(&mut self) {
         self.round += 1;
-        self.overtime = None;
+        self.overtime = false;
         self.seen_alive = [false; 2];
         let seconds = match self.mode {
-            Mode::Escort | Mode::Hybrid => self.sided.as_ref().map_or(0.0, |round| round.time),
-            // Never started here (`Self::start`): its graph plays it.
-            Mode::Assault => unreachable!("the mode graph plays Assault"),
+            // Never started here (`Self::start`): their graph plays them.
+            Mode::Assault | Mode::Escort | Mode::Hybrid => {
+                unreachable!("the mode graph plays {:?}", self.mode)
+            }
             Mode::Deathmatch | Mode::TeamDeathmatch | Mode::Elimination => self.rules.round_time,
             // No round clock (rule 58), no score (rule 112).
             Mode::Control | Mode::Skirmish => 0.0,
@@ -1040,18 +761,10 @@ impl MatchFlow {
             return;
         }
         match self.mode {
-            Mode::Escort | Mode::Hybrid => {
-                // Rule 2: the sides swap (or an extra round starts) after
-                // a hero select of 25 s.
-                let (attackers, bank) = self.upcoming.pop_front().expect("a side to play");
-                self.sided = Some(
-                    self.sided_round(attackers, bank, self.extra)
-                        .expect("MatchFlow::new built the map's course"),
-                );
-                self.enter(Phase::Assemble, self.rules.assemble_later);
-            }
             Mode::Elimination => self.enter(Phase::Assemble, self.rules.hero_select),
-            Mode::Assault => unreachable!("the mode graph plays Assault"),
+            Mode::Assault | Mode::Escort | Mode::Hybrid => {
+                unreachable!("the mode graph plays {:?}", self.mode)
+            }
             // Rule 8: no source gives the time between Control rounds; the
             // point's 30 s lock is the only pause.
             _ => self.begin_round(),
@@ -1060,8 +773,9 @@ impl MatchFlow {
 
     fn play(&mut self, seconds: f64, participants: &[Participant]) {
         match self.mode {
-            Mode::Escort | Mode::Hybrid => self.play_sided(seconds, participants),
-            Mode::Assault => unreachable!("the mode graph plays Assault"),
+            Mode::Assault | Mode::Escort | Mode::Hybrid => {
+                unreachable!("the mode graph plays {:?}", self.mode)
+            }
             Mode::Control => self.play_control(seconds, participants),
             Mode::Deathmatch => {
                 let best = self.scores.iter().copied().max().unwrap_or(0);
@@ -1086,220 +800,6 @@ impl MatchFlow {
         }
     }
 
-    fn play_sided(&mut self, seconds: f64, participants: &[Participant]) {
-        let scale = self.timers.scale;
-        let round = self.sided.as_mut().expect("a sided round");
-        let attackers = round.attackers;
-        let extra = round.extra;
-        let current = round.course.objective();
-        let mut taken = Vec::new();
-        match &mut round.course {
-            Course::Hybrid {
-                point,
-                payload,
-                parked,
-            } => match payload {
-                None => {
-                    let presence = point.area.presence(participants, attackers);
-                    if point.step(seconds, scale, presence) {
-                        taken.push(0);
-                        // Rule 51: the payload moves once A is taken.
-                        *payload = parked.take().map(|parked| *parked);
-                    }
-                }
-                Some(payload) => {
-                    let presence = payload.area().presence(participants, attackers);
-                    if let Some(reached) = payload.step(seconds, scale, presence) {
-                        taken.push(reached as u32);
-                    }
-                }
-            },
-            Course::Payload(payload) => {
-                let presence = payload.area().presence(participants, attackers);
-                if let Some(reached) = payload.step(seconds, scale, presence) {
-                    taken.push((reached - 1) as u32);
-                }
-            }
-        }
-        let complete = round.course.complete();
-        let next = round.course.objective();
-        for objective in taken {
-            self.events.push(FlowEvent::Objective(objective));
-        }
-        if complete {
-            self.end_side();
-            return;
-        }
-        // The next objective adds its time (rule 29: what is left, 0 in
-        // overtime, plus the time).
-        let bonus = if next == current {
-            0.0
-        } else {
-            self.objective_time(next, extra)
-                .expect("MatchFlow::new checked the objectives' times")
-        };
-        if bonus > 0.0 {
-            self.left = self.left.max(0.0) + self.scaled(bonus);
-            // Rule 28: a checkpoint in overtime ends it.
-            if self.overtime.take().is_some() {
-                self.events.push(FlowEvent::Overtime(false));
-            }
-        }
-        if self.left > 0.0 {
-            return;
-        }
-        // Rule 25: with time out, an attacker on the objective holds
-        // overtime; the fuse burns while none is.
-        let round = self.sided.as_ref().expect("a sided round");
-        let presence = round.course.presence(participants, attackers);
-        self.overtime_step(seconds, presence.attackers > 0);
-    }
-
-    /// Overtime with time out: `held` while the attackers (or in Control
-    /// the challengers) are on the objective. True when the fuse burned out.
-    fn overtime_step(&mut self, seconds: f64, held: bool) {
-        let scale = self.timers.scale;
-        let fuse = self.graph_values.fuse;
-        let fuse_for = |elapsed: f64| fuse.seconds(elapsed / scale) * scale;
-        match &mut self.overtime {
-            None if held => {
-                self.overtime = Some(Overtime {
-                    elapsed: 0.0,
-                    fuse: fuse_for(0.0),
-                });
-                self.events.push(FlowEvent::Overtime(true));
-            }
-            None => self.end_side(),
-            Some(overtime) => {
-                overtime.elapsed += seconds;
-                let full = fuse_for(overtime.elapsed);
-                if held {
-                    overtime.fuse = full;
-                } else {
-                    overtime.fuse = overtime.fuse.min(full) - seconds;
-                    if overtime.fuse <= 0.0 {
-                        self.end_side();
-                    }
-                }
-            }
-        }
-    }
-
-    /// The attacking side's round is over: the match goes on with the
-    /// other side attacking (Competitive) or is decided.
-    fn end_side(&mut self) {
-        if self.overtime.take().is_some() {
-            self.events.push(FlowEvent::Overtime(false));
-        }
-        let mut round = self.sided.take().expect("a sided round");
-        round.result = Some(round.course.progress());
-        let attackers = round.attackers;
-        let complete = round.course.complete();
-        if complete {
-            round.bank = Some(self.left.max(0.0) / self.timers.scale);
-        }
-        self.sided = Some(round.clone());
-        self.played.push(round);
-        if !self.competitive {
-            // Quick Play plays one round: the attackers win by completing
-            // the map, the defenders by holding it.
-            let winner = if complete { attackers } else { 1 - attackers };
-            self.events.push(FlowEvent::RoundOver(Some(winner)));
-            self.decide(Some(winner));
-            return;
-        }
-        if !self.upcoming.is_empty() {
-            self.enter_round_end();
-            return;
-        }
-        let score = |side: &SidedRound| side.result.unwrap_or((0, 0.0));
-        let mut banks = None;
-        let winner = match self.played.as_slice() {
-            // Rule 69: the lone attackers win with a tick (33.3%) or a
-            // moved payload; otherwise the match is a draw.
-            [side] if self.single => {
-                let (taken, next) = score(side);
-                (taken > 0 || next > 0.0).then_some(side.attackers)
-            }
-            // Rules 63-65: more objectives, or more progress on the next
-            // one, wins; progress on a point counts by ticks (33.3%).
-            [.., first, second] => {
-                let (a, b) = (score(first), score(second));
-                match a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)) {
-                    std::cmp::Ordering::Greater => Some(first.attackers),
-                    std::cmp::Ordering::Less => Some(second.attackers),
-                    // Rule 67: both completed the map: extra rounds on
-                    // their time banks. Otherwise a tie is a draw (rule 30).
-                    std::cmp::Ordering::Equal => {
-                        if let (Some(one), Some(other)) = (first.bank, second.bank) {
-                            let mut by_team = [0.0; 2];
-                            by_team[usize::from(first.attackers)] = one;
-                            by_team[usize::from(second.attackers)] = other;
-                            banks = Some((by_team, first.attackers));
-                        }
-                        None
-                    }
-                }
-            }
-            _ => None,
-        };
-        if let Some((by_team, first)) = banks {
-            self.extra_rounds(by_team, first);
-            self.enter_round_end();
-            return;
-        }
-        self.events.push(FlowEvent::RoundOver(winner));
-        self.decide(winner);
-    }
-
-    /// Rules 67-69: the extra rounds when both teams completed the map,
-    /// from the time each had left (`banks` per team, unscaled).
-    /// - Hybrid: a team with no time against one with at least 1:00: only
-    ///   the other attacks (rule 69).
-    /// - Both at 2:00 or more: both are cut by the same amount until the
-    ///   lower is 2:00 (rules 67 and 68).
-    /// - Either under 1:00: the lower is raised to 1:00 and the other by
-    ///   the same amount (rule 67; both at 0 s get 1:00, rule 69).
-    ///
-    /// The team with less time attacks first (rule 67). Assumption: with
-    /// equal banks the team that attacked first in the set attacks first
-    /// again. Assumption: each extra side opens hero select for 25 s and
-    /// has setup, as the second side does.
-    fn extra_rounds(&mut self, mut banks: [f64; 2], first: u8) {
-        self.played.clear();
-        self.extra = true;
-        let low = banks[0].min(banks[1]);
-        let high = banks[0].max(banks[1]);
-        let (cap, floor) = (self.rules.bank_cap, self.rules.bank_floor);
-        self.single = self.mode == Mode::Hybrid && low <= 0.0 && high >= floor;
-        if self.single {
-            let team = if banks[0] >= floor { 0 } else { 1 };
-            self.upcoming.push_back((team, banks[usize::from(team)]));
-            return;
-        }
-        let shift = if low >= cap {
-            cap - low
-        } else if low < floor {
-            floor - low
-        } else {
-            0.0
-        };
-        for bank in &mut banks {
-            *bank += shift;
-        }
-        let first = if banks[0] == banks[1] {
-            first
-        } else if banks[0] < banks[1] {
-            0
-        } else {
-            1
-        };
-        let second = 1 - first;
-        self.upcoming.push_back((first, banks[usize::from(first)]));
-        self.upcoming
-            .push_back((second, banks[usize::from(second)]));
-    }
-
     fn play_control(&mut self, seconds: f64, participants: &[Participant]) {
         let scale = self.timers.scale;
         let point = self.control.as_mut().expect("a Control round");
@@ -1308,22 +808,19 @@ impl MatchFlow {
         let at_hold = point
             .owner()
             .is_some_and(|owner| point.percent(owner) >= self.rules.control.hold_at);
-        match (self.overtime.is_some(), at_hold && contested) {
+        match (self.overtime, at_hold && contested) {
             (false, true) => {
-                self.overtime = Some(Overtime {
-                    elapsed: 0.0,
-                    fuse: 0.0,
-                });
+                self.overtime = true;
                 self.events.push(FlowEvent::Overtime(true));
             }
             (true, false) => {
-                self.overtime = None;
+                self.overtime = false;
                 self.events.push(FlowEvent::Overtime(false));
             }
             _ => {}
         }
         if let Some(team) = won {
-            self.overtime = None;
+            self.overtime = false;
             self.rounds_won[usize::from(team)] += 1;
             self.events.push(FlowEvent::RoundOver(Some(team)));
             if i64::from(self.rounds_won[usize::from(team)]) >= self.rules.score_to_win {

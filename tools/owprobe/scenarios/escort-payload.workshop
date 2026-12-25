@@ -1,0 +1,96 @@
+settings
+{
+	lobby
+	{
+		Max Team 1 Players: 0
+		Max Team 2 Players: 6
+	}
+	modes
+	{
+		Escort
+		{
+			enabled maps
+			{
+				Watchpoint: Gibraltar
+			}
+		}
+		General
+		{
+			Game Mode Start: Immediately
+			Hero Limit: Off
+		}
+	}
+}
+rule("Each press of Interact is the next stage")
+{
+	event
+	{
+		Ongoing - Each Player;
+		All;
+		All;
+	}
+	conditions
+	{
+		Is Dummy Bot(Event Player) == False;
+		Is Button Held(Event Player, Interact) == True;
+	}
+	actions
+	{
+		Modify Global Variable(A, Add, 1);
+	}
+}
+rule("1: onto the payload's deck at its start")
+{
+	event
+	{
+		Ongoing - Each Player;
+		All;
+		All;
+	}
+	conditions
+	{
+		Is Dummy Bot(Event Player) == False;
+		Global Variable(A) == 1;
+	}
+	actions
+	{
+		Teleport(Event Player, Vector(32.96, -0.7, -139.03));
+		Set Facing(Event Player, Vector(0.69, 0, 0.72), To World);
+	}
+}
+rule("2: a defender on the climb, whose 7 m stop the payload on its steepest part")
+{
+	event
+	{
+		Ongoing - Each Player;
+		All;
+		All;
+	}
+	conditions
+	{
+		Is Dummy Bot(Event Player) == False;
+		Global Variable(A) == 2;
+	}
+	actions
+	{
+		Create Dummy Bot(Hero(Reinhardt), Team 1, 0, Vector(25.5, -6.8, -96.2), Vector(1, 0, 1));
+	}
+}
+rule("3: the defender leaves")
+{
+	event
+	{
+		Ongoing - Each Player;
+		All;
+		All;
+	}
+	conditions
+	{
+		Is Dummy Bot(Event Player) == False;
+		Global Variable(A) == 3;
+	}
+	actions
+	{
+		Destroy Dummy Bot(Team 1, 0);
+	}
+}

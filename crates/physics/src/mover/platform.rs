@@ -33,8 +33,9 @@
 //! view time), after the node's place in the model for a node (rows made
 //! unit with `rsqrtps`), without scale. Within one tick (`0x7FF789B4B1D0`):
 //! the stored local point placed by the frame is where the probe starts,
-//! plus `dt · p` (`p` the platform velocity of the tick before); the
-//! capsule stays where the last tick left it, and the sweep adds the carry
+//! its centre ray `dt · p` on (`p` the platform velocity of the tick
+//! before), so on a tilted deck the ray lifts a rider by the deck's climb
+//! in a tick; the capsule stays where the last tick left it, and the sweep adds the carry
 //! `D`, the local point's place now less the capsule's feet
 //! (`0x7FF789B46560`: `dt · p` on the tick it takes a new platform, 0
 //! without one); after the move the feet go back into the frame (its

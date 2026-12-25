@@ -290,6 +290,10 @@ impl<W: World + ?Sized> Context for InstanceContext<'_, W> {
         self.world.entity_hero(self.site, entity)
     }
 
+    fn track(&mut self, entity: u32) -> Option<Arc<Track>> {
+        self.world.track(self.site, entity)
+    }
+
     /// Recorded under the class, as [`Self::native`] records its reads, so
     /// a change of the participants re-evaluates the readers
     /// (`Component::natives_changed`; the client's dependency channel 2).

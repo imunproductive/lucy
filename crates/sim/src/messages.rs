@@ -78,14 +78,25 @@ pub trait Recipients {
 
 /// Persistent senders' new parameters to the entities that hold their
 /// messages (`lucy_script` `World::update_message`), after the tick's
-/// messages ([`deliver`]).
-pub fn deliver_updates(updates: &[GameMessage], recipients: &mut [&mut dyn Recipients]) {
+/// messages ([`deliver`]). A message that still waits in the `backlog`
+/// comes with the new ones.
+pub fn deliver_updates(
+    backlog: &mut Backlog,
+    updates: Vec<GameMessage>,
+    recipients: &mut [&mut dyn Recipients],
+) {
     for update in updates {
-        if let Some(group) = recipients
+        let waits = backlog.messages.iter_mut().rev().find(|message| {
+            (message.sender, message.target, message.message)
+                == (update.sender, update.target, update.message)
+        });
+        if let Some(message) = waits {
+            message.parameters = update.parameters;
+        } else if let Some(group) = recipients
             .iter_mut()
             .find(|group| group.runs(update.target))
         {
-            group.update(update);
+            group.update(&update);
         }
     }
 }
@@ -403,6 +414,10 @@ impl Recipients for ModeRunner {
         self.end_message(end);
     }
 
+    fn update(&mut self, update: &GameMessage) {
+        self.update_message(update);
+    }
+
     fn holds(&self, end: &MessageEnd) -> bool {
         self.holds_send(end)
     }
@@ -426,6 +441,7 @@ mod tests {
         entities: BTreeSet<u32>,
         taken: Vec<(u32, u64)>,
         ended: Vec<(u32, u64)>,
+        updated: Vec<(u32, u64)>,
         /// What these hold to others.
         sends: Vec<MessageEnd>,
     }
@@ -436,6 +452,7 @@ mod tests {
                 entities: entities.iter().copied().collect(),
                 taken: Vec::new(),
                 ended: Vec::new(),
+                updated: Vec::new(),
                 sends: Vec::new(),
             }
         }
@@ -461,6 +478,10 @@ mod tests {
 
         fn end(&mut self, end: &MessageEnd) {
             self.ended.push((end.target, end.message));
+        }
+
+        fn update(&mut self, update: &GameMessage) {
+            self.updated.push((update.target, update.message));
         }
 
         fn holds(&self, end: &MessageEnd) -> bool {
@@ -627,5 +648,31 @@ mod tests {
         assert_eq!(bots.taken, to_bots);
         assert_eq!(players.ended, [(2, 9)]);
         assert!(bots.ended.is_empty() && mode.ended.is_empty());
+    }
+
+    /// A sender's new parameters go to the entity that holds its message;
+    /// a message that waits for the next tick takes them there, so its
+    /// receiver never holds the old ones.
+    #[test]
+    fn new_parameters_reach_the_holder_or_the_waiting_message() {
+        let mut mode = Group::new(&[0x20]);
+        let messages = (0..=MAX_MESSAGES as u64)
+            .map(|message| mail(1, 0x20, message))
+            .collect();
+        let mut backlog = Backlog::default();
+        deliver(&mut backlog, messages, Vec::new(), &mut [&mut mode]);
+        let new = Variables::from([(5, lucy_script::wire::Value::Integer(1))]);
+        let last = MAX_MESSAGES as u64;
+        let updates = [3, last]
+            .map(|message| GameMessage {
+                parameters: new.clone(),
+                ..mail(1, 0x20, message)
+            })
+            .into();
+        deliver_updates(&mut backlog, updates, &mut [&mut mode]);
+        assert_eq!(mode.updated, [(0x20, 3)]);
+        assert_eq!(backlog.messages.len(), 1);
+        assert_eq!(backlog.messages[0].message, last);
+        assert_eq!(backlog.messages[0].parameters, new);
     }
 }
