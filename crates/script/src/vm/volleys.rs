@@ -126,13 +126,13 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             );
             return Ok(());
         }
-        // The spread ramp of launch `STU_239B571E` without `m_23C72C36`,
-        // baked when firing starts (leafall903/ORPHEUS (MIT) `nodes.py`
-        // `WeaponVolley.params`, commit e5463e3).
+        // The spread ramp of launch `STU_239B571E`, baked when firing
+        // starts (leafall903/ORPHEUS (MIT) `nodes.py`
+        // `WeaponVolley.params`, commit e5463e3). A launch with a spread of
+        // its own for the shots (`m_23C72C36`, `weapons::spread_cone`) still
+        // shows the ramp on the output (0x7FF789C6F920 doesn't read it).
         let launch = field(&node.fields, "m_5EC1EB38");
-        let ramp = if field(launch, "$").as_str() == Some("STU_239B571E")
-            && field(launch, "m_23C72C36").is_null()
-        {
+        let ramp = if field(launch, "$").as_str() == Some("STU_239B571E") {
             let config = field(launch, "m_AC20B1C1");
             if config.is_null() {
                 Some(0.0)
@@ -157,21 +157,21 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             ammo0,
             ammo_var,
         };
-        let mut volley = Volley {
+        let volley = Volley {
             start_ms,
             ammo0,
             per_shot,
             rate,
             spread0,
             ramp,
-            spread: 0.0,
+            spread: spread0,
             planned,
             reported: 0,
             outputs,
         };
-        volley.spread = volley.spread_at(start_ms);
         // The spread output is re-evaluated each tick until it is full, so
-        // what watches it (the owner's reticle) follows the shots.
+        // what watches it (the owner's reticle) follows the shots; the
+        // first frame keeps the value the volley began with (`tick_volley`).
         if outputs[2].is_some() && ramp.is_some() && volley.spread < 1.0 {
             self.register_tick(key, start_ms);
         }
@@ -276,7 +276,9 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 activation,
                 activation_ms: volley.start_ms,
                 ordinal: volley.reported - 1,
-                spread: volley.ramp.map(|_| volley.spread_at(time_ms)),
+                spread: volley
+                    .ramp
+                    .map(|_| volley.spread_after(i64::from(volley.reported) - 1)),
             });
         }
         Ok(())
@@ -307,10 +309,20 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
     /// the linked variable as an ordinary change, until the spread is full
     /// (leafall903/ORPHEUS (MIT) `nodes.py` `WeaponVolley.tick`, commit
     /// e5463e3: Wrecking Ball's reticle reads 0.4° at 4 shots, 2° at 20).
+    ///
+    /// Not in the frame the volley begins in: the owner's chunk of that
+    /// frame rolls his client back to before its own volley, and the client
+    /// begins the volley again with the variable's value as the spread it
+    /// grows from (StartFiring 0x7FF789C6E160). With the first shot already
+    /// counted there, his whole burst ran one shot ahead: Tracer's cone was
+    /// 0, 2/3, 1 instead of 0, 1/3, 2/3, 1 (HeroHitShapes.md §12).
     pub(super) fn tick_volley(&mut self, key: StateKey) -> Result<(), InitFault> {
         let Some(volley) = self.machine.volleys.get(&key) else {
             return Ok(());
         };
+        if self.machine.now_ms / FRAME_MS == volley.start_ms / FRAME_MS {
+            return Ok(());
+        }
         let spread = volley.spread_at(self.machine.now_ms);
         if spread == volley.spread {
             return Ok(());

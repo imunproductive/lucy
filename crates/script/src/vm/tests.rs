@@ -2823,7 +2823,10 @@ fn a_dead_owners_volley_fires_only_when_it_allows_it() {
 /// leafall903/ORPHEUS (MIT) e5463e3 `WeaponVolley.tick`: a launch
 /// `STU_239B571E` volley's spread grows by 1/ramp a shot from the value the
 /// volley began with, each tick publishes it on the linked variable until
-/// it is full, each shot carries it, and the end bakes it 1 ms later.
+/// it is full, and the end bakes it 1 ms later. A shot leaves with the
+/// spread of the shots before it, as the client's does (Tracer's cone:
+/// 0, 1/3, 2/3, 1), and the frame the volley begins in still shows the
+/// spread it began with (`tick_volley`).
 #[test]
 fn volley_spread_grows_each_shot_and_ticks_until_full() {
     let weapon = graph(
@@ -2876,15 +2879,15 @@ fn volley_spread_grows_each_shot_and_ticks_until_full() {
             published.push(value.clone());
         }
     }
-    // Shots at 0, 100, ..., 500 ms: 1/8 plus a quarter for each shot so
-    // far, the first included, at most 1.
+    // Shots at 0, 100, ..., 500 ms: 1/8 plus a quarter for each shot
+    // before it, at most 1; the variable counts the shot just fired too.
     assert_eq!(
         shots.iter().map(|shot| shot.spread).collect::<Vec<_>>(),
-        [0.375, 0.625, 0.875, 1.0, 1.0, 1.0].map(Some)
+        [0.125, 0.375, 0.625, 0.875, 1.0, 1.0].map(Some)
     );
     assert_eq!(
         published,
-        [0.375, 0.625, 0.875, 1.0].map(Value::Float),
+        [0.125, 0.375, 0.625, 0.875, 1.0].map(Value::Float),
         "the linked variable follows each shot until full"
     );
     let snapshot = component.snapshot().unwrap();

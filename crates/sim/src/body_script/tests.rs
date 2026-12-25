@@ -1017,10 +1017,10 @@ fn projectile_volleys_fly_leased_for_damage_alone_or_not_at_all() {
 /// leafall903/ORPHEUS (MIT) c239a84 `weapon_spread.py` and e5463e3: a
 /// volley whose launch spread grows (`STU_239B571E`, ramp 4, 1° to 3°)
 /// turns each hitscan shot by the client's circular spread at the shot's
-/// normalized spread (the first shot: 1/4, so 1.5°), seeded from the body,
-/// instance, state index and activation counter. A volley of two pellets a
-/// shot without rings (Tracer's Pulse Pistols, `0016` rid12) fires a ray
-/// for each, pellet 1 seeded apart from pellet 0 (upstream `b26caa8b`).
+/// normalized spread (a rested gun's first shot: 0, so the low 1°), seeded
+/// from the instance, state index and activation counter. A volley of two
+/// pellets a shot without rings (Tracer's Pulse Pistols, `0016` rid12) fires
+/// a ray for each, pellet 1 seeded apart from pellet 0 (upstream `b26caa8b`).
 #[test]
 fn a_growing_spread_turns_each_shot_inside_its_cone() {
     use crate::weapon_spread::{direction, seed_base};
@@ -1060,10 +1060,10 @@ fn a_growing_spread_turns_each_shot_inside_its_cone() {
         panic!("expected the opening shot's two pellets")
     };
     let aim = aim_direction(&fire);
-    let cone = 1.5f64.to_radians() as f32;
+    let cone = 1f64.to_radians() as f32;
     // The volley is node 2, state 1: the seed takes the state index
     // (upstream main `9ed63eed`).
-    let base = seed_base(spawn.entity, 1, 1, 1);
+    let base = seed_base(0, 1, 1, 1);
     assert_eq!(first.direction, direction(aim, cone, base, 0, 0, false));
     assert_eq!(second.direction, direction(aim, cone, base, 0, 1, false));
     assert_ne!(first.direction, aim);
