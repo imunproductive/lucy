@@ -607,6 +607,11 @@ fn canonical_entity_preserves_live_ids_and_reports_unknown_context() {
         }
     }
     assert_eq!(evaluate(&config, &mut Gone), Ok(Value::Entity(0)));
+    // The place of a projectile that is gone is zero, not unknown.
+    assert_eq!(
+        evaluate(&query("STU_0F9E2904", "m_81A364DE", var(1)), &mut Gone),
+        Ok(Value::Vector([0.0; 3]))
+    );
 }
 
 #[test]

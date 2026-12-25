@@ -2852,15 +2852,18 @@ impl Evaluator<'_> {
             }
             // Where a projectile's entity is (Eval 0x7FF78982A8F0): the
             // projectile's own position while it flies free, else the
-            // entity's; zero without the entity. The Translocator's beacon
-            // (`0C19` rid15), whose position here follows its flight.
+            // entity's; zero without an entity or once it is gone
+            // (0x7FF78982A9CE). The Translocator's beacon (`0C19` rid15),
+            // whose position here follows its flight.
             "STU_0F9E2904" if native_shape(config, class, Some("m_81A364DE")) => {
                 match to_entity(&self.config(child(config, "m_81A364DE"), context, nested)?) {
-                    Some(entity) if valid_entity(entity) => Value::Vector(
-                        context
-                            .entity_position(entity)
-                            .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?,
-                    ),
+                    Some(entity) if valid_entity(entity) => match context.entity_position(entity) {
+                        Some(position) => Value::Vector(position),
+                        None if context.entity_exists(entity) == Some(false) => {
+                            Value::Vector([0.0; 3])
+                        }
+                        None => return Err(EvalError::UnsupportedConfig(class.into())),
+                    },
                     _ => Value::Vector([0.0; 3]),
                 }
             }
