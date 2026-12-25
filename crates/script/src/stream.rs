@@ -204,9 +204,11 @@ pub enum DeltaKind {
     /// An owner delta at a correction's place in the sequence, but without
     /// the correction bit: the client applies it at once, with no rollback
     /// and no replay (applier `0x7FF78991E3C0`: it rolls back only for the
-    /// bit, or for a non-owner chunk while it journals). The encoder makes it
-    /// a [`Self::Correction`] when it carries an action that undoes the
-    /// client's prediction ([`crate::snapshot::SnapshotEncoder::correcting`]).
+    /// bit, or for a non-owner chunk while it journals) and its undo journal
+    /// stays as it was. The encoder makes it a [`Self::Correction`] when it
+    /// carries an action that undoes the client's prediction
+    /// ([`crate::snapshot::SnapshotEncoder::correcting`]) or removes or
+    /// rebinds an instance the journal may name.
     Update(u32),
 }
 

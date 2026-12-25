@@ -2059,20 +2059,33 @@ impl<'a> SnapshotEncoder<'a> {
         // The frame lists the values the actions' remote sync lists had as
         // they ran (upstream `seed_callout`), and the delivered projection
         // holds them, so that the next delta lists the current ones again.
+        let (seeded, seeded_keys) = seed_action_values(snapshot, &actions);
+        let current = seeded.as_ref().unwrap_or(snapshot);
+        touched.extend(seeded_keys);
+        let mut delta = self.differences(base, current, &touched, &known)?;
+        // An update goes as a correction when it carries an action that
+        // undoes the client's prediction, or when it removes an instance or
+        // writes one's descriptor: the dispatcher (`0x7FF78991EE10`) would
+        // destroy at the present an instance the client's undo journal may
+        // still name, and its next rollback looks the instance up without a
+        // check (`0x7FF78991F86A` → `0x7FF78AA9D3B0`, crash at
+        // `0x7FF78AAA31C3`; D.Va leaving her mech, HeroForms'
+        // `refs/evidence/HeroForms/dva-crash2`). The correction's rollback
+        // empties the journal first.
         let kind = match kind {
             DeltaKind::Update(frame)
                 if actions
                     .iter()
-                    .any(|(_, action)| self.correcting.contains(&(action.graph, action.raw))) =>
+                    .any(|(_, action)| self.correcting.contains(&(action.graph, action.raw)))
+                    || delta
+                        .instances
+                        .values()
+                        .any(|instance| instance.current.is_none() || instance.descriptor) =>
             {
                 DeltaKind::Correction(frame)
             }
             kind => kind,
         };
-        let (seeded, seeded_keys) = seed_action_values(snapshot, &actions);
-        let current = seeded.as_ref().unwrap_or(snapshot);
-        touched.extend(seeded_keys);
-        let mut delta = self.differences(base, current, &touched, &known)?;
         for (stamp, action) in &actions {
             delta.keys.insert(ChangeKey::Action {
                 serial: action.serial,

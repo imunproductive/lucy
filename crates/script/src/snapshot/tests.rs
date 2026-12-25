@@ -1397,12 +1397,13 @@ fn initial_owner_and_corrections_match_python_bytes_in_both_views() {
 }
 
 /// A controller update is the correction without its correction bit, so
-/// the client applies it without a rollback; one carrying an action that
-/// undoes the client's prediction (`288B`'s refusals) is the correction
-/// itself. A rollback's replay ended the client-made hero preview without
-/// its cleanup (refs/reports/ControllerWorld.md).
+/// the client applies it without a rollback; a rollback's replay ended the
+/// client-made hero preview without its cleanup
+/// (refs/reports/ControllerWorld.md). One carrying an action that undoes
+/// the client's prediction (`288B`'s refusals), or one that removes an
+/// instance the client's undo journal may name, is the correction itself.
 #[test]
-fn an_owner_update_goes_without_the_correction_bit_unless_it_carries_a_correcting_action() {
+fn an_owner_update_goes_without_the_correction_bit_unless_it_corrects() {
     let (graphs, snapshot) = fixture();
     let codecs = CodecTable::from_json(CODECS).unwrap();
     let plain = SnapshotEncoder::new(&graphs, &codecs);
@@ -1410,7 +1411,12 @@ fn an_owner_update_goes_without_the_correction_bit_unless_it_carries_a_correctin
     let refusing = SnapshotEncoder::new(&graphs, &codecs).correcting(&correcting);
     let other = SnapshotEncoder::new(&graphs, &codecs).correcting(&elsewhere);
     let owner = plain.project(&snapshot, View::Owner).unwrap();
-    let changed = after_body_change(owner.clone());
+    let mut changed = owner.clone();
+    instance_mut(&mut changed, 1)
+        .variables
+        .values
+        .insert(100, Value::Integer(99));
+    let removed = after_body_change(owner.clone());
     let action = ProjectedAction {
         serial: 1,
         instance: 1,
@@ -1456,10 +1462,12 @@ fn an_owner_update_goes_without_the_correction_bit_unless_it_carries_a_correctin
         assert_eq!(bit.count_ones(), 1);
         assert_eq!(correction[at] & bit, bit, "the correction has the bit");
     }
-    assert_eq!(
-        chunk(&refusing, &refused, DeltaKind::Update(1016)),
-        chunk(&refusing, &refused, DeltaKind::Correction(1016))
-    );
+    for (encoder, current) in [(&refusing, &refused), (&plain, &removed)] {
+        assert_eq!(
+            chunk(encoder, current, DeltaKind::Update(1016)),
+            chunk(encoder, current, DeltaKind::Correction(1016))
+        );
+    }
 }
 
 /// Both chases begin as the Python VM wrote them. The one toward a constant
