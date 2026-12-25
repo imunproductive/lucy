@@ -3160,6 +3160,10 @@ fn state_payload(
             | StateKind::EyeOffset
             | StateKind::Possession { .. }
             | StateKind::CosmeticEntity
+            // The hold on another entity (`STU_72DDE005`, reader nullsub):
+            // the client hangs the body itself while the state is active.
+            // Left out, it ends its own copy at a rollback.
+            | StateKind::Attachment
             // Component 83's look stacks are rebuilt by the client from
             // the authored graph and its variables. Record 741's writer,
             // reader and property block are all 0x7FF78ABF5640: no targets,
