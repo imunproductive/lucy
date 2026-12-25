@@ -7385,9 +7385,9 @@ fn projectile_entity_outputs_wake_the_waiting_graph_on_the_volleys_frame() {
     assert_eq!(
         shots
             .iter()
-            .map(|shot| (shot.raw_state, shot.frame))
+            .map(|shot| (shot.raw_state, shot.frame, shot.creator))
             .collect::<Vec<_>>(),
-        [(0, 0), (1, 0)],
+        [(0, 0, BODY), (1, 0, BODY)],
     );
     // Both volleys author an output; state 2 (the switch) is no volley.
     assert!(
@@ -8813,6 +8813,7 @@ fn weapon_hit_filters_read_live_health_relationship_and_actor_masks() {
                 {"$":"STU_7D7D2470","m_entity":parameter(8)}]}});
     let shot = ShotEvent {
         entity: 0x101,
+        creator: 0x101,
         instance: 1,
         graph: 42,
         raw_state: 0,
