@@ -60,6 +60,7 @@ use lucy_physics::static_ray::Vec3;
 use lucy_script::{
     ai_definitions::AiControl,
     bot::{CONTACT, DAMAGE_AMOUNT, DAMAGE_DIRECTION, DAMAGE_SOURCE, DAMAGE_TAGS, DAMAGED, DIED},
+    expr::BodyPossession,
     ultimate::Dealt,
     vitals::{Death, HealthScope, HealthSnapshot, PoolKinds, Vitals},
     vm::{
@@ -339,6 +340,10 @@ pub fn damage_direction(from: Vec3, to: Vec3) -> Option<Vec3> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Shooter {
     pub source: u32,
+    /// Owning controller captured when the source acts; never inferred
+    /// from its body ID. A player names its participant, a training bot its
+    /// stand-in AI controller, and an environmental source names none.
+    pub owner: Option<u32>,
     pub team: u8,
     pub bot: bool,
 }
@@ -702,9 +707,12 @@ pub enum PlayerEvent {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlayerTarget {
     pub body: u32,
+    /// Owning participant controller, independent of an AI possessor.
+    pub owner: u32,
+    pub possession: BodyPossession,
     /// Explicit live birth publication; outer None is unproven metadata.
     pub published_hero: Option<Option<u64>>,
-    /// The authoritative current component26 word, also sent to clients.
+    /// Authoritative full component26 word, including native actor base bits.
     pub filter: u64,
     pub movement_parent: Option<u32>,
     pub team: u8,
@@ -875,7 +883,8 @@ impl Combat {
                 scene.map().ruleset,
                 scene.mode_random(),
                 Some(scene.map_rays()),
-            ),
+            )
+            .with_unknowns(scene.player_unknowns()),
             next_rocket: 0,
             landed: Vec::new(),
             projectile_events: Vec::new(),
@@ -917,14 +926,39 @@ impl Combat {
 
     /// The bodies the statescript's target searches can find this tick
     /// (`TrackTargets`): the players' bodies as recorded, then the bots, in
-    /// slot order; no teams in a free-for-all. A player's body is his
-    /// controller's (its id less the low byte); an AI hero's is his AI
-    /// entity's, an AI (component 92, which its definition declares), and
-    /// his player's, whose controller the clients see possessing it; a
+    /// slot order; no teams in a free-for-all. A player's explicit owner
+    /// and current/primary pair remain stable for each of its bodies; an AI
+    /// hero's controller is its AI entity (component 92). A
     /// bot's is its stand-in controller's (`scene::bot_controller_entity`),
     /// an AI too (component 92: the bot's AI definition possesses it). A
     /// player's body lists the Biotic Fields its controller owns.
     pub fn target_candidates(&self, scene: &PreparedScene) -> Vec<TargetCandidate> {
+        self.candidates_of(scene, self.players.iter().map(|slot| &slot.target))
+    }
+
+    /// Run the graphs' creations and removals. A created entity's graphs
+    /// read their creator's body and controller in their birth frame, so
+    /// they start with the players' bodies `players` as they are now, not
+    /// as the last [`Self::record_poses`] knew them.
+    pub fn change_entities(
+        &mut self,
+        scene: &PreparedScene,
+        players: &[PlayerTarget],
+        tick: u32,
+        changes: Vec<lucy_script::player::EntityChange>,
+    ) {
+        if !changes.is_empty() {
+            let candidates = self.candidates_of(scene, players.iter());
+            self.spawned.set_candidates(candidates);
+        }
+        self.spawned.change_entities(tick, changes);
+    }
+
+    fn candidates_of<'a>(
+        &self,
+        scene: &PreparedScene,
+        players: impl Iterator<Item = &'a PlayerTarget>,
+    ) -> Vec<TargetCandidate> {
         let free_for_all = scene.map().free_for_all;
         let definitions = scene.graphs().ai_definitions();
         let candidate =
@@ -932,6 +966,7 @@ impl Combat {
                 TargetCandidate {
                     published_hero: None,
                     entity,
+                    possession: BodyPossession::same(Some(entity)),
                     team: (!free_for_all).then_some(team),
                     dead,
                     filter,
@@ -960,15 +995,13 @@ impl Combat {
                     model_frames: None,
                 }
             };
-        self.players
-            .iter()
-            .map(|slot| {
-                let target = &slot.target;
-                let player = target.body & !0xff;
-                let controller = target.ai.map_or(player, |ai| ai.entity);
+        players
+            .map(|target| {
+                let controller = target.ai.map_or(target.owner, |ai| ai.entity);
                 TargetCandidate {
+                    player: Some(target.owner),
+                    possession: target.possession,
                     published_hero: target.published_hero,
-                    player: Some(player),
                     ai_control: target.ai,
                     spawned: self.spawned.owned_by(target.body),
                     hardpoints: target.hardpoints.clone(),
@@ -1099,6 +1132,7 @@ impl Combat {
             body,
             shooter: Shooter {
                 source: body,
+                owner: None,
                 team,
                 bot: false,
             },
@@ -1415,6 +1449,7 @@ impl Combat {
             None if placeable() => (
                 Shooter {
                     source: change.instigator,
+                    owner: None,
                     team: u8::MAX,
                     bot: false,
                 },
@@ -1534,10 +1569,17 @@ impl Combat {
         if let Some(slot) = self
             .players
             .iter()
-            .find(|slot| slot.target.body == entity || slot.target.body & !0xff == entity)
+            .find(|slot| slot.target.body == entity)
+            .or_else(|| {
+                self.players.iter().find(|slot| {
+                    slot.target.owner == entity
+                        && slot.target.possession.current() == Some(slot.target.body)
+                })
+            })
         {
             return Some(Shooter {
                 source: slot.target.body,
+                owner: Some(slot.target.owner),
                 team: slot.target.team,
                 bot: false,
             });
@@ -1545,9 +1587,11 @@ impl Combat {
         scene
             .bots()
             .iter()
-            .find(|bot| bot.entity == entity && !bot.dead)
-            .map(|bot| Shooter {
+            .enumerate()
+            .find(|(_, bot)| bot.entity == entity && !bot.dead)
+            .map(|(slot, bot)| Shooter {
                 source: entity,
+                owner: bot_controller_entity(slot).ok(),
                 team: bot.spawn.team,
                 bot: true,
             })
@@ -1557,6 +1601,7 @@ impl Combat {
                     .find(|actor| actor.entity == entity)
                     .map(|actor| Shooter {
                         source: entity,
+                        owner: Some(actor.world.controller),
                         team: u8::try_from(lucy_script::expr::team_from_filter(
                             actor.world.body_filter,
                         ))
@@ -1748,9 +1793,9 @@ impl Combat {
     /// struck only an ally (a heal) counts as missed. A bot's shots count
     /// nothing.
     fn count_shot(&mut self, shooter: Shooter, struck: Option<bool>) {
-        if shooter.bot {
+        let Some(owner) = shooter.owner.filter(|_| !shooter.bot) else {
             return;
-        }
+        };
         let mut stats = vec![SHOTS_FIRED];
         match struck {
             Some(critical) => {
@@ -1761,7 +1806,7 @@ impl Combat {
             }
             None => stats.push(SHOTS_MISSED),
         }
-        self.count(shooter.source, stats, 1.0);
+        self.count(owner, stats, 1.0);
     }
 
     /// Whether `entity`, a player's body or a bot, is an enemy of
@@ -2439,8 +2484,8 @@ impl Combat {
                 .heal_pools(amount, impact.pools);
             let hit = (given > 0.0).then(|| healed_bot(bot, target, given, tags, shooter.source));
             // A player healer's Healing Done counts what the pools took.
-            if hit.is_some() && !shooter.bot {
-                self.count(shooter.source, vec![board.healing], given);
+            if let Some(owner) = shooter.owner.filter(|_| !shooter.bot && hit.is_some()) {
+                self.count(owner, vec![board.healing], given);
             }
             return hit;
         }
@@ -2524,10 +2569,10 @@ impl Combat {
         // and for the kill Eliminations and Final Blows (the Training Bots
         // are heroes: `016B`, `016E`). A bot's death credits only its
         // killer: no hit log or assist states for bot victims.
-        if player {
-            self.count(shooter.source, vec![board.hero_damage], result.dealt);
+        if let Some(owner) = shooter.owner.filter(|_| player) {
+            self.count(owner, vec![board.hero_damage], result.dealt);
             if result.killed {
-                self.count(shooter.source, vec![board.eliminations, FINAL_BLOWS], 1.0);
+                self.count(owner, vec![board.eliminations, FINAL_BLOWS], 1.0);
             }
         }
         Some(hit)
@@ -2628,9 +2673,13 @@ pub struct CombatPlayer<'w> {
 }
 
 fn player_of(players: &[CombatPlayer<'_>], body: u32) -> Option<usize> {
-    players
-        .iter()
-        .position(|player| player.entity == body & !0xff)
+    players.iter().position(|player| {
+        player.entity == body
+            || player
+                .world
+                .as_deref()
+                .is_some_and(|world| world.belongs_to_player(body))
+    })
 }
 
 /// How long damage to a body counts toward the eliminations of its death:
@@ -2883,24 +2932,24 @@ pub fn apply_player_hits(
             player
                 .world
                 .as_deref()
-                .is_some_and(|world| world.current_body() == Some(hit.body))
+                .is_some_and(|world| world.owns_body(hit.body))
         }) else {
             continue;
         };
         let victim_body = players[victim]
             .world
             .as_deref()
-            .and_then(|world| world.current_hero())
-            .and_then(|hero| scene.heroes().get(hero))
-            .map(|hero| hero.body);
+            .and_then(|world| world.body_definition(hit.body));
         if hit.heal {
             let given = players[victim]
                 .world
                 .as_deref_mut()
                 .map_or(0.0, |world| world.heal_body(scene, &hit));
-            let healer = (!hit.shooter.bot)
-                .then(|| player_of(players, hit.shooter.source))
-                .flatten();
+            let healer = hit
+                .shooter
+                .owner
+                .filter(|_| !hit.shooter.bot)
+                .and_then(|owner| player_of(players, owner));
             if given > 0.0 {
                 events.push(PlayerEvent::Heal {
                     healer: healer.map(|slot| players[slot].entity),
@@ -2910,12 +2959,12 @@ pub fn apply_player_hits(
                     loadout: hit.loadout,
                 });
             }
-            if !hit.shooter.bot {
+            if !hit.shooter.bot && hit.shooter.owner.is_some() {
                 let target = (hit.body, victim_body);
                 credit_healing(
                     scene,
                     players,
-                    hit.shooter.source,
+                    hit.shooter,
                     target,
                     given,
                     &hit.tags,
@@ -2946,10 +2995,12 @@ pub fn apply_player_hits(
             );
             continue;
         };
-        let shooter = (!hit.shooter.bot)
-            .then(|| player_of(players, hit.shooter.source))
-            .flatten();
-        let own_blow = shooter == Some(victim);
+        let shooter = hit
+            .shooter
+            .owner
+            .filter(|_| !hit.shooter.bot)
+            .and_then(|owner| player_of(players, owner));
+        let own_blow = shooter == Some(victim) || hit.shooter.source == hit.body;
         let killer = shooter.filter(|_| !own_blow);
         events.push(PlayerEvent::Damage {
             attacker: shooter.map(|slot| players[slot].entity),
@@ -3136,13 +3187,15 @@ pub fn apply_player_pushes(
             player
                 .world
                 .as_deref()
-                .is_some_and(|world| world.current_body() == Some(push.body))
+                .is_some_and(|world| world.owns_body(push.body))
         }) else {
             continue;
         };
-        let attacker = (!push.by.bot)
-            .then(|| player_of(players, push.by.source))
-            .flatten()
+        let attacker = push
+            .by
+            .owner
+            .filter(|_| !push.by.bot)
+            .and_then(|owner| player_of(players, owner))
             .map(|slot| players[slot].entity);
         let knocked =
             players[victim]
@@ -3171,18 +3224,23 @@ pub fn apply_player_pushes(
 fn credit_healing(
     scene: &PreparedScene,
     players: &mut [CombatPlayer<'_>],
-    healer: u32,
+    healer: Shooter,
     (target, target_body): (u32, Option<u64>),
     healed: f64,
     tags: &DamageTags,
     source: Option<u32>,
 ) {
-    if let Some(slot) = player_of(players, healer).filter(|_| healed > 0.0) {
+    if let Some(slot) = healer
+        .owner
+        .filter(|_| !healer.bot)
+        .and_then(|owner| player_of(players, owner))
+        .filter(|_| healed > 0.0)
+    {
         players[slot].stats.add(scene.board_stats().healing, healed);
         if let Some(world) = players[slot].world.as_deref_mut() {
             world.dealt(
                 &scene.shared_graphs(),
-                healer,
+                healer.source,
                 target,
                 target_body,
                 healed,
@@ -3276,6 +3334,10 @@ pub fn deliver_projectiles(
         .flatten()
         .flat_map(|world| world.take_entity_changes())
         .collect();
+    if !changes.is_empty() {
+        let candidates = combat.target_candidates(scene);
+        combat.spawned.set_candidates(candidates);
+    }
     combat.spawned.change_entities(tick, changes);
     for world in worlds.iter_mut().flatten() {
         let (owner, caster) = (world.owner(), (world.skin(), world.team_bit()));

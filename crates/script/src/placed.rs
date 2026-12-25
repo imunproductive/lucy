@@ -1974,6 +1974,7 @@ mod tests {
             dead: false,
             filter: 0x80_0000 | 0x1_0041,
             controller: Some(PLAYER & !0xff),
+            possession: crate::expr::BodyPossession::same(Some(PLAYER)),
             player: Some(PLAYER & !0xff),
             ai: false,
             ai_control: None,

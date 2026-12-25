@@ -29,7 +29,7 @@ use lucy_script::{
     graph::GraphStore,
     mode::{CreatedEntity, EVERY_ENTITY, ModePlayer, ModeScript, ModeWorld},
     snapshot::{ProjectedSnapshot, ProjectionCache, SnapshotEncoder, View},
-    vm::{GameMessage, InitFault, MessageEnd, Unknowns},
+    vm::{GameMessage, InitFault, MessageEnd, TargetCandidate, Unknowns},
     wire::{Value, Variables},
 };
 use lucy_wire::entity::GAME_MODE_ENTITY;
@@ -441,6 +441,17 @@ impl ModeRunner {
         match self {
             Self::Graph { script, .. } => script.held(),
             Self::HandBuilt { .. } => &[],
+        }
+    }
+
+    /// The bodies the match lists, for the tags of the players' ones
+    /// ([`ModeScript::set_body_tags`]).
+    pub fn set_body_tags(&mut self, candidates: &[TargetCandidate]) {
+        let Self::Graph { script, .. } = self else {
+            return;
+        };
+        if let Err(error) = script.set_body_tags(candidates) {
+            self.stop(&error);
         }
     }
 

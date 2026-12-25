@@ -34,6 +34,7 @@ mod placement_probes;
 pub mod placement_prompt;
 mod play;
 mod pools;
+mod possession;
 mod presenter;
 mod rays;
 mod recall;
@@ -78,8 +79,8 @@ pub use scopes::{ParentWrite, ScopeChange, ScopeHit, ScopeLink, ScopeSource};
 use serde_json::Value as Json;
 pub use statuses::{
     ASSIST_DEFENSIVE, ASSIST_OFFENSIVE, AssistLink, BodyEffects, CombatMod, DAMAGE_DEALT,
-    DAMAGE_TAKEN, HEALING_DEALT, HEALING_TAKEN, MODIFIED, PHASED_OUT, PartyFilter, REDUCTION_CAP,
-    Scaled, UNTOUCHABLE, combat_scale,
+    DAMAGE_TAKEN, DOWNED, HEALING_DEALT, HEALING_TAKEN, MODIFIED, PHASED_OUT, PartyFilter,
+    REDUCTION_CAP, Scaled, UNTOUCHABLE, UnkillableFloor, combat_scale,
 };
 pub(crate) use targets::DEAD as DEAD_FILTER_BIT;
 pub use timers::{AnimationEvent, AnimationRequest};
@@ -305,6 +306,27 @@ pub struct Site {
     pub node: Option<u16>,
 }
 
+/// What a graph asks of a controller's bodies
+/// ([`crate::expr::BodyPossession`]) while a state of it runs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PossessionRequest {
+    /// `STU_5AFB02C7`: the controller controls the body.
+    Control(u32),
+    /// `STU_CA861E44`: the controller sees through the body; with
+    /// `primary` it is the player's own body too.
+    View { body: u32, primary: bool },
+    /// The state ended: its hold is released.
+    Release,
+}
+
+/// A state's hold on a controller's bodies, from its begin to its end.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PossessionChange {
+    pub site: Site,
+    pub controller: u32,
+    pub request: PossessionRequest,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TargetTagEffect {
     pub entity: u32,
@@ -350,10 +372,14 @@ pub struct TargetCandidate {
     /// The authoritative component26 word, including kind/routing and
     /// current team, death and status bits. Never inferred from ownership.
     pub filter: u64,
-    /// The entity that controls it (its primary possessor, `STU_DB742151`):
-    /// a player's controller, an AI hero's AI entity, a training bot's
-    /// stand-in controller; none when the match has none.
+    /// The controller it belongs to: a player's, an AI hero's AI entity, a
+    /// training bot's stand-in controller; none when the match has none.
+    /// Which of his bodies that controller possesses is [`Self::possession`].
     pub controller: Option<u32>,
+    /// The two body pointers of that controller's component 44: a body he
+    /// keeps while he plays another (D.Va's pilot in her mech) is the
+    /// primary one only.
+    pub possession: expr::BodyPossession,
     /// The player whose body it is: his controller, whose component 44
     /// the clients see possessing it (a human's is also its `controller`;
     /// an AI hero's is not, it is his AI entity); none for a training bot.
@@ -606,8 +632,9 @@ pub fn listed_position(bodies: &[TargetCandidate], entity: u32) -> Option<[f64; 
 }
 
 /// How `entity` relates, as far as the listed bodies tell: a listed body's
-/// controller, which also possesses it now; a listed controller or player
-/// is its own (it has component 44) and possesses its body; a spawned
+/// controller while it is his primary body, and its current possessor while
+/// it is his current one; a listed controller or player is its own (it has
+/// component 44) and possesses his bodies; a spawned
 /// entity a body lists ([`TargetCandidate::spawned`]) is owned by that
 /// body's controller, and a projectile among them was shot by that body,
 /// while a listed body, controller or spawned entity that isn't a
@@ -649,12 +676,13 @@ pub fn listed_relation(
         ),
         EntityRelation::Controller
         | EntityRelation::CurrentPossessor
-        | EntityRelation::PossessedBody => {
-            let (controller, body) = match bodies.iter().find(|body| body.entity == entity) {
-                Some(body) => (body.controller, body.entity),
-                None => (Some(entity), by_controller()?.entity),
+        | EntityRelation::PossessedBody
+        | EntityRelation::CurrentBody => {
+            let (controller, possession) = match bodies.iter().find(|body| body.entity == entity) {
+                Some(body) => (body.controller, body.possession),
+                None => (Some(entity), by_controller()?.possession),
             };
-            relation.possession(entity, controller, Some(body))
+            relation.possession(entity, controller, possession)
         }
         EntityRelation::Owner => owner_of()?.0.controller,
         EntityRelation::Shooter => match owner_of() {
@@ -674,6 +702,19 @@ pub fn listed_relation(
         },
         _ => None,
     }
+}
+
+/// The team of a listed body, or of the controller or player it belongs to:
+/// the enemy test counts an owned entity (D.Va's mech) as its owner, her
+/// controller.
+pub fn listed_team(bodies: &[TargetCandidate], entity: u32) -> Option<i64> {
+    bodies
+        .iter()
+        .find(|body| {
+            body.entity == entity || body.controller == Some(entity) || body.player == Some(entity)
+        })?
+        .team
+        .map(i64::from)
 }
 
 /// Where a ray meets the map's collision.
@@ -1038,13 +1079,21 @@ pub trait World {
     /// `STU_BD2D717B` ([`expr::Context::participant_bodies`]): the bodies
     /// of [`Self::target_candidates`] that a participant possesses (a
     /// player's or an AI hero's, [`TargetCandidate::player`]; a training
-    /// bot is no participant), in their order, which is the match's player
-    /// order. None: this world lists no bodies.
-    fn participant_bodies(&self, site: Site) -> Option<Vec<u32>> {
+    /// bot is no participant), his current or his primary one, in their
+    /// order, which is the match's player order. None: this world lists no
+    /// bodies.
+    fn participant_bodies(&self, site: Site, primary: bool) -> Option<Vec<u32>> {
         Some(
             self.target_candidates(site)?
                 .iter()
-                .filter(|body| body.player.is_some())
+                .filter(|body| {
+                    let named = if primary {
+                        body.possession.primary()
+                    } else {
+                        body.possession.current()
+                    };
+                    body.player.is_some() && named == Some(body.entity)
+                })
                 .map(|body| body.entity)
                 .collect(),
         )
@@ -1198,6 +1247,12 @@ pub trait World {
             .eye_position
     }
 
+    /// Set the target mover's additional eye offset (`STU_64CFBC4E`,
+    /// component 31 `+0xD30`). Ending the state writes zero.
+    fn set_eye_offset(&mut self, _site: Site, _entity: u32, _offset: f64) -> bool {
+        false
+    }
+
     /// A body's yaw alone (its facing along the ground): the facing's, else
     /// a listed body's.
     fn entity_yaw(&self, site: Site, entity: u32) -> Option<i32> {
@@ -1232,6 +1287,12 @@ pub trait World {
     /// placed transforms overrides this with their actual rotation.
     fn entity_up(&self, site: Site, entity: u32) -> Option<[f64; 3]> {
         self.entity_yaw(site, entity).map(|_| [0.0, 1.0, 0.0])
+    }
+
+    /// `STU_5AFB02C7` and `STU_CA861E44` (server-only, `vm/possession.rs`)
+    /// hold a controller's body relations from the state's begin to its end.
+    fn set_possession(&mut self, _change: PossessionChange) -> bool {
+        false
     }
 
     /// The move-speed scale `entity`'s mover keeps (component 31 `+0x4D8`,
@@ -1370,11 +1431,7 @@ pub trait World {
     /// `entity`'s team index (0 to 4); by default a listed body's team. A
     /// free-for-all body lists no team, so it is unknown.
     fn entity_team(&self, site: Site, entity: u32) -> Option<i64> {
-        self.target_candidates(site)?
-            .iter()
-            .find(|body| body.entity == entity)?
-            .team
-            .map(i64::from)
+        listed_team(self.target_candidates(site)?, entity)
     }
 
     /// Whether `position` is inside `entity`'s volume (`STU_73E1C5F0`: the
@@ -1612,9 +1669,8 @@ pub trait World {
     }
 
     /// An Unkillable state (`STU_61FE0F01`, `vm/statuses.rs`) began with
-    /// its floor's fraction of the maximum (Some, itself None when unset)
-    /// or ended (None). False: this world keeps none.
-    fn set_unkillable(&mut self, _site: Site, _fraction: Option<Option<f64>>) -> bool {
+    /// its floor (Some) or ended (None). False: this world keeps none.
+    fn set_unkillable(&mut self, _site: Site, _floor: Option<UnkillableFloor>) -> bool {
         false
     }
 
@@ -2046,6 +2102,9 @@ pub enum StateKind {
     },
     MovementMod,
     MovementSample(u16),
+    /// The target mover's eye offset (`STU_64CFBC4E`), evaluated at begin,
+    /// each frame and on a watched change; ending writes zero.
+    EyeOffset,
     Anim,
     /// An emote's blend tree (`STU_A875CA49`, `vm/timers.rs`
     /// `begin_blend_tree`): the blend tree set its begin read
@@ -2071,6 +2130,11 @@ pub enum StateKind {
     /// HeroSelect (`STU_0E913A0B`, `vm/hero_select.rs`): it keeps the
     /// controller's hero limits while it runs.
     HeroSelect,
+    /// `STU_5AFB02C7` and `STU_CA861E44` (`vm/possession.rs`), with the
+    /// controller each named at its begin.
+    Possession {
+        controller: Option<u32>,
+    },
     /// A target search (`vm/targets.rs`): the bodies it finds while active
     /// are [`State::tracked`]. Forms the server can't run find nothing
     /// (an assumption, as in the Python reference).
@@ -2266,6 +2330,7 @@ impl StateKind {
                 | Self::FilterArray
                 | Self::HeroSelect
                 | Self::ViewLimits { .. }
+                | Self::EyeOffset
         )
     }
 }

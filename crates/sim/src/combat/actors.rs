@@ -1178,6 +1178,7 @@ mod tests {
             .add_pool(lucy_script::vitals::PoolKind::Health, 100.0, 100.0)
             .unwrap();
         let body = |entity, team| TargetCandidate {
+            possession: lucy_script::expr::BodyPossession::same(Some(entity)),
             velocity: None,
             published_hero: None,
             filter: 0,

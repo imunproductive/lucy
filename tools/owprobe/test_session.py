@@ -1,4 +1,6 @@
 """The session's watch for a player who is out of the match."""
+import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -59,6 +61,35 @@ class SessionWatchTest(unittest.TestCase):
                     session.__exit__(None, None, None)
             finally:
                 game.kill()
+
+
+class CrashTest(unittest.TestCase):
+    def test_a_crash_window_of_the_install_ends_the_session_and_no_other_does(self):
+        """BlizzardError.exe under the install's ErrorReporting is this game's; one elsewhere is another game's."""
+        with tempfile.TemporaryDirectory() as folder:
+            ping = Path(os.environ["SystemRoot"]) / "System32/PING.EXE"
+            windows = []
+            for place in ("other/ErrorReporting/x86", "game/ErrorReporting/x86"):
+                program = Path(folder) / place / "BlizzardError.exe"
+                program.parent.mkdir(parents=True)
+                shutil.copy(ping, program)
+                windows.append(subprocess.Popen([str(program), "-n", "60", "127.0.0.1"], stdout=subprocess.DEVNULL))
+            game = subprocess.Popen(["ping", "-n", "60", "127.0.0.1"], stdout=subprocess.DEVNULL)
+            session = Session(menu_limit=60.0, log=lambda _: None, keep_state=True, team_lock=False,
+                              game=Path(folder) / "game/Overwatch.debug.exe")
+            session.state, session.pid = Path(folder), game.pid
+            (session.state / "play.log").write_bytes(FOUND)
+            try:
+                session._watch_match()
+                self.assertIsNotNone(game.wait(5))
+                self.assertIsNotNone(windows[1].wait(5))
+                self.assertIsNone(windows[0].poll())
+                with self.assertRaisesRegex(RuntimeError, f"crashed: .*_{game.pid}_"):
+                    session.__exit__(None, None, None)
+            finally:
+                for process in (game, *windows):
+                    process.kill()
+                    process.wait(5)
 
 
 if __name__ == "__main__":

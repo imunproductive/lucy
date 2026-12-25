@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 from tools import paths
+from tools.gpugame import process_paths
 from tools.owdbg import win32 as w
 from tools.owdbg.game import (STATE_ITEMS, USER_STATE, _GameLock, capture, error_box, find_window, post_click,
                               post_key)
@@ -256,13 +257,28 @@ class Session:
             raise RuntimeError(f"the client was out of the match: {self.match_lost}") from exc[1]
         return False
 
+    def _reporters(self, name="*"):
+        """The PIDs of the install's own error reporter (its ErrorReporting folder: CrashMailer_64.exe, which runs
+        beside every game, and BlizzardError.exe, the window after a crash)."""
+        folder = self.game.resolve().parent / "ErrorReporting"
+        return [pid for pid, path in process_paths()
+                if Path(path).match(name) and Path(path).is_relative_to(folder)]
+
     def _watch_match(self):
-        """Ends the game once the player has been out of the match for `menu_limit` (a thread)."""
+        """Ends the game once the player has been out of the match for `menu_limit`, or it crashed (a thread)."""
         watch = MatchWatch(self.account, self.menu_limit, workshop="--workshop" in self.play_args)
         with open(self.state / "play.log", "rb") as log:
             while not self._closing.wait(2.0):
                 if self._logged_in is not None:
                     watch.logged_in(self._logged_in)
+                window = self._reporters("BlizzardError.exe")
+                if window:
+                    # The window waits for a click, on the user's screen. The client has written its files by then.
+                    self.match_lost = (f"crashed: see Documents/Overwatch/Logs/errors/*_{self.pid}_*"
+                                       "_ErrorLog.txt and _Minidump.dmp")
+                    self.log(f"[owprobe] the client {self.match_lost}")
+                    _terminate([*window, self.pid], wait=30.0)
+                    return
                 why = watch.feed(log.read(), time.monotonic())
                 if why:
                     self.match_lost = why
@@ -434,6 +450,7 @@ class Session:
             if pids:
                 self.log(f"[owprobe] game {sorted(pids)} stopped in {time.monotonic() - started:.1f} s"
                          + (f"; still running: {left}" if left else ""))
+            _terminate(self._reporters(), wait=5.0)
         if self.proc is not None and self.proc.poll() is None:
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(self.proc.pid)], capture_output=True)
             try:

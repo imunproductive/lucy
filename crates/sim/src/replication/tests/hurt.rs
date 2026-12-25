@@ -91,6 +91,7 @@ fn rockets(scene: &PreparedScene, hits: &[u32], ticks: u32) -> Reactions {
                 body,
                 shooter: Shooter {
                     source: bot.entity,
+                    owner: Some(crate::scene::bot_controller_entity(0).unwrap()),
                     team: 1,
                     bot: true,
                 },

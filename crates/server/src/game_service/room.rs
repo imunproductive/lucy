@@ -32,7 +32,6 @@ use lucy_core::phase::{self, Phase};
 use lucy_lobby::handoff::Handoff;
 use lucy_sim::{
     ai::Random,
-    combat::Combat,
     instance::{Instance, Member, fit_names},
     match_flow::{MatchFlow, Timers},
     messages::{Backlog, HeldReach},
@@ -1087,19 +1086,23 @@ impl RoomState {
         // bots' damage, heals and kills) go to the stat tables before the
         // boards go out.
         let Room { players, world, .. } = &mut self.room;
+        // Drain player graphs first, then native combat, before the
+        // ownership resolver borrows the peer worlds immutably.
+        let mut tracked = Vec::new();
         for peer in self.peers.values_mut() {
-            let tracked = peer.world.take_tracked_stats();
-            if let Some(world) = world {
-                super::flow::credit_tracked_stats(players, world.scene.stats(), tracked);
-            }
+            tracked.extend(peer.world.take_tracked_stats());
         }
         if let Some(world) = world {
-            let tracked = world
-                .combat
-                .as_mut()
-                .map(Combat::take_tracked_stats)
-                .unwrap_or_default();
-            super::flow::credit_tracked_stats(players, world.scene.stats(), tracked);
+            if let Some(combat) = world.combat.as_mut() {
+                tracked.extend(combat.take_tracked_stats());
+            }
+            super::flow::credit_tracked_stats(players, world.scene.stats(), tracked, |target| {
+                self.peers.iter().find_map(|(connection, peer)| {
+                    peer.world
+                        .belongs_to_player(target)
+                        .then(|| self.seats[connection])
+                })
+            });
         }
         let timers = self.timers;
         for (&connection, peer) in &mut self.peers {

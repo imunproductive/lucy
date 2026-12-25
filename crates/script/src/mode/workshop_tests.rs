@@ -52,13 +52,13 @@ fn host() -> ModeScript {
     world.players = vec![
         ModePlayer {
             controller: PLAYER,
-            body: Some(0x200),
+            bodies: BodyPossession::same(Some(0x200)),
             hero: None,
             team: 0,
         },
         ModePlayer {
             controller: OTHER_PLAYER,
-            body: Some(0x201),
+            bodies: BodyPossession::same(Some(0x201)),
             hero: None,
             team: 0,
         },

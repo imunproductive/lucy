@@ -7,6 +7,7 @@ use lucy_physics::mover::{
 use lucy_physics::{
     collision::index::TriangleIndex, contact::world::ContactWorld, mover::settings::MoverSettings,
 };
+use lucy_script::expr::BodyPossession;
 use lucy_script::{
     target_tags::TargetTagLists,
     vm::{Site, TargetTagEffect, World},
@@ -615,6 +616,493 @@ fn verified_body_starts_fresh_instances_and_advances_only_its_own_retail_clock()
     assert_eq!(first.component.now_ms(), 202 * FRAME_MS - 1);
     first.world.eye_height = None;
     assert_eq!(first.eye_position(), None);
+}
+
+/// Possession changes native services, not the identity or initialization
+/// of the running component. The pilot's separate mode root stays alive.
+#[test]
+fn adopting_an_actor_retains_its_live_instances_variables_and_health() {
+    use crate::spawned::SpawnedEntities;
+    use lucy_script::{player::EntityChange, vm::EntityCreation};
+    use serde_json::json;
+
+    const PILOT: u64 = 0x0400_0000_0000_040a;
+    const NATIVE: u64 = 0x0400_0000_0000_0407;
+    const COPIED: u64 = 0x0400_0000_0000_0408;
+    const COPIED_HERO: u64 = 0x02e0_0000_0000_0003;
+    let (mut pilot_factory, spawn) = fixture_body_factory();
+    let hero = Hero {
+        guid: SOLDIER,
+        name: "Transfer fixture".into(),
+        role: "Tank".into(),
+        body: PILOT,
+    };
+    let graph = json!({
+        "index":42,"items":3,"nodes":[
+            {"pos":0,"class":"STUStatescriptEntry","uid":0,"rid":0,"remote":-1,
+             "state":null,"client_only":false,"server_only":false,
+             "fields":{"m_outPlug":{"$":"Plug","links":[[1,"m_inPlug"]],"m_FF3DAF1E":[]}}},
+            {"pos":1,"class":"STUStatescriptActionSetVar","uid":1,"rid":1,"remote":-1,
+             "state":null,"client_only":false,"server_only":false,
+             "fields":{"m_ADEB6E05":true,"m_2BBEEAB8":false,
+                 "m_out_Var":{"$":"STUConfigVarDynamic","m_identifier":777,"m_60DB8F99":true},
+                 "m_value":123,
+                 "m_outPlug":{"$":"Plug","links":[[2,"m_inPlug"]],"m_FF3DAF1E":[]}}},
+            {"pos":2,"class":"STU_57692020","uid":2,"rid":2,"remote":-1,
+             "state":null,"client_only":false,"server_only":false,
+             "fields":{"m_ADEB6E05":true,"m_2BBEEAB8":false,
+                 "m_gameMessage":{"m_gameMessage":"0x024000000000000A"}}}
+        ],
+        "states":[],"entries":[0],"remote":[],"sync_vars":[],"containers":{},
+        "unknown_nodes":[],"fields":{},
+        "header":{"m_nodesBitCount":4,"m_statesBitCount":4,
+            "m_remoteSyncNodesBitCount":4,"m_syncVarsBitCount":4}
+    });
+    let mut mode_graph = graph.clone();
+    mode_graph["index"] = json!(43);
+    mode_graph["entries"] = json!([]);
+    let native = json!({"hero":null,"name":"Native","pet":true,
+        "graphs":[{"graph":42,"m_75408640":0}],"manager":42,"weapons":[null,42]});
+    let mut copied = native.clone();
+    copied["hero"] = json!(format!("0x{COPIED_HERO:016X}"));
+    let bundle = json!({
+        "version":1,"missing":[],"graphs":[graph,mode_graph],
+        "bodies":{format!("0x{PILOT:016X}"): {
+            "hero":format!("0x{SOLDIER:016X}"),"name":"Pilot",
+            "graphs":[{"graph":42,"m_75408640":0}],"manager":42,"weapons":[null,42]}},
+        "entities":{format!("0x{NATIVE:016X}"):native, format!("0x{COPIED:016X}"):copied}
+    });
+    let graphs = Arc::new(GraphStore::from_json(&serde_json::to_vec(&bundle).unwrap()).unwrap());
+    pilot_factory.graphs = Arc::clone(&graphs);
+    pilot_factory.definition = PILOT;
+    pilot_factory.mode_body.scripts = BTreeMap::from([(0, 43)]);
+    let mut pilot = pilot_factory.start(spawn).unwrap();
+    let pilot_revision = pilot.snapshot().unwrap().revision();
+    let pilot_clock = pilot.component.now_ms();
+    assert_eq!(pilot.snapshot().unwrap().instances[&4].graph, 43);
+
+    let entity = spawn.entity + 1;
+    let source = Site {
+        entity: spawn.entity,
+        instance: 2,
+        graph: 42,
+        node: Some(2),
+    };
+    let mut actors = SpawnedEntities::new(Arc::clone(&graphs), Arc::default(), 17, 23, 0.75, None);
+    actors.change_entities(
+        spawn.frame + 7,
+        [EntityChange::Create {
+            entity,
+            source,
+            creation: EntityCreation {
+                definition: NATIVE,
+                position: Some([8.0, 9.0, 10.0]),
+                ..EntityCreation::default()
+            },
+            hero: hero.guid,
+            team: 0,
+            owner: spawn.controller,
+        }],
+    );
+    // Actor birth drains native outputs to the registry before publishing the actor.
+    let (messages, ended) = actors.take_messages();
+    assert_eq!(messages.len(), 3, "one entry action per original root");
+    assert!(ended.is_empty());
+    let mut actor = actors.take_actor(entity).unwrap();
+    assert!(
+        actors.take_actor(entity).is_none(),
+        "an actor can only transfer once"
+    );
+    assert!(
+        actor.world.take_messages().is_empty(),
+        "birth messages were already collected"
+    );
+    actor.world.vitals = Vitals::new(400.0, 200.0, 0.0);
+    let damage = actor.world.vitals.damage(
+        75.0,
+        lucy_script::vitals::Death {
+            time: 0.0,
+            frame: spawn.frame + 7,
+            killer: spawn.entity,
+        },
+    );
+    // Armor reduces incoming 75 to max(75 - 5, 75 / 2) = 70.
+    assert_eq!(damage.dealt, 70.0);
+    actor.world.eye_offset = -0.25;
+    actor.world.speed_scale = Some(0.75);
+    actor.world.team_sizes = vec![(0, 6), (1, 6)];
+    let factory = PlayerBodyFactory::prepare_definition(
+        Arc::clone(&graphs),
+        Arc::clone(&pilot_factory.codecs),
+        100,
+        200,
+        &hero,
+        NATIVE,
+        Some(FALLBACK_POOLS),
+        false,
+        BodyCombat {
+            eyes: lucy_content::heroes::Eyes {
+                standing: 2.4,
+                crouched: 1.8,
+            },
+            pose: None,
+        },
+        Unknowns::Refuse,
+        None,
+        pilot_factory.mode_body.clone(),
+        None,
+    )
+    .unwrap();
+    let pose = Movement {
+        position: [8.0, 9.0, 10.0],
+        yaw: 12_345,
+        flags: 2,
+        ..Movement::default()
+    };
+    let mut runtime = factory
+        .adopt_actor(
+            OwnerBodySpawn {
+                entity,
+                pose,
+                ..spawn
+            },
+            actor,
+            None,
+        )
+        .unwrap();
+    let snapshot = runtime.snapshot().unwrap();
+    assert_eq!(
+        snapshot.instances.keys().copied().collect::<Vec<_>>(),
+        [1, 2, 3]
+    );
+    assert_eq!(snapshot.instances[&3].variables[&28], Value::Integer(1));
+    assert_eq!(snapshot.variables[&777], Value::Integer(123));
+    assert_eq!(
+        runtime.component.now_ms(),
+        u64::from(spawn.frame + 8) * FRAME_MS - 1
+    );
+    assert_eq!(
+        runtime.frame,
+        spawn.frame + 7,
+        "use the live clock, not the pilot's spawn"
+    );
+    assert_eq!(runtime.world.vitals.total(), 600.0 - 70.0);
+    assert_eq!(runtime.world.vitals.maximum(), 600.0);
+    assert!(
+        runtime.take_health_update().is_some(),
+        "pending health changes survive"
+    );
+    assert_eq!(runtime.world.body, Some(NATIVE));
+    assert_eq!(runtime.world.eye_height, Some(1.8));
+    assert_eq!(runtime.world.eye_offset, -0.25);
+    assert_eq!(runtime.world.movement, pose);
+    assert_eq!(runtime.world.speed_scale, Some(0.75));
+    assert_eq!((runtime.world.mode, runtime.world.ruleset), (17, 23));
+    assert_eq!(runtime.world.mode_random, Some(0.75));
+    assert_eq!(runtime.world.actor_owner, Some(spawn.controller));
+    assert_eq!(runtime.world.team_sizes, [(0, 6), (1, 6)]);
+    assert!(
+        runtime.world.take_messages().is_empty(),
+        "adoption must not repeat entry actions"
+    );
+    runtime
+        .set_entity_variables(&Variables::from([(777, Value::Integer(456))]))
+        .unwrap();
+    assert_eq!(
+        runtime.snapshot().unwrap().variables[&777],
+        Value::Integer(456)
+    );
+    assert_eq!(pilot.snapshot().unwrap().revision(), pilot_revision);
+    assert_eq!(pilot.component.now_ms(), pilot_clock);
+    assert_eq!(pilot.snapshot().unwrap().instances[&4].graph, 43);
+    assert_eq!(pilot.world.vitals.total(), 200.0);
+    assert_eq!(pilot.world.take_messages().len(), 3);
+    let copied_entity = entity + 1;
+    actors.change_entities(
+        spawn.frame + 9,
+        [EntityChange::Create {
+            entity: copied_entity,
+            source,
+            creation: EntityCreation {
+                definition: COPIED,
+                ..EntityCreation::default()
+            },
+            hero: hero.guid,
+            team: 0,
+            owner: spawn.controller,
+        }],
+    );
+    let (messages, ended) = actors.take_messages();
+    assert_eq!(
+        messages
+            .iter()
+            .map(|message| message.sender)
+            .collect::<Vec<_>>(),
+        vec![copied_entity; 3],
+        "the copied body's three birth outputs were already collected"
+    );
+    assert!(ended.is_empty());
+    let copied_actor = actors.take_actor(copied_entity).unwrap();
+    let copied_factory = PlayerBodyFactory::prepare_definition(
+        graphs,
+        Arc::clone(&pilot_factory.codecs),
+        100,
+        200,
+        &hero,
+        COPIED,
+        None,
+        false,
+        BodyCombat {
+            eyes: lucy_content::heroes::Eyes {
+                standing: 1.4,
+                crouched: 1.0,
+            },
+            pose: None,
+        },
+        Unknowns::Refuse,
+        None,
+        ModeBody::default(),
+        None,
+    )
+    .unwrap();
+    let mut copied_runtime = copied_factory
+        .adopt_actor(
+            OwnerBodySpawn {
+                entity: copied_entity,
+                frame: spawn.frame + 12,
+                ..spawn
+            },
+            copied_actor,
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        runtime.world.hero, hero.guid,
+        "native None inherits its source hero"
+    );
+    assert_eq!(
+        copied_runtime.world.hero, COPIED_HERO,
+        "an explicit copied hero wins"
+    );
+    assert_eq!(copied_runtime.world.body, Some(COPIED));
+    assert_eq!(copied_runtime.world.eye_height, Some(1.4));
+    assert_eq!(
+        copied_runtime.frame,
+        spawn.frame + 12,
+        "catch up to the owner's clock"
+    );
+    assert_eq!(
+        copied_runtime.component.now_ms(),
+        u64::from(spawn.frame + 13) * FRAME_MS - 1
+    );
+    assert!(
+        copied_runtime.world.take_messages().is_empty(),
+        "catch-up must not repeat the three birth outputs collected by the registry"
+    );
+}
+
+#[test]
+fn hero_form_adoption_adds_its_mode_root_without_restarting_the_actor() {
+    use crate::spawned::SpawnedEntities;
+    use lucy_script::{player::EntityChange, vm::EntityCreation};
+    use serde_json::json;
+
+    const BODY: u64 = 0x0400_0000_0000_0407;
+    let physical = json!({
+        "index":42,"items":2,"nodes":[
+            {"pos":0,"class":"STUStatescriptEntry","uid":0,"rid":0,"remote":-1,
+             "state":null,"client_only":false,"server_only":false,
+             "fields":{"m_outPlug":{"$":"Plug","links":[[1,"m_inPlug"]],"m_FF3DAF1E":[]}}},
+            {"pos":1,"class":"STUStatescriptActionSetVar","uid":1,"rid":1,"remote":-1,
+             "state":null,"client_only":false,"server_only":false,
+             "fields":{"m_ADEB6E05":true,"m_2BBEEAB8":false,
+                 "m_out_Var":{"$":"STUConfigVarDynamic","m_identifier":777,"m_60DB8F99":true},
+                 "m_value":123,"m_outPlug":{"$":"Plug","links":[],"m_FF3DAF1E":[]}}}
+        ],"states":[],"entries":[0],"remote":[],"sync_vars":[],"containers":{},
+        "unknown_nodes":[],"fields":{},"header":{"m_nodesBitCount":4,"m_statesBitCount":4,
+            "m_remoteSyncNodesBitCount":4,"m_syncVarsBitCount":4}
+    });
+    let mut mode = physical.clone();
+    mode["index"] = json!(43);
+    mode["entries"] = json!([]);
+    for hero_body in [false, true] {
+        let bundle = json!({
+            "version":1,"missing":[],"graphs":[physical.clone(),mode.clone()],"bodies":{},
+            "entities":{format!("0x{BODY:016X}"): {
+                "hero":null,"hero_body":hero_body,"name":"Role fixture",
+                "graphs":[{"graph":42,"m_75408640":0}],"manager":null,"weapons":[]}}
+        });
+        let graphs =
+            Arc::new(GraphStore::from_json(&serde_json::to_vec(&bundle).unwrap()).unwrap());
+        let (template, spawn) = fixture_body_factory();
+        let entity = spawn.entity + 1;
+        let actor_frame = spawn.frame + 7;
+        let mut actors =
+            SpawnedEntities::new(Arc::clone(&graphs), Arc::default(), 17, 23, 0.75, None);
+        actors.change_entities(
+            actor_frame,
+            [EntityChange::Create {
+                entity,
+                source: Site {
+                    entity: spawn.entity,
+                    instance: 1,
+                    graph: 42,
+                    node: Some(1),
+                },
+                creation: EntityCreation {
+                    definition: BODY,
+                    ..EntityCreation::default()
+                },
+                hero: SOLDIER,
+                team: 0,
+                owner: spawn.controller,
+            }],
+        );
+        let mut actor = actors.take_actor(entity).unwrap();
+        actor.world.vitals = Vitals::new(600.0, 0.0, 0.0);
+        actor.world.vitals.damage(
+            70.0,
+            lucy_script::vitals::Death {
+                time: 0.0,
+                frame: actor_frame,
+                killer: spawn.entity,
+            },
+        );
+        let hero = Hero {
+            guid: SOLDIER,
+            name: "Role fixture".into(),
+            role: "Tank".into(),
+            body: BODY,
+        };
+        let factory = PlayerBodyFactory::prepare_definition(
+            graphs,
+            Arc::clone(&template.codecs),
+            17,
+            23,
+            &hero,
+            BODY,
+            None,
+            false,
+            BodyCombat {
+                eyes: lucy_content::heroes::Eyes {
+                    standing: 2.4,
+                    crouched: 1.8,
+                },
+                pose: None,
+            },
+            Unknowns::Refuse,
+            None,
+            ModeBody {
+                scripts: BTreeMap::from([(0, 43)]),
+                respawn_seconds: Some(3),
+                team_sizes: vec![(0, 6), (1, 6)],
+            },
+            None,
+        )
+        .unwrap();
+        let mut runtime = factory
+            .adopt_actor(
+                OwnerBodySpawn {
+                    entity,
+                    frame: actor_frame,
+                    ..spawn
+                },
+                actor,
+                None,
+            )
+            .unwrap();
+        for frame in actor_frame..=actor_frame + 2 {
+            let snapshot = runtime.snapshot().unwrap();
+            assert_eq!(
+                snapshot
+                    .instances
+                    .values()
+                    .filter(|instance| instance.graph == 42)
+                    .count(),
+                1
+            );
+            assert_eq!(
+                snapshot
+                    .instances
+                    .values()
+                    .filter(|instance| instance.graph == 43)
+                    .count(),
+                if hero_body { 1 } else { 0 }
+            );
+            assert_eq!(snapshot.variables[&777], Value::Integer(123));
+            assert_eq!(runtime.world.vitals.total(), 530.0);
+            assert_eq!(runtime.world.vitals.maximum(), 600.0);
+            assert!(!runtime.respawn_counter);
+            assert!(!runtime.counts_respawn);
+            runtime
+                .component
+                .advance_frame(frame + 1, &mut runtime.world)
+                .unwrap();
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires an Overwatch 1.74 install"]
+fn graph_created_mechs_seed_native_ultimate_inputs_before_their_0b8b_root() {
+    use crate::spawned::SpawnedEntities;
+    use lucy_script::ultimate::{COMBAT_GENERATION, PASSIVE_GENERATION, ULTIMATE_GENERATION};
+    use lucy_script::{player::EntityChange, vm::EntityCreation};
+
+    let data = lucy_testkit::runtime_dir().join("data");
+    let graphs = Arc::new(GraphStore::load_runtime(&data, "game_graphs_174.json.gz").unwrap());
+    const MECH: u64 = 0x0400_0000_0000_0407;
+    const DVA: u64 = 0x02e0_0000_0000_007a;
+    const ENTITY: u32 = 0x8f00_0042;
+    assert!(graphs.entity_body(MECH).unwrap().hero_body);
+    let mut actors = SpawnedEntities::new(
+        Arc::clone(&graphs),
+        Arc::default(),
+        PRACTICE_RANGE_MODE,
+        0,
+        0.75,
+        None,
+    );
+    actors.change_entities(
+        1000,
+        [EntityChange::Create {
+            entity: ENTITY,
+            source: Site {
+                entity: 0xa000_0101,
+                instance: 1,
+                graph: 0x026a,
+                node: Some(7),
+            },
+            creation: EntityCreation {
+                definition: MECH,
+                ..EntityCreation::default()
+            },
+            hero: DVA,
+            team: 0,
+            owner: 0xa000_0100,
+        }],
+    );
+    let actor = actors
+        .take_actor(ENTITY)
+        .expect("the actual mech roots start");
+    let (component, _) = actor.into_parts();
+    let snapshot = component.snapshot().unwrap();
+    assert!(
+        snapshot
+            .instances
+            .values()
+            .any(|instance| instance.graph == 0x0b8b)
+    );
+    for key in [ULTIMATE_GENERATION, PASSIVE_GENERATION, COMBAT_GENERATION] {
+        let expected = graphs
+            .ruleset_value(key, DVA, PRACTICE_RANGE_MODE, 0)
+            .expect("the installed hero ruleset defines ultimate generation");
+        assert_eq!(
+            snapshot.variables.get(&key),
+            Some(&expected),
+            "native variable{key}"
+        );
+    }
 }
 
 #[test]
@@ -2348,6 +2836,7 @@ fn a_dead_body_counts_its_respawn_down_in_the_mode_body_script() {
         published_hero: None,
         entity: killer,
         velocity: None,
+        possession: BodyPossession::same(Some(killer)),
         team: Some(1),
         dead: false,
         filter: crate::scene::body_filter(lucy_script::vm::BodyRole::Hero, 0x100_0000, false),
@@ -2842,6 +3331,49 @@ fn wrecking_balls_roll_selects_and_releases_its_authored_mover_profile() {
     assert!(runtime.movement_modifiers().unwrap().profiles.is_empty());
 }
 
+/// 012F st93 writes #1165 into mover eye offset; the graph chases it
+/// from0 to-.5 in Sentry and back to0 in Recon.
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog"]
+fn bastions_configuration_graph_drives_and_restores_its_eye_offset() {
+    const BASTION: u64 = 0x02e0_0000_0000_0015;
+    let (mut runtime, spawn) = charge_body(BASTION, None);
+    let mover = Mover::new(
+        MoverSettings::default(),
+        Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+        spawn.pose.position,
+        0,
+        0x18,
+    )
+    .unwrap();
+    run_frames(&mut runtime, spawn, 64);
+    assert_eq!(runtime.world.eye_offset, 0.0);
+    for (start, end, offset) in [(65, 160, -0.5), (161, 256, 0.0)] {
+        for frame in start..=end {
+            runtime
+                .advance(
+                    Command {
+                        frame: spawn.frame + frame,
+                        buttons: if frame == start { 8 } else { 0 },
+                        ..Command::default()
+                    },
+                    &mover,
+                    BodyStep::Posed,
+                )
+                .unwrap();
+        }
+        assert_eq!(runtime.world.eye_offset, offset);
+        let snapshot = runtime.component.snapshot().unwrap();
+        assert!(
+            snapshot.initialization_complete(),
+            "{:?}",
+            snapshot.diagnostics
+        );
+        runtime.encoder().project(snapshot, View::Owner).unwrap();
+        runtime.encoder().project(snapshot, View::Observer).unwrap();
+    }
+}
+
 /// Storm Bow `00B9` st7 chases #677 toward 1 at 1.375/s; release captures
 /// it in #18954 before st4 fires at 25 + 85 * charge metres per second.
 #[test]
@@ -2956,6 +3488,7 @@ fn the_charge_graph_charges_soldier_s_ultimate() {
         published_hero: None,
         entity,
         velocity: None,
+        possession: BodyPossession::same(Some(entity)),
         team: Some(team),
         dead: false,
         filter: crate::scene::body_filter(
@@ -3055,6 +3588,7 @@ fn doomfists_passive_grants_temporary_shields_that_drain() {
         published_hero: None,
         entity: ENEMY,
         velocity: None,
+        possession: BodyPossession::same(Some(ENEMY)),
         team: Some(1),
         dead: false,
         filter: crate::scene::body_filter(lucy_script::vm::BodyRole::Hero, 0x100_0000, false),
@@ -3584,6 +4118,7 @@ fn standing(entity: u32, team: u8, controller: u32, feet: [f64; 3]) -> TargetCan
         published_hero: None,
         entity,
         velocity: None,
+        possession: BodyPossession::same(Some(entity)),
         team: Some(team),
         dead: false,
         filter: crate::scene::body_filter(
@@ -3957,7 +4492,7 @@ fn mercys_guardian_angel_toggles_or_holds_by_her_setting() {
     }]);
     let (mut runtime, spawn) = charge_body(MERCY, None);
     runtime
-        .set_entity_variables(&hero_setting_variables(&settings, MERCY))
+        .set_entity_variables(&hero_setting_variables(&settings, MERCY).collect())
         .unwrap();
     run_frames(&mut runtime, spawn, 2);
     assert_eq!(
@@ -3989,6 +4524,7 @@ fn the_biotic_field_aura_heals_the_body_through_its_own_graph() {
         published_hero: None,
         entity: spawn.entity,
         velocity: None,
+        possession: BodyPossession::same(Some(spawn.entity)),
         team: Some(0),
         dead: false,
         filter: crate::scene::body_filter(lucy_script::vm::BodyRole::Hero, 0x80_0000, false),
@@ -4076,6 +4612,7 @@ fn the_healing_orbs_aura_heals_an_ally_for_its_thrower() {
         published_hero: None,
         entity,
         velocity: None,
+        possession: BodyPossession::same(Some(entity)),
         team: Some(0),
         dead: false,
         filter: crate::scene::body_filter(lucy_script::vm::BodyRole::Hero, 0x80_0000, false),
@@ -4158,9 +4695,9 @@ fn crossfade_follows_foreign_song_and_amp_changes() {
     let (mut runtime, spawn) = charge_body(SOLDIER, None);
     runtime.set_target_candidates(&[TargetCandidate {
         velocity: None,
-        eye_position: None,
         published_hero: None,
         entity: LUCIO,
+        possession: BodyPossession::same(Some(LUCIO)),
         team: Some(0),
         dead: false,
         filter: crate::scene::body_filter(lucy_script::vm::BodyRole::Hero, 0x80_0000, false),
@@ -4169,6 +4706,7 @@ fn crossfade_follows_foreign_song_and_amp_changes() {
         ai: false,
         ai_control: None,
         feet: [0.0; 3],
+        eye_position: None,
         height: 1.8,
         radius: 0.4,
         yaw: 0.0,

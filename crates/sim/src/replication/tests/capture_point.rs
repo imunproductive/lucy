@@ -219,7 +219,7 @@ impl Match {
             .iter()
             .map(|player| ModePlayer {
                 controller: player.world.owner,
-                body: player.world.current_body(),
+                bodies: player.world.possession_bodies(),
                 hero: player.world.current_hero(),
                 team: i64::from(player.team),
             })
@@ -273,6 +273,7 @@ impl Match {
             body,
             shooter: Shooter {
                 source: body,
+                owner: Some(world.owner),
                 team: 0,
                 bot: false,
             },

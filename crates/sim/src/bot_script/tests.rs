@@ -11,6 +11,7 @@ use crate::{
 };
 use lucy_core::tick::FIRST_TICK;
 use lucy_script::bot::{DEAD_FLAG, NAMEPLATE_TEXT};
+use lucy_script::expr::BodyPossession;
 use lucy_script::wire::Value;
 use lucy_wire::entity::{ComponentValue, EntityUpdate, Operation};
 
@@ -910,6 +911,8 @@ fn a_firing_bots_rocket_hits_the_player_in_front_of_it() {
         published_hero: None,
         body,
         velocity: None,
+        owner: OWNER,
+        possession: BodyPossession::same(Some(body)),
         team: 0,
         filter: crate::scene::body_filter(lucy_script::vm::BodyRole::TrainingBot, 0x80_0000, false),
         pose: TargetPose {
@@ -951,6 +954,11 @@ fn a_firing_bots_rocket_hits_the_player_in_front_of_it() {
             }
             let shooter = Shooter {
                 source: shot.source,
+                owner: scene
+                    .bots()
+                    .iter()
+                    .position(|bot| bot.entity == shot.source)
+                    .and_then(|slot| crate::scene::bot_controller_entity(slot).ok()),
                 team: shot.team,
                 bot: true,
             };
@@ -1022,6 +1030,8 @@ fn nano_boost_halves_the_damage_a_bot_takes_and_boosts_what_it_deals() {
         published_hero: None,
         body,
         velocity: None,
+        owner: OWNER,
+        possession: BodyPossession::same(Some(body)),
         team: 0,
         filter: crate::scene::body_filter(lucy_script::vm::BodyRole::TrainingBot, 0x80_0000, false),
         pose: TargetPose {
@@ -1124,6 +1134,7 @@ fn sleep_aura_stops_and_releases_a_real_patrol_through_the_scene_bridge() {
         .map(Arc::new);
     let candidates = [(target, 1, bot.position), (ANA, 0, [0.0; 3])].map(|(entity, team, feet)| {
         TargetCandidate {
+            possession: BodyPossession::same(Some(entity)),
             velocity: None,
             entity,
             team: Some(team),
@@ -1256,6 +1267,7 @@ fn a_bots_target_tags_go_out_as_its_component_76() {
         published_hero: None,
         entity,
         velocity: None,
+        possession: BodyPossession::same(Some(entity)),
         team: Some(team),
         dead: false,
         filter: crate::scene::body_filter(
@@ -1263,8 +1275,8 @@ fn a_bots_target_tags_go_out_as_its_component_76() {
             0x80_0000 << team,
             false,
         ),
-        controller: Some(entity & !0xff),
-        player: Some(entity & !0xff),
+        controller: (entity == ANA).then_some(OWNER),
+        player: (entity == ANA).then_some(OWNER),
         ai: false,
         ai_control: None,
         feet,
@@ -1372,6 +1384,7 @@ fn the_damaging_orbs_aura_hurts_a_bot_for_its_thrower() {
         published_hero: None,
         entity,
         velocity: None,
+        possession: BodyPossession::same(Some(entity)),
         team: Some(team),
         dead: false,
         filter: crate::scene::body_filter(
@@ -1379,8 +1392,8 @@ fn the_damaging_orbs_aura_hurts_a_bot_for_its_thrower() {
             0x80_0000 << team,
             false,
         ),
-        controller: Some(entity & !0xff),
-        player: Some(entity & !0xff),
+        controller: (entity == MOIRA).then_some(OWNER),
+        player: (entity == MOIRA).then_some(OWNER),
         ai: false,
         ai_control: None,
         feet,

@@ -237,6 +237,14 @@ const ASSUMED_INERT_STATES: &[&str] = &[
 /// event context) the clients get: a mark for the retail rule engine that
 /// the variable moves [inference]; Lucy's engine reads the variables
 /// each tick anyway.
+///
+/// D.Va's `026A` has three more with no registration of their own:
+/// `STU_A6F5A33A` (st29, no fields, round the message `08A5` the pilot
+/// holds to herself while she is stowed), `STU_E9485CAF` (st37: an
+/// identifier on its targets, `191E` on her controller in the mech, and in
+/// five more graphs on the owner) and `STU_45D3C742` (st65, and
+/// Duplicate's `19EB` st88: health tag lists, `074E` in the second, for the
+/// source #38 on the owner while that one is stowed and Invincible).
 const ASSUMED_PLAIN_STATES: &[&str] = &[
     "STU_0C3A5D53",
     "STU_AB09B113",
@@ -246,6 +254,9 @@ const ASSUMED_PLAIN_STATES: &[&str] = &[
     "STU_3BC72DE1",
     "STU_582E0D5F",
     "STU_F89A564A",
+    "STU_A6F5A33A",
+    "STU_E9485CAF",
+    "STU_45D3C742",
 ];
 
 impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W> {
@@ -1403,6 +1414,8 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             },
             "STUStatescriptStateAbility" => StateKind::Ability { flags: 0 },
             "STU_316CFEF2" => StateKind::MovementMod,
+            "STU_64CFBC4E" => StateKind::EyeOffset,
+            "STU_5AFB02C7" | "STU_CA861E44" => StateKind::Possession { controller: None },
             "STU_96F1DBCF" if is_owner_movement_sampler(node) => {
                 match self.state(key).map(|state| state.kind) {
                     Some(kind @ StateKind::MovementSample(_)) => kind,
@@ -1663,6 +1676,15 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             StateKind::MovementSample(previous) => {
                 self.update_movement_sample(key, node, previous, false)?;
                 self.register_tick(key, self.machine.now_ms);
+            }
+            StateKind::EyeOffset => {
+                self.register_tick(key, self.machine.now_ms);
+                self.apply_eye_offset(key, node, false);
+            }
+            StateKind::Possession { .. } => {
+                let controller = self.begin_possession(key, node);
+                self.state_mut(key).expect("active possession").kind =
+                    StateKind::Possession { controller };
             }
             StateKind::Anim => self.arm_animation(key, node, depth)?,
             StateKind::BlendTree { .. } => self.begin_blend_tree(key, node),

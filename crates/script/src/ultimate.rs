@@ -44,11 +44,12 @@ pub const COMBAT_GENERATION: u32 = 0x32DE;
 /// The ruleset's ultimate generation settings for the body's spawn, as
 /// entity variables: the ones `ruleset` answers (the hero's and mode's
 /// schemas, or a match's own ruleset, `GraphStore::ruleset_value`).
-pub fn generation_variables(ruleset: impl Fn(u32) -> Option<Value>) -> Variables {
+pub fn generation_variables(
+    ruleset: impl Fn(u32) -> Option<Value>,
+) -> impl Iterator<Item = (u32, Value)> {
     [ULTIMATE_GENERATION, PASSIVE_GENERATION, COMBAT_GENERATION]
         .into_iter()
-        .filter_map(|key| Some((key, ruleset(key)?)))
-        .collect()
+        .filter_map(move |key| Some((key, ruleset(key)?)))
 }
 
 /// What a body dealt ([`dealt_message`]).

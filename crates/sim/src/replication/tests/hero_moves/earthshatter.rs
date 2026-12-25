@@ -26,6 +26,7 @@ fn body(entity: u32, team: u8, feet: [f64; 3], [radius, height]: [f64; 2]) -> Ta
         published_hero: None,
         entity,
         velocity: None,
+        possession: lucy_script::expr::BodyPossession::same(Some(entity)),
         team: Some(team),
         dead: false,
         filter: crate::scene::body_filter(

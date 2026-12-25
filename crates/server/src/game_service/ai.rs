@@ -564,9 +564,11 @@ impl RoomState {
                 team: player.info.team,
                 ai: player.ai,
                 hero: None,
+                content_gaps: std::collections::BTreeSet::new(),
                 scripted: false,
                 position: None,
                 health: None,
+                health_totals: None,
                 spawn_room: None,
                 room_heal: false,
                 room_hurt: false,
@@ -586,9 +588,11 @@ impl RoomState {
             let slot = self.seats[connection];
             let body = &mut bodies[slot];
             body.hero = peer.world.current_hero();
+            body.content_gaps = peer.world.content_gaps();
             body.scripted = peer.world.combat_body_active();
             body.position = peer.world.body_position();
             body.health = peer.world.health_share();
+            body.health_totals = peer.world.health_totals();
             body.spawn_room = peer.world.in_spawn_room();
             body.room_heal = peer.world.body_state_active(0x0c8e, 13);
             body.room_hurt = peer.world.body_state_active(0x0c8e, 45);
@@ -682,11 +686,16 @@ pub(crate) struct BodyState {
     pub team: u8,
     pub ai: bool,
     pub hero: Option<u64>,
+    /// What his bodies' graphs met that the server leaves out or assumes
+    /// (`WorldDelivery::content_gaps`).
+    pub content_gaps: std::collections::BTreeSet<(u32, u32, Option<u16>, String)>,
     /// His body runs its statescript (it has weapons).
     pub scripted: bool,
     /// His living body's feet.
     pub position: Option<[f64; 3]>,
+    /// Its health as a share of its most, and both.
     pub health: Option<f64>,
+    pub health_totals: Option<[f64; 2]>,
     /// His living body stands in his team's spawn room (the server's
     /// component 74 field 6 flag), if the map has one.
     pub spawn_room: Option<bool>,

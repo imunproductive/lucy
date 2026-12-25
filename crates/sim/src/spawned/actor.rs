@@ -10,8 +10,8 @@ use lucy_script::{
     player::PlayerWorld,
     snapshot::{SnapshotEncoder, View},
     vm::{
-        Component, EntityCreation, GameMessage, InitFault, MAX_INIT_WORK, MapRays, Site,
-        TargetCandidate, World, player_entity_variables, player_roots,
+        BodyRole, Component, DOWNED, EntityCreation, GameMessage, InitFault, MAX_INIT_WORK,
+        MapRays, Site, TargetCandidate, Unknowns, World, player_entity_variables, player_roots,
     },
     wire::Value,
 };
@@ -23,12 +23,13 @@ use lucy_wire::entity::{
 use crate::{
     map_areas::StatePlace,
     placed_script::{PlacedFrame, ProjectedFrame},
-    scene::{DEAD, SHIELDED, filter_component, team_bit},
+    scene::{DEAD, SHIELDED, body_filter, filter_component, team_bit},
 };
 
 #[path = "attachment.rs"]
 mod attachment;
-use attachment::{Attachment, Pose, Selected, native_frame};
+pub(crate) use attachment::{Attachment, native_frame};
+use attachment::{Pose, Selected};
 
 /// An actor's filter word: its kind and team bits, and the dead and
 /// status bits its pools and its graphs give it now. A type 0 status of its
@@ -115,6 +116,7 @@ impl Actor {
         ruleset: u64,
         tick: u32,
         mode_random: f32,
+        unknowns: Unknowns,
         map_rays: Option<Arc<dyn MapRays>>,
         foreign_variables: &Arc<[(u32, lucy_script::wire::Variables)]>,
         filter_bits: u64,
@@ -128,16 +130,33 @@ impl Actor {
             ))
         })?;
         let pet = definition.pet;
+        let hero = crate::body_script::definition_hero(definition, hero)?;
+        let hero_body = definition.hero_body;
         let moves = definition.movement;
         let tags = definition.target_tags.clone();
         let roots = player_roots(definition, &graphs).map_err(io::Error::other)?;
-        let variables = player_entity_variables(definition, 0.0, 0.0);
+        let mut variables = player_entity_variables(definition, 0.0, 0.0);
+        if hero_body {
+            crate::body_script::extend_native_hero_variables(
+                &mut variables,
+                &graphs,
+                hero,
+                mode,
+                ruleset,
+                None,
+            );
+        }
         let team_bit = u8::try_from(team)
             .ok()
             .and_then(|team| team_bit(team).ok())
             .unwrap_or(0);
         let mut world = PlayerWorld::new(Arc::clone(&graphs), owner, entity, team_bit, mode, hero);
-        world.body_filter |= filter_bits;
+        world.body_filter |= if hero_body {
+            body_filter(BodyRole::Hero, team_bit, false)
+        } else {
+            filter_bits
+        };
+        world.bodies = None;
         world.body = Some(creation.definition);
         world.actor_owner = Some(if pet {
             creation.owner.unwrap_or(owner)
@@ -149,6 +168,7 @@ impl Actor {
         world.map_rays = map_rays;
         world.map_variables = Some(Arc::clone(foreign_variables));
         world.mode_random = Some(mode_random);
+        world.unknowns = unknowns;
         world.position = creation.position.unwrap_or_default();
         let forward = creation
             .forward
@@ -200,12 +220,7 @@ impl Actor {
         let mut components = Vec::with_capacity(1 + usize::from(pet) + usize::from(health));
         components.push(filter_component(filter_word(&world)));
         if pet {
-            components.push(WireComponent {
-                index: 72,
-                fields: vec![Some(ComponentValue::Entity(
-                    creation.owner.unwrap_or(owner),
-                ))],
-            });
+            components.push(crate::body::pet_owner(creation.owner.unwrap_or(owner)));
         }
         if health {
             components.push(world.vitals.component());
@@ -233,6 +248,15 @@ impl Actor {
         actor.log_content_gaps();
         actor.run(candidates, |_, _| Ok(()))?;
         Ok(actor)
+    }
+
+    /// Whom its create names as a pet's owner (component 72).
+    pub(crate) fn pet_owner(&self) -> Option<u32> {
+        let owner = self.create.components.iter().find(|c| c.index == 72)?;
+        match owner.fields.first() {
+            Some(Some(ComponentValue::Entity(owner))) => Some(*owner),
+            _ => None,
+        }
     }
 
     /// The candidate list is lent to one component at a time, rather than
@@ -491,6 +515,9 @@ impl Actor {
                 Value::Bool(world.vitals.death().is_some()),
                 world,
             )?;
+            if let Some(downed) = world.effects.downed(&world.vitals) {
+                component.set_entity_variable(DOWNED, Value::Bool(downed), world)?;
+            }
             component.run_now(world)
         })?;
         self.world.vitals.clear_changed();
@@ -578,6 +605,7 @@ mod tests {
             0,
             frame,
             0.0,
+            Unknowns::Refuse,
             None,
             &Arc::from([]),
             0,

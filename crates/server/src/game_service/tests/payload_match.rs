@@ -257,7 +257,7 @@ fn players(actors: &[Actor]) -> Vec<ModePlayer> {
         .enumerate()
         .map(|(slot, actor)| ModePlayer {
             controller: controller(slot),
-            body: Some(controller(slot) + 1),
+            bodies: lucy_script::expr::BodyPossession::same(Some(controller(slot) + 1)),
             hero: Some(SOLDIER),
             team: i64::from(actor.team),
         })
@@ -272,6 +272,7 @@ pub(super) fn candidate(slot: usize, actor: &Actor) -> TargetCandidate {
         published_hero: None,
         entity: controller(slot) + 1,
         velocity: None,
+        possession: lucy_script::expr::BodyPossession::same(Some(controller(slot) + 1)),
         team: Some(actor.team),
         dead,
         filter: body_filter(BodyRole::Hero, 0x80_0000 << actor.team, dead),

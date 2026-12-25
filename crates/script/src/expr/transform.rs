@@ -13,7 +13,7 @@ impl EntityTransform {
         translation: [0.0; 3],
     };
 
-    pub(crate) fn from_position_yaw(translation: [f64; 3], yaw: i32) -> Self {
+    pub fn from_position_yaw(translation: [f64; 3], yaw: i32) -> Self {
         let (sin, cos) = (f64::from(yaw) * (std::f64::consts::TAU / 65_536.0)).sin_cos();
         Self {
             rows: [[cos, 0.0, sin], [0.0, 1.0, 0.0], [-sin, 0.0, cos]],

@@ -176,6 +176,7 @@ impl Player {
             body: self.world.current_body().unwrap(),
             shooter: Shooter {
                 source: 0x1000_0201,
+                owner: None,
                 team: 1,
                 bot: false,
             },
@@ -493,10 +494,12 @@ impl ProjectileRoom {
             now: Duration::from_millis(u64::from(tick - FIRST_TICK) * 16),
         };
         let mut hits = Vec::new();
+        let owner = Some(world.owner);
         world
             .advance_projectiles(tick, |source, actor, flight, runtime| {
                 let shooter = Shooter {
                     source,
+                    owner,
                     team: 0,
                     bot: false,
                 };
@@ -2007,6 +2010,7 @@ fn doomfists_slam_shockwave_strikes_the_enemies_ahead_of_its_landing() {
         published_hero: None,
         entity,
         velocity: None,
+        possession: lucy_script::expr::BodyPossession::same(Some(entity)),
         team: Some(team),
         dead: false,
         filter: crate::scene::body_filter(
@@ -2689,6 +2693,7 @@ fn doomfists_meteor_strike_flies_over_the_range_and_lands_where_his_client_did()
         published_hero: None,
         entity,
         velocity: None,
+        possession: lucy_script::expr::BodyPossession::same(Some(entity)),
         team: Some(team),
         dead: false,
         filter: crate::scene::body_filter(
@@ -3371,6 +3376,7 @@ fn mercy_valkyrie_and_guardian_angel_keep_both_authored_flight_rows() {
         team: Some(0),
         dead: false,
         controller: Some(entity & !1),
+        possession: lucy_script::expr::BodyPossession::same(Some(entity)),
         player: Some(entity & !1),
         ai: false,
         ai_control: None,

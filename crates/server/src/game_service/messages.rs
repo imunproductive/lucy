@@ -5,7 +5,8 @@
 use std::time::Duration;
 
 use lucy_script::{
-    vm::{PlayRequest, ScopeChange},
+    player::EntityChange,
+    vm::{PlayRequest, PossessionChange, PossessionRequest, ScopeChange},
     voice_lines::VoiceLine,
 };
 use lucy_sim::{
@@ -21,18 +22,44 @@ impl RoomState {
     /// Admit body graph creations before possession, messages and plays
     /// consume the handles returned synchronously to those graphs, and
     /// remove what each hero change left behind.
-    pub(super) fn admit_body_entities(&mut self, tick: u32) {
+    pub(super) fn admit_body_entities(&mut self, tick: u32) -> (Vec<PossessionChange>, Vec<u32>) {
         let room = &mut self.room;
-        let Some(world) = &mut room.world else { return };
+        let Some(world) = &mut room.world else {
+            return (Vec::new(), Vec::new());
+        };
         let Some(combat) = &mut world.combat else {
-            return;
+            return (Vec::new(), Vec::new());
         };
         let mut peers = room_peers(&mut self.peers, &self.seats, room.players.len());
-        let changes = peers
+        let mut possessions = Vec::new();
+        let mut destroyed = Vec::new();
+        let (scene, players) = (&world.scene, &room.players);
+        let changes: Vec<_> = peers
             .iter_mut()
-            .flatten()
-            .flat_map(|peer| peer.world.take_entity_changes());
-        combat.spawned_mut().change_entities(tick, changes);
+            .zip(players)
+            .filter_map(|(peer, player)| Some((peer.as_mut()?, player.quanta())))
+            .flat_map(|(peer, quanta)| {
+                peer.world.advance_retained(scene, tick, quanta);
+                possessions.extend(peer.world.take_possession_changes());
+                peer.world.take_entity_changes()
+            })
+            .inspect(|change| {
+                if let EntityChange::Destroy(entity) = change {
+                    destroyed.push(*entity);
+                }
+            })
+            .collect();
+        let bodies: Vec<_> = if changes.is_empty() {
+            Vec::new()
+        } else {
+            peers
+                .iter()
+                .zip(players)
+                .filter_map(|(peer, player)| Some((peer.as_ref()?, player.info.team)))
+                .flat_map(|(peer, team)| peer.world.combat_targets(scene, team))
+                .collect()
+        };
+        combat.change_entities(scene, &bodies, tick, changes);
         // A hero change takes what the old hero left behind, before the
         // room's messages reach it.
         for (controller, hero) in peers
@@ -43,6 +70,100 @@ impl RoomState {
             combat
                 .spawned_mut()
                 .remove_left_behind(tick, controller, Some(hero));
+        }
+        (possessions, destroyed)
+    }
+
+    /// A transferred actor keeps its one live VM. Creation precedes the
+    /// graph's hold; teardown releases holds before retiring owned bodies.
+    fn admit_body_possessions(&mut self, tick: u32) {
+        loop {
+            let (changes, destroyed) = self.admit_body_entities(tick);
+            if changes.is_empty() && destroyed.is_empty() {
+                break;
+            }
+            for change in changes {
+                let target = self.peers.iter().find_map(|(&connection, peer)| {
+                    peer.world
+                        .owns_controller(change.controller)
+                        .then(|| (connection, self.seats[&connection]))
+                });
+                let Some((connection, slot)) = target else {
+                    tracing::error!(?change, "native possession has no owning player");
+                    continue;
+                };
+                let needs_actor = match change.request {
+                    PossessionRequest::Control(body) => Some(body),
+                    PossessionRequest::View { .. } | PossessionRequest::Release => None,
+                }
+                .filter(|&entity| !self.peers[&connection].world.owns_body(entity));
+                let actor = needs_actor.and_then(|entity| {
+                    self.room
+                        .world
+                        .as_mut()?
+                        .combat
+                        .as_mut()?
+                        .spawned_mut()
+                        .take_actor(entity)
+                });
+                let quanta = self.room.players[slot].quanta();
+                let Some(viewer) = self.room.appearance(slot) else {
+                    continue;
+                };
+                let owner = viewer.entity;
+                let scene = &self
+                    .room
+                    .world
+                    .as_ref()
+                    .expect("admission has a world")
+                    .scene;
+                let result = self
+                    .peers
+                    .get_mut(&connection)
+                    .expect("owning peer exists")
+                    .world
+                    .change_possession(scene, &viewer, tick, quanta, change, actor);
+                match result {
+                    Ok(Some((entity, generation))) => {
+                        for (&other, peer) in &mut self.peers {
+                            if other != connection {
+                                peer.world.adopt_spawned_entity(owner, entity, generation);
+                            }
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => tracing::error!(?change, %error, "native possession failed"),
+                }
+            }
+            for entity in destroyed {
+                let target = self.peers.iter().find_map(|(&connection, peer)| {
+                    peer.world
+                        .owns_body(entity)
+                        .then(|| (connection, self.seats[&connection]))
+                });
+                let Some((connection, slot)) = target else {
+                    continue;
+                };
+                let quanta = self.room.players[slot].quanta();
+                let Some(viewer) = self.room.appearance(slot) else {
+                    continue;
+                };
+                let scene = &self
+                    .room
+                    .world
+                    .as_ref()
+                    .expect("admission has a world")
+                    .scene;
+                if let Err(error) = self
+                    .peers
+                    .get_mut(&connection)
+                    .expect("owning peer exists")
+                    .world
+                    .destroy_possessed_entity(scene, &viewer, tick, quanta, entity)
+                {
+                    tracing::error!(entity, %error, "owned actor destruction failed");
+                }
+            }
         }
     }
 
@@ -56,7 +177,7 @@ impl RoomState {
     /// After the players' steps, so a pick's hero limit broadcasts reach
     /// the other controllers in its tick.
     pub(super) fn route_messages(&mut self, tick: u32) {
-        self.admit_body_entities(tick);
+        self.admit_body_possessions(tick);
         let (changes, opened, played) = {
             let room = &mut self.room;
             let next = room.next_dummy();
@@ -239,7 +360,7 @@ impl RoomState {
             match peers
                 .iter_mut()
                 .flatten()
-                .find(|peer| peer.world.current_body() == Some(body_move.body))
+                .find(|peer| peer.world.owns_body(body_move.body))
             {
                 Some(peer) => {
                     peer.world.apply_body_move(&body_move);

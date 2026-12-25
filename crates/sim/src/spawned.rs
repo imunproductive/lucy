@@ -29,6 +29,7 @@ use crate::{
 
 mod actor;
 pub use actor::Actor;
+pub(crate) use actor::{Attachment, native_frame};
 
 /// One physical projectile's canonical identity and immutable birth
 /// provenance, independent of which viewer has ACKed its create.
@@ -47,8 +48,12 @@ pub(crate) struct ProjectileActorFlight {
     pub team: i64,
 }
 
-fn frame_encoder<'a>(graphs: &'a GraphStore, codecs: &'a CodecTable) -> SnapshotEncoder<'a> {
-    SnapshotEncoder::new(graphs, codecs).with_unknowns(Unknowns::for_build())
+fn frame_encoder<'a>(
+    graphs: &'a GraphStore,
+    codecs: &'a CodecTable,
+    unknowns: Unknowns,
+) -> SnapshotEncoder<'a> {
+    SnapshotEncoder::new(graphs, codecs).with_unknowns(unknowns)
 }
 
 /// The game message of a projectile that hit something.
@@ -91,6 +96,8 @@ pub struct SpawnedEntities {
     mode: u64,
     ruleset: u64,
     mode_random: f32,
+    /// How the actors' scripts treat unknown content, as their creators'.
+    unknowns: Unknowns,
     /// The room frame of the last advance or start: message handlers
     /// settle their outputs at it.
     frame: u32,
@@ -130,6 +137,7 @@ impl SpawnedEntities {
             mode,
             ruleset,
             mode_random,
+            unknowns: Unknowns::for_build(),
             frame: 0,
             map_rays,
             candidates: Vec::new(),
@@ -148,6 +156,18 @@ impl SpawnedEntities {
             foreign_variables: Arc::from([]),
             health_updates: Vec::new(),
         }
+    }
+
+    pub fn with_unknowns(mut self, unknowns: Unknowns) -> Self {
+        self.unknowns = unknowns;
+        self
+    }
+
+    /// The bodies the match has now, for the actors made before the next
+    /// [`Self::advance`]: an actor's graphs read their creator's body and
+    /// controller in its birth frame.
+    pub(crate) fn set_candidates(&mut self, candidates: Vec<TargetCandidate>) {
+        self.candidates = candidates;
     }
 
     /// What a player's hero left behind goes when he changes hero or leaves
@@ -480,6 +500,7 @@ impl SpawnedEntities {
             self.ruleset,
             tick,
             self.mode_random,
+            self.unknowns,
             self.map_rays.clone(),
             &self.foreign_variables,
             filter_bits,
@@ -591,7 +612,7 @@ impl SpawnedEntities {
             }
         }
         self.settle(tick);
-        let encoder = frame_encoder(&self.graphs, &self.codecs);
+        let encoder = frame_encoder(&self.graphs, &self.codecs, self.unknowns);
         for item in &mut self.spawned {
             if let Err(error) = item.actor.project(&encoder) {
                 eprintln!(
@@ -854,7 +875,7 @@ impl SpawnedEntities {
             }
         }
         self.settle(tick);
-        let encoder = frame_encoder(&self.graphs, &self.codecs);
+        let encoder = frame_encoder(&self.graphs, &self.codecs, self.unknowns);
         for item in &mut self.spawned {
             if std::mem::take(&mut item.contact_dirty)
                 && let Err(error) = item.actor.project(&encoder)
@@ -1024,7 +1045,7 @@ impl SpawnedEntities {
 
     /// The encoder of the actors' frames.
     pub(crate) fn encoder(&self) -> SnapshotEncoder<'_> {
-        frame_encoder(&self.graphs, &self.codecs)
+        frame_encoder(&self.graphs, &self.codecs, self.unknowns)
     }
 
     pub(crate) fn frame(&self, shot: ShotKey) -> Option<&PlacedFrame> {
@@ -1060,6 +1081,7 @@ mod tests {
 
     fn body(entity: u32, team: u8, feet: [f64; 3]) -> TargetCandidate {
         TargetCandidate {
+            possession: lucy_script::expr::BodyPossession::same(Some(entity)),
             published_hero: None,
             entity,
             velocity: None,
@@ -1122,6 +1144,7 @@ mod tests {
             0,
             0,
             0.0,
+            Unknowns::for_build(),
             None,
             &Arc::from([]),
             0,
@@ -1204,6 +1227,7 @@ mod tests {
                 0,
                 42,
                 0.0,
+                Unknowns::Refuse,
                 None,
                 &Arc::from([]),
                 0,
