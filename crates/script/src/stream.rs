@@ -196,16 +196,27 @@ impl ChangeKey {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DeltaKind {
-    Observer { resend: bool },
+    Observer {
+        resend: bool,
+    },
     InitialOwner(u32),
     Correction(u32),
+    /// An owner delta at a correction's place in the sequence, but without
+    /// the correction bit: the client applies it at once, with no rollback
+    /// and no replay (applier `0x7FF78991E3C0`: it rolls back only for the
+    /// bit, or for a non-owner chunk while it journals). The encoder makes it
+    /// a [`Self::Correction`] when it carries an action that undoes the
+    /// client's prediction ([`crate::snapshot::SnapshotEncoder::correcting`]).
+    Update(u32),
 }
 
 impl DeltaKind {
     fn command_frame(self) -> Option<u32> {
         match self {
             Self::Observer { .. } => None,
-            Self::InitialOwner(frame) | Self::Correction(frame) => Some(frame),
+            Self::InitialOwner(frame) | Self::Correction(frame) | Self::Update(frame) => {
+                Some(frame)
+            }
         }
     }
 }
@@ -230,7 +241,7 @@ impl<S> Pending<S> {
             PendingKind::Full => true,
             PendingKind::Delta(DeltaKind::Observer { resend }) => resend,
             PendingKind::Delta(DeltaKind::InitialOwner(_)) => self.sent,
-            PendingKind::Delta(DeltaKind::Correction(_)) => false,
+            PendingKind::Delta(DeltaKind::Correction(_) | DeltaKind::Update(_)) => false,
         }
     }
 }
@@ -557,7 +568,11 @@ impl<S> BodyStream<S> {
                 return Err(WireError::ZeroCommandFrame.into());
             }
             let replacement = matches!(kind, DeltaKind::InitialOwner(_));
-            if self.owner_kind(frame, true, replacement)? != Some(kind) {
+            let sequenced = match kind {
+                DeltaKind::Update(frame) => DeltaKind::Correction(frame),
+                kind => kind,
+            };
+            if self.owner_kind(frame, true, replacement)? != Some(sequenced) {
                 return Err(StreamError::OwnerOrder);
             }
         }
@@ -670,11 +685,12 @@ impl<S> BodyStream<S> {
             owner_report,
             ..BodyDelivery::default()
         };
-        if self
-            .pending
-            .get(&last)
-            .is_some_and(|item| matches!(item.kind, PendingKind::Delta(DeltaKind::Correction(_))))
-        {
+        if self.pending.get(&last).is_some_and(|item| {
+            matches!(
+                item.kind,
+                PendingKind::Delta(DeltaKind::Correction(_) | DeltaKind::Update(_))
+            )
+        }) {
             let item = self
                 .pending
                 .remove(&last)
