@@ -21,6 +21,7 @@ fn a_landed_legacy_bot_rocket_keeps_its_single_explosion_release() {
     let started = 1000;
     let shot = lucy_script::vm::ShotEvent {
         entity: BOT_ENTITY,
+        creator: BOT_ENTITY,
         instance: 11,
         graph: 0x0254,
         raw_state: 30,

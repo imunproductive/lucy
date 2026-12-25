@@ -705,11 +705,24 @@ impl RoomState {
         }
     }
 
-    /// A player's bodies go with him, and what they held to other entities
-    /// ends.
+    /// A player's bodies go with him, what they held to other entities
+    /// ends, and what his heroes left behind goes
+    /// (`SpawnedEntities::remove_left_behind`).
     pub(super) fn remove_peer(&mut self, connection: u32) {
         if let Some(mut peer) = self.peers.shift_remove(&connection) {
             self.room.backlog.end(peer.world.end_sends());
+            if let Some(combat) = self
+                .room
+                .world
+                .as_mut()
+                .and_then(|world| world.combat.as_mut())
+            {
+                combat.spawned_mut().remove_left_behind(
+                    self.clock.frame(),
+                    peer.world.owner(),
+                    None,
+                );
+            }
         }
     }
 
