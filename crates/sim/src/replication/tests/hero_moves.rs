@@ -470,11 +470,13 @@ impl ProjectileRoom {
     }
 
     fn step(&mut self, command: Command) {
-        use crate::combat::{Shooter, ShotContext, deliver_projectiles};
+        use crate::combat::{Shooter, ShotContext, deliver_projectiles, show_fired};
 
         self.player.step(command);
         let Self { player, combat } = self;
         let (scene, world, tick) = (&mut player.scene, &mut player.world, player.frame);
+        let mut fired = world.take_fired();
+        show_fired(combat, &mut fired, &mut [Some(world)], tick);
         let target = world.combat_target(scene, 0).unwrap();
         combat.record_poses(scene, &[target], tick);
         world.set_target_candidates(&combat.target_candidates(scene));
@@ -539,7 +541,20 @@ fn sombras_translocator_takes_her_to_her_beacon_in_flight_and_at_rest() {
         for _ in 0..flight {
             room.step(Command::default());
         }
-        let beacon = room.projectile().expect("the beacon is out");
+        let Some(beacon) = room.projectile() else {
+            panic!(
+                "no beacon: #5875 {:?}, {} flights, {:?}",
+                room.player.graph_variable(0x0c19, 5875),
+                room.player
+                    .world
+                    .body_script
+                    .as_ref()
+                    .unwrap()
+                    .flights
+                    .len(),
+                room.player.snapshot().diagnostics
+            );
+        };
         assert_eq!(room.player.position(), START);
         if landed {
             assert!(
@@ -549,10 +564,20 @@ fn sombras_translocator_takes_her_to_her_beacon_in_flight_and_at_rest() {
         }
         let mut command = press;
         let mut path = Vec::new();
+        let mut teleport_records = false;
         for _ in 0..60 {
             // What her script sees in the frame.
             let beacon = room.projectile();
             room.step(command);
+            teleport_records |= room.player.graph_state(0x0c19, 61)
+                && room
+                    .player
+                    .world
+                    .body_script
+                    .as_ref()
+                    .unwrap()
+                    .runtime
+                    .owner_needs_records();
             command = Command::default();
             path.push((room.player.position(), beacon));
         }
@@ -565,6 +590,7 @@ fn sombras_translocator_takes_her_to_her_beacon_in_flight_and_at_rest() {
             horizontal(there, beacon) < 1.0 / 1024.0 && there[1] >= beacon[1],
             "landed {landed}: {there:?} for {beacon:?}: {path:?}"
         );
+        assert!(teleport_records, "landed {landed}: no records for her");
         // She comes to rest under it, and it is gone.
         let (rest, left) = path.last().unwrap();
         assert!(

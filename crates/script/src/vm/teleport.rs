@@ -59,6 +59,10 @@ impl FreePlace {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Teleport {
     position: [u32; 3],
+    /// Where the body stood when it began: the owner's camera flies from
+    /// there. Her client reads it as known (`+0x1C0`, flag `+0x34D`,
+    /// `0x7FF7897F4520`), so zero sent the camera to the map's origin.
+    start: [u32; 3],
     /// In movement units; None: the body keeps its own.
     yaw: Option<i32>,
     pub(crate) end_ms: u64,
@@ -67,6 +71,10 @@ pub struct Teleport {
 impl Teleport {
     pub(crate) fn position(self) -> [f64; 3] {
         self.position.map(|lane| f64::from(f32::from_bits(lane)))
+    }
+
+    pub(crate) fn start(self) -> [f64; 3] {
+        self.start.map(|lane| f64::from(f32::from_bits(lane)))
     }
 
     pub(super) fn motion(self) -> Motion {
@@ -316,8 +324,14 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
             .max(FRAME_SECONDS);
         let duration = (seconds * 1000.0).round() as u64;
         let end_ms = self.machine.now_ms.saturating_add(duration);
+        // The client's own answer without a usable start (0x7FF789814057).
+        let start = self
+            .world
+            .entity_position(site, site.entity)
+            .map_or(position, |start| start.map(|lane| lane as f32));
         self.state_mut(key).expect("teleport").kind = StateKind::Teleport(Teleport {
             position: position.map(f32::to_bits),
+            start: start.map(f32::to_bits),
             yaw,
             end_ms,
         });

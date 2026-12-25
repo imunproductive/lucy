@@ -259,7 +259,9 @@ const RECORD_TAIL_MS: u32 = 250;
 /// the frame the recorder ends, writes only that component on his client:
 /// his predicted mover follows the records, and shows again when the
 /// rewind ends. Without them it stood still, and the view jumped back to
-/// it.
+/// it. A teleport (`STU_746F8777`, Sombra's `0C19` st8/st61) writes only
+/// that component too (its event 1, `0x7FF7897F46B0`): without records she
+/// stood where she had been once the camera's flight was over.
 pub(crate) fn server_shows_owner_movement(
     snapshot: &Snapshot,
     graphs: &GraphStore,
@@ -269,7 +271,12 @@ pub(crate) fn server_shows_owner_movement(
     if modifiers.is_some_and(|modifiers| modifiers.scalars.values().any(Modifier::replaces_input)) {
         return true;
     }
-    const READERS: [&str; 3] = ["STU_4773DA56", "STU_CF950CB5", "STU_41B3FC2B"];
+    const READERS: [&str; 4] = [
+        "STU_4773DA56",
+        "STU_CF950CB5",
+        "STU_41B3FC2B",
+        "STU_746F8777",
+    ];
     snapshot.instances.values().any(|instance| {
         let Some(graph) = graphs.graph(instance.graph) else {
             return false;

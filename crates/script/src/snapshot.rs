@@ -3337,6 +3337,7 @@ fn state_payload(
                 Value::Integer(i64::try_from(teleport.end_ms).ok()?),
             ),
             ("first".into(), Value::Vector(teleport.position())),
+            ("second".into(), Value::Vector(teleport.start())),
         ]),
         (StateKind::LogicalButton { .. }, Some("button")) => StatePayload::from([(
             "counter".into(),

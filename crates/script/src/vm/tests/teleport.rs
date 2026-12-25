@@ -235,6 +235,15 @@ fn a_search_follows_its_source_and_keeps_the_last_free_place() {
     assert_eq!(step(&mut component, &mut world, 3, 5.0), (second, 1));
 }
 
+/// The body stands on (1, 2, 3).
+struct Standing;
+
+impl World for Standing {
+    fn entity_position(&self, _: Site, entity: u32) -> Option<[f64; 3]> {
+        (entity == BODY).then_some([1.0, 2.0, 3.0])
+    }
+}
+
 fn teleporting(destination: Json) -> (Component, GraphStore) {
     let mut fixture = graph(
         0x0c19,
@@ -260,7 +269,7 @@ fn teleporting(destination: Json) -> (Component, GraphStore) {
         Variables::new(),
         vec![Root::new(1, 0x0c19)],
         0,
-        &mut EmptyWorld,
+        &mut Standing,
         MAX_INIT_WORK,
     )
     .unwrap();
@@ -287,6 +296,7 @@ fn a_teleport_moves_at_once_and_lasts_for_its_seconds() {
         Some(&BTreeMap::from([
             ("end".into(), Value::Integer(200)),
             ("first".into(), Value::Vector([3.0, 1.0, 4.0])),
+            ("second".into(), Value::Vector([1.0, 2.0, 3.0])),
         ]))
     );
     let active =
