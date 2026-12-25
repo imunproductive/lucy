@@ -55,7 +55,7 @@ def free_memory() -> float:
     return status.commit_free / 2**30
 
 
-def _process_paths() -> list[tuple[int, str]]:
+def process_paths() -> list[tuple[int, str]]:
     """The process id and executable path of every process this user can query."""
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.OpenProcess.restype = wintypes.HANDLE
@@ -81,7 +81,7 @@ def _process_paths() -> list[tuple[int, str]]:
 def other_games() -> list[str]:
     """The other projects' games that run now, as `name (pid)`."""
     games = _listed_games()
-    return [f"{Path(path).name} ({pid})" for pid, path in _process_paths() if is_other_game(path, games)]
+    return [f"{Path(path).name} ({pid})" for pid, path in process_paths() if is_other_game(path, games)]
 
 
 class GpuGameLock:
