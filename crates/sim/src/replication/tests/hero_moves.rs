@@ -545,9 +545,12 @@ fn sombras_translocator_takes_her_to_her_beacon_in_flight_and_at_rest() {
     for (flight, landed) in [(24, false), (80, true)] {
         let mut room = ProjectileRoom::new(Player::on_hanamura(SOMBRA, START, 0));
         room.step(press);
-        for _ in 0..flight {
+        for _ in 1..flight {
             room.step(Command::default());
         }
+        // The beacon as the last search before the press sees it.
+        let searched = room.projectile();
+        room.step(Command::default());
         let Some(beacon) = room.projectile() else {
             panic!(
                 "no beacon: #5875 {:?}, {} flights, {:?}",
@@ -570,7 +573,7 @@ fn sombras_translocator_takes_her_to_her_beacon_in_flight_and_at_rest() {
             );
         }
         let mut command = press;
-        let mut path = Vec::new();
+        let mut path = vec![(room.player.position(), searched)];
         let mut teleport_records = false;
         for _ in 0..60 {
             // What her script sees in the frame.

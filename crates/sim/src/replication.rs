@@ -6,7 +6,7 @@ use std::{
     io,
     ops::Range,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use crate::{
@@ -240,6 +240,9 @@ const CORRECTED_HEROES: [u64; 7] = [SOLDIER, ANA, WIDOWMAKER, DOOMFIST, GENJI, R
 /// leafall903/ORPHEUS (MIT) 6bb305e9): his client needs one to take the end
 /// of the movement, and the state's end can still change it.
 const RECORD_TAIL_MS: u32 = 250;
+/// A step of one body past this (three ticks) is logged with its parts:
+/// the whole match waits for it.
+pub(crate) const SLOW_STEP: Duration = Duration::from_millis(50);
 
 /// Whether the owner's kept movement needs the server's current poses.
 /// The native camera registration draws from those poses while active
@@ -1146,6 +1149,7 @@ impl BodyScript {
         // B4B1D0 visits every active row per hook, in native priority
         // order. A prior handled result is input to later handlers,
         // not permission to drop their graph states.
+        let started = Instant::now();
         let requests = self.runtime.take_move_requests(command.frame);
         mover.step_pose_requests(
             rays,
@@ -1166,6 +1170,7 @@ impl BodyScript {
                     params: &request.params,
                 }),
         )?;
+        let moved = Instant::now();
         let ended = mover.move_ends().iter().try_for_each(|(key, end)| {
             let request = requests
                 .iter()
@@ -1187,6 +1192,15 @@ impl BodyScript {
         let advanced = ended.and_then(|()| self.advance(mover, command, BodyStep::Posed, rewind));
         if advanced.is_ok() {
             start_motions(mover, self.runtime.take_motions(), dt);
+        }
+        if started.elapsed() > SLOW_STEP {
+            tracing::warn!(
+                body = format_args!("{:08X}", self.id.entity),
+                frame = command.frame,
+                mover = ?moved - started,
+                script = ?moved.elapsed(),
+                "a body's step was slow"
+            );
         }
         Ok(advanced)
     }
