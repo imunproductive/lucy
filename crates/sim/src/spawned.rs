@@ -47,6 +47,10 @@ pub(crate) struct ProjectileActorFlight {
     pub team: i64,
 }
 
+fn frame_encoder<'a>(graphs: &'a GraphStore, codecs: &'a CodecTable) -> SnapshotEncoder<'a> {
+    SnapshotEncoder::new(graphs, codecs).with_unknowns(Unknowns::for_build())
+}
+
 /// The game message of a projectile that hit something.
 const HIT: u64 = 0x0240_0000_0000_05d4;
 /// The game message of a projectile whose flight ended.
@@ -587,8 +591,7 @@ impl SpawnedEntities {
             }
         }
         self.settle(tick);
-        let encoder =
-            SnapshotEncoder::new(&self.graphs, &self.codecs).with_unknowns(Unknowns::for_build());
+        let encoder = frame_encoder(&self.graphs, &self.codecs);
         for item in &mut self.spawned {
             if let Err(error) = item.actor.project(&encoder) {
                 eprintln!(
@@ -851,8 +854,7 @@ impl SpawnedEntities {
             }
         }
         self.settle(tick);
-        let encoder =
-            SnapshotEncoder::new(&self.graphs, &self.codecs).with_unknowns(Unknowns::for_build());
+        let encoder = frame_encoder(&self.graphs, &self.codecs);
         for item in &mut self.spawned {
             if std::mem::take(&mut item.contact_dirty)
                 && let Err(error) = item.actor.project(&encoder)
@@ -1018,6 +1020,11 @@ impl SpawnedEntities {
             }
         }
         self.settle(self.frame);
+    }
+
+    /// The encoder of the actors' frames.
+    pub(crate) fn encoder(&self) -> SnapshotEncoder<'_> {
+        frame_encoder(&self.graphs, &self.codecs)
     }
 
     pub(crate) fn frame(&self, shot: ShotKey) -> Option<&PlacedFrame> {

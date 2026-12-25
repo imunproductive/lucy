@@ -44,7 +44,8 @@ use lucy_script::{
         NextDummy,
     },
     snapshot::{ProjectedSnapshot, SnapshotEncoder, SnapshotError, View},
-    stream::{ScriptChunk, Stream, StreamError},
+    stream::{BodyStream, DeltaKind, ScriptChunk, Stream, StreamError},
+    timeline::FRAME_MS,
     track::Tracks,
     vm::{
         AuraChange, GameMessage, HealthChange, MapRays, MessageEnd, ParentWrite, Pickup,
@@ -89,14 +90,21 @@ impl PlacedFrame {
 
     /// The frame's next chunk on a client's stream of the entity.
     pub(crate) fn queue(&self, stream: &mut Stream) -> Result<ScriptChunk, StreamError> {
-        let bits = self
-            .pulses
+        stream.full(self.bits_from(stream.watched_from_ms()))
+    }
+
+    /// The frame for a client in the match since `watched_from_ms`.
+    fn bits_from(&self, watched_from_ms: u64) -> &BitWriter {
+        self.pulses
             .iter()
-            .find(|&&(pulsed_ms, _)| pulsed_ms >= stream.watched_from_ms())
-            .map_or(&self.bits, |(_, bits)| bits);
-        stream.full(bits)
+            .find(|&&(pulsed_ms, _)| pulsed_ms >= watched_from_ms)
+            .map_or(&self.bits, |(_, bits)| bits)
     }
 }
+
+/// An entity's latest frame and the projection it was made from, which a
+/// client's deltas start from and go to ([`PlacedViews`]).
+pub type ProjectedFrame = (ProjectedSnapshot, PlacedFrame);
 
 /// An entity a placeable's graph made (a health pack's visual), as the
 /// clients get it: its create and its latest frame (none while its graphs
@@ -106,7 +114,7 @@ pub struct MadeView<'a> {
     pub entity: u32,
     pub definition: u64,
     pub position: [f64; 3],
-    pub frame: Option<&'a PlacedFrame>,
+    pub frame: Option<&'a ProjectedFrame>,
     pub create: Option<&'a lucy_wire::entity::Create>,
 }
 
@@ -146,9 +154,9 @@ pub struct PlacedScripts {
     /// route.
     updates: Vec<GameMessage>,
     /// The last projection and frame of each complete script.
-    frames: BTreeMap<u32, (ProjectedSnapshot, PlacedFrame)>,
+    frames: BTreeMap<u32, ProjectedFrame>,
     /// The same for the entities the graphs made.
-    made_frames: BTreeMap<u32, (ProjectedSnapshot, PlacedFrame)>,
+    made_frames: BTreeMap<u32, ProjectedFrame>,
     /// The player and body the next dummy bot gets, as the match gave.
     next_dummy: Option<NextDummy>,
     /// The running scripts' dummy bot changes for the match to carry out.
@@ -319,8 +327,7 @@ impl PlacedScripts {
             }
         }
         let world = self.world.as_ref().expect("started above");
-        let encoder =
-            SnapshotEncoder::new(&self.graphs, &self.codecs).with_unknowns(world.unknowns());
+        let encoder = frame_encoder(&self.graphs, &self.codecs, world);
         for placed in world.entities() {
             let frames = if is_made(placed.entity) {
                 &mut self.made_frames
@@ -379,7 +386,7 @@ impl PlacedScripts {
                 entity: made.entity,
                 definition: made.definition,
                 position: made.position,
-                frame: self.made_frames.get(&made.entity).map(|(_, frame)| frame),
+                frame: self.made_frames.get(&made.entity),
                 create: None,
             })
     }
@@ -576,10 +583,18 @@ impl PlacedScripts {
     }
 
     /// Each complete script's latest frame, by entity.
-    pub fn frames(&self) -> impl Iterator<Item = (u32, &PlacedFrame)> {
-        self.frames
-            .iter()
-            .map(|(&entity, (_, frame))| (entity, frame))
+    pub fn frames(&self) -> impl Iterator<Item = (u32, &ProjectedFrame)> {
+        self.frames.iter().map(|(&entity, frame)| (entity, frame))
+    }
+
+    /// The encoder of [`Self::frames`] and [`Self::made`]'s; none before
+    /// the scripts started, when there are none.
+    pub(crate) fn encoder(&self) -> Option<SnapshotEncoder<'_>> {
+        Some(frame_encoder(
+            &self.graphs,
+            &self.codecs,
+            self.world.as_ref()?,
+        ))
     }
 
     /// The placed entity `entity` goes (a mode graph removed it,
@@ -599,15 +614,29 @@ impl PlacedScripts {
     }
 }
 
-/// One placeable's script stream on one client.
-#[derive(Debug)]
-struct PlacedView {
-    stream: Stream,
-    /// The serial of the frame last queued.
-    serial: u64,
+fn frame_encoder<'a>(
+    graphs: &'a GraphStore,
+    codecs: &'a CodecTable,
+    world: &MapEntityWorld,
+) -> SnapshotEncoder<'a> {
+    SnapshotEncoder::new(graphs, codecs).with_unknowns(world.unknowns())
 }
 
-/// Every placeable's script stream on one client.
+/// One entity's script stream on one client.
+#[derive(Debug)]
+struct PlacedView {
+    stream: BodyStream<ProjectedSnapshot>,
+    /// The serial of the frame last queued; none when the client may need
+    /// more of the same frame: it acknowledged one since.
+    queued: Option<u64>,
+    /// The newest delta not sent yet: a newer one replaces it.
+    unsent: Option<u32>,
+}
+
+/// The script streams on one client of every placeable and of every entity
+/// a graph made. Each starts with a full frame; once the client has it,
+/// deltas from the frame it acknowledged follow. Only a delta can tell the
+/// client that an action ran (a health pack's pickup sound, `0046` rid2).
 #[derive(Debug, Default)]
 pub(crate) struct PlacedViews {
     views: HashMap<u32, PlacedView>,
@@ -624,44 +653,103 @@ impl PlacedViews {
     }
 
     /// The chunks of the frames this client doesn't have yet, for the
-    /// placeables whose create it holds; the client is in the match since
+    /// entities whose create it holds; the client is in the match since
     /// `watched_from_ms`.
     pub(crate) fn update<'a>(
         &mut self,
-        frames: impl Iterator<Item = (u32, &'a PlacedFrame)>,
+        encoder: &SnapshotEncoder<'_>,
+        frames: impl Iterator<Item = (u32, &'a ProjectedFrame)>,
         created: impl Fn(u32) -> bool,
         watched_from_ms: u64,
-    ) -> Result<Vec<ScriptChunk>, StreamError> {
+    ) -> Vec<ScriptChunk> {
         let mut out = Vec::new();
         for (entity, frame) in frames {
             if !created(entity) {
                 continue;
             }
             let view = self.views.entry(entity).or_insert_with(|| {
-                let mut stream = Stream::new(entity);
+                let mut stream = BodyStream::new(entity);
                 stream.watch_from(watched_from_ms);
-                PlacedView { stream, serial: 0 }
+                stream.create_arrived();
+                PlacedView {
+                    stream,
+                    queued: None,
+                    unsent: None,
+                }
             });
-            if view.serial == frame.serial {
-                continue;
+            match view.queue(encoder, frame) {
+                Ok(chunk) => out.extend(chunk),
+                Err(error) => eprintln!("entity {entity:08X}'s frame failed ({error})"),
             }
-            out.push(frame.queue(&mut view.stream)?);
-            view.serial = frame.serial;
         }
-        Ok(out)
+        out
     }
 
-    /// A chunk is current while it holds the placeable's newest frame.
+    /// Whether chunk `last` still has to reach the client: one that a newer
+    /// one replaced before it went out, or that an acknowledged one covers,
+    /// doesn't.
     pub(crate) fn current(&self, entity: u32, last: u32) -> bool {
         self.views
             .get(&entity)
-            .is_some_and(|view| view.stream.latest_data() == last)
+            .is_some_and(|view| view.stream.ready_to_send(last))
     }
 
-    pub(crate) fn arrived(&mut self, entity: u32, last: u32) {
+    pub(crate) fn sent(&mut self, entity: u32, last: u32) {
         if let Some(view) = self.views.get_mut(&entity) {
-            view.stream.arrived(last);
+            view.stream.sent(last);
+            if view.unsent == Some(last) {
+                view.unsent = None;
+            }
         }
+    }
+
+    /// Chunk `last` arrived or was lost; true: send it again.
+    pub(crate) fn delivered(&mut self, entity: u32, last: u32, arrived: bool) -> bool {
+        let Some(view) = self.views.get_mut(&entity) else {
+            return false;
+        };
+        if arrived {
+            if view.stream.arrived(last).advanced {
+                view.queued = None;
+            }
+            return false;
+        }
+        // A newer chunk covers a lost older one.
+        view.stream.lost(last).retry && last == view.stream.last()
+    }
+}
+
+impl PlacedView {
+    /// The chunk that brings the client `frame`, if one is due.
+    fn queue(
+        &mut self,
+        encoder: &SnapshotEncoder<'_>,
+        (projected, frame): &ProjectedFrame,
+    ) -> Result<Option<ScriptChunk>, SnapshotError> {
+        if self.queued == Some(frame.serial) {
+            return Ok(None);
+        }
+        if self.stream.base().is_none() {
+            if self.stream.pending().next().is_some() {
+                return Ok(None); // the full frame is on its way
+            }
+            self.queued = Some(frame.serial);
+            let bits = frame.bits_from(self.stream.watched_from_ms());
+            return Ok(Some(self.stream.full(bits, projected.clone())?));
+        }
+        self.queued = Some(frame.serial);
+        let chunk = encoder.queue_delta(
+            &mut self.stream,
+            projected,
+            DeltaKind::Observer { resend: true },
+            FRAME_MS as u32,
+        )?;
+        if let Some(chunk) = &chunk
+            && let Some(old) = self.unsent.replace(chunk.last)
+        {
+            self.stream.discard_unsent(old);
+        }
+        Ok(chunk)
     }
 }
 
@@ -674,7 +762,10 @@ mod tests {
         scene_assets::{PreparedScene, SceneAssets},
     };
     use lucy_content::maps::{GameMap, SpawnChoice};
-    use lucy_script::wire::{Value, Variables};
+    use lucy_script::{
+        stream::ChangeKey,
+        wire::{Value, Variables},
+    };
 
     /// The Practice Range as the room runs it (`game_service.rs` `tick`,
     /// `update_flows`, `route_messages`): `13C0` from the room's first
@@ -707,78 +798,149 @@ mod tests {
         }
     }
 
-    fn frame(serial: u64) -> PlacedFrame {
+    fn frame(value: u64) -> PlacedFrame {
         let mut bits = BitWriter::new();
-        bits.bits(serial, 8).unwrap();
+        bits.bits(value, 8).unwrap();
         PlacedFrame {
-            serial,
+            serial: 1,
             bits: Arc::new(bits),
             pulses: Vec::new(),
         }
     }
 
-    /// An entity whose every frame is whole and whose graphs pulsed at 1600
-    /// and 3200 ms ([`PlacedFrame::pulses`]): a client gets as new the
-    /// pulses since it came, in its first frame and, when that one is lost,
-    /// in the newer one that replaces it.
+    /// An entity's whole frame whose graphs pulsed at 1600 and 3200 ms
+    /// ([`PlacedFrame::pulses`]): a client gets as new the pulses since it
+    /// came.
     #[test]
     fn a_whole_frame_carries_the_pulses_since_the_client_came_as_new() {
         const ACTOR: u32 = 0x8000_0166;
-        let pulsing = |serial| PlacedFrame {
-            serial,
+        let pulsing = PlacedFrame {
             pulses: vec![(1600, frame(11).bits), (3200, frame(12).bits)],
             ..frame(10)
         };
         for (came, expected) in [(0, 11), (1600, 11), (1601, 12), (3200, 12), (3201, 10)] {
-            let mut views = PlacedViews::default();
-            let mut plain = Stream::new(ACTOR);
-            for serial in [1, 2] {
-                let sent = views
-                    .update([(ACTOR, &pulsing(serial))].into_iter(), |_| true, came)
-                    .unwrap();
-                assert_eq!(
-                    sent,
-                    [plain.full(&frame(expected).bits).unwrap()],
-                    "came at {came} ms, frame {serial}"
-                );
-            }
-            assert!(!views.current(ACTOR, 1));
-            assert!(views.current(ACTOR, 2));
+            let mut stream = Stream::new(ACTOR);
+            stream.watch_from(came);
+            assert_eq!(
+                pulsing.queue(&mut stream).unwrap(),
+                Stream::new(ACTOR).full(&frame(expected).bits).unwrap(),
+                "came at {came} ms"
+            );
         }
     }
 
-    /// A placeable's frame goes to a client only once its create arrived,
-    /// once per change, and only its newest chunk stays current.
+    /// A client's frames of a Range health pack: none before its create
+    /// arrived; then the whole frame, once; the changes meanwhile wait for
+    /// its arrival. The pickup reaches him as a delta that names `0046`'s
+    /// rid2 (remote 0, the effect `0094` with the pickup's sound, on #40),
+    /// and the return as one that names rid4 (remote 1, `01BC`). A lost
+    /// delta goes again until a newer one replaced it, and once he has
+    /// everything nothing goes.
     #[test]
-    fn a_placed_frame_waits_for_the_create_and_goes_once_per_change() {
-        const DOOR: u32 = 0x8000_0166;
+    #[ignore = "requires the derived 104319 data"]
+    fn a_health_packs_pickup_and_return_reach_a_client_as_actions() {
+        const BODY: u32 = 0xa000_0101;
+        const PACK: u32 = 0x8000_00bc;
+        let assets = SceneAssets::load(lucy_testkit::runtime_dir()).unwrap();
+        let mut range = Range::start(&assets, 100);
+        range.advance(100);
+        range.advance(101);
         let mut views = PlacedViews::default();
-        let first = frame(1);
-        assert!(
-            views
-                .update([(DOOR, &first)].into_iter(), |_| false, 0)
+        let queue = |range: &Range, views: &mut PlacedViews, created: bool| {
+            let scripts = range.scene.placed_scripts();
+            let encoder = scripts.encoder().unwrap();
+            let pack = scripts.frames().filter(|(entity, _)| *entity == PACK);
+            views.update(&encoder, pack, |_| created, 0)
+        };
+        // The actions a chunk carries.
+        let actions = |views: &PlacedViews, last: u32| {
+            views.views[&PACK]
+                .stream
+                .pending()
+                .find(|(number, ..)| *number == last)
                 .unwrap()
-                .is_empty()
-        );
-        let sent = views
-            .update([(DOOR, &first)].into_iter(), |_| true, 0)
-            .unwrap();
-        assert_eq!(sent.len(), 1);
-        assert_eq!(sent[0].last, 1);
-        assert!(views.current(DOOR, 1));
+                .2
+                .iter()
+                .filter(|key| matches!(key, ChangeKey::Action { .. }))
+                .count()
+        };
+        let one = |sent: Vec<ScriptChunk>| {
+            let [chunk] = sent.as_slice() else {
+                panic!("{sent:?}");
+            };
+            chunk.last
+        };
+        assert!(queue(&range, &mut views, false).is_empty());
+        let full = one(queue(&range, &mut views, true));
+        let ask = GameMessage {
+            sender: BODY,
+            target: PACK,
+            message: 0x0240_0000_0000_0643,
+            parameters: Variables::new(),
+        };
+        range.scene.set_placed_target_candidates(&[candidate(BODY)]);
+        range.scene.message_recipients(101).1.receive_message(&ask);
+        range.advance(102);
+        assert!(queue(&range, &mut views, true).is_empty());
+        views.sent(PACK, full);
+        assert!(!views.delivered(PACK, full, true));
+
+        let taken = one(queue(&range, &mut views, true));
+        assert_eq!(actions(&views, taken), 1);
+        assert!(queue(&range, &mut views, true).is_empty());
+        views.sent(PACK, taken);
+        assert!(views.delivered(PACK, taken, false), "a lost delta");
+        range.advance(103);
+        let newer = one(queue(&range, &mut views, true));
+        assert_eq!(actions(&views, newer), 1);
         assert!(
-            views
-                .update([(DOOR, &first)].into_iter(), |_| true, 0)
-                .unwrap()
-                .is_empty()
+            !views.delivered(PACK, taken, false),
+            "a newer one covers it"
         );
-        let second = frame(2);
-        let sent = views
-            .update([(DOOR, &second)].into_iter(), |_| true, 0)
-            .unwrap();
-        assert_eq!(sent[0].last, 2);
-        assert!(!views.current(DOOR, 1));
-        assert!(views.current(DOOR, 2));
+        views.sent(PACK, newer);
+        assert!(!views.delivered(PACK, newer, true));
+        assert!(!views.current(PACK, taken) && !views.current(PACK, newer));
+
+        // The chase back changes no frame but its last: rid4 runs 10 s on.
+        let mut returned = 0;
+        for tick in 104..800 {
+            range.advance(tick);
+            for chunk in queue(&range, &mut views, true) {
+                returned += actions(&views, chunk.last);
+                views.sent(PACK, chunk.last);
+                assert!(!views.delivered(PACK, chunk.last, true));
+            }
+        }
+        assert_eq!(returned, 1);
+        assert!(queue(&range, &mut views, true).is_empty());
+    }
+
+    /// A living body of the first team, at the origin.
+    fn candidate(entity: u32) -> TargetCandidate {
+        TargetCandidate {
+            published_hero: None,
+            entity,
+            velocity: None,
+            team: Some(0),
+            dead: false,
+            filter: crate::scene::body_filter(lucy_script::vm::BodyRole::Hero, 0x80_0000, false),
+            controller: Some(entity & !0xff),
+            player: Some(entity & !0xff),
+            ai: false,
+            ai_control: None,
+            feet: [0.0; 3],
+            eye_position: None,
+            height: 1.8,
+            radius: 0.4,
+            yaw: 0.0,
+            tags: Some(Arc::new(std::collections::BTreeSet::new())),
+            health: None,
+            hardpoints: None,
+            transform: None,
+            model_frames: None,
+            spawned: Vec::new(),
+            movement_parent: None,
+        }
     }
 
     /// The Practice Range's 26 server placeables, with `13C0` running: 22
@@ -839,7 +1001,7 @@ mod tests {
                 .frames()
                 .find(|(entity, _)| *entity == 0x8000_0000 | door)
                 .unwrap();
-            assert_eq!(frame.serial, 2, "door {door}");
+            assert_eq!(frame.1.serial, 2, "door {door}");
         }
         let gaps = world.gaps();
         assert!(
@@ -861,8 +1023,6 @@ mod tests {
     #[test]
     #[ignore = "requires the derived 104319 data"]
     fn a_range_health_pack_heals_the_body_that_asks_and_comes_back() {
-        use std::collections::BTreeSet;
-
         const BODY: u32 = 0xa000_0101;
         const TOUCH: u64 = 0x0240_0000_0000_0643;
         let assets = SceneAssets::load(lucy_testkit::runtime_dir()).unwrap();
@@ -901,28 +1061,8 @@ mod tests {
             world.pickups().any(|pickup| pickup.entity == pack)
         };
         range.scene.set_placed_target_candidates(&[TargetCandidate {
-            published_hero: None,
-            entity: BODY,
-            velocity: None,
-            team: Some(0),
-            dead: false,
-            filter: crate::scene::body_filter(lucy_script::vm::BodyRole::Hero, 0x80_0000, false),
-            controller: Some(0xa000_0100),
-            player: Some(0xa000_0100),
-            ai: false,
-            ai_control: None,
             feet: [x, y, z],
-            eye_position: None,
-            height: 1.8,
-            radius: 0.4,
-            yaw: 0.0,
-            tags: Some(Arc::new(BTreeSet::new())),
-            health: None,
-            hardpoints: None,
-            transform: None,
-            model_frames: None,
-            spawned: Vec::new(),
-            movement_parent: None,
+            ..candidate(BODY)
         }]);
         // The server routes a tick's messages after the placeables ran
         // that tick (`GameService::tick`: `advance_placed`, then
@@ -1371,7 +1511,7 @@ mod tests {
                 .placed_scripts()
                 .frames()
                 .find(|(entity, _)| *entity == ROOM)
-                .map(|(_, frame)| frame.serial)
+                .map(|(_, frame)| frame.1.serial)
         };
         range.advance(100);
         let world = range.scene.placed_scripts().world().unwrap();
