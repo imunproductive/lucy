@@ -276,17 +276,25 @@ impl SpawnRoom {
 }
 
 /// The areas of the map's entities that have one (`STU_73E1C5F0`,
-/// `STU_96F571ED`): the spawn rooms', as their `0D62` asks for its own, and
-/// the capture points', as the capture area aura's `0F00` asks for its
-/// point (`lucy_script` `vm/residency.rs`): each point's boxes where
-/// its objective stands ([`Area::of_point`]).
+/// `STU_96F571ED`): the spawn rooms', as their `0D62` asks for its own, the
+/// capture points', as the capture area aura's `0F00` asks for its point
+/// (`lucy_script` `vm/residency.rs`): each point's boxes where its
+/// objective stands ([`Area::of_point`]), and the other server placeables'
+/// ([`PlacedScript::boxes`]).
 pub struct MapVolumes {
     rooms: Arc<[SpawnRoom]>,
     points: Vec<(u32, Area)>,
+    /// The server placeables with an area.
+    placed: Vec<Arc<PlacedScript>>,
 }
 
 impl MapVolumes {
-    pub fn new(rooms: Arc<[SpawnRoom]>, map: &GameMap, objectives: &MapObjectives) -> Self {
+    pub fn new(
+        rooms: Arc<[SpawnRoom]>,
+        map: &GameMap,
+        objectives: &MapObjectives,
+        placed: &[Arc<PlacedScript>],
+    ) -> Self {
         let points = objectives
             .points
             .iter()
@@ -299,7 +307,15 @@ impl MapVolumes {
                 (0x8000_0000 | point.placeable, Area::of_point(point, at))
             })
             .collect();
-        Self { rooms, points }
+        Self {
+            rooms,
+            points,
+            placed: placed
+                .iter()
+                .filter(|placed| !placed.boxes.is_empty())
+                .map(Arc::clone)
+                .collect(),
+        }
     }
 }
 
@@ -312,6 +328,13 @@ impl EntityVolumes for MapVolumes {
             .iter()
             .find(|(placed, _)| *placed == entity)
             .map(|(_, area)| area.contains(point))
+            .or_else(|| {
+                let placed = self
+                    .placed
+                    .iter()
+                    .find(|placed| placed.entity() == entity)?;
+                Some(placed.boxes.iter().any(|area| area.contains(point)))
+            })
     }
 }
 
@@ -441,6 +464,10 @@ pub struct PlacedScript {
     /// A collision-bearing `0D32` door whose model is placed only while
     /// the selected runner runs the mode's own graph.
     pub mode_door: bool,
+    /// The boxes of the area its target tag data names, none without one:
+    /// `0BF9`, on every Assault, Escort and Hybrid map, sends the attackers
+    /// outside its area back to their spawn (`05D1`) during setup.
+    pub boxes: Vec<CaptureBox>,
 }
 
 impl PlacedScript {
@@ -1714,6 +1741,9 @@ struct RawServerPlaceable {
     /// a platform ([`PlaceableBody`]).
     #[serde(default)]
     platform: Option<f32>,
+    /// The boxes of the area it names ([`PlacedScript::boxes`]).
+    #[serde(default)]
+    boxes: Vec<CaptureBox>,
 }
 
 /// A waypoint of a track as derived: the cubic's a, b, c to the next one (d
@@ -2251,6 +2281,7 @@ impl MapAreaData {
                         platform: raw.platform,
                     });
                 }
+                check_boxes(&raw.boxes, &key, "placeable", placeable.placeable)?;
                 scripts.push(Arc::new(PlacedScript {
                     placeable: placeable.placeable,
                     definition,
@@ -2262,6 +2293,7 @@ impl MapAreaData {
                     state_place,
                     track,
                     mode_door,
+                    boxes: raw.boxes,
                 }));
                 server_placeables.push(placeable);
             }

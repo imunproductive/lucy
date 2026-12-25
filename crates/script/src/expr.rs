@@ -3601,15 +3601,14 @@ impl Evaluator<'_> {
             // `m_A8D12F28`, then each entity of `m_entity` (a value or an
             // array) through the host (vtable +0x168) and tests the point
             // against that entity's volume (0x7FF789CC4E40); true at the
-            // first that holds it, false for none or no point. The spawn
-            // room `0D62` asks it of its own entity for each hero its search
-            // finds (where its feet are, `STU_8CBDD81C`).
+            // first that holds it, false for none. The spawn room `0D62`
+            // asks it of its own entity for each hero its search finds
+            // (where its feet are, `STU_8CBDD81C`), the setup's area `0BF9`
+            // for each body itself.
             "STU_73E1C5F0" if native_fields(config, &["m_A8D12F28", "m_entity"]) => {
-                let Value::Vector(point) =
-                    self.config(child(config, "m_A8D12F28"), context, nested)?
-                else {
-                    return Ok(Value::Bool(false));
-                };
+                let point = self
+                    .point(config, "m_A8D12F28", [0.0; 3], context, nested)?
+                    .map(f64::from);
                 let entities = match self.config(child(config, "m_entity"), context, nested)? {
                     Value::Array(items) => items,
                     value => vec![value],

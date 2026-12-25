@@ -121,7 +121,7 @@ use crate::{
     },
     guid_hex,
     hitboxes::Skeleton,
-    map_chunk::{COLLISION, StuV1, areas, chunk_kind, guid_of, name_index, short},
+    map_chunk::{Area, COLLISION, StuV1, areas, chunk_kind, guid_of, name_index, short},
     props::{self, Shape},
 };
 
@@ -325,7 +325,17 @@ pub(crate) fn derive(install: &Install, _out: &Path) -> Result<Vec<Output>> {
             Ok((base, entities)) => (
                 damage_areas(&data, base, &entities)
                     .map_err(|error| asset_error(format!("map {map:X}: {error}")))?,
-                server_placeables(install, &mut components, &mut models, base, &entities)
+                areas(&data)
+                    .and_then(|areas| {
+                        server_placeables(
+                            install,
+                            &mut components,
+                            &mut models,
+                            base,
+                            &entities,
+                            &areas,
+                        )
+                    })
                     .map_err(|error| asset_error(format!("map {map:X}: {error}")))?,
                 tagged(&components, base, &entities),
                 entity_references(&components, base, &entities),
@@ -596,6 +606,7 @@ fn server_placeables(
     models: &mut Models,
     base: usize,
     entities: &[Placed<'_>],
+    areas: &HashMap<[u8; 16], Area>,
 ) -> Result<Vec<Json>> {
     components.load(
         install,
@@ -656,6 +667,16 @@ fn server_placeables(
         }
         if let Some(script) = placed_script(&placed.instances) {
             entry.insert("script".into(), script);
+        }
+        // The area its graphs test bodies against (`STU_73E1C5F0`), named
+        // as a spawn room's is. One that isn't boxes only is left out, so
+        // the test stays unsupported.
+        if let Some(boxes) = instance(placed, TARGET_TAG_DATA)
+            .and_then(|(stu, root)| stu.uuid(root + TARGET_AREA))
+            .and_then(|area| areas.get(&area))
+            .and_then(|area| area.only_boxes("its area").ok())
+        {
+            entry.insert("boxes".into(), json!(boxes));
         }
         if moving {
             entry.insert("moving".into(), json!(true));

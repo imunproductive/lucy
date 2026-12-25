@@ -887,6 +887,7 @@ impl SceneAssets {
             Arc::clone(&spawn_rooms),
             &map,
             &objectives,
+            &server_placeables,
         ));
         let placed_scripts = PlacedScripts::new(
             Arc::clone(&scripts.graphs),
