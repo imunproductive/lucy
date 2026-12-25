@@ -403,6 +403,19 @@ fn blended_up(from: Vec3, to: Vec3, share: f32, forward: Vec3) -> Option<Vec3> {
     Some(unit_yx(square))
 }
 
+/// The up axis the client gives a projectile launched along `forward`
+/// (`0x7FF789C7E590`): square to it and nearest the world's up, or +z or
+/// -z for one straight down or up.
+pub(crate) fn launch_up(forward: Vec3) -> Vec3 {
+    let side = cross([0.0, 1.0, 0.0], forward);
+    let side = if tiny(side) {
+        [1.0, 0.0, 0.0]
+    } else {
+        unit_yx(side)
+    };
+    unit_yx(cross(forward, side))
+}
+
 /// `0x7FF78A75BA40` and `0x7FF78A75BAA0`: the rotation whose rows are
 /// `up × forward`, `up` and `forward`, made unit (`0x7FF789503AA0`).
 pub(crate) fn from_axes(forward: Vec3, up: Vec3) -> Quat {
