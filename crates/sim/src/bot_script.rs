@@ -858,6 +858,16 @@ impl BotScripts {
             .collect()
     }
 
+    /// The game messages the bots' graphs sent other entities since the
+    /// last call, in order ([`crate::messages`]).
+    pub fn take_messages(&mut self) -> Vec<GameMessage> {
+        self.slots
+            .iter_mut()
+            .flatten()
+            .flat_map(|script| script.body.take_messages())
+            .collect()
+    }
+
     /// Body placements requested by the bots' graphs since the last call.
     pub fn take_body_moves(&mut self) -> Vec<BodyMove> {
         self.slots
