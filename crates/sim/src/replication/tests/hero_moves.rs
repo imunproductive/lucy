@@ -455,6 +455,126 @@ fn tracer_blinks_out_of_a_jump_into_a_narrow_spot_as_her_client_did() {
     );
 }
 
+/// What the room does after a player's command
+/// (`game_service/combat.rs`): his place and his projectiles' actors for
+/// every script, then a step of each flight.
+struct ProjectileRoom {
+    player: Player,
+    combat: Combat,
+}
+
+impl ProjectileRoom {
+    fn new(player: Player) -> Self {
+        let combat = Combat::new(&player.scene);
+        Self { player, combat }
+    }
+
+    fn step(&mut self, command: Command) {
+        use crate::combat::{Shooter, ShotContext, deliver_projectiles};
+
+        self.player.step(command);
+        let Self { player, combat } = self;
+        let (scene, world, tick) = (&mut player.scene, &mut player.world, player.frame);
+        let target = world.combat_target(scene, 0).unwrap();
+        combat.record_poses(scene, &[target], tick);
+        world.set_target_candidates(&combat.target_candidates(scene));
+        let mut variables = combat.spawned_entity_variables();
+        variables.extend(world.entity_variables());
+        let variables = variables.into();
+        combat.set_foreign_variables(&variables);
+        world.set_map_variables(&variables);
+        let context = ShotContext {
+            quanta: RETAIL_QUANTA,
+            tick,
+            now: Duration::from_millis(u64::from(tick - FIRST_TICK) * 16),
+        };
+        let mut hits = Vec::new();
+        world
+            .advance_projectiles(tick, |source, actor, flight, runtime| {
+                let shooter = Shooter {
+                    source,
+                    team: 0,
+                    bot: false,
+                };
+                combat.step_projectile(
+                    scene,
+                    shooter,
+                    actor,
+                    flight,
+                    context,
+                    &mut hits,
+                    |shot, path, entity| runtime.passes_weapon_filter(shot, path, entity),
+                )
+            })
+            .unwrap();
+        deliver_projectiles(scene, combat, &mut [Some(world)], tick);
+    }
+
+    /// Where the entity of the player's one projectile is.
+    fn projectile(&mut self) -> Option<[f64; 3]> {
+        let body = self.player.world.current_body().unwrap();
+        let owned = self.combat.spawned_mut().owned_by(body);
+        assert!(owned.len() <= 1, "{owned:?}");
+        owned.first().map(|owned| owned.position)
+    }
+}
+
+/// Sombra's Translocator (`0C19`): the second press puts her where her
+/// beacon is, out of its flight or from the floor it came to rest on, and
+/// takes the beacon away. Her throw from (24, 0, -7) along Hanamura's yard
+/// came down at (24, 0.01, 4.985) in the game too (2026-12-24,
+/// `refs/evidence/PharahEmote/sombra-1/02-translocator`).
+#[test]
+#[ignore = "requires the derived 104319 data and the Hanamura collision"]
+fn sombras_translocator_takes_her_to_her_beacon_in_flight_and_at_rest() {
+    const SOMBRA: u64 = 0x02e0_0000_0000_012e;
+    const START: [f64; 3] = [24.0, 0.0, -7.0];
+    let press = Command {
+        buttons: ABILITY_2,
+        ..Command::default()
+    };
+    for (flight, landed) in [(20, false), (80, true)] {
+        let mut room = ProjectileRoom::new(Player::on_hanamura(SOMBRA, START, 0));
+        room.step(press);
+        for _ in 0..flight {
+            room.step(Command::default());
+        }
+        let beacon = room.projectile().expect("the beacon is out");
+        assert_eq!(room.player.position(), START);
+        if landed {
+            assert!(
+                horizontal(beacon, [24.0, 0.01, 4.985]) < 0.001,
+                "{beacon:?}"
+            );
+        }
+        let mut command = press;
+        let mut path = Vec::new();
+        for _ in 0..60 {
+            // What her script sees in the frame.
+            let beacon = room.projectile();
+            room.step(command);
+            command = Command::default();
+            path.push((room.player.position(), beacon));
+        }
+        let Some(&(there, Some(beacon))) =
+            path.iter().find(|(feet, _)| horizontal(*feet, START) > 0.1)
+        else {
+            panic!("landed {landed}: she stays: {path:?}");
+        };
+        assert!(
+            horizontal(there, beacon) < 1.0 / 1024.0 && there[1] >= beacon[1],
+            "landed {landed}: {there:?} for {beacon:?}: {path:?}"
+        );
+        // She comes to rest under it, and it is gone.
+        let (rest, left) = path.last().unwrap();
+        assert!(
+            horizontal(*rest, beacon) < 1.0 / 1024.0 && rest[1].abs() < 0.05,
+            "landed {landed}: {rest:?} for {beacon:?}"
+        );
+        assert_eq!(*left, None, "landed {landed}");
+    }
+}
+
 /// The target of Widowmaker's grapple pull (`005A` st1, a `MoveTo` with
 /// `m_EA99616F`) is the free spot of a temporary character at the hook's
 /// destination (`0x7FF789C4A8A0`), as her client puts it. Recorded in the

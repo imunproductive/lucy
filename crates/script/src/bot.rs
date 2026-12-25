@@ -233,19 +233,15 @@ impl World for BotWorld {
         }
         self.targets
             .as_deref()
-            .and_then(|targets| targets.iter().find(|body| body.entity == entity))
-            .map_or([0.0; 3], |body| body.feet)
+            .and_then(|targets| crate::vm::listed_position(targets, entity))
+            .unwrap_or([0.0; 3])
     }
 
     fn entity_position(&self, _site: Site, entity: u32) -> Option<[f64; 3]> {
         if entity == self.entity {
             return Some(self.position);
         }
-        self.targets
-            .as_deref()?
-            .iter()
-            .find(|body| body.entity == entity)
-            .map(|body| body.feet)
+        crate::vm::listed_position(self.targets.as_deref()?, entity)
     }
 
     fn entity_facing(&self, _site: Site, entity: u32) -> Option<[i32; 2]> {
@@ -2234,11 +2230,13 @@ mod tests {
                 crate::vm::OwnedEntity {
                     entity: projectile,
                     projectile: true,
+                    position: [0.0; 3],
                     health: None,
                 },
                 crate::vm::OwnedEntity {
                     entity: deployable,
                     projectile: false,
+                    position: [0.0; 3],
                     health: None,
                 },
             ],

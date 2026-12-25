@@ -658,16 +658,7 @@ impl World for PlayerWorld {
     /// `03A3` st59, subtracts Genji from the attacker); the origin when
     /// unknown.
     fn position(&mut self, entity: u32) -> [f64; 3] {
-        if entity == self.entity {
-            return self.position;
-        }
-        if let Some(position) = self.created_entities.get(&entity) {
-            return *position;
-        }
-        self.listed(entity)
-            .map(|body| body.feet)
-            .or_else(|| self.map_entity(entity).map(|placed| placed.position))
-            .unwrap_or([0.0; 3])
+        self.place_of(entity).unwrap_or([0.0; 3])
     }
 
     fn movement_sample(&self, site: Site) -> Option<u16> {
@@ -885,15 +876,7 @@ impl World for PlayerWorld {
         if !self.is_player_site(site) {
             return None;
         }
-        if entity == self.entity {
-            return Some(self.position);
-        }
-        if let Some(position) = self.created_entities.get(&entity) {
-            return Some(*position);
-        }
-        self.listed(entity)
-            .map(|body| body.feet)
-            .or_else(|| self.map_entity(entity).map(|placed| placed.position))
+        self.place_of(entity)
     }
 
     fn entity_transform(
@@ -1580,6 +1563,18 @@ impl PlayerWorld {
         site.entity == self.entity && valid_entity(self.entity)
     }
 
+    /// Where `entity` stands: this body, one the match lists or runs for a
+    /// listed body, one a graph of this body created in this command
+    /// (`created_entities`), or a tagged placeable.
+    fn place_of(&self, entity: u32) -> Option<[f64; 3]> {
+        if entity == self.entity {
+            return Some(self.position);
+        }
+        crate::vm::listed_position(self.targets.as_deref().unwrap_or(&[]), entity)
+            .or_else(|| self.created_entities.get(&entity).copied())
+            .or_else(|| self.map_entity(entity).map(|placed| placed.position))
+    }
+
     /// A body the match lists this tick.
     fn listed(&self, entity: u32) -> Option<&TargetCandidate> {
         self.targets
@@ -1757,6 +1752,36 @@ mod tests {
             world.related_entity(site, EntityRelation::PossessedBody, CASTER_CONTROLLER),
             None,
         );
+    }
+
+    /// The match knows where a projectile is (Sombra's beacon in flight);
+    /// the place an entity was created at counts only until it lists it.
+    #[test]
+    fn an_entity_the_match_runs_stands_where_the_match_says() {
+        const BEACON: u32 = 0x8001_0000;
+        let graphs =
+            GraphStore::from_json(br#"{"version":1,"graphs":[],"bodies":{},"missing":[]}"#)
+                .unwrap();
+        let mut world = PlayerWorld::new(Arc::new(graphs), CONTROLLER, BODY, 0x0004_0001, 0, 0);
+        let site = Site {
+            entity: BODY,
+            instance: 1,
+            graph: 0x0c19,
+            node: None,
+        };
+        world.targets = Some(vec![body(BODY, Some(0), [0.0; 3])]);
+        assert_eq!(world.entity_position(site, BEACON), None);
+        assert_eq!(World::position(&mut world, BEACON), [0.0; 3]);
+        world.created_entities.insert(BEACON, [1.0, 2.0, 3.0]);
+        assert_eq!(world.entity_position(site, BEACON), Some([1.0, 2.0, 3.0]));
+        world.targets.as_mut().unwrap()[0].spawned = vec![crate::vm::OwnedEntity {
+            entity: BEACON,
+            projectile: true,
+            position: [4.0, 5.0, 6.0],
+            health: None,
+        }];
+        assert_eq!(world.entity_position(site, BEACON), Some([4.0, 5.0, 6.0]));
+        assert_eq!(World::position(&mut world, BEACON), [4.0, 5.0, 6.0]);
     }
 
     #[test]

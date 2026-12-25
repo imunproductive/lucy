@@ -6065,8 +6065,10 @@ fn foreign_health_reads_keep_pool_kinds_and_a_known_zero_pool_set() {
     world.0[0].spawned = vec![OwnedEntity {
         entity: BARRIER,
         projectile: false,
+        position: [1.0, 2.0, 3.0],
         health: Some(barrier.health_snapshot()),
     }];
+    assert_eq!(world.entity_position(site, BARRIER), Some([1.0, 2.0, 3.0]));
     assert_eq!(
         world.listed_health(site, BARRIER, HealthScope::All, None, false),
         Some(1577.5)

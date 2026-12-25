@@ -612,11 +612,7 @@ impl World for EntityWorld<'_, '_> {
         if entity == self.entity {
             return Some(*self.position);
         }
-        self.shared
-            .players
-            .iter()
-            .find(|player| player.entity == entity)
-            .map(|player| player.feet)
+        crate::vm::listed_position(self.shared.players, entity)
             .or_else(|| self.shared.tagged(entity).map(|placed| placed.position))
             .or_else(|| {
                 self.shared

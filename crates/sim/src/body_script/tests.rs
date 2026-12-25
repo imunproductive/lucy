@@ -3806,6 +3806,7 @@ fn the_biotic_field_aura_heals_the_body_through_its_own_graph() {
         spawned: vec![lucy_script::vm::OwnedEntity {
             entity: FIELD,
             projectile: false,
+            position: [0.0; 3],
             health: None,
         }],
     }]);
@@ -3899,6 +3900,7 @@ fn the_healing_orbs_aura_heals_an_ally_for_its_thrower() {
             vec![OwnedEntity {
                 entity: ORB,
                 projectile: true,
+                position: [0.0; 3],
                 health: None,
             }],
         ),

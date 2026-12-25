@@ -3198,6 +3198,9 @@ fn state_payload(
             | StateKind::Ray
             | StateKind::PlacementProbe { .. }
             | StateKind::WallCheck
+            // The Translocator's search (`0C19` st7): left out, Sombra's
+            // client ended the one it had begun after three frames.
+            | StateKind::FreePlace(_)
             // StateCreateEntity (record #1699, reader nullsub): the entity
             // it made goes to the clients as an entity of its own.
             | StateKind::CreateEntity { .. }

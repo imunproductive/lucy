@@ -434,6 +434,7 @@ pub struct OwnedEntity {
     /// A projectile the body shot (component 50, whose `+0x18` names the
     /// body); else an entity it left (the Biotic Field).
     pub projectile: bool,
+    pub position: [f64; 3],
     /// Its pools (component 51), for the natives that read them from
     /// another entity's graph ([`World::listed_health`]): Reinhardt's
     /// `0095` pos21 keeps its barrier's health in #586 from
@@ -583,6 +584,21 @@ impl TargetCandidate {
         }
         best
     }
+}
+
+/// Where `entity` stands, as far as the listed bodies tell: a body's feet,
+/// or the place of an entity the match runs for one (its projectile in
+/// flight, then where it landed).
+pub fn listed_position(bodies: &[TargetCandidate], entity: u32) -> Option<[f64; 3]> {
+    bodies.iter().find_map(|body| {
+        if body.entity == entity {
+            return Some(body.feet);
+        }
+        body.spawned
+            .iter()
+            .find(|owned| owned.entity == entity)
+            .map(|owned| owned.position)
+    })
 }
 
 /// How `entity` relates, as far as the listed bodies tell: a listed body's
@@ -1086,12 +1102,10 @@ pub trait World {
             .then_some(true)
     }
 
-    /// Where `entity` stands; by default a listed body's feet.
+    /// Where `entity` stands; by default what the listed bodies tell
+    /// ([`listed_position`]).
     fn entity_position(&self, site: Site, entity: u32) -> Option<[f64; 3]> {
-        self.target_candidates(site)?
-            .iter()
-            .find(|body| body.entity == entity)
-            .map(|body| body.feet)
+        listed_position(self.target_candidates(site)?, entity)
     }
 
     /// `STU_A851EEDD`: the movement parent's component 1 +0x1D0
