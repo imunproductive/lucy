@@ -68,7 +68,10 @@ use lucy_script::{
         HEALTH_PACK, Hardpoints, HealthChange, SeenBody, ShotEvent, TargetCandidate, TrackedStat,
         combat_scale,
     },
-    weapons::{ActorRadii, DamageTags, HitDefinition, HitFilterPath, ProjectileBallistics},
+    weapons::{
+        ActorRadii, DamageTags, HitDefinition, HitFilterPath, ProjectileBallistics,
+        ProjectileImpactSpawn,
+    },
     wire::{Value, Variables},
 };
 use lucy_wire::{
@@ -474,14 +477,15 @@ pub struct PosedProjectile {
     /// `_shoot`: a `Rocket` without a shot).
     pub leased: bool,
     /// A networked volley the owner's client doesn't shoot itself
-    /// (`m_45271E8C` 0: Biotic Grenade `0B97` st0) that leaves nothing:
+    /// (`m_45271E8C` 0: Biotic Grenade `0B97` st0, Steel Trap `09BA` pos7):
     /// the server flies every physical index and sends one complete volley
     /// to every client, its shooter's included (`projectiles::ServerCopies`).
     /// A bot's rockets use their own delivery path.
     pub server_shown: bool,
-    /// The entity it leaves where it lands (projectiles.py `fired`: the
-    /// Biotic Field 03DC, Torbjörn's turret), if any.
-    pub spawn: Option<u64>,
+    /// The entity it leaves where it lands (`m_49CBA3BC`: the Biotic Field
+    /// 03DC, Torbjörn's turret), as its firing state evaluated it. The
+    /// flight's own definition is another entity.
+    pub spawn: Option<Arc<ProjectileImpactSpawn>>,
     /// It leaves the Biotic Field (the spawn is `03DC`; its own shot
     /// keeps the field until the field's graph ends it).
     pub field: bool,
@@ -1354,9 +1358,13 @@ impl Combat {
                 instigator: shooter.source,
             });
         }
-        let hit = self.apply_impact(
-            scene, shooter, shot_frame, world_tick, context, &impact, None,
-        );
+        let hit = if self.aura_makes_change(scene, ray.hit.aura, impact.entity) {
+            None
+        } else {
+            self.apply_impact(
+                scene, shooter, shot_frame, world_tick, context, &impact, None,
+            )
+        };
         self.apply_direct_force(scene, shooter, &impact, direct_volley, context.tick);
         Ok(hit)
     }
@@ -1916,14 +1924,22 @@ impl Combat {
             }
         }
         if let Some((key, entity)) = actor {
-            let contacts = step.contacts.iter().copied().map(FlightEvent::Contact);
-            let end = step.end.as_ref().map(|end| FlightEvent::End(end.point));
-            self.projectile_events
-                .extend(contacts.chain(end).map(|event| ProjectileActorEvent {
+            for contact in &step.contacts {
+                self.projectile_events.push(ProjectileActorEvent {
                     key,
                     entity,
-                    event,
-                }));
+                    event: FlightEvent::Contact(*contact),
+                    impact_spawn: flight.take_impact_spawn(contact),
+                });
+            }
+            if let Some(end) = &step.end {
+                self.projectile_events.push(ProjectileActorEvent {
+                    key,
+                    entity,
+                    event: FlightEvent::End(end.point),
+                    impact_spawn: None,
+                });
+            }
         }
         for impact in &step.impacts {
             tracing::debug!(
@@ -1939,15 +1955,22 @@ impl Combat {
             if impact.damage > 0.0 && self.enemy_of(scene, shooter, impact.entity) {
                 flight.strike(impact.critical);
             }
-            hits.extend(self.apply_impact(
-                scene,
-                shooter,
-                context.tick,
-                Some(context.tick),
-                context,
-                impact,
-                flight.launch_modifiers(),
-            ));
+            let aura = step
+                .direct_auras
+                .iter()
+                .find(|(body, _)| *body == impact.entity)
+                .map(|&(_, aura)| aura);
+            if !self.aura_makes_change(scene, aura, impact.entity) {
+                hits.extend(self.apply_impact(
+                    scene,
+                    shooter,
+                    context.tick,
+                    Some(context.tick),
+                    context,
+                    impact,
+                    flight.launch_modifiers(),
+                ));
+            }
             self.apply_direct_force(scene, shooter, impact, flight.direct_volley(), context.tick);
         }
         if let Some(end) = &step.end {
@@ -2226,6 +2249,18 @@ impl Combat {
         self.apply_bot_impact(
             scene, shooter, shot_frame, world_tick, context, impact, launched,
         )
+    }
+
+    /// Whether the aura a direct hit puts on the body `entity` makes the
+    /// hit's health change itself ([`lucy_script::graph::Aura`]
+    /// `takes_amount`: Ana's darts, whose `0B95` deals or heals the 70 over
+    /// half a second). Auras run on bodies only, so a barrier or a turret
+    /// takes the hit's own amount.
+    fn aura_makes_change(&self, scene: &PreparedScene, aura: Option<u64>, entity: u32) -> bool {
+        aura.and_then(|aura| scene.graphs().aura(aura))
+            .is_some_and(|aura| aura.takes_amount)
+            && (self.players.iter().any(|slot| slot.target.body == entity)
+                || scene.bots().iter().any(|bot| bot.entity == entity))
     }
 
     fn apply_direct_force(

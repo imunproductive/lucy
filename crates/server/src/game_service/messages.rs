@@ -37,7 +37,8 @@ impl RoomState {
     /// The game messages the room's entities sent since the last tick
     /// (`lucy_sim::messages`): from the players' and AI heroes' bodies
     /// and controllers, the mode graph and the match flow in its place
-    /// (`Room::mail`), the placed scripts, the hits' modifier notices
+    /// (`Room::mail`), the placed scripts, the Training Bots' body scripts,
+    /// the hits' modifier notices
     /// (`Combat::take_messages`) and the Biotic Fields, to the entity each
     /// names or to every entity that runs graphs, the Training Bots too.
     /// After the players' steps, so a pick's hero limit broadcasts reach
@@ -69,6 +70,7 @@ impl RoomState {
             messages.append(&mut room.mail);
             let (placed, mut ends) = world.scene.take_placed_messages();
             messages.extend(placed);
+            messages.extend(world.scene.take_bot_messages());
             updates.extend(world.scene.take_placed_message_updates());
             ends.extend(player_ends);
             if let Some(mode) = &mut room.mode {
@@ -110,6 +112,11 @@ impl RoomState {
                 .combat
                 .as_mut()
                 .map_or_else(Vec::new, |combat| combat.spawned_mut().take_play_requests());
+            // An actor's scope states on the bodies (the Immortality
+            // Field's `1762` plays its floor `1763` on those in it).
+            if let Some(combat) = world.combat.as_mut() {
+                opened.extend(combat.spawned_mut().take_scope_changes());
+            }
             for player in &mut worlds {
                 changes.extend(player.take_dummy_changes());
                 opened.extend(player.take_scope_changes());
@@ -232,10 +239,11 @@ impl RoomState {
         }
     }
 
-    /// The scope instances of the placed scripts' and the players' bodies'
-    /// scope states (`lucy_script` `vm/scopes.rs`: the Training Partner
-    /// console's scope 12 on the bodies near it, scope 126 on every
-    /// controller, scope 197 from a body's scope 12 on a re-picked dummy)
+    /// The scope instances of the placed scripts', the actors' and the
+    /// players' bodies' scope states (`lucy_script` `vm/scopes.rs`: the
+    /// Training Partner console's scope 12 on the bodies near it, scope 126
+    /// on every controller, scope 197 from a body's scope 12 on a re-picked
+    /// dummy, the Immortality Field's `1763` on the bodies in it)
     /// open or close in the target's player's scripts; an opened one goes
     /// back to its scope state for its frame record. A target no player
     /// runs gets none.
@@ -261,6 +269,13 @@ impl RoomState {
             };
             if world.scene.placed_scripts().runs(source.entity) {
                 world.scene.scope_opened(*source, target, instance);
+            } else if let Some(spawned) = world
+                .combat
+                .as_mut()
+                .map(|combat| combat.spawned_mut())
+                .filter(|spawned| spawned.runs(source.entity))
+            {
+                spawned.scope_opened(*source, target, instance);
             } else if let Some(owner) = peers
                 .iter_mut()
                 .flatten()

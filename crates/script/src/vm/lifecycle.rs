@@ -128,16 +128,19 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 self.machine.grapples.remove(&key);
                 self.unlink_outputs(key, depth + 1)?;
             }
-            StateKind::Ray | StateKind::Placement { .. } => {
+            StateKind::Ray | StateKind::Placement { .. } | StateKind::PlacementProbe { .. } => {
                 self.unlink_outputs(key, depth + 1)?;
             }
             StateKind::AiMove => {
                 self.machine.ai_moves.remove(&key);
             }
+            StateKind::CollapsedAi => {
+                self.machine.ai_facings.remove(&key);
+            }
             StateKind::HeroSelect => {
                 self.machine.hero_selects.remove(&key);
             }
-            StateKind::Rewind { .. } => self.machine.motions.push(Motion::EndRewind { finished }),
+            StateKind::Rewind { .. } => self.end_rewind(id, node),
             StateKind::Status => {
                 self.world.set_status(self.site(id, node), None);
             }
@@ -304,7 +307,13 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                         || (state.kind == StateKind::ApplyAura && !state.tracked.is_empty())
                         || (state.kind == StateKind::Scope && !state.scopes.is_empty())
                         || (state.active
-                            && matches!(state.kind, StateKind::GrappleCast | StateKind::Ray)))
+                            && matches!(
+                                state.kind,
+                                StateKind::GrappleCast
+                                    | StateKind::Ray
+                                    | StateKind::Placement { .. }
+                                    | StateKind::PlacementProbe { .. }
+                            )))
                     .then_some((raw, state.kind))
                 })
                 .collect();
@@ -330,7 +339,13 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                     self.end_auras(key);
                 } else if kind == StateKind::Scope {
                     self.end_scopes(key)?;
-                } else if matches!(kind, StateKind::GrappleCast | StateKind::Ray) {
+                } else if matches!(
+                    kind,
+                    StateKind::GrappleCast
+                        | StateKind::Ray
+                        | StateKind::Placement { .. }
+                        | StateKind::PlacementProbe { .. }
+                ) {
                     self.unlink_outputs(key, 0)?;
                 } else if matches!(kind, StateKind::Ability { .. }) {
                     self.unlink_ability_stack(key, 0)?;
@@ -352,14 +367,53 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                     _ => None,
                 })
                 .collect();
-            if self.machine.snapshot.instances[&id]
+            let rewinds: Vec<_> = self.machine.snapshot.instances[&id]
                 .states
-                .values()
-                .any(|state| state.active && matches!(state.kind, StateKind::Rewind { .. }))
-            {
-                self.machine
-                    .motions
-                    .push(Motion::EndRewind { finished: false });
+                .iter()
+                .filter(|(_, state)| state.active && matches!(state.kind, StateKind::Rewind { .. }))
+                .map(|(&raw, _)| raw)
+                .collect();
+            for raw in rewinds {
+                let node = self
+                    .graph(id)
+                    .state(usize::from(raw))
+                    .expect("active rewind");
+                self.end_rewind(id, node);
+            }
+            self.drop_recorders(id);
+            // What its live states hold on the world lets go, as when they
+            // end ([`Self::end`]): a scope instance closed from outside
+            // (the Immortality Field's floor `1763` on a body, when the
+            // lamp goes) is destroyed without ending its states.
+            let effects: Vec<_> = self.machine.snapshot.instances[&id]
+                .states
+                .iter()
+                .filter(|(_, state)| {
+                    state.active
+                        && matches!(
+                            state.kind,
+                            StateKind::Status
+                                | StateKind::Unkillable
+                                | StateKind::Invincible
+                                | StateKind::ProjectileSpeed
+                                | StateKind::CombatMod
+                        )
+                })
+                .map(|(&raw, state)| (raw, state.kind))
+                .collect();
+            for (raw, kind) in effects {
+                let node = self
+                    .graph(id)
+                    .state(usize::from(raw))
+                    .expect("effect state");
+                let site = self.site(id, node);
+                match kind {
+                    StateKind::Status => self.world.set_status(site, None),
+                    StateKind::Unkillable => self.world.set_unkillable(site, None),
+                    StateKind::Invincible => self.world.set_invincible(site, None),
+                    StateKind::ProjectileSpeed => self.world.set_projectile_speed(site, None),
+                    _ => self.world.combat_mod(site, None),
+                };
             }
             // Its persistent senders let their message go
             // ([`Self::end_send_state`]).

@@ -96,20 +96,34 @@ fn mover_category(map: &GameMap, team: u8) -> u16 {
     }
 }
 
-/// The body's hit list on its live pose; None without a pose set or without
-/// shapes on bones, and the body keeps its static ones.
+/// The hero's hit list on his live pose; None, logged, when it cannot hang
+/// there: he keeps his static shapes.
 fn hit_rig(
     poses: &Arc<crate::model_pose::body::PoseCatalog>,
     hitboxes: &HitboxCatalog,
-    body: u64,
+    hero: &Hero,
 ) -> Option<Arc<crate::model_pose::hit::HitRig>> {
-    crate::model_pose::hit::HitRig::new(
-        poses.body(body)?,
-        Arc::clone(poses),
-        crate::model_pose::body::NATIVE_SWITCHES,
-        hitboxes.on_bones(body)?,
-        hitboxes.for_body(body)?,
-    )
+    use crate::model_pose::{body::NATIVE_SWITCHES, hit::HitRig};
+    let pose = poses.body(hero.body)?;
+    let rig = match (hitboxes.on_bones(hero.body), hitboxes.for_body(hero.body)) {
+        (Some(shapes), Some(rest)) => HitRig::new(
+            &hero.name,
+            pose,
+            Arc::clone(poses),
+            NATIVE_SWITCHES,
+            shapes,
+            rest,
+        ),
+        _ => Err("no shapes on bones".to_owned()),
+    };
+    rig.inspect_err(|reason| {
+        tracing::warn!(
+            target: "lucy::model_pose",
+            "{}: no hit pose ({reason}); shots meet the rest shapes, crouched the capsule",
+            hero.name
+        );
+    })
+    .ok()
     .map(Arc::new)
 }
 
@@ -370,6 +384,8 @@ pub struct PreparedScene {
     placeable_rays: Arc<PlaceableRays>,
     breakables: MapBreakableState,
     ray_profiles: Arc<RayProfiles>,
+    /// The map as every script world's casts meet it.
+    map_rays: Arc<dyn MapRays>,
     contacts: Option<Arc<ContactWorld>>,
     controller: Controller,
     mode_ui: BitWriter,
@@ -788,7 +804,12 @@ impl SceneAssets {
                 bot.attach_animation(body, fixed);
             }
         }
-        let map_rays = SceneRays::shared(&rays, &placeable_rays, &self.ray_profiles);
+        let map_rays = SceneRays::shared(
+            &rays,
+            &placeable_rays,
+            &self.ray_profiles,
+            self.map_areas.placement_regions(&map, identifiers),
+        );
         let bot_scripts = BotScripts::new(
             scripts.bot_graphs.clone(),
             self.codecs
@@ -875,7 +896,7 @@ impl SceneAssets {
             server_placeables.clone(),
             Arc::clone(&map_tags),
             self.map_areas.entity_references(&map, identifiers),
-            map_rays,
+            Arc::clone(&map_rays),
             Arc::clone(&volumes),
             (map.map_guid, tracks),
         );
@@ -886,6 +907,7 @@ impl SceneAssets {
             rays,
             placeable_rays,
             ray_profiles: Arc::clone(&self.ray_profiles),
+            map_rays,
             contacts,
             controller,
             mode_ui,
@@ -1022,13 +1044,14 @@ impl SceneAssets {
         let ult_generation = self.ult_generation.clone();
         let poses = Arc::clone(&self.poses);
         let hitboxes = Arc::clone(&self.hitboxes);
-        let pose_source = move |body: u64| {
+        let pose_source = move |hero: &Hero| {
+            let body = hero.body;
             Some(Arc::new(crate::model_pose::body::PoseSource {
                 pose: poses.body(body)?,
                 rest: hitboxes.model_frames(body)?,
                 catalog: Arc::clone(&poses),
                 switches: crate::model_pose::body::NATIVE_SWITCHES,
-                hit: hit_rig(&poses, &hitboxes, body),
+                hit: hit_rig(&poses, &hitboxes, hero),
             }))
         };
         let mode = scene.map.mode_guid;
@@ -1083,7 +1106,7 @@ impl SceneAssets {
                         on_fire,
                         BodyCombat {
                             eyes: eyes.for_body(hero.body),
-                            pose: pose_source(hero.body),
+                            pose: pose_source(hero),
                         },
                         player_unknowns,
                         ult_generation.clone(),
@@ -1237,7 +1260,7 @@ impl PreparedScene {
 
     /// The map's collision as the scripts' ray casts meet it.
     pub fn map_rays(&self) -> Arc<dyn MapRays> {
-        SceneRays::shared(&self.rays, &self.placeable_rays, &self.ray_profiles)
+        Arc::clone(&self.map_rays)
     }
 
     /// The map's entities with target tags in this mode, for the scripts'
@@ -2004,6 +2027,7 @@ impl PreparedScene {
                 );
             }
             let goal = self.bot_scripts.move_goal(slot, bot.entity);
+            bot.face(self.bot_scripts.facing(slot, bot.entity));
             let ended = bot.step(
                 tick,
                 goal.map(|goal| goal.target),
@@ -2017,6 +2041,14 @@ impl PreparedScene {
             if let (Some(goal), Some(ended)) = (goal, ended) {
                 self.bot_scripts.move_arrived(slot, bot.entity, goal, ended);
             }
+            tracing::debug!(
+                target: "lucy::bot_pose",
+                tick,
+                entity = bot.entity,
+                position = ?bot.position,
+                yaw = bot.yaw,
+                goal = ?goal.map(|goal| goal.target),
+            );
             if !bot.dead {
                 let (arms_forward, anim) = self
                     .bot_scripts
@@ -2131,6 +2163,12 @@ impl PreparedScene {
     /// (`STU_AFBB59E9`).
     pub fn take_bot_knockbacks(&mut self) -> Vec<lucy_script::vm::Knockback> {
         self.bot_scripts.take_knockbacks()
+    }
+
+    /// The game messages the bots' graphs sent other entities, for the
+    /// room to route ([`crate::messages`]).
+    pub fn take_bot_messages(&mut self) -> Vec<lucy_script::vm::GameMessage> {
+        self.bot_scripts.take_messages()
     }
 
     /// Body placements requested by the bots' graphs, for the room to route.
@@ -3244,6 +3282,56 @@ mod tests {
         let crouched = scene.player_target(hero("Tracer"), feet, 0, true);
         assert!(crouched.shapes.is_none());
         assert!(shot(&crouched, 0.35, 1.0).is_some());
+    }
+
+    /// Every hero has a hit pose of his own standing, crouched and in the
+    /// air, his standing head within 0.2 m of his eye height, which is
+    /// another field of the body (`game_eyes_174.json`).
+    #[test]
+    #[ignore = "requires derived 104319 game data"]
+    fn every_hero_is_hit_in_a_pose_of_his_own() {
+        use crate::model_pose::body::{NATIVE_SWITCHES, PoseSource, PoseTick};
+        let assets = SceneAssets::load(lucy_testkit::runtime_dir()).unwrap();
+        for hero in assets.heroes().heroes() {
+            let rest = assets.hitboxes.for_body(hero.body).unwrap();
+            for flags in [0, 2, 0x405] {
+                let mut body = PoseSource {
+                    catalog: Arc::clone(&assets.poses),
+                    pose: assets.poses.body(hero.body).unwrap(),
+                    rest: assets.hitboxes.model_frames(hero.body).unwrap(),
+                    switches: NATIVE_SWITCHES,
+                    hit: hit_rig(&assets.poses, &assets.hitboxes, hero),
+                }
+                .start()
+                .unwrap();
+                for frame in 1000..1040 {
+                    let (mut movement, mut terrain) = crate::model_pose::tests::standing(frame);
+                    movement.last_input_frame = 0;
+                    movement.flags = flags;
+                    terrain.flags = flags;
+                    body.tick(PoseTick {
+                        frame,
+                        movement,
+                        terrain,
+                        scene: None,
+                        events: &[],
+                        categories: [0; 3],
+                    });
+                }
+                let shapes = body.hit_pose().unwrap().shapes();
+                assert_ne!(shapes, Some(&*rest), "{} {flags:#x}", hero.name);
+                if flags == 0 {
+                    let head = shapes
+                        .unwrap()
+                        .iter()
+                        .filter(|shape| shape.critical)
+                        .map(|shape| shape.a[1])
+                        .fold(f64::NEG_INFINITY, f64::max);
+                    let eye = assets.eyes.for_body(hero.body).standing;
+                    assert!((head - eye).abs() < 0.2, "{}: {head} {eye}", hero.name);
+                }
+            }
+        }
     }
 
     /// Widowmaker's Grappling Hook (`005A` st0, ray profile `0018.097`,

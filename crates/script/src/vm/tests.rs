@@ -18,7 +18,10 @@ mod messages;
 mod motions;
 mod move_to;
 mod placement;
+mod placement_probes;
+mod placement_prompt;
 mod rays;
+mod recall;
 mod track;
 mod voice;
 
@@ -3942,6 +3945,7 @@ fn collapsed_ai_states_keep_only_base_plugs_and_activation_lifetime() {
                 "m_D66E7D68":{"$":"STU_UnimplementedAiConfig"},
                 "m_F2810377":{"$":"STU_UnimplementedAiConfig"},
                 "m_F8585ABF":{"$":"STU_UnimplementedAiConfig"},
+                "m_EDA78B80":{"$":"STUConfigVarVec3", "m_value":{"X":1.0,"Y":0.0,"Z":0.0}},
                 "m_onBeginPlug":plug(&[(3,"m_inPlug")], &[]),
                 "m_subgraphPlug":plug(&[(2,"m_beginPlug")], &[1]),
                 "m_onEndPlug":plug(&[(5,"m_inPlug")], &[]),
@@ -4035,8 +4039,12 @@ fn collapsed_ai_states_keep_only_base_plugs_and_activation_lifetime() {
                     assert_eq!(state.activation, 1);
                     assert_eq!(state.start_ms, frame_start(FRAME));
                 }
+                // The aim state holds its direction while it runs.
+                let facing = (class == "STU_E88BA88B").then_some([1.0, 0.0, 0.0]);
+                assert_eq!(component.ai_facing(), facing);
                 assert!(component.end_state(1, 0, finished, &mut world).unwrap());
                 component.run_now(&mut world).unwrap();
+                assert_eq!(component.ai_facing(), None);
                 let snapshot = component.snapshot().unwrap();
                 let instance = &snapshot.instances[&1];
                 assert!(!instance.states[&0].active && !instance.states[&1].active);
@@ -7812,6 +7820,19 @@ fn an_aura_runs_its_graph_on_the_body_until_its_instance_ends() {
     assert_eq!(world.effects.unkillable(), None);
     assert_eq!(world.effects.invincible_targets().count(), 0);
     assert!(component.snapshot().unwrap().initialization_complete());
+    // Destroyed from outside before its wait ends (a closed scope's
+    // instance), its states let go all the same.
+    let id = component
+        .apply_aura(AURA, SEARCHER, ENEMY, ENEMY, &[], &mut world)
+        .unwrap()
+        .unwrap();
+    assert_eq!(world.effects.unkillable(), Some(f64::from(0.1_f32)));
+    component.destroy_instance(id, &mut world).unwrap();
+    assert!(!component.snapshot().unwrap().instances.contains_key(&id));
+    assert!(!world.effects.invulnerable());
+    assert_eq!(healing(&world.effects), 1.0);
+    assert_eq!(world.effects.unkillable(), None);
+    assert_eq!(world.effects.invincible_targets().count(), 0);
 }
 
 /// Alias `0C8:0001` of [`Animations`].

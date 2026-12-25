@@ -23,8 +23,9 @@
 //! A damage area is a map entity with `STUECDamageAreaInstanceData`
 //! (class `6E7ED1C2`, definition `0109` on every map read; 65 entities): its
 //! `m_2746D7E4` (+8) names a box area as a spawn room's does, `m_B81F7395`
-//! (+24, a float) is its damage, and the bytes `m_1BB427AE` (+28) and
-//! `m_13F2925E` (+29) are flags not read here. The damages are 100 (most
+//! (+24, a float) is its damage, and `m_1BB427AE` (+28) marks a placement
+//! blocker. The unrelated flag `m_13F2925E` (+29) is not read here.
+//! The damages are 100 (most
 //! maps: the pits and edges of Ilios, Nepal, Lijiang Tower, Oasis,
 //! Eichenwalde, Volskaya, ...), 9000 (Busan), 9999 (Petra) and 0 (the two
 //! car-sized boxes on Oasis City Center's road and a box under Lijiang
@@ -135,6 +136,10 @@ const ROOM_TEAM: u64 = 1777;
 const DAMAGE_AREA_DATA: u32 = 0x6E7E_D1C2;
 const DAMAGE_AREA: usize = 8;
 const DAMAGE: usize = 24;
+/// Native B2F280 placement rejection uses this flag, not damage amount.
+const PLACEMENT_BLOCKER: usize = 28;
+/// Native MapData's scene settings +0xF0, kill plane +0x114.
+const PLACEMENT_KILL_PLANE: usize = 0x204;
 /// `STUMirroredIdleAnimComponent` (client component 27): the definition's
 /// model plays an idle animation that moves it (the Practice Range's
 /// platforms, definition `0516`).
@@ -246,7 +251,8 @@ override of v1777, STU_BD6CC023 TeamIndex: 0 blue, 1 red, -1 none), its target t
 STUTargetTagInstanceData.m_2746D7E4 names (chunk 0x0A: centre, half extents, rotation x y z w); \
 its damage areas: every entity placeable with STUECDamageAreaInstanceData whose m_2746D7E4 names a box \
 area of the map, its first identifier (a placeable with one exists only in the modes that list it), \
-its damage (m_B81F7395) and its boxes; its server placeables: every entity placeable with client id 0 \
+its damage (m_B81F7395), placement-blocking flag (m_1BB427AE) and exact native boxes; \
+its map002 kill plane (f32 at raw +0x204); its server placeables: every entity placeable with client id 0 \
 whose definition (003) has neither component 0x737C5C41 nor 0xCA1FB0B8 (those are on the loading \
 list), with its definition, its first identifier and its second identifier (body +16), and when its \
 definition's model has static physics shapes that stop the team proxies 0x18 (STUModel m_CB4D298D) \
@@ -306,6 +312,15 @@ pub(crate) fn derive(install: &Install, _out: &Path) -> Result<Vec<Output>> {
             Ok(rooms) => Map::from_iter([("spawn_rooms".into(), json!(rooms))]),
             Err(error) => Map::from_iter([("error".into(), json!(error.to_string()))]),
         };
+        let map_guid = guid_of(map, MAP);
+        if install.game().asset(map_guid).is_some() {
+            let raw = install.raw(map_guid)?;
+            let plane = raw
+                .get(PLACEMENT_KILL_PLANE..PLACEMENT_KILL_PLANE + 4)
+                .ok_or_else(|| asset_error(format!("map {map:X}: truncated MapData kill plane")))?;
+            let plane = f32::from_le_bytes(plane.try_into().expect("four-byte field"));
+            entry.insert("placement_kill_plane".into(), json!(plane));
+        }
         let (damage_areas, server_placeables, tagged, references) = match read_map(&data) {
             Ok((base, entities)) => (
                 damage_areas(&data, base, &entities)
@@ -556,6 +571,13 @@ fn damage_areas(
         let boxes = found.only_boxes(&format!("damage area {}", base + number))?;
         let mut area = placeable_entry(base + number, placed);
         area.insert("damage".into(), json!(short(damage)));
+        let blocker = stu.u8(root + PLACEMENT_BLOCKER).ok_or_else(|| {
+            asset_error(format!(
+                "damage area {}: missing placement flag",
+                base + number
+            ))
+        })?;
+        area.insert("placement_blocker".into(), json!(blocker != 0));
         area.insert("boxes".into(), json!(boxes));
         out.push(Json::Object(area));
     }

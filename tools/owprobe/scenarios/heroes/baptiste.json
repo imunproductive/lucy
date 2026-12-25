@@ -50,13 +50,20 @@
   },
   {
    "name": "Immortality Field",
-   "input": "wait 300ms; ability2 100ms; wait 5s",
-   "seconds": 7,
+   "facing": [0.0, -0.97, 0.24],
+   "input": "wait 300ms; ability2 100ms; wait 9s",
+   "seconds": 10,
    "bots": [
-    "Soldier: 76; 22,0.1,2; team 2; slot 5; fire"
+    "Soldier: 76; 22,0.1,2; team 2; slot 5"
+   ],
+   "cue": [
+    "Wait(2.5, Ignore Condition);",
+    "Start Facing(Players In Slot(5, Team 2), Direction Towards(Eye Position(Players In Slot(5, Team 2)), Add(Position Of(Event Player), Vector(0, 1.1, 0))), 360, To World, Direction And Turn Rate);",
+    "Start Holding Button(Players In Slot(5, Team 2), Button(Primary Fire));"
    ],
    "shots": [
-    2.0
+    3.0,
+    8.5
    ]
   },
   {

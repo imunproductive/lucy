@@ -386,6 +386,8 @@ pub struct DamageArea {
     /// the module notes).
     pub damage: f64,
     pub boxes: Vec<CaptureBox>,
+    /// Native placement-blocker byte, independent of lethal damage.
+    pub placement_blocker: bool,
 }
 
 impl DamageArea {
@@ -1587,6 +1589,7 @@ struct MapAreas {
     /// order.
     bodies: Vec<PlaceableBody>,
     kill_volumes: Arc<[CaptureBox]>,
+    placement_kill_plane: Option<f32>,
     /// The entities with target tags, with the placeable each is.
     tagged: Vec<(MapPlaceable, TaggedEntity)>,
     /// Authored UUIDs of the scene's entity placeables, with mode filters.
@@ -1633,6 +1636,7 @@ struct RawMap {
     kill_volumes: Vec<CaptureBox>,
     #[serde(default)]
     tagged: Vec<RawTagged>,
+    placement_kill_plane: Option<f32>,
     #[serde(default)]
     entity_references: Vec<RawEntityReference>,
 }
@@ -1657,6 +1661,7 @@ struct RawDamageArea {
     placeable: RawPlaceable,
     damage: f64,
     boxes: Vec<CaptureBox>,
+    placement_blocker: bool,
 }
 
 #[derive(Deserialize)]
@@ -2095,6 +2100,7 @@ impl MapAreaData {
                         identifier: placeable.identifier,
                         damage: area.damage,
                         boxes: area.boxes,
+                        placement_blocker: area.placement_blocker,
                     })
                 })
                 .collect::<io::Result<_>>()?;
@@ -2307,6 +2313,7 @@ impl MapAreaData {
                     scripts,
                     bodies,
                     kill_volumes: raw.kill_volumes.into(),
+                    placement_kill_plane: raw.placement_kill_plane,
                     tagged,
                     references,
                 },
@@ -2349,6 +2356,41 @@ impl MapAreaData {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    pub(crate) fn placement_regions(
+        &self,
+        map: &GameMap,
+        identifiers: &BTreeSet<u64>,
+    ) -> Option<Arc<crate::placement_regions::PlacementRegions>> {
+        use crate::placement_regions::{PlacementBox, PlacementRegions};
+        let areas = self.maps.get(&map.map_guid)?;
+        let floor = areas.placement_kill_plane?;
+        let regions = areas
+            .damage_areas
+            .iter()
+            .filter(|area| {
+                area.placement_blocker
+                    && MapPlaceable {
+                        placeable: area.placeable,
+                        identifier: area.identifier,
+                    }
+                    .in_mode(identifiers)
+            })
+            .map(|area| {
+                area.boxes
+                    .iter()
+                    .map(|shape| {
+                        PlacementBox::new(
+                            shape.centre.map(|x| x as f32),
+                            shape.half.map(|x| x as f32),
+                            shape.rotation.map(|x| x as f32),
+                        )
+                    })
+                    .collect()
+            })
+            .collect();
+        Some(Arc::new(PlacementRegions::new(floor, regions)))
     }
 
     /// The script data of the map's server placeables that exist in a mode

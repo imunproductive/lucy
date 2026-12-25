@@ -942,43 +942,59 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         Ok(())
     }
 
-    /// A config number, or `None` (reported by the evaluator) when it isn't one.
-    fn number(&mut self, id: u16, node: &Node, name: &str) -> Option<f64> {
-        match self.evaluate(id, node, field(&node.fields, name), None)? {
-            Value::Integer(value) => Some(value as f64),
-            Value::Float(value) => Some(value),
-            _ => {
-                self.report(
-                    self.site(id, node),
-                    Issue::UnsupportedField("movement number"),
-                );
-                None
-            }
+    /// C3C810 evaluates all nine scalar configs and both optional operands.
+    /// The .1 is B61930's minimum input magnitude, not a duration.
+    pub(super) fn blink(&mut self, id: u16, node: &Node) -> Result<bool, InitFault> {
+        let names = [
+            "m_6A79BD98",
+            "m_CAE7FC6F",
+            "m_162A28FA",
+            "m_98CE4314",
+            "m_497165F8",
+            "m_F2FDABB5",
+            "m_C48B960C",
+            "m_2F9E2B3B",
+            "m_8428D2D5",
+        ];
+        let mut values = [0.0; 9];
+        for (name, value) in names.into_iter().zip(&mut values) {
+            let Some(number) = self.movement_number(id, node, field(&node.fields, name), 0.0)
+            else {
+                return Ok(false);
+            };
+            *value = number as f32;
         }
-    }
-
-    /// Tracer's Blink (`STU_A807207A`, graph `0024` node 3): a dash for the
-    /// mover. Of its eleven unnamed configs the server reads two: the
-    /// distance `m_6A79BD98` (7.5, the public 7.5 m; Shockwave names its
-    /// range the same) and the time `m_162A28FA` (0.1). Assumed, unconfirmed
-    /// by the client: the rest (0.7, 1, 1.5, 1, 1, 1, 1 and two conditions on
-    /// entity variables `7270`/`7271`) don't change the move. False when a
-    /// value isn't a number.
-    pub(super) fn dash(&mut self, id: u16, node: &Node) -> Result<bool, InitFault> {
-        let (Some(distance), Some(seconds)) = (
-            self.number(id, node, "m_6A79BD98"),
-            self.number(id, node, "m_162A28FA"),
-        ) else {
-            return Ok(false);
+        let site = self.site(id, node);
+        let target = match self.evaluate(id, node, field(&node.fields, "m_3562DDEE"), None) {
+            Some(Value::Vector(value)) => Some(value.map(|part| part as f32)),
+            Some(Value::Entity(entity)) => self
+                .world
+                .entity_position(site, entity)
+                .map(|value| value.map(|part| part as f32)),
+            _ => None,
         };
-        self.assume(
-            self.site(id, node),
-            &node.class,
-            "dash m_6A79BD98 m along the input over m_162A28FA s",
-        );
-        self.machine
-            .motions
-            .push(Motion::Dash { distance, seconds });
+        let heading = match self.evaluate(id, node, field(&node.fields, "m_49FEF066"), None) {
+            Some(Value::Float(value)) => Some(value as f32 * 0.017_453_292),
+            Some(Value::Integer(value)) => Some(value as f32 * 0.017_453_292),
+            _ => None,
+        };
+        let start_frame = self.machine.frame.wrapping_add(1);
+        self.machine.motions.push(Motion::Blink {
+            key: lucy_physics::mover::MoveKey {
+                instance: id,
+                node_rid: node.rid,
+                activation: start_frame,
+                // ACTION descriptors have no raw state; this field is only
+                // for state output callbacks, which kind4 never emits.
+                raw_state: 0,
+            },
+            start_frame,
+            config: lucy_physics::mover::blink::Blink {
+                values,
+                target,
+                heading,
+            },
+        });
         Ok(true)
     }
 
@@ -1092,52 +1108,10 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         Ok(true)
     }
 
-    /// Recall's rewind (`STU_41B3FC2B`, graph `001A` state 0): the mover goes
-    /// back `m_6B5DA460` seconds of path (variable `1BD5`, 3) in
-    /// `m_FAF3B2D3` seconds (variable `00D7`, 0.9), and the state finishes
-    /// then, the public 3 s and 0.9 s. Its other configs (0.1, 0.1, variable
-    /// `72A3`, 3) are assumed not to change the move.
-    ///
-    /// Its frames carry the finish time, as the client's begin computes it
-    /// (0x7FF7897FD090), and the history to rewind along in frames
-    /// (`codecs.rs` `project_rewind`). The client looks `m_6B5DA460`
-    /// seconds back in the history it copies, so that history is assumed
-    /// to be `m_6B5DA460` seconds, rounded up to whole frames (3 s: 188).
-    pub(super) fn begin_rewind(&mut self, key: StateKey, node: &Node) -> Result<(), InitFault> {
-        let id = key.instance;
-        let (Some(seconds), Some(duration)) = (
-            self.number(id, node, "m_6B5DA460"),
-            self.number(id, node, "m_FAF3B2D3"),
-        ) else {
-            return Ok(());
-        };
-        self.assume(
-            self.site(id, node),
-            &node.class,
-            "rewind m_6B5DA460 s of path over m_FAF3B2D3 s; frames send m_6B5DA460 s of history",
-        );
-        self.machine
-            .motions
-            .push(Motion::Rewind { seconds, duration });
-        let delay = (duration.max(0.0) * 1000.0).round() as u64;
-        let end_ms = self.machine.now_ms.saturating_add(delay);
-        let frames = (seconds.max(0.0) * 1000.0 / FRAME_MS as f64).ceil();
-        if let Some(state) = self.state_mut(key) {
-            state.kind = StateKind::Rewind {
-                end_ms,
-                frames: frames.min(f64::from(u16::MAX)) as u16,
-            };
-        }
-        self.post_after(id, delay, Event::Finish(key.raw))
-    }
-
-    /// Recall's wind-up container (`STU_54FEB21C`, graph `001A` state 3)
-    /// ends only once its variable `m_C7A42E2A` (instance variable `018B`)
-    /// is true, and no graph writes it (ow1-preservation, `HANDOFF.md:397-401`):
-    /// the server does, at once, so the rewind starts with the press, as
-    /// Recall's public 0.9 s and the live-tested server Recall (rewind from
-    /// the press, `HANDOFF.md:1426`) have it. When the client ends it is
-    /// unverified.
+    /// Tracer's zero-config windup (`001A` st3). [INFERENCE: no retail
+    /// capture] The client waits for authority; no authored timer supplies a
+    /// different delay. The named policy keeps that boundary explicit while
+    /// preserving the graph's subgraph, onEnd, rewind, and recovery sequence.
     pub(super) fn end_wind_up(&mut self, key: StateKey, node: &Node) -> Result<(), InitFault> {
         let id = key.instance;
         let site = self.site(id, node);
@@ -1149,8 +1123,8 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 return Ok(());
             }
         }
-        self.assume(site, &node.class, "the server ends it at once");
-        self.post(id, Event::Finish(key.raw))
+        const RECALL_ZERO_CONFIG_WINDUP_MS: u64 = 0;
+        self.post_after(id, RECALL_ZERO_CONFIG_WINDUP_MS, Event::Finish(key.raw))
     }
 
     /// `STU_54FEB21C`'s other forms (melee `0043` st19, Seismic Slam

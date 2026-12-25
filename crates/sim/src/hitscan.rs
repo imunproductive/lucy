@@ -38,13 +38,20 @@ use lucy_physics::{
 use lucy_script::{
     expr::EntityTransform,
     vitals::PoolKinds,
-    vm::{MapHit, MapRays},
+    vm::{
+        MapHit, MapRays,
+        placement::PlacementHit,
+        placement_prompt::{PlacementPromptAttachment, PlacementPromptCast},
+    },
     weapons::{ActorRadii, DamageTags, HitDefinition},
 };
 use lucy_wire::commands::Command;
 use serde::Deserialize;
 
-use crate::{bot_animation::rotate, hitboxes::HitShape, model_pose::hit::HitPose};
+use crate::{
+    bot_animation::rotate, hitboxes::HitShape, model_pose::hit::HitPose,
+    placement_regions::PlacementRegions,
+};
 
 pub const DEFAULT_REACH: f64 = 200.0;
 const HISTORY: usize = 64;
@@ -506,6 +513,18 @@ impl PlaceableRays {
         }
     }
 
+    /// The model node of a cast's hit: a contact-world proxy's or a model
+    /// part's. None: a proxy without a model part (a team wall).
+    pub(crate) fn shape_node(&self, shape: u32) -> Option<u32> {
+        if shape & 0x8000_0000 != 0 {
+            return self.with_model_part(shape, |_, _, _, node, _, _, _, _| node);
+        }
+        self.models
+            .iter()
+            .find(|part| part.native_proxy == Some(shape))
+            .map(|part| part.node)
+    }
+
     /// Revisit one enabled native part under the same pose-lock contract
     /// as `for_each_model_part`. Static-world IDs occupy the lower half.
     pub fn with_model_part<R>(
@@ -918,19 +937,23 @@ pub struct SceneRays {
     scene: Arc<CollisionScene>,
     pub(crate) placeables: Arc<PlaceableRays>,
     pub(crate) profiles: Arc<RayProfiles>,
+    /// Where the map allows no placement; none: not known for this map.
+    pub(crate) regions: Option<Arc<PlacementRegions>>,
 }
 
 impl SceneRays {
     /// The map for every script world of a match.
-    pub fn shared(
+    pub(crate) fn shared(
         scene: &Arc<CollisionScene>,
         placeables: &Arc<PlaceableRays>,
         profiles: &Arc<RayProfiles>,
+        regions: Option<Arc<PlacementRegions>>,
     ) -> Arc<dyn MapRays> {
         Arc::new(Self {
             scene: Arc::clone(scene),
             placeables: Arc::clone(placeables),
             profiles: Arc::clone(profiles),
+            regions,
         })
     }
 }
@@ -957,6 +980,32 @@ impl MapRays for SceneRays {
             .find(|&&(id, _)| id == entity)
             .map(|&(_, receiver)| receiver == 0x0E90_0000_0000_002A)
     }
+
+    fn placement_prompt_cast(
+        &self,
+        query: &PlacementPromptCast<'_>,
+    ) -> Option<Option<PlacementHit>> {
+        crate::placement::prompt_cast(self, query)
+    }
+
+    fn placement_prompt_ground(
+        &self,
+        hit: &PlacementHit,
+        radius: f32,
+        allow_no_ground: bool,
+        map_mask: u16,
+    ) -> Option<bool> {
+        crate::placement::prompt_ground(self, hit, radius, allow_no_ground, map_mask)
+    }
+
+    fn placement_prompt_region(&self, start: [f32; 3], end: [f32; 3]) -> Option<Option<[f32; 3]>> {
+        Some(self.regions.as_ref()?.intersect(start, end))
+    }
+
+    fn placement_prompt_attachment(&self, hit: &PlacementHit) -> Option<PlacementPromptAttachment> {
+        crate::placement::prompt_attachment(self, hit)
+    }
+
     fn cast(
         &self,
         caster: Option<u32>,
@@ -1081,13 +1130,22 @@ impl HitShapes {
         }
     }
 
+    /// Whether the body has a hit list here; without one it is its capsule
+    /// ([`HitPose::shapes`]).
+    fn listed(&self) -> bool {
+        match self {
+            Self::Placed(_) => true,
+            Self::Posed { ticks, .. } => ticks.iter().all(|tick| tick.shapes().is_some()),
+        }
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = HitShape> + '_ {
         let (from, to, share): (&[HitShape], &[HitShape], f64) = match self {
             Self::Placed(shapes) => (shapes, shapes, 0.0),
-            Self::Posed { ticks, share } if *share == 0.0 => {
-                (ticks[0].shapes(), ticks[0].shapes(), 0.0)
+            Self::Posed { ticks, share } => {
+                let [from, to] = ticks.each_ref().map(|tick| tick.shapes().unwrap_or(&[]));
+                (from, to, *share)
             }
-            Self::Posed { ticks, share } => (ticks[0].shapes(), ticks[1].shapes(), *share),
         };
         let mix = move |a: f64, b: f64| a + (b - a) * share;
         from.iter().zip(to).map(move |(from, to)| HitShape {
@@ -1100,6 +1158,11 @@ impl HitShapes {
 }
 
 impl TargetPose {
+    /// Whether the body is hit as its capsule, for want of shapes.
+    fn is_capsule(&self) -> bool {
+        !self.shapes.as_ref().is_some_and(HitShapes::listed)
+    }
+
     pub(crate) fn segment(&self) -> [Vec3; 2] {
         let [x, y, z] = self.feet;
         [
@@ -1154,17 +1217,17 @@ impl TargetPose {
         length: f64,
         size: f64,
     ) -> Option<(f64, Option<bool>)> {
-        if self.shapes.is_none() {
-            let [a, b] = self.segment();
-            return capsule_entry_distance(origin, direction, length, a, b, self.radius + size)
-                .map(|distance| (distance, None));
-        }
         // Only a hero the ray can touch is posed.
         if let Some(reach) = self.shapes.as_ref().and_then(HitShapes::reach) {
             let end = std::array::from_fn(|k| origin[k] + direction[k] * length);
             if segment_distance(self.feet, origin, end) > reach + size {
                 return None;
             }
+        }
+        if self.is_capsule() {
+            let [a, b] = self.segment();
+            return capsule_entry_distance(origin, direction, length, a, b, self.radius + size)
+                .map(|distance| (distance, None));
         }
         self.placed()
             .filter_map(|(a, b, radius, critical, fixed)| {
@@ -1185,7 +1248,7 @@ impl TargetPose {
 
     /// How far a point is from the body's surface, 0 inside it.
     pub(crate) fn surface_distance(&self, point: Vec3) -> f64 {
-        if self.shapes.is_none() {
+        if self.is_capsule() {
             let [a, b] = self.segment();
             return (segment_distance(point, a, b) - self.radius).max(0.0);
         }
@@ -2351,6 +2414,7 @@ mod tests {
             crate::hitboxes::HitboxCatalog::load(data.join("game_hitboxes_174.json")).unwrap();
         let pose = catalog.body(ROADHOG).unwrap();
         let rig = HitRig::new(
+            "Roadhog",
             Arc::clone(&pose),
             Arc::clone(&catalog),
             NATIVE_SWITCHES,
@@ -3535,27 +3599,47 @@ mod tests {
         // Switched groups start off; this models a published live model.
         assert!(contacts.switch(0, true));
         let shape_id = contacts.group_shapes(0).start;
-        let scene = CollisionScene::placed_model(
-            &[],
-            Placement {
-                model: 0,
-                group: 0,
-                translation: [0.0; 3],
-                scale: [1.0; 3],
-                rotation: [0.0, 0.0, 0.0, 1.0],
-            },
-        )
-        .unwrap();
+        let scene = || {
+            CollisionScene::placed_model(
+                &[],
+                Placement {
+                    model: 0,
+                    group: 0,
+                    translation: [0.0; 3],
+                    scale: [1.0; 3],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                },
+            )
+            .unwrap()
+        };
         const ENTITY: u32 = 0x8000_0001;
         const PROFILE: u64 = 0x0690_0000_0000_012F;
         const STATIC_PROFILE: u64 = 0x0690_0000_0000_012E;
         let map = SceneRays {
-            scene: Arc::new(scene),
+            scene: Arc::new(scene()),
+            regions: None,
             placeables: Arc::new(PlaceableRays::new(
                 Arc::clone(&contacts),
                 Vec::new(),
                 Vec::new(),
-                Vec::new(),
+                // A hit shape of the same model: no proxy of the contact world.
+                vec![ModelQueryPart {
+                    group: 0,
+                    entity: ENTITY,
+                    part: 1,
+                    node: 23,
+                    category: 0,
+                    frame: ContactFrame::IDENTITY,
+                    scene: scene(),
+                    native: Arc::new(StaticGeometry::Round {
+                        shape: RoundShape::Sphere(Sphere {
+                            center: [0.0, 0.0, 2.0],
+                            radius: 1.0,
+                        }),
+                        mask: u16::MAX,
+                    }),
+                    properties: Some(0),
+                }],
                 vec![(shape_id, ENTITY, 0x1000)],
                 vec![(ENTITY, 0x0E90_0000_0000_002A)],
             )),
@@ -3605,6 +3689,32 @@ mod tests {
         assert_eq!(map.placement_cast(&query).unwrap().unwrap().entity, ENTITY);
         query.profile = Some(STATIC_PROFILE);
         assert_eq!(map.placement_cast(&query).unwrap().unwrap().entity, 0);
+        // The prompt selector names its masks itself; the profile is unread.
+        let mut prompt = PlacementPromptCast {
+            cast: query,
+            segment: [0.0; 3],
+            map_mask: 0x40,
+            body_mask: 0x1081,
+            hit_shapes: false,
+            deny: 5,
+        };
+        let hit = map.placement_prompt_cast(&prompt).unwrap().unwrap();
+        assert_eq!((hit.entity, hit.point), (ENTITY, [0.0, 0.0, 3.0]));
+        assert_eq!((hit.shape, hit.fraction), (shape_id, 0.25));
+        // It met the sphere's side, which is no ground.
+        assert_eq!(
+            map.placement_prompt_ground(&hit, 0.1, true, 0x40),
+            Some(false)
+        );
+        prompt.hit_shapes = true;
+        let hit = map.placement_prompt_cast(&prompt).unwrap().unwrap();
+        assert_eq!((hit.entity, hit.point), (ENTITY, [0.0, 0.0, 1.0]));
+        assert_eq!(map.placeables.shape_node(hit.shape), Some(23));
+        prompt.cast.ignore = &ignore;
+        let hit = map.placement_prompt_cast(&prompt).unwrap().unwrap();
+        assert_eq!((hit.entity, hit.point), (0, [0.0, 0.0, 7.0]));
+        // Regions this map doesn't have are unknown, not free.
+        assert_eq!(map.placement_prompt_region([0.0; 3], [0.0; 3]), None);
         let mut overlap = PlacementOverlap {
             a: [0.0, 0.0, 4.0],
             b: [0.0, 0.0, 4.5],

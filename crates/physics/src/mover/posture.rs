@@ -24,7 +24,7 @@ use lucy_wire::{
 };
 
 const JUMP_LATCH: u32 = 0x1;
-pub(crate) const CROUCHED: u32 = 0x2;
+pub const CROUCHED: u32 = 0x2;
 pub(crate) const JUMPED: u32 = 0x4;
 pub(crate) const FELL: u32 = 0x8;
 const REAL_JUMP: u32 = 0x400;

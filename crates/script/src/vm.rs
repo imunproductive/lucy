@@ -30,10 +30,13 @@ mod nodes;
 mod pets;
 mod pickups;
 pub mod placement;
+mod placement_probes;
+pub mod placement_prompt;
 mod play;
 mod pools;
 mod presenter;
 mod rays;
+mod recall;
 mod residency;
 mod scopes;
 mod shockwave;
@@ -623,14 +626,15 @@ pub fn listed_relation(
                 .and_then(|body| body.movement_parent)
                 .unwrap_or(0),
         ),
-        EntityRelation::Controller => bodies
-            .iter()
-            .find(|body| body.entity == entity)
-            .map_or_else(|| by_controller().map(|_| entity), |body| body.controller),
-        EntityRelation::CurrentPossessor => {
-            bodies.iter().find(|body| body.entity == entity)?.controller
+        EntityRelation::Controller
+        | EntityRelation::CurrentPossessor
+        | EntityRelation::PossessedBody => {
+            let (controller, body) = match bodies.iter().find(|body| body.entity == entity) {
+                Some(body) => (body.controller, body.entity),
+                None => (Some(entity), by_controller()?.entity),
+            };
+            relation.possession(entity, controller, Some(body))
         }
-        EntityRelation::PossessedBody => by_controller().map(|body| body.entity),
         EntityRelation::Owner => owner_of()?.0.controller,
         EntityRelation::Shooter => match owner_of() {
             Some((body, true)) => Some(body.entity),
@@ -713,6 +717,38 @@ pub trait MapRays: fmt::Debug + Send + Sync {
         _end: [f32; 3],
         _filter: lucy_physics::contact::world::SceneFilter,
     ) -> Option<Option<[f32; 3]>> {
+        None
+    }
+
+    fn placement_prompt_cast(
+        &self,
+        _query: &placement_prompt::PlacementPromptCast<'_>,
+    ) -> Option<Option<placement::PlacementHit>> {
+        None
+    }
+
+    fn placement_prompt_ground(
+        &self,
+        _hit: &placement::PlacementHit,
+        _radius: f32,
+        _allow_no_ground: bool,
+        _map_mask: u16,
+    ) -> Option<bool> {
+        None
+    }
+
+    fn placement_prompt_region(
+        &self,
+        _start: [f32; 3],
+        _end: [f32; 3],
+    ) -> Option<Option<[f32; 3]>> {
+        None
+    }
+
+    fn placement_prompt_attachment(
+        &self,
+        _hit: &placement::PlacementHit,
+    ) -> Option<placement_prompt::PlacementPromptAttachment> {
         None
     }
 }
@@ -987,6 +1023,54 @@ pub trait World {
     /// has no map, and a cast is a gap.
     fn map_rays(&self) -> Option<&dyn MapRays> {
         None
+    }
+
+    /// The native placement search starts from the selected body's view.
+    fn placement_prompt_frame(
+        &self,
+        _site: Site,
+        _entity: u32,
+    ) -> Option<placement_prompt::PlacementPromptFrame> {
+        None
+    }
+
+    /// The map's real kill plane and flagged component-6 damage volumes.
+    fn placement_prompt_region(
+        &self,
+        _site: Site,
+        start: [f32; 3],
+        end: [f32; 3],
+    ) -> Option<Option<[f32; 3]>> {
+        self.map_rays()?.placement_prompt_region(start, end)
+    }
+
+    fn placement_prompt_ground(
+        &self,
+        _site: Site,
+        hit: &placement::PlacementHit,
+        radius: f32,
+        allow_no_ground: bool,
+        map_mask: u16,
+    ) -> Option<bool> {
+        self.map_rays()?
+            .placement_prompt_ground(hit, radius, allow_no_ground, map_mask)
+    }
+
+    /// A static-map hit has no attachment frame. Entity hits require the
+    /// world's genuine component-1 transform and model subpart metadata.
+    fn placement_prompt_attachment(
+        &self,
+        _site: Site,
+        hit: &placement::PlacementHit,
+    ) -> Option<placement_prompt::PlacementPromptAttachment> {
+        if hit.entity != 0 {
+            return self.map_rays()?.placement_prompt_attachment(hit);
+        }
+        Some(placement_prompt::PlacementPromptAttachment {
+            point: hit.point,
+            entity: 0,
+            attachment: 0,
+        })
     }
 
     /// Whether `entity` exists; None: unknown. By default the bodies the
@@ -1783,19 +1867,31 @@ pub struct AiMoveRequest {
     pub target: [f64; 3],
 }
 
-/// A movement of the body's own that the graphs start and the mover carries out
-/// ([`Component::take_motions`]). No Python reference modelled these; the
-/// meaning of the authored values is an assumption, recorded at each node.
+/// Native movement actions handed from the authored graphs to the mover
+/// ([`Component::take_motions`]). State movement rows use their own API.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Motion {
-    /// Tracer's Blink (`STU_A807207A`): `distance` metres along the movement
-    /// input over `seconds`.
-    Dash { distance: f64, seconds: f64 },
-    /// Recall's rewind (`STU_41B3FC2B`) began: back along the last `seconds`
-    /// of the path over `duration` seconds.
-    Rewind { seconds: f64, duration: f64 },
-    /// The rewind state ended: finished (the path is done) or aborted.
-    EndRewind { finished: bool },
+    /// C3C810's kind4 ACTION, identified by its full owner start frame.
+    Blink {
+        key: lucy_physics::mover::MoveKey,
+        start_frame: u32,
+        config: lucy_physics::mover::blink::Blink,
+    },
+    /// The recorder state begins. Its samples stay when it ends and go on
+    /// when it begins again.
+    Record {
+        key: lucy_physics::mover::MoveKey,
+        config: lucy_physics::mover::recorder::Recording,
+    },
+    /// The recorder's instance is gone, its samples with it.
+    EndRecord { key: lucy_physics::mover::MoveKey },
+    /// Recall uses the referenced recorder's cursor and authored easing.
+    Rewind {
+        key: lucy_physics::mover::MoveKey,
+        config: lucy_physics::mover::recorder::RewindConfig,
+    },
+    /// 7FE0E0 reevaluates the authored lookback on either kind of end.
+    EndRewind { seconds: f32 },
     /// An element of a velocity action (`STU_FF3471E9`) for the next pose.
     Velocity(VelocityElement),
 }
@@ -1936,6 +2032,14 @@ pub enum StateKind {
         frozen: u8,
         result: placement::PlacementResult,
     },
+    /// Nonlanding placement: native frozen byte and three preview outputs.
+    PlacementPrompt {
+        frozen: u8,
+    },
+    /// Mei's native scalar extents/height probes, retained as f32 bits.
+    PlacementProbe {
+        values: [u32; 4],
+    },
     /// The view limits around a facing (`STU_9935FBC8`,
     /// `vm/view_limits.rs`): the f32 bits of its yaw, pitch, least yaw,
     /// least pitch, greatest yaw and greatest pitch, in radians.
@@ -2034,6 +2138,8 @@ pub enum StateKind {
     /// An AI movement state (`STU_ECAEE401`): the point its move goal names
     /// for the server's walker, in [`Component::ai_move_requests`].
     AiMove,
+    /// `CF950CB5`: native 10 Hz movement recorder, with its output handle.
+    Recorder,
     /// Recall's rewind (`STU_41B3FC2B`): finishes after its duration; its
     /// begin and end are [`Motion`]s for the mover. Its frames carry when it
     /// ends (ms) and the frames of history it rewinds along.
@@ -3020,6 +3126,7 @@ impl Component {
             reads: Vec::new(),
             foreign_reads: Vec::new(),
             parameters: None,
+            variable_override: None,
             candidate: candidate.cloned(),
             weapon_source: None,
             sender: None,
@@ -3546,6 +3653,13 @@ impl Component {
         })
     }
 
+    /// The direction a running AI aim state (`STU_E88BA88B`) holds the body
+    /// to: its `m_EDA78B80`. [INFERENCE] from the data: where the AI heroes'
+    /// graphs compute it, it is a target minus their eye or their own place.
+    pub fn ai_facing(&self) -> Option<[f64; 3]> {
+        self.machine.ai_facings.values().next().copied()
+    }
+
     /// The running AI movement states' points to walk to, for the walker
     /// ([`AiMoveRequest`]); a state's point goes once the walker reported
     /// the walk over, and comes back when its input plug asks again.
@@ -3561,7 +3675,13 @@ impl Component {
             .collect()
     }
 
-    /// The dashes and rewinds begun or ended since the last call, in order,
+    /// Native movement events awaiting the mover. The authoritative health
+    /// history hook inspects Recall after its authored on-begin graph ran.
+    pub fn pending_motions(&self) -> &[Motion] {
+        &self.machine.motions
+    }
+
+    /// The movements of its own begun or ended since the last call, in order,
     /// for the mover.
     pub fn take_motions(&mut self) -> Vec<Motion> {
         std::mem::take(&mut self.machine.motions)
@@ -4068,8 +4188,13 @@ struct Machine {
     grapples: BTreeMap<StateKey, grapple::Cast>,
     /// The running AI movement states' points to walk to ([`AiMoveRequest`]).
     ai_moves: BTreeMap<StateKey, [f64; 3]>,
+    /// The running AI aim states' directions ([`Component::ai_facing`]).
+    ai_facings: BTreeMap<StateKey, [f64; 3]>,
     /// The running HeroSelect states' hero limits (`vm/hero_select.rs`).
     hero_selects: BTreeMap<StateKey, hero_select::HeroLimits>,
+    /// The recorders begun in the instances that run, ended or not; the
+    /// mover owns their samples.
+    recorders: BTreeMap<StateKey, lucy_physics::mover::MoveKey>,
     /// Motions started or ended since the mover took them.
     motions: Vec<Motion>,
     /// The auras of ApplyAura states that run here, by who applied them
@@ -5222,7 +5347,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         config: &Json,
         watcher: Option<StateKey>,
     ) -> Option<Value> {
-        self.evaluate_as(id, node, config, watcher, false)
+        self.evaluate_as(id, node, config, watcher, false, None)
     }
 
     /// The value an assignment reads ([`expr::evaluate_value`]).
@@ -5233,7 +5358,20 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         config: &Json,
         watcher: Option<StateKey>,
     ) -> Option<Value> {
-        self.evaluate_as(id, node, config, watcher, true)
+        self.evaluate_as(id, node, config, watcher, true, None)
+    }
+
+    /// A native's temporary ForCode input is a scoped instance-variable
+    /// value, not a message parameter or a write that wakes graph watches.
+    fn evaluate_with_variable(
+        &mut self,
+        id: u16,
+        node: &Node,
+        config: &Json,
+        variable: Variable,
+        value: Value,
+    ) -> Option<Value> {
+        self.evaluate_as(id, node, config, None, false, Some((variable, &value)))
     }
 
     fn evaluate_as(
@@ -5243,6 +5381,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         config: &Json,
         watcher: Option<StateKey>,
         assignment: bool,
+        variable_override: Option<(Variable, &Value)>,
     ) -> Option<Value> {
         let site = self.site(id, node);
         let mut context = InstanceContext {
@@ -5253,6 +5392,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             reads: Vec::new(),
             foreign_reads: Vec::new(),
             parameters: self.parameters.as_deref(),
+            variable_override,
             candidate: self.candidate.clone(),
             weapon_source: None,
             sender: self.sender,
@@ -5796,6 +5936,7 @@ struct InstanceContext<'a, W: ?Sized> {
     /// Other entities' variables read (entity, id).
     foreign_reads: Vec<(u32, u32)>,
     parameters: Option<&'a Variables>,
+    variable_override: Option<(Variable, &'a Value)>,
     /// Answers every parameter read when set: a `CycleIndex` candidate, a
     /// filter's ([`expr::Context::bind_candidate`]).
     candidate: Option<Value>,

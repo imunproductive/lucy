@@ -1,6 +1,7 @@
 //! What the tests of dependent crates need of a mover's inside, for the
-//! tests that need a match's scene: a state the client predicted, and the
-//! replay of the Python corpus beside its two references.
+//! tests that need a match's scene: a state the client predicted, the
+//! replay of the Python corpus beside its two references, and Tracer's Blink
+//! from the native solver's inputs.
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -11,6 +12,7 @@ use lucy_wire::{
 
 use super::{
     Mover,
+    blink::{self, Blink},
     ground::ProbePose,
     kinematics::{self, Ground, MotionInput, VelocityStep},
     modifiers::{
@@ -20,12 +22,58 @@ use super::{
     settings::MoverSettings,
 };
 use crate::{
+    ai_cells::AiCells,
     collision::index::TriangleIndex,
     contact::{
-        math::{TINY, add, dot, normalize, scale, sub},
+        body::CharacterBody,
+        cache::CapsulePose,
+        math::{TINY, Vec3, add, dot, normalize, scale, sub},
         world::ContactWorld,
     },
 };
+
+/// What the client's Blink solver (B61930) took in one call: the capsule's
+/// centre, the feet, the view's forward, the throttle and the movement
+/// flags.
+#[derive(Clone, Copy)]
+pub struct BlinkInput {
+    pub origin: Vec3,
+    pub feet: Vec3,
+    pub forward: Vec3,
+    pub throttle: Vec3,
+    pub flags: u32,
+}
+
+/// The feet at the end of Tracer's Blink (`0024`'s nine authored numbers)
+/// from `input`, as the client's solver returns them.
+pub fn tracer_blink(world: &Arc<ContactWorld>, cells: &AiCells, input: BlinkInput) -> Vec3 {
+    let body = CharacterBody::new(
+        Arc::clone(world),
+        CapsulePose {
+            position: input.origin,
+            radius: 0.5,
+            top: 1.0,
+        },
+        0x08,
+    );
+    let config = Blink {
+        values: [7.5, 0.7, 0.1, 1.0, 1.5, 1.0, 1.0, 1.0, 1.0],
+        target: None,
+        heading: None,
+    };
+    let frame = blink::Frame {
+        feet: input.feet,
+        flags: input.flags,
+        query_category: 8,
+        forward: input.forward,
+        throttle: input.throttle,
+        stand_height: 2.0,
+        circle_radius: 0.45,
+        circle_rays: 8,
+        slope_degrees: 45.0,
+    };
+    blink::solve(&body, Some(cells), config, frame).unwrap()
+}
 
 /// The flags of a body at rest whose pitch was held (`0x200000`) and which
 /// has jumped before (`0x400`).

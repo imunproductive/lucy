@@ -19,10 +19,10 @@ use crate::{
     timeline::FRAME_MS,
     vitals::{HealthScope, PoolKind, SharedVitals},
     vm::{
-        AiMoveRequest, AuraChange, BodyEffects, BodyMove, CombatMod, Component, HealthChange,
-        InitFault, Knockback, MAX_INIT_WORK, MapRays, Motion, PlayRequest, RaisedCriteria,
-        RevivePlacement, Scaled, SeenBodies, ShotEvent, Site, Snapshot, TargetCandidate,
-        TargetTagEffect, Unknowns, VoiceRequest, World, body_roots,
+        AiMoveRequest, AuraChange, BodyEffects, BodyMove, CombatMod, Component, GameMessage,
+        HealthChange, InitFault, Knockback, MAX_INIT_WORK, MapRays, Motion, PlayRequest,
+        RaisedCriteria, RevivePlacement, Scaled, SeenBodies, ShotEvent, Site, Snapshot,
+        TargetCandidate, TargetTagEffect, Unknowns, VoiceRequest, World, body_roots,
     },
     voice_lines::{VoiceLine, VoiceState},
     weapons::DamageTags,
@@ -204,6 +204,9 @@ pub struct BotWorld {
     pub knockbacks: Vec<Knockback>,
     /// Body placements requested by the graphs, routed by the room to their targets.
     pub body_moves: Vec<BodyMove>,
+    /// The game messages its graphs sent other entities since the match
+    /// last took them ([`World::send_message`]).
+    pub outbox: Vec<GameMessage>,
     /// The statuses and combat modifiers its states hold.
     pub effects: BodyEffects,
     /// The tags its own states add and suppress (Biotic Grenade's enemy
@@ -265,6 +268,29 @@ impl World for BotWorld {
 
     fn move_body(&mut self, _site: Site, body_move: BodyMove) -> bool {
         self.body_moves.push(body_move);
+        true
+    }
+
+    /// As a player's body ([`crate::player::PlayerWorld`]): its messages to
+    /// other entities wait for the match. The Chain Hook's victim graph
+    /// `01C9` tells the hooker (`#40`) the pull is over with `00C6` (rid3,
+    /// at its MoveTo's end) and `01B3`, which end Roadhog's `01C8`.
+    fn send_message(
+        &mut self,
+        source: Site,
+        target: u32,
+        message: u64,
+        parameters: &Variables,
+    ) -> bool {
+        if source.entity != self.entity {
+            return false;
+        }
+        self.outbox.push(GameMessage {
+            sender: self.entity,
+            target,
+            message,
+            parameters: parameters.clone(),
+        });
         true
     }
 
@@ -883,6 +909,7 @@ impl BotBody {
             aura_changes: Vec::new(),
             knockbacks: Vec::new(),
             body_moves: Vec::new(),
+            outbox: Vec::new(),
             effects: BodyEffects::default(),
             target_tags: TargetTags::default(),
             map_rays: spawn.map_rays.cloned(),
@@ -1016,6 +1043,12 @@ impl BotBody {
             .map_err(Into::into)
     }
 
+    /// The game messages the graphs sent other entities since the last
+    /// call, in order.
+    pub fn take_messages(&mut self) -> Vec<GameMessage> {
+        std::mem::take(&mut self.world.outbox)
+    }
+
     /// Body placements the graphs requested since the last call, in order.
     pub fn take_body_moves(&mut self) -> Vec<BodyMove> {
         std::mem::take(&mut self.world.body_moves)
@@ -1069,6 +1102,16 @@ impl BotBody {
             return None;
         }
         self.component.ai_move_requests().into_iter().next()
+    }
+
+    /// The direction its firing behavior holds the body to
+    /// ([`Component::ai_facing`]): `0B92` pos6 the aim it started with,
+    /// while the body stands at its place; none on its way back there.
+    pub fn facing(&self) -> Option<[f64; 3]> {
+        if self.component.owner_dead() {
+            return None;
+        }
+        self.component.ai_facing()
     }
 
     /// The walker's report that the walk to `goal` ended at world tick
@@ -1827,6 +1870,82 @@ mod tests {
         assert!(!bot.due_by(103));
     }
 
+    /// The Chain Hook's shape: a graph another body played on the bot
+    /// names its player (`#40`, its start entry's `m_B60ABDA4`) and sends
+    /// him a message (`01C9` rid3 sends `00C6` to `#40` as its pull ends,
+    /// which Roadhog's `01C8` waits for). The message waits for the match,
+    /// from the bot to him, once.
+    #[test]
+    fn a_graph_played_on_the_bot_sends_its_player_a_message_through_the_match() {
+        const VICTIM: u32 = 43;
+        const HOOKER: u32 = 0xa000_0101;
+        const PULLED: u64 = 0x0240_0000_0000_00c6;
+        let player = json!({"$":"STUConfigVarDynamic","m_identifier":40});
+        let victim = graph(
+            VICTIM,
+            vec![
+                node(
+                    0,
+                    "STU_BB4AC733",
+                    None,
+                    json!({"m_B60ABDA4":player, "m_outPlug":plug(1, "m_inPlug")}),
+                ),
+                node(
+                    1,
+                    "STUStatescriptActionSendGameMessage",
+                    None,
+                    json!({
+                        "m_targets":player,
+                        "m_gameMessage":{"$":"STUConfigVarGameMessage",
+                            "m_gameMessage":format!("0x{PULLED:016X}")},
+                    }),
+                ),
+            ],
+            json!([]),
+            json!([0]),
+        );
+        let graphs = Arc::new(
+            GraphStore::from_json(
+                &serde_json::to_vec(&json!({
+                    "version":1,"graphs":[victim],"bodies":{},"missing":[],
+                    "entities":{format!("0x{BODY:016X}"):{
+                        "hero":null,"name":"Hooked bot","manager":null,"weapons":[],
+                        "graphs":[],"ai_weapon_buttons":{}
+                    }}
+                }))
+                .unwrap(),
+            )
+            .unwrap(),
+        );
+        let mut bot = BotBody::start(graphs, spawn(None), Unknowns::Refuse).unwrap();
+        let request = PlayRequest {
+            target: ENTITY,
+            graph: VICTIM,
+            variables: Variables::new(),
+            creator: HOOKER,
+            parameters: Vec::new(),
+            policy: 0,
+            caller: HOOKER,
+            site: Site {
+                entity: HOOKER,
+                instance: 1,
+                graph: 0x01c8,
+                node: Some(14),
+            },
+        };
+        assert!(bot.play_script(101, &request).unwrap());
+        assert_eq!(
+            bot.take_messages(),
+            [GameMessage {
+                sender: ENTITY,
+                target: HOOKER,
+                message: PULLED,
+                parameters: Variables::new(),
+            }]
+        );
+        assert_eq!(bot.take_messages(), []);
+    }
+
     #[test]
     fn a_nameplate_instance_takes_the_bots_name_as_its_text() {
         let graphs = graphs();
@@ -2309,6 +2428,43 @@ mod tests {
         );
         assert_eq!(bot.world.position(ENTITY), [4.0, 5.0, 6.0]);
         assert_eq!(bot.world.owner_position, Some([4.0, 5.0, 6.0]));
+    }
+
+    /// `0B92`: pos7 and pos11 save the place and aim it starts with; pos10
+    /// has it walk back there (pos22) from more than 0.4 m away, and hold
+    /// that aim (pos6) once it is back, whichever way it came.
+    #[test]
+    #[ignore = "requires the derived game data's bot graph bundle"]
+    fn a_firing_bot_pulled_away_walks_back_and_faces_as_before() {
+        let data = lucy_testkit::runtime_dir().join("data");
+        let graphs =
+            Arc::new(GraphStore::load_runtime(&data, "game_graphs_bots_174.json.gz").unwrap());
+        let home = [0.0, 0.0, 3.0];
+        let mut bot = BotBody::start(
+            graphs,
+            BotSpawn {
+                yaw: 16_384,
+                ..spawn(Some(home))
+            },
+            Unknowns::Tolerate,
+        )
+        .unwrap();
+        let mut frame = 100;
+        let mut stand = |bot: &mut BotBody, position, yaw, frames| {
+            bot.positioned(position, yaw);
+            for _ in 0..frames {
+                frame += 1;
+                assert!(bot.advance_live(frame, Some(position)).unwrap());
+            }
+            (bot.move_goal().map(|goal| goal.target), bot.facing())
+        };
+        let aim = Some(crate::expr::aim([16_384, 0]));
+        // pos8 waits 0.5 s (32 frames) before it saves them.
+        assert_eq!(stand(&mut bot, home, 16_384, 40), (None, aim));
+        // Pulled 5 m off and turned about.
+        let away = [5.0, 0.0, 3.0];
+        assert_eq!(stand(&mut bot, away, -16_384, 5), (Some(home), None));
+        assert_eq!(stand(&mut bot, home, -16_384, 5), (None, aim));
     }
 
     /// Every authored Range spawner must start without diagnostics and

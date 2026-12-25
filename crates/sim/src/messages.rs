@@ -2,8 +2,8 @@
 //! one path for every sender (match.py `queue_body_message`,
 //! `deliver_body_messages`): the players' and AI heroes' bodies and
 //! controllers, the mode graph (and the match flow in its place), the map's
-//! placed scripts and the Biotic Fields send; those and the Training Bots
-//! take.
+//! placed scripts, the Biotic Fields and the Training Bots (to an entity
+//! they name: `lucy_script::bot::BotWorld`) send; those take.
 //!
 //! A message names one entity, or every entity
 //! ([`lucy_script::mode::EVERY_ENTITY`]: a `STU_1D719351` target with its

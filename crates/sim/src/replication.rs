@@ -32,7 +32,7 @@ use crate::{
     },
     placed_script::{MadeView, PlacedFrame, PlacedViews},
     pools::FALLBACK_POOLS,
-    projectile_flight::{FlightEnd, ProjectileFlight},
+    projectile_flight::{FlightEnd, ProjectileFlight, ProjectileImpactCreation},
     projectiles::{
         FieldCopies, FieldDeliver, FieldDelivery, FiredProjectile, OwnerProjectiles,
         ProjectileActorKey, ProjectileDelivery, ProjectileEvent, ProjectileLeases, ProjectileToken,
@@ -251,6 +251,15 @@ const RECORD_TAIL_MS: u32 = 250;
 /// actual modifier projection, not a hero, ability flag, graph membership
 /// or guessed timer: Charge's fire-and-forget ability already has no running
 /// flag while its authored wind-up still replaces movement input.
+///
+/// A movement recorder (`STU_CF950CB5`, Recall's `001A` st4) samples the
+/// movement time of component 28, which his client's prediction does not
+/// advance: without records Recall has no path to go back along
+/// (TracerMovement.md). Its rewind (`STU_41B3FC2B`, st0), which begins in
+/// the frame the recorder ends, writes only that component on his client:
+/// his predicted mover follows the records, and shows again when the
+/// rewind ends. Without them it stood still, and the view jumped back to
+/// it.
 pub(crate) fn server_shows_owner_movement(
     snapshot: &Snapshot,
     graphs: &GraphStore,
@@ -260,7 +269,7 @@ pub(crate) fn server_shows_owner_movement(
     if modifiers.is_some_and(|modifiers| modifiers.scalars.values().any(Modifier::replaces_input)) {
         return true;
     }
-    const REGISTRATION: &str = "STU_4773DA56";
+    const READERS: [&str; 3] = ["STU_4773DA56", "STU_CF950CB5", "STU_41B3FC2B"];
     snapshot.instances.values().any(|instance| {
         let Some(graph) = graphs.graph(instance.graph) else {
             return false;
@@ -272,7 +281,7 @@ pub(crate) fn server_shows_owner_movement(
             .any(|(&raw, _)| {
                 graph
                     .state(usize::from(raw))
-                    .is_some_and(|node| node.class == REGISTRATION)
+                    .is_some_and(|node| READERS.contains(&node.class.as_str()))
             })
     })
 }
@@ -1109,23 +1118,12 @@ impl BodyScript {
             projectile.pellets
         );
         let token = match (&mut self.projectiles, definition) {
-            (Some(projectiles), Some(definition)) if projectile.leased => {
-                match (projectile.field, projectile.spawn) {
-                    (true, _) => {
-                        projectiles.admit_field(projectile.shot, definition, bound, projectile.feet)
-                    }
-                    (false, Some(_)) => {
-                        projectiles.admit_spawning(projectile.shot, definition, bound)
-                    }
-                    (false, None) => projectiles.admit_volley(
-                        projectile.shot,
-                        definition,
-                        bound,
-                        projectile.projectiles,
-                    ),
-                }
-                .map(|token| (token, definition))
+            (Some(projectiles), Some(definition)) if projectile.leased => if projectile.field {
+                projectiles.admit_field(projectile.shot, definition, bound, projectile.feet)
+            } else {
+                projectiles.admit_volley(projectile.shot, definition, bound, projectile.projectiles)
             }
+            .map(|token| (token, definition)),
             (_, Some(definition)) if projectile.server_shown => {
                 self.server_shots += 1;
                 Some((ProjectileToken::server(self.server_shots), definition))
@@ -1157,6 +1155,17 @@ impl BodyScript {
         let lift = projectile.lift;
         let leased = projectile.leased;
         let expiry = projectile.expiry_volley;
+        // Every physical projectile leaves its own entity where it lands;
+        // the Biotic Field keeps its own path (`projectiles::FieldCopies`).
+        let impact_spawn = projectile
+            .spawn
+            .filter(|_| !projectile.field)
+            .map(|recipe| ProjectileImpactCreation {
+                recipe,
+                hero: self.projectile_birth.hero,
+                team: self.projectile_birth.team,
+                owner: self.projectile_birth.owner,
+            });
         let mut launch = |index, direction, ballistics, expiry| {
             let Some(mut flight) = ProjectileFlight::new(
                 ballistics,
@@ -1183,6 +1192,9 @@ impl BodyScript {
             if let Some((captured_entity, volley)) = expiry {
                 flight.set_expiry_volley(volley, entity.unwrap_or(captured_entity), shot.frame);
             }
+            if let Some(impact) = &impact_spawn {
+                flight.set_impact_spawn(impact.clone());
+            }
             self.flights.push(PhysicalProjectile {
                 token: token.map(|(token, _)| token),
                 shot,
@@ -1208,7 +1220,7 @@ impl BodyScript {
         if token.is_some() && self.runtime.projectile_output_due(&shot) {
             self.output_birth = true;
         }
-        if let Some((token, definition)) = token.filter(|_| projectile.spawn.is_none()) {
+        if let Some((token, definition)) = token.filter(|_| !projectile.field) {
             let entities = if leased {
                 (0..projectile.projectiles)
                     .map(|index| {
@@ -4334,6 +4346,7 @@ impl WorldDelivery {
                 scene.shared_graphs(),
                 self.owner,
                 viewer.team,
+                self.ai.is_some(),
                 scene.heroes(),
                 tick,
             )
@@ -7350,7 +7363,7 @@ impl WorldDelivery {
                             instance: request.instance,
                             raw_state: request.raw_state,
                             node_rid: request.node_rid,
-                            activation: request.activation,
+                            activation: u32::from(request.activation),
                         },
                         priority: request.priority,
                         start_frame: Some(request.start_frame),
@@ -7366,7 +7379,7 @@ impl WorldDelivery {
                         request.instance == key.instance
                             && request.raw_state == key.raw_state
                             && request.node_rid == key.node_rid
-                            && request.activation == key.activation
+                            && u32::from(request.activation) == key.activation
                     })
                     .expect("a native completion belongs to a held state");
                 // Retired rows may still produce native hook results.
@@ -7863,16 +7876,22 @@ fn hero_vitals(scene: &PreparedScene, hero: u64) -> Vitals {
         .vitals()
 }
 
-/// Hand a body's new dashes, rewinds and velocity actions to its mover;
-/// they run from the next pose on (`lucy_physics::mover::motion`,
+/// Hand a body's new Blinks, recorders, rewinds and velocity actions to its
+/// mover; they run from the next pose on (`lucy_physics::mover::motion`,
 /// [`Mover::act_on_velocity`]). Players', AI heroes' and training bots'
 /// bodies alike ([`crate::bots::Bot::start_motions`]).
 pub(crate) fn start_motions(mover: &mut Mover, motions: Vec<Motion>, dt: f64) {
     for motion in motions {
         match motion {
-            Motion::Dash { distance, seconds } => mover.dash(distance, seconds),
-            Motion::Rewind { seconds, duration } => mover.rewind(seconds, duration, dt),
-            Motion::EndRewind { finished } => mover.end_rewind(finished),
+            Motion::Blink {
+                key,
+                start_frame,
+                config,
+            } => mover.blink(key, start_frame, config),
+            Motion::Record { key, config } => mover.start_recording(key, config, dt),
+            Motion::EndRecord { key } => mover.end_recording(key),
+            Motion::Rewind { key, config } => mover.rewind(key, config, dt),
+            Motion::EndRewind { seconds } => mover.end_rewind(seconds),
             Motion::Velocity(element) => mover.act_on_velocity(element),
         }
     }

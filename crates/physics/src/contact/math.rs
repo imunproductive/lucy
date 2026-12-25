@@ -71,6 +71,28 @@ pub(crate) fn native_normalize(vector: Vec3) -> Vec3 {
     scale(vector, native_rsqrt(dot(vector, vector)))
 }
 
+/// B61930/A61DEF0/503B30 refine RSQRTPS in this different operand order.
+/// Do not replace the half-form used by the existing scene/contact kernels.
+pub(crate) fn native_rsqrt_three(value: f32) -> f32 {
+    let estimate = lucy_simd::reciprocal_sqrt_estimate(value);
+    (3.0 - (estimate * estimate) * value) * (estimate * 0.5)
+}
+
+pub(crate) fn native_normalize_three(vector: Vec3) -> Vec3 {
+    scale(vector, native_rsqrt_three(dot(vector, vector)))
+}
+
+/// 4F3520/4F2610 and A61D4F0 seed with correctly rounded SQRT/division,
+/// not RSQRTPS. This is also the metric used by recorder BA0650/BA0EC0.
+pub(crate) fn native_length_sqrt(vector: Vec3) -> f32 {
+    let squared = dot(vector, vector);
+    if squared <= 1.175_494_4e-36 {
+        return 0.0;
+    }
+    let inverse = 1.0 / squared.sqrt();
+    squared * ((3.0 - squared * (inverse * inverse)) * (inverse * 0.5))
+}
+
 pub fn rotate([x, y, z, w]: [f32; 4], vector: Vec3) -> Vec3 {
     let xyz = [x, y, z];
     let t = add(scale(vector, w), cross(xyz, vector));

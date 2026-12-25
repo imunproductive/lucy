@@ -14,10 +14,7 @@ use crate::{
     instance::RETAIL_QUANTA,
     others::ObserverActivity,
     pools::{BODY_GRAPH, FALLBACK_POOLS, HealthPools},
-    projectiles::{
-        ProjectileLeases, local_prediction, predicted_sync, projectiles_per_shot,
-        spawned_definitions,
-    },
+    projectiles::{ProjectileLeases, local_prediction, predicted_sync, projectiles_per_shot},
     replication::{BodyStep, OwnerBodyRuntime, RESPAWN_READY, hero_setting_variables},
     scene::target_tags_component,
     weapon_spread::{fan_directions, lifted, ring_directions, shot_directions, shot_seed},
@@ -47,7 +44,8 @@ use lucy_script::{
     voice_lines::VoiceLine,
     weapons::{
         ActorRadii, DamageTags, ExpiryVolley, HitDefinition, ProjectileBallistics,
-        contact_map_radius, launch_direction, launch_lift, pellet_fan, pellet_rings, ray_profile,
+        ProjectileImpactSpawn, contact_map_radius, launch_direction, launch_lift, pellet_fan,
+        pellet_rings, ray_profile,
     },
     wire::{Value, Variables},
 };
@@ -379,6 +377,7 @@ impl PlayerBodyFactory {
             respawn_counter,
             counts_respawn: counted.is_some() && respawn_counter,
             pose,
+            recall_vitals: None,
         };
         runtime.log_assumptions();
         Ok(runtime)
@@ -522,6 +521,8 @@ pub struct PlayerBodyRuntime {
     counts_respawn: bool,
     /// The body's live gameplay pose ([`crate::model_pose::body`]).
     pose: Option<crate::model_pose::body::BodyPose>,
+    /// The body's health while a movement recorder runs, which Recall restores.
+    recall_vitals: Option<recall::RecallVitals>,
 }
 
 impl PlayerBodyRuntime {
@@ -626,6 +627,7 @@ impl PlayerBodyRuntime {
         self.world.movement_fresh = fresh;
         if fresh {
             self.world.movement = pose;
+            self.record_recall_health();
         }
         // The native relationship is the mover's current parent even
         // when a timer-only advance retains the previous movement sample.
@@ -751,6 +753,8 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         }
         self.frame = command.frame;
         self.tick_pose(command.frame, mover);
+        self.record_recall_health();
+        self.apply_recall_health_motions(mover)?;
         self.log_assumptions();
         Ok(())
     }
@@ -807,6 +811,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
     /// bot. Clearing it on revival lets `01CB` end its death-camera subgraph
     /// and `0C8E` return to its living path, on the existing instances.
     fn health_changed(&mut self) -> io::Result<()> {
+        self.record_recall_health();
         for (variable, value) in self.world.vitals.health_variables() {
             self.component
                 .set_entity_variable(variable, Value::Float(value), &mut self.world)
@@ -1214,27 +1219,51 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                             .definition
                             .and_then(|definition| self.leases.entity(definition, shot.frame, 0))
                             .is_some();
-                    // The entity it leaves (projectiles.py `fired`): the
-                    // Biotic Field canister leaves its field at the
-                    // shooter's feet whatever its arc does.
-                    let spawn = spawned_definitions(node).first().copied();
+                    // The entity it leaves where it lands, as this state
+                    // evaluates it now: the Biotic Field canister's field,
+                    // Torbjörn's turret, the Steel Trap.
+                    let site = Site {
+                        entity: shot.entity,
+                        instance: shot.instance,
+                        graph: shot.graph,
+                        node: Some(node.pos),
+                    };
+                    let spawn = ProjectileImpactSpawn::from_authored(
+                        node.field("m_49CBA3BC").unwrap_or(&Json::Null),
+                        site,
+                        &mut evaluate,
+                    )
+                    .inspect_err(|error| {
+                        log_assumption(
+                            shot.graph,
+                            Some(node.pos),
+                            &error.to_string(),
+                            "unsupported impact spawn; projectile not launched",
+                        );
+                    })
+                    .ok()?
+                    .map(Arc::new);
                     // A networked volley the client doesn't shoot itself:
                     // the server flies its authored projectile count and
                     // shows the complete list to every client. Its Volley
                     // waits for the server's shot record
                     // (`projectiles::ServerCopies`; beyond Python), whether
-                    // it deals damage where it hits or its entity does
+                    // it deals damage where it hits, its entity does
                     // something on its own graphs (the healing Biotic Orb
-                    // `10E4` rid18, `crate::spawned`).
+                    // `10E4` rid18, `crate::spawned`), or it leaves an
+                    // entity where it lands (Orisa's barrier `0BD7` pos1,
+                    // the Steel Trap `09BA` pos7, the lamp `1761` pos21).
                     let server_shown = !leased
                         && node.is_networked()
                         && !local_prediction(node)
-                        && ballistics.definition.is_some()
-                        && spawn.is_none();
+                        && ballistics.definition.is_some();
                     if !leased && !server_shown && !ballistics.damaging() {
                         return None;
                     }
-                    let field = leased && spawn == Some(crate::projectiles::FIELD_ENTITY);
+                    let field = leased
+                        && spawn.as_ref().is_some_and(|spawn| {
+                            spawn.definition == crate::projectiles::FIELD_ENTITY
+                        });
                     let volleys = self
                         .component
                         .snapshot()
@@ -1509,6 +1538,8 @@ pub fn fixture_graph_factory(graph: Json, variables: Variables) -> PlayerBodyFac
     factory.variables.extend(variables);
     factory
 }
+
+mod recall;
 
 #[cfg(test)]
 mod fault_tests;
