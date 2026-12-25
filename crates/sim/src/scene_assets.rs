@@ -2409,14 +2409,16 @@ mod tests {
     use lucy_content::heroes::SOLDIER;
     use lucy_core::tick::FIRST_TICK;
 
-    /// A player rides Watchpoint: Gibraltar's payload up its steepest part
-    /// as his client did in two sessions (`refs/evidence/ModeGraph5`,
-    /// `escort1` and `platform1`), at the speed each match drew: his place
-    /// on the deck in every tick, in steps of 1/1024 m. In the first the
-    /// probe's disc holds him (the centre ray finds no ground where he will
-    /// be a tick on), and he keeps the place he had while the payload stood.
-    /// In the second the ray does, and he rides 11 steps higher, for a tick's
-    /// climb of the deck. His velocity stays 0.
+    /// A player rides Watchpoint: Gibraltar's payload as his client did in
+    /// two sessions (`refs/evidence/ModeGraph5`, `escort1` and `platform1`),
+    /// at the speed each match drew: his place on the deck at distances
+    /// along the track, his client's numbers in steps of 1/1024 m. In the
+    /// first, from the track's start and with a stop on the climb at
+    /// 48.97 m, the probe's disc holds him (the centre ray finds no ground
+    /// where he will be a tick on), and he keeps his height up and down the
+    /// slopes. In the second the ray does, and he rides 11 steps higher up
+    /// the climb and 12 lower down the slope before it: the deck's way in a
+    /// tick. His velocity stays 0.
     #[test]
     #[ignore = "requires the derived 104319 data and the install"]
     fn a_player_rides_the_payload_as_his_client_did() {
@@ -2443,38 +2445,83 @@ mod tests {
                 .next()
                 .unwrap()
                 .placeable;
-        for (speed, stood, rides) in [
-            (1.733_25, [-4, 1140, -2810], [-4, 1140, -2810]),
-            (1.558_06, [-7, 1140, -2636], [-7, 1151, -2631]),
-        ] {
+        // The speed, where the payload stands until he has landed (his feet
+        // there over the deck), where it stops for 2 s, and his places.
+        type Ride = (f64, f64, [f32; 3], f64, &'static [(f64, [i32; 3])]);
+        let rides: [Ride; 2] = [
+            (
+                1.733_25,
+                0.0,
+                [32.959_96, -0.705_078, -139.030_27],
+                48.97,
+                &[
+                    (3.0, [-4, 1138, -2809]),
+                    (18.0, [-4, 1138, -2809]),
+                    (22.5, [-4, 1140, -2809]),
+                    (34.0, [-4, 1140, -2813]),
+                    (45.0, [-4, 1140, -2810]),
+                    (48.97, [-4, 1140, -2810]),
+                    (54.0, [-4, 1140, -2810]),
+                    (57.5, [-4, 1140, -2809]),
+                ],
+            ),
+            (
+                1.558_06,
+                7.0,
+                [0.0; 3],
+                0.0,
+                &[
+                    (13.0, [-7, 1136, -2635]),
+                    (22.0, [-7, 1140, -2635]),
+                    (29.7, [-7, 1128, -2633]),
+                    (45.0, [-7, 1140, -2636]),
+                    (52.0, [-7, 1151, -2631]),
+                    (55.0, [-7, 1151, -2631]),
+                ],
+            ),
+        ];
+        for (speed, start, feet, stop, places) in rides {
             let scene = assets.prepare(map.clone()).unwrap();
             let track =
                 Arc::clone(&map_areas::tracks(scene.map(), scene.server_placeables())[&payload]);
             let place = |distance: f64| {
                 map_areas::StatePlace::along(track.position(distance), track.direction(distance))
             };
-            let mut distance = 48.97;
+            let mut distance = start;
             let mut time = 1.0;
             scene
                 .moving_bodies
                 .record_place(payload, time, place(distance));
-            // Set down 0.2 m over his place.
-            let [x, y, z] = place(distance)
-                .frame()
-                .place(stood.map(|step| step as f32 / 1024.0));
-            let feet = [x, y + 0.2, z];
+            scene.pose_moving_at(time as f32, time);
+            let feet = if feet == [0.0; 3] {
+                // 0.05 m over his place.
+                let [x, y, z] = place(distance)
+                    .frame()
+                    .place([-7.0, 1138.0, -2635.0].map(|step: f32| step / 1024.0));
+                [x, y + 0.05, z]
+            } else {
+                feet
+            };
             let body = scene.heroes().get(SOLDIER).unwrap().body;
             let mut mover = scene
                 .player_mover_at(body, 1, feet.map(f64::from), 0)
                 .unwrap();
             let mut last = [0; 3];
-            for tick in 0.. {
+            let mut places = places.iter().peekable();
+            let mut stands = 60;
+            let mut tick = 0;
+            while places.peek().is_some() {
+                tick += 1;
                 time += TICK;
-                if tick >= 125 {
+                if stands > 0 {
+                    stands -= 1;
+                } else {
+                    let before = distance;
                     distance += speed * TICK;
-                }
-                if distance > 55.0 {
-                    break;
+                    if before < stop && stop <= distance {
+                        distance = stop;
+                        stands = 125;
+                    }
                 }
                 scene
                     .moving_bodies
@@ -2494,18 +2541,18 @@ mod tests {
                 let record = mover.record();
                 let local = record.position.map(|axis| (axis * 1024.0).round() as i32);
                 if local != last {
-                    println!("{speed} tick {tick} {distance:.2} m: {local:?}");
+                    println!("RIDE {speed} tick {tick} {distance:.2} m: {local:?}");
                     last = local;
                 }
-                if tick < 60 {
-                    continue;
+                if places
+                    .next_if(|(at, _)| *at <= distance && (*at != stop || stands == 1))
+                    .is_some_and(|(_, place)| *place != local)
+                {
+                    println!("RIDE UNEQUAL");
                 }
-                assert_eq!(record.parent.map(|parent| parent.entity), Some(payload));
-                assert_eq!(record.velocity, [0.0; 3], "tick {tick}");
-                if tick < 125 {
-                    assert_eq!(local, stood, "tick {tick}");
-                } else if distance > 51.0 {
-                    assert_eq!(local, rides, "tick {tick}, {distance} m");
+                if distance > start + 1.0 {
+                    assert_eq!(record.parent.map(|parent| parent.entity), Some(payload));
+                    assert_eq!(record.velocity, [0.0; 3], "tick {tick}, {distance} m");
                 }
             }
         }

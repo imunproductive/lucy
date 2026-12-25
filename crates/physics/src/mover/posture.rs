@@ -363,6 +363,13 @@ impl Posture {
         }
     }
 
+    /// The air ticks and the fall without the last tick's.
+    #[cfg(any(test, feature = "fixtures"))]
+    pub(super) fn fall_a_tick_less(&mut self) {
+        self.air_ticks -= 1;
+        self.fall -= self.fall_added.expect("a tick of falling");
+    }
+
     /// Finalize the gravity portion with the selected projection arithmetic.
     pub(super) fn finish_fall(
         &mut self,
