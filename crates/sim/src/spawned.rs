@@ -142,6 +142,41 @@ impl SpawnedEntities {
         }
     }
 
+    /// What a player's hero left behind goes when he changes hero or leaves
+    /// the match: every entity of his (`controller`) that his bodies of
+    /// `hero` made, or of any hero when he leaves (`None`), the landed
+    /// devices, pets and flights alike, the way a graph's own removal goes
+    /// (`STU_523EE38D` → [`EntityChange::Destroy`]): no death, no credit.
+    /// Assumption, the retail server's native rule: no graph of the devices
+    /// or of their owners removes them when the owner's body goes
+    /// (`refs/reports/Deployables.md` "What removes a landed entity when its
+    /// owner's body goes"); the user saw the Steel Trap go on a hero swap
+    /// (2026-12-23), and Torbjörn's turret went on a switch, not on his
+    /// death. A death, a respawn as the same hero, a revival or a body a
+    /// graph makes (D.Va's mech, Echo's Duplicate) removes nothing.
+    pub fn remove_left_behind(&mut self, tick: u32, controller: u32, hero: Option<u64>) {
+        let gone: Vec<EntityChange> = self
+            .spawned
+            .iter()
+            .filter(|item| {
+                item.actor.world.controller == controller
+                    && hero.is_none_or(|hero| item.actor.world.hero == hero)
+            })
+            .map(|item| EntityChange::Destroy(item.actor.entity))
+            .collect();
+        if !gone.is_empty() {
+            tracing::debug!(
+                target: "lucy::script",
+                tick,
+                controller = format_args!("{controller:08X}"),
+                hero = format_args!("{:016X}", hero.unwrap_or(0)),
+                ?gone,
+                "left behind: removed"
+            );
+            self.change_entities(tick, gone);
+        }
+    }
+
     pub fn owned_by(&self, body: u32) -> Vec<OwnedEntity> {
         self.spawned
             .iter()
@@ -1334,6 +1369,97 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A hero change takes what that hero of the player left behind, as a
+    /// graph's removal goes; leaving takes all of his. Junkrat's Steel Trap
+    /// (`09BA` rid5 → `103A`) and Torbjörn's turret (`16C5` rid3 → `28B7`)
+    /// land for one player, another player's trap beside them: a change
+    /// from a hero who left nothing removes nothing, from Junkrat only his
+    /// trap, and leaving his turret; the other player's trap stays.
+    #[test]
+    #[ignore = "requires the derived 104319 data"]
+    fn a_hero_change_takes_what_the_old_hero_left_and_leaving_takes_the_rest() {
+        use lucy_script::{
+            expr::{EmptyContext, evaluate},
+            weapons::ProjectileImpactSpawn,
+        };
+        const PLAYER: u32 = 0xa000_0100;
+        const OTHER: u32 = 0xa000_0200;
+        const JUNKRAT: u64 = 0x02e0_0000_0000_0065;
+        const TORBJORN: u64 = 0x02e0_0000_0000_0006;
+        const BAPTISTE: u64 = 0x02e0_0000_0000_0221;
+        let graphs = installed_graphs();
+        let mut spawned =
+            SpawnedEntities::new(Arc::clone(&graphs), Arc::default(), 0, 0, 0.0, None);
+        let mut land = |token: u32, (graph, rid, flight_id): (u32, u16, u64), hero, owner: u32| {
+            let flight = ProjectileActorFlight {
+                key: ProjectileActorKey {
+                    shot: (
+                        BodyId {
+                            entity: owner | 1,
+                            generation: 1,
+                        },
+                        ProjectileToken::server(u64::from(token)),
+                    ),
+                    index: 0,
+                },
+                entity: 0x8001_0000 | token,
+                definition: 0x0400_0000_0000_0000 | flight_id,
+                position: [f64::from(token), 0.0, 3.0],
+                hero,
+                owner,
+                team: 0,
+            };
+            spawned.advance(token, vec![body(owner | 1, 0, [0.0; 3])], [], &[flight]);
+            let node = graphs.graph(graph).unwrap().by_rid(rid).unwrap();
+            let source = Site {
+                entity: owner | 1,
+                instance: 1,
+                graph,
+                node: Some(node.pos),
+            };
+            let mut context = EmptyContext;
+            let recipe = ProjectileImpactSpawn::from_authored(
+                node.field("m_49CBA3BC").unwrap(),
+                source,
+                |field| evaluate(field, &mut context),
+            )
+            .unwrap()
+            .unwrap();
+            let [mut contact, end] = terminal_contact(flight, FLOOR);
+            contact.impact_spawn = Some(ProjectileImpactCreation {
+                recipe: Arc::new(recipe),
+                hero,
+                team: 0,
+                owner,
+            });
+            spawned.receive_projectile_events(token, [contact, end]);
+        };
+        land(1, (0x09ba, 5, 0x11a9), JUNKRAT, PLAYER);
+        land(2, (0x16c5, 3, 0x2931), TORBJORN, PLAYER);
+        land(3, (0x09ba, 5, 0x11a9), JUNKRAT, OTHER);
+        let left = |spawned: &SpawnedEntities| {
+            let mut left: Vec<_> = spawned
+                .replicated_actors()
+                .map(|actor| (actor.world.controller, actor.creation.definition & 0xffff))
+                .collect();
+            left.sort_unstable();
+            left
+        };
+        assert_eq!(
+            left(&spawned),
+            [(PLAYER, 0x103a), (PLAYER, 0x28b7), (OTHER, 0x103a)]
+        );
+        spawned.remove_left_behind(4, PLAYER, Some(BAPTISTE));
+        assert_eq!(
+            left(&spawned),
+            [(PLAYER, 0x103a), (PLAYER, 0x28b7), (OTHER, 0x103a)]
+        );
+        spawned.remove_left_behind(5, PLAYER, Some(JUNKRAT));
+        assert_eq!(left(&spawned), [(PLAYER, 0x28b7), (OTHER, 0x103a)]);
+        spawned.remove_left_behind(6, PLAYER, None);
+        assert_eq!(left(&spawned), [(OTHER, 0x103a)]);
     }
 
     /// The Immortality Field's lamp plays its floor graph `1763` on the

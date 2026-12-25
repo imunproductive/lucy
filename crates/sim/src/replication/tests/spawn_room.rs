@@ -790,6 +790,8 @@ fn a_fall_onto_the_catch_floor_kills_and_respawns_after_the_delay() {
     // 1 s Wait of `0B8B`'s loop the dead body ran in 188 frames (3.008 s).
     assert_eq!(world.current_body(), Some(body));
     assert_eq!(world.body.unwrap().id, id);
+    // A death and a respawn as the same hero leave no hero behind.
+    assert_eq!(world.take_heroes_left(), []);
     assert!(!world.body_dead());
     assert_eq!(world.health_share(), Some(1.0));
     let snapshot = world
@@ -1173,6 +1175,8 @@ fn a_pick_while_dead_takes_the_respawn() {
     assert_eq!(world.hero(), Some(tracer));
     assert_ne!(world.current_body(), Some(body));
     assert_eq!(charge(&world), 0.0);
+    // The respawn as the hero he picked leaves Soldier: 76 behind.
+    assert_eq!(world.take_heroes_left(), [(OWNER, SOLDIER)]);
 }
 
 /// In overtime the mode entity's #3392e is on for the body's `0C8E`, whose
