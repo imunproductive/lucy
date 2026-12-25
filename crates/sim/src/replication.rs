@@ -820,6 +820,8 @@ impl PhysicalProjectile {
             entity: self.entity?,
             definition: self.flight.definition()?,
             position: self.flight.position(),
+            direction: self.flight.launch_direction(),
+            creator: self.shot.creator,
             hero: birth.hero,
             owner: birth.owner,
             team: birth.team,
@@ -2256,6 +2258,9 @@ pub struct WorldDelivery {
     /// The player's last hero switch, for the chat lines.
     switch: Option<Switch>,
     switches: u64,
+    /// The heroes he changed from since the match last took them
+    /// ([`Self::take_heroes_left`]).
+    heroes_left: Vec<u64>,
     notices: SwitchNotices,
     /// Bodies of this player's ring that other clients still reference.
     retained_elsewhere: HashSet<u32>,
@@ -2530,6 +2535,7 @@ impl WorldDelivery {
             others: Others::default(),
             switch: None,
             switches: 0,
+            heroes_left: Vec::new(),
             notices: SwitchNotices::default(),
             retained_elsewhere: HashSet::new(),
             bot_views: BotViews::default(),
@@ -5968,6 +5974,19 @@ impl WorldDelivery {
         }
     }
 
+    /// The player's controller and each hero he changed from since the
+    /// last call (a pick that gave him a body of another hero, at once or
+    /// at his respawn), for the match to remove what that hero left behind
+    /// (`SpawnedEntities::remove_left_behind`). A death, a respawn as the
+    /// same hero and a body a graph makes are no hero change.
+    pub fn take_heroes_left(&mut self) -> Vec<(u32, u64)> {
+        let owner = self.owner;
+        std::mem::take(&mut self.heroes_left)
+            .into_iter()
+            .map(|hero| (owner, hero))
+            .collect()
+    }
+
     /// The knockbacks the current body's graphs reported since the last
     /// call (`STU_AFBB59E9`), for the match's knockback credit.
     pub fn take_knockbacks(&mut self) -> Vec<Knockback> {
@@ -6977,7 +6996,8 @@ impl WorldDelivery {
         self.body.map(|body| body.team_bit)
     }
 
-    pub(crate) fn owner(&self) -> u32 {
+    /// The player's controller entity.
+    pub fn owner(&self) -> u32 {
         self.owner
     }
 
@@ -7647,6 +7667,7 @@ impl WorldDelivery {
         // for the chat line (`crate::notices`). Other clients take it from
         // this player's view.
         if let Some(old) = old.filter(|old| old.hero != hero.guid) {
+            self.heroes_left.push(old.hero);
             let kept = self
                 .controller_script
                 .as_mut()

@@ -1,6 +1,7 @@
 //! The hero switch chat line (`crate::notices`): a switch goes to the
 //! player's controller script as `037F.025`, and the notice frame carries
-//! what `0C90` rid220 kept.
+//! what `0C90` rid220 kept. Each switch also names the hero left for the
+//! match (`WorldDelivery::take_heroes_left`).
 
 use super::*;
 use lucy_content::{heroes::ANA, maps::SpawnChoice};
@@ -59,12 +60,14 @@ fn a_hero_switch_takes_its_notice_from_the_controller_graph() {
         "the first pick is no switch"
     );
     assert_eq!(world.switch, None);
+    assert_eq!(world.take_heroes_left(), []);
 
     for (serial, (tick, body, old, new)) in (1..).zip([
         (FIRST_TICK + 100, 2, SOLDIER, ANA),
         (FIRST_TICK + 200, 3, ANA, SOLDIER),
     ]) {
         pick(&mut world, tick, body, new);
+        assert_eq!(world.take_heroes_left(), [(PLAYER, old)]);
         let kept = HeroSwitch {
             old,
             new,
