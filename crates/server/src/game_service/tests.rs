@@ -5980,7 +5980,8 @@ fn moiras_damaging_orb_hurts_two_bots_at_its_rate_until_its_pool_is_spent() {
 
 /// Moira's healing Biotic Orb (E, then the primary fire: `10E4` rid18,
 /// `1E60.003`), thrown at her feet beside her wounded teammate (an enemy
-/// Soldier: 76 wounds him first). The server flies it, its graph `10FF`
+/// Soldier: 76 wounds him first; he spawns at Moira's own point, so she
+/// walks out of his line of fire before). The server flies it, its graph `10FF`
 /// puts its aura `02A1` on the hurt ally within 5 m, and his body's own
 /// graphs run the aura's `1102`, which heals him by 65 a second for Moira
 /// up to his full health. Moira's body tolerates unknown content: a debug
@@ -5997,6 +5998,8 @@ fn moiras_healing_orb_heals_a_wounded_teammate_at_its_rate() {
     /// 65 a second over a 16 ms tick.
     const TICK_HEAL: f32 = 1.04;
     const FULL: f32 = 200.0;
+    /// The way the spawn point faces, -170.3°.
+    const AHEAD: i16 = -31010;
 
     let mut assets = SceneAssets::load(lucy_testkit::runtime_dir()).unwrap();
     assets.set_player_unknowns(Unknowns::Tolerate);
@@ -6015,9 +6018,18 @@ fn moiras_healing_orb_heals_a_wounded_teammate_at_its_rate() {
             .last()
             .map(|&(_, health)| health)
     };
+    // Moira walks half a second, about 2.5 m.
+    let mut frames = [moira.tick + 1, ally.tick + 1, enemy.tick + 1];
+    for _ in 0..32 {
+        send_input(&mut moira, &mut frames[0], AHEAD, 0, 0, true);
+        send_input(&mut ally, &mut frames[1], 0, 0, 0, false);
+        send_input(&mut enemy, &mut frames[2], 0, 0, 0, false);
+        for watcher in [&mut moira, &mut ally, &mut enemy] {
+            watcher.pump(&schemas);
+        }
+    }
     // The enemy wounds the ally, aiming from where the two bodies stand
     // (bodies: Moira's, the ally's, the enemy's).
-    let mut frames = [moira.tick + 1, ally.tick + 1, enemy.tick + 1];
     let deadline = server.now() + Duration::from_secs(10);
     while !health(&ally).is_some_and(|health| health < FULL) {
         assert!(server.now() < deadline, "waiting for the wound");
@@ -6041,6 +6053,8 @@ fn moiras_healing_orb_heals_a_wounded_teammate_at_its_rate() {
     }
     let wounded = health(&ally).unwrap();
     assert!(wounded < FULL, "wounded to {wounded}");
+    let moiras = server.bodies(MATCH).unwrap()[0].health;
+    assert_eq!(moiras, Some(1.0), "no bullet hit Moira");
 
     let healing = ally.datagrams.len();
     let (thrown, copy) = throw_biotic_orb(

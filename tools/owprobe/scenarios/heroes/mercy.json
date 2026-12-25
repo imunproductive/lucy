@@ -11,8 +11,8 @@
  "abilities": [
   {
    "name": "Caduceus heal",
-   "input": "wait 500ms; fire 2s; wait 500ms",
-   "seconds": 4,
+   "input": "wait 500ms; fire 7s; wait 500ms",
+   "seconds": 9,
    "bots": [
     "Roadhog; 24,0.1,-1; team 1; slot 1"
    ],
@@ -25,8 +25,8 @@
   },
   {
    "name": "Caduceus boost",
-   "input": "wait 500ms; fire2 2s; wait 500ms",
-   "seconds": 4,
+   "input": "wait 500ms; fire2 7s; wait 500ms",
+   "seconds": 9,
    "bots": [
     "Roadhog; 24,0.1,-1; team 1; slot 1"
    ],
