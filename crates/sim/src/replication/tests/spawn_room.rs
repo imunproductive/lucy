@@ -437,6 +437,7 @@ fn lift(
         token: None,
         shot: lucy_script::vm::ShotEvent {
             entity: script.id.entity,
+            creator: script.id.entity,
             instance: 0,
             graph: 0,
             raw_state: 0,

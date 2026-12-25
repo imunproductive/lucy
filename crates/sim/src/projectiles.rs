@@ -2136,6 +2136,7 @@ mod tests {
     fn shot(frame: u32) -> ShotEvent {
         ShotEvent {
             entity: BODY,
+            creator: BODY,
             instance: 11,
             graph: 0x0254,
             raw_state: 30,

@@ -38,6 +38,10 @@ pub(crate) struct ProjectileActorFlight {
     pub entity: u32,
     pub definition: u64,
     pub position: [f64; 3],
+    /// Its launch direction, which its entity faces.
+    pub direction: [f64; 3],
+    /// The entity the script instance that shot it was created with.
+    pub creator: u32,
     pub hero: u64,
     pub owner: u32,
     pub team: i64,
@@ -393,6 +397,7 @@ impl SpawnedEntities {
             owner,
             tick,
             ActorOrigin::Created,
+            None,
         )
         .then_some(entity)
     }
@@ -427,6 +432,7 @@ impl SpawnedEntities {
                         owner,
                         tick,
                         ActorOrigin::Created,
+                        None,
                     );
                 }
                 EntityChange::Destroy(entity) => {
@@ -453,6 +459,7 @@ impl SpawnedEntities {
         owner: u32,
         tick: u32,
         origin: ActorOrigin,
+        shot_creator: Option<u32>,
     ) -> bool {
         self.frame = tick;
         let filter_bits = self.geometry.query_filter_bits(creation.definition);
@@ -471,7 +478,7 @@ impl SpawnedEntities {
             self.map_rays.clone(),
             &self.foreign_variables,
             filter_bits,
-            matches!(origin, ActorOrigin::Projectile(_)),
+            shot_creator,
             &mut self.candidates,
         ) {
             Ok(actor) => {
@@ -553,6 +560,11 @@ impl SpawnedEntities {
                 EntityCreation {
                     definition: flight.definition,
                     position: Some(flight.position),
+                    forward: Some(flight.direction),
+                    up: Some(
+                        crate::path_follower::launch_up(flight.direction.map(|part| part as f32))
+                            .map(f64::from),
+                    ),
                     ..EntityCreation::default()
                 },
                 flight.hero,
@@ -560,6 +572,7 @@ impl SpawnedEntities {
                 flight.owner,
                 tick,
                 origin,
+                Some(flight.creator),
             );
         }
         for item in &mut self.spawned {
@@ -614,6 +627,7 @@ impl SpawnedEntities {
             owner,
             tick,
             ActorOrigin::Field(shot),
+            None,
         );
     }
 
@@ -1103,7 +1117,7 @@ mod tests {
             None,
             &Arc::from([]),
             0,
-            false,
+            None,
             &mut candidates,
         )
         .unwrap();
@@ -1185,7 +1199,7 @@ mod tests {
                 None,
                 &Arc::from([]),
                 0,
-                false,
+                None,
                 &mut candidates,
             )
             .unwrap();
@@ -1253,6 +1267,8 @@ mod tests {
             entity: 0x8001_0000,
             definition,
             position: [1.0, 2.0, 3.0],
+            direction: [0.0, 0.0, 1.0],
+            creator: 0xa000_0101,
             hero: 0,
             owner: 0xa000_0100,
             team: 0,
@@ -1260,6 +1276,97 @@ mod tests {
         spawned.advance(0, vec![body(SOURCE, 0, [0.0; 3])], [], &[flight]);
         assert_eq!(spawned.entities(), [flight.entity]);
         (spawned, flight)
+    }
+
+    /// Hanzo's dragon flies along `#634`, which `0BA6` rid10 reads from the
+    /// facing of the Dragonstrike arrow `034F` at its end: the direction it
+    /// was shot in, with its heading (`#501`) and pitch (`#502`) beside it.
+    #[test]
+    #[ignore = "requires the derived 104319 data"]
+    fn the_dragon_takes_the_direction_its_arrow_was_shot_in() {
+        let graphs = installed_graphs();
+        for [yaw, pitch] in [
+            [0.0, 0.0],
+            [90.0, 0.0],
+            [-135.0, 25.0],
+            [40.0, -60.0],
+            [180.0, 0.0],
+            [0.0, 90.0],
+        ] {
+            let (yaw_sin, yaw_cos) = f64::to_radians(yaw).sin_cos();
+            let (pitch_sin, pitch_cos) = f64::to_radians(pitch).sin_cos();
+            let direction = [yaw_sin * pitch_cos, -pitch_sin, yaw_cos * pitch_cos];
+            let (_, arrow) = contact_actor_in(0x0400_0000_0000_034f, Arc::clone(&graphs));
+            let arrow = ProjectileActorFlight { direction, ..arrow };
+            let mut spawned =
+                SpawnedEntities::new(Arc::clone(&graphs), Arc::default(), 0, 0, 0.0, None);
+            spawned.advance(0, vec![body(0xa000_0101, 0, [0.0; 3])], [], &[arrow]);
+            spawned.receive_projectile_events(0, [flight_end(arrow, [1.0, 2.0, 13.0])]);
+            let snapshot = spawned
+                .actors()
+                .next()
+                .unwrap()
+                .component
+                .snapshot()
+                .unwrap();
+            let instance = snapshot
+                .instances
+                .values()
+                .find(|instance| instance.graph == 0x0ba6)
+                .unwrap();
+            let Value::Vector(taken) = &instance.variables[&634] else {
+                panic!("no direction for {yaw} {pitch}")
+            };
+            // Straight down is the loosest: the arcsine of an f32 next to 1.
+            for (taken, wanted) in taken.iter().zip(direction) {
+                assert!((taken - wanted).abs() < 5e-4, "{yaw} {pitch}: {taken}");
+            }
+            // The turn, not its number: 180 and -180 are one heading.
+            let angle = |id, wanted: f64| {
+                let Value::Float(taken) = instance.variables[&id] else {
+                    panic!("no angle #{id} for {yaw} {pitch}")
+                };
+                let off = (taken - wanted + 180.0).rem_euclid(360.0) - 180.0;
+                assert!(off.abs() < 0.02, "#{id} for {yaw} {pitch}: {taken}");
+            };
+            angle(501, yaw);
+            angle(502, -pitch);
+        }
+    }
+
+    /// The dragon's aura `0118` hurts for the body `#21709` possesses, which
+    /// `0BA6` rid17 and rid19 set to the controller of the arrow's
+    /// `STU_2B2E2F6D` kind 2: not its shooter (kind 0) but the creator of the
+    /// script that shot it, here another body.
+    #[test]
+    #[ignore = "requires the derived 104319 data"]
+    fn the_dragon_hurts_for_the_controller_of_its_shots_creator() {
+        let bodies = || {
+            [0xa000_0101, 0xa000_0201]
+                .map(|entity| body(entity, 0, [0.0; 3]))
+                .to_vec()
+        };
+        let graphs = installed_graphs();
+        let (_, arrow) = contact_actor_in(0x0400_0000_0000_034f, Arc::clone(&graphs));
+        let arrow = ProjectileActorFlight {
+            creator: 0xa000_0201,
+            ..arrow
+        };
+        let mut spawned = SpawnedEntities::new(graphs, Arc::default(), 0, 0, 0.0, None);
+        spawned.advance(0, bodies(), [], &[arrow]);
+        spawned.receive_projectile_events(0, [flight_end(arrow, [1.0, 2.0, 13.0])]);
+        for tick in 1..=8 {
+            spawned.advance(tick, bodies(), [], &[]);
+            for request in spawned.take_play_requests() {
+                spawned.play_script(&request, tick);
+            }
+        }
+        let flight = spawned
+            .actors()
+            .flat_map(|actor| actor.component.snapshot().unwrap().instances.values())
+            .find(|instance| instance.graph == 0x0132)
+            .unwrap();
+        assert_eq!(flight.variables[&21709], Value::Entity(0xa000_0200));
     }
 
     fn flight_end(flight: ProjectileActorFlight, point: [f64; 3]) -> ProjectileActorEvent {
@@ -1728,9 +1835,8 @@ mod tests {
 
     /// Hanzo's Dragonstrike arrow `034F` ends 10 m out in the open air: only
     /// its graph `0BA6` makes the dragon, `059D` rid5 → 0.1 s (st0) → rid1,
-    /// which creates `02BA` at the graph's own place, zero. Not tested: rid0,
-    /// which plays its flight `0132` with the end point. Before it rid19
-    /// asks `STU_2B2E2F6D` kind 2, unknown here, where a debug build stops.
+    /// which creates `02BA` at the graph's own place, zero; its flight is
+    /// [`the_dragon_hurts_for_the_controller_of_its_shots_creator`]'s.
     /// Sigma's Accretion rock `18B7` (`1EB9` rid0) stops its search and
     /// removes itself 3 s after its end.
     #[test]
@@ -2273,6 +2379,8 @@ mod tests {
             hero: MOIRA_HERO,
             definition: orb.definition,
             position: [0.0, 1.0, 0.0],
+            direction: [0.0, 0.0, 1.0],
+            creator: 0xa000_0101,
         }];
         spawned.advance(100, candidates(&spawned), [], &flight);
         assert_eq!(
@@ -2373,6 +2481,8 @@ mod tests {
             entity: 0x8001_0000,
             definition,
             position: [1.0, 2.0, 3.0],
+            direction: [0.0, 0.0, 1.0],
+            creator: 0xa000_0101,
             hero: 0,
             owner: 0xa000_0100,
             team: 2,
