@@ -12,8 +12,8 @@ def pose(body, frame, position, flags=0x0):
             f"flags={flags:#x} parent=None local=None local_velocity=None began=[] ended=[] hook=[]")
 
 
-def frame(index, frame_no, position):
-    return {"kind": "frame", "t": index * 0.01, "frame": frame_no, "body": 0xA0000101,
+def frame(index, frame_no, position, body=0xA0000101):
+    return {"kind": "frame", "t": index * 0.01, "frame": frame_no, "body": body,
             "mover": {"frame": frame_no, "flags": 0, "grounded": True, "position": position,
                       "velocity": [0.0, 0.0, 0.0]}}
 
@@ -70,6 +70,26 @@ class SummaryTest(unittest.TestCase):
         self.assertEqual(position["max"]["distance"], 0.5)
         self.assertEqual(summary["workshop"], ["[WS] s.workshop: 1 rules, modes [800000000000062], teams [6, 6]"])
         self.assertEqual(summary["assumptions"], ["statescript graph 1D4F node Some(17): STU_D3CDCF04 -> plain state"])
+
+
+class BodiesTest(unittest.TestCase):
+    def test_each_body_the_player_possessed_meets_its_own_server_poses(self):
+        mech, pilot = 0x80000100, 0xA0000101
+        records = [frame(0, 100, [1.0, 0.0, 1.0], mech), frame(1, 101, [2.0, 0.0, 1.0], mech),
+                   frame(2, 102, [2.0, 0.5, 1.0], pilot), frame(3, 103, [2.0, 0.25, 1.0], pilot)]
+        # Both bodies have server poses all along; the mech stands on after she left it.
+        log = [pose(body, number, position) for body, position in (("80000100", "[2.0, 0.0, 1.0]"),
+                                                                  ("A0000101", "[2.0, 0.5, 1.0]"))
+               for number in range(100, 104)]
+        with tempfile.TemporaryDirectory() as folder:
+            events, play = Path(folder) / "events.jsonl", Path(folder) / "play.log"
+            events.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+            play.write_text("\n".join(log), encoding="utf-8")
+            summary = summarize(events, play)
+        self.assertEqual([(b["body"], b["frames"], b["max"]["frame"], b["max"]["distance"])
+                          for b in summary["bodies"]],
+                         [("80000100", 2, 100, 1.0), ("A0000101", 2, 103, 0.25)])
+        self.assertEqual(summary["position"], summary["bodies"][0])
 
 
 class UnsettledTest(unittest.TestCase):

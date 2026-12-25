@@ -116,3 +116,41 @@ fn team_walls_stop_the_team_their_definition_and_script_name() {
         BTreeMap::from([("0x0400000000001C90", 263), ("0x0400000000001C91", 264)])
     );
 }
+
+/// The payloads' tracks, their waypoints in order, each segment's stored
+/// length (refs `Payloads.md` §4): King's Row's payload 655 has 20 over
+/// 185.0 m with the barriers at 8.1 m (its unlock run's end) and 114.7 m
+/// (its first checkpoint); Dorado's is 268.38 m with four.
+#[test]
+#[ignore = "requires an Overwatch 1.74 install (just test-game <install>)"]
+fn payloads_have_their_tracks_and_barriers() {
+    let table = lucy_testkit::runtime_json("data/game_map_areas_174.json");
+    let track = |map: &str| {
+        let tracks: Vec<_> = table["maps"][map]["server_placeables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|placeable| placeable["posed"] == true)
+            .filter_map(|placeable| Some((&placeable["placeable"], placeable["track"].as_array()?)))
+            .collect();
+        let [(payload, track)] = tracks[..] else {
+            panic!("{map}: {tracks:?}");
+        };
+        let mut distance = 0.0;
+        let mut barriers = Vec::new();
+        for waypoint in track {
+            if waypoint["barrier"] == true {
+                barriers.push((distance * 10.0_f64).round() / 10.0);
+            }
+            distance += waypoint["length"].as_f64().unwrap_or(0.0);
+        }
+        (payload.as_u64().unwrap(), track.len(), barriers, distance)
+    };
+    let (payload, waypoints, barriers, length) = track("0x08000000000000D4");
+    assert_eq!((payload, waypoints), (655, 20));
+    assert_eq!(barriers, [8.1, 114.7]);
+    assert!((length - 185.02).abs() < 0.01, "{length}");
+    let (_, _, barriers, length) = track("0x08000000000002C3");
+    assert_eq!(barriers, [86.3, 182.6, 199.2, 211.5]);
+    assert!((length - 268.38).abs() < 0.01, "{length}");
+}

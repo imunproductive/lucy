@@ -390,7 +390,8 @@ fn a_plain_state_whose_payload_is_a_link_goes_out_with_no_link() {
 /// search (`refs/reports/Doomfist.md` §15). So do his slam's shockwave
 /// (`STU_01D67FA0`, an empty hit list) and the view limits of his punch and
 /// slam (`STU_9935FBC8`: the angles for owner full frames, the absent link
-/// in deltas), which were left out too.
+/// in deltas), which were left out too, as was the search of Sombra's
+/// Translocator for a free place (`STU_C3CA88AA`, codec `none`).
 #[test]
 fn the_searches_the_owners_client_runs_go_out_in_its_frames() {
     let (graphs, mut snapshot) = fixture();
@@ -406,7 +407,21 @@ fn the_searches_the_owners_client_runs_go_out_in_its_frames() {
     for (kind, codec, layout, payload, bits) in [
         (StateKind::Ray, "none", json!([]), StatePayload::new(), 0),
         (
+            StateKind::EyeOffset,
+            "none",
+            json!([]),
+            StatePayload::new(),
+            0,
+        ),
+        (
             StateKind::WallCheck,
+            "none",
+            json!([]),
+            StatePayload::new(),
+            0,
+        ),
+        (
+            StateKind::FreePlace(Default::default()),
             "none",
             json!([]),
             StatePayload::new(),
@@ -472,6 +487,57 @@ fn the_searches_the_owners_client_runs_go_out_in_its_frames() {
             .unwrap();
         assert_eq!(written.bit_len(), bits, "{kind:?}");
         assert!(written.as_bytes().iter().all(|&byte| byte == 0), "{kind:?}");
+    }
+}
+
+/// An observer gets the eye offset's bare state where its graph lists the
+/// node to sync (Bastion's `012F` st93 is in its list) and nothing where
+/// it doesn't; the owner gets it either way.
+#[test]
+fn an_observer_gets_a_bare_state_only_if_its_node_is_remote_synced() {
+    let codecs = CodecTable::from_json(CODECS).unwrap();
+    for (remote, observed) in [
+        (json!([1]), Some(StatePayload::new())),
+        (json!([null]), None),
+    ] {
+        let root = graph(
+            42,
+            vec![
+                node(
+                    0,
+                    "STUStatescriptEntry",
+                    None,
+                    json!({"m_outPlug":{"$":"Plug","links":[[1,"m_beginPlug"]],"m_FF3DAF1E":[]}}),
+                ),
+                node(1, "STUStatescriptState", Some(0), json!({})),
+            ],
+            json!([1]),
+            json!([0]),
+            remote,
+            json!([]),
+        );
+        let graphs = GraphStore::from_json(
+            &serde_json::to_vec(&json!({
+                "version":1, "graphs":[root], "bodies":{}, "missing":[]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut snapshot = initialize(
+            &graphs,
+            ENTITY,
+            Variables::new(),
+            vec![Root::new(1, 42)],
+            &mut EmptyWorld,
+            MAX_INIT_WORK,
+        )
+        .unwrap();
+        snapshot.instances[&1].states.get_mut(&0).unwrap().kind = StateKind::EyeOffset;
+        let encoder = SnapshotEncoder::new(&graphs, &codecs);
+        let owner = encoder.project(&snapshot, View::Owner).unwrap();
+        assert_eq!(owner.state_payload(1, 0), Some(&StatePayload::new()));
+        let observer = encoder.project(&snapshot, View::Observer).unwrap();
+        assert_eq!(observer.state_payload(1, 0), observed.as_ref());
     }
 }
 
@@ -2305,6 +2371,121 @@ fn observer_delta_removes_an_instance_introduced_by_an_unacknowledged_chunk() {
             .unwrap()
             .is_none()
     );
+}
+
+/// An entity the client watched becomes a player's body (D.Va's called
+/// mech): the script instances the client has once the body's stream
+/// `takes over` after the onlooker's three frames, a chunk a tick, each
+/// report two ticks after its datagram, and the `lost` ones of the first
+/// seven datagrams never arriving. Instance 3 is one no onlooker's frame
+/// lists; it changes in every tick, and instance 2 ends in the tenth.
+fn instances_after_a_takeover(
+    (encoder, snapshot): (&SnapshotEncoder<'_>, &Snapshot),
+    takes_over: impl Fn(u32, u32) -> BodyStream<ProjectedSnapshot>,
+    view: View,
+    lost: u32,
+) -> Result<Vec<u16>, String> {
+    use crate::{client, stream::Stream};
+    use lucy_core::bits::BitReader;
+
+    let watched = encoder.project(snapshot, View::Observer).unwrap();
+    let mut owned = encoder.project(snapshot, view).unwrap();
+    let another = owned.instances[&1].clone();
+    owned.instances.insert(3, another);
+
+    let mut hosts = client::ScriptHosts::default();
+    let mut sent = 0;
+    let mut datagram = |chunk: &BitWriter, tick: u32| -> Result<bool, String> {
+        let arrives = sent >= 7 || lost >> sent & 1 == 0;
+        sent += 1;
+        if arrives {
+            let mut bits = BitReader::with_range(chunk.as_bytes(), 0, chunk.bit_len()).unwrap();
+            hosts.receive(ENTITY, client::Chunk::read(&mut bits).unwrap(), tick)?;
+        }
+        Ok(arrives)
+    };
+    let mut onlooker = Stream::new(ENTITY);
+    for tick in 1000..1003 {
+        let chunk = onlooker.full(&encoder.full(&watched).unwrap()).unwrap();
+        datagram(chunk.update.chunk.as_ref().unwrap(), tick)?;
+    }
+
+    let mut stream = takes_over(ENTITY, onlooker.latest_data());
+    stream.create_arrived();
+    let mut reports = std::collections::VecDeque::from([None, None]);
+    let mut again = None;
+    // The initial owner delta settles for 16 frames (OWNER_SETTLE_FRAMES)
+    // before the corrections that change instance 3.
+    for tick in 1003..1036 {
+        if let Some((chunk, arrived)) = reports.pop_front().unwrap() {
+            let chunk: crate::stream::ScriptChunk = chunk;
+            if arrived {
+                stream.arrived(chunk.last);
+            } else if stream.lost(chunk.last).retry {
+                again = Some(chunk);
+            }
+        }
+        if tick == 1012 {
+            owned.instances.remove(&2);
+            instance_mut(&mut owned, 1).states.remove(&1);
+        }
+        instance_mut(&mut owned, 3)
+            .variables
+            .values
+            .insert(100, Value::Integer(i64::from(tick)));
+        let kind = match view {
+            View::Owner => stream.owner_kind(tick, false, false).unwrap(),
+            View::Observer => stream.base().map(|_| DeltaKind::Observer { resend: false }),
+        };
+        let chunk = if let Some(chunk) = again.take() {
+            Some(chunk)
+        } else if stream.latest_data() == 0 {
+            Some(encoder.queue_full(&mut stream, &owned).unwrap())
+        } else if let Some(kind) = kind {
+            encoder.queue_delta(&mut stream, &owned, kind, 16).unwrap()
+        } else {
+            None
+        };
+        let Some(chunk) = chunk else {
+            reports.push_back(None);
+            continue;
+        };
+        if stream.base().is_none() {
+            stream.full_sent(tick);
+        }
+        stream.sent(chunk.last);
+        let arrived = datagram(chunk.update.chunk.as_ref().unwrap(), tick)?;
+        reports.push_back(Some((chunk, arrived)));
+    }
+    Ok(hosts.instances(ENTITY).collect())
+}
+
+/// Whichever datagrams are lost, the owner's client and an onlooker's have
+/// the body's instances and get no change of one they don't have, when the
+/// body's stream goes on from the onlooker's numbers. One that starts at 1
+/// again crashes the client: its full frame is dropped as old, and a later
+/// delta changes instance 3 (the crash of 2026-12-25, 0x7FF78991BA5C).
+#[test]
+fn a_stream_that_takes_an_entity_over_goes_on_from_its_numbers() {
+    let (graphs, snapshot) = fixture();
+    let codecs = CodecTable::from_json(CODECS).unwrap();
+    let encoder = SnapshotEncoder::new(&graphs, &codecs);
+    let body = (&encoder, &snapshot);
+    for view in [View::Owner, View::Observer] {
+        for lost in 0..1 << 7 {
+            assert_eq!(
+                instances_after_a_takeover(body, BodyStream::after, view, lost),
+                Ok(vec![1, 3]),
+                "{view:?}, lost {lost:07b}"
+            );
+        }
+        let error = instances_after_a_takeover(body, |entity, _| BodyStream::new(entity), view, 0)
+            .expect_err("the full frame is dropped");
+        assert!(
+            error.ends_with("a change of instance 3, which it doesn't have"),
+            "{error}"
+        );
+    }
 }
 
 /// An observer delta made while an older one is on its way carries that

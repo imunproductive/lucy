@@ -125,6 +125,7 @@ fn a_second_kill_within_two_seconds_pulses_the_announcers_double_kill() {
             body: VICTIMS[index] | 1,
             shooter: Shooter {
                 source: SHOOTER | 1,
+                owner: Some(SHOOTER),
                 team: 0,
                 bot: false,
             },

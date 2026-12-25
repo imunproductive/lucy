@@ -34,6 +34,7 @@ mod placement_probes;
 pub mod placement_prompt;
 mod play;
 mod pools;
+mod possession;
 mod presenter;
 mod rays;
 mod recall;
@@ -45,6 +46,7 @@ mod stats;
 mod statuses;
 mod switches;
 mod targets;
+pub mod teleport;
 mod time_scale;
 mod timers;
 mod track;
@@ -77,8 +79,8 @@ pub use scopes::{ParentWrite, ScopeChange, ScopeHit, ScopeLink, ScopeSource};
 use serde_json::Value as Json;
 pub use statuses::{
     ASSIST_DEFENSIVE, ASSIST_OFFENSIVE, AssistLink, BodyEffects, CombatMod, DAMAGE_DEALT,
-    DAMAGE_TAKEN, HEALING_DEALT, HEALING_TAKEN, MODIFIED, PHASED_OUT, PartyFilter, REDUCTION_CAP,
-    Scaled, UNTOUCHABLE, combat_scale,
+    DAMAGE_TAKEN, DOWNED, HEALING_DEALT, HEALING_TAKEN, MODIFIED, PHASED_OUT, PartyFilter,
+    REDUCTION_CAP, Scaled, UNTOUCHABLE, UnkillableFloor, combat_scale,
 };
 pub(crate) use targets::DEAD as DEAD_FILTER_BIT;
 pub use timers::{AnimationEvent, AnimationRequest};
@@ -198,10 +200,6 @@ pub fn bind_values<'a>(
     context: &mut impl Context,
 ) -> Result<(), InitFault> {
     for field in entries {
-        let key = field
-            .get("m_0D09D2D9")
-            .and_then(asset_guid)
-            .map_or(0, |guid| guid as u16);
         let value = expr::evaluate(field.get("m_value").unwrap_or(&Json::Null), context).map_err(
             |error| InitFault::RootBinding {
                 id: root.id,
@@ -209,7 +207,7 @@ pub fn bind_values<'a>(
                 error,
             },
         )?;
-        root.variables.insert(u32::from(key), value);
+        root.variables.insert(schema_variable(field), value);
     }
     Ok(())
 }
@@ -218,23 +216,27 @@ pub fn bind_values<'a>(
 /// into the root for the variables no binding set: a binding names only
 /// what it changes. Hero bodies: `004B` declares the emote camera's
 /// distance #2286 3.0, height #2287 0.25 and bone #2296 `0003`, which
-/// Soldier: 76's binding leaves out (EmoteWalk, refs `Emotes.md`).
+/// Soldier: 76's binding leaves out (EmoteWalk, refs `Emotes.md`). A
+/// default a binding replaces isn't read: `1241`'s entity to make (#2012)
+/// is null there, and each of its placeables names one.
 pub fn bind_defaults(root: &mut Root, graph: &Graph) -> Result<(), InitFault> {
     let entries = graph
         .fields
         .get("m_publicSchema")
         .and_then(|schema| schema.get("m_entries"))
         .and_then(Json::as_array);
-    let mut defaults = Root::new(root.id, root.graph);
-    bind_values(
-        &mut defaults,
-        entries.into_iter().flatten(),
-        &mut EmptyContext,
-    )?;
-    for (key, value) in defaults.variables {
-        root.variables.entry(key).or_insert(value);
-    }
-    Ok(())
+    let unbound: Vec<&Json> = entries
+        .into_iter()
+        .flatten()
+        .filter(|entry| !root.variables.contains_key(&schema_variable(entry)))
+        .collect();
+    bind_values(root, unbound, &mut EmptyContext)
+}
+
+/// The variable a schema entry names.
+fn schema_variable(entry: &Json) -> u32 {
+    let guid = entry.get("m_0D09D2D9").and_then(asset_guid);
+    u32::from(guid.map_or(0, |guid| guid as u16))
 }
 
 /// [`bind_defaults`] for each of a body's roots whose graph is known.
@@ -304,6 +306,27 @@ pub struct Site {
     pub node: Option<u16>,
 }
 
+/// What a graph asks of a controller's bodies
+/// ([`crate::expr::BodyPossession`]) while a state of it runs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PossessionRequest {
+    /// `STU_5AFB02C7`: the controller controls the body.
+    Control(u32),
+    /// `STU_CA861E44`: the controller sees through the body; with
+    /// `primary` it is the player's own body too.
+    View { body: u32, primary: bool },
+    /// The state ended: its hold is released.
+    Release,
+}
+
+/// A state's hold on a controller's bodies, from its begin to its end.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PossessionChange {
+    pub site: Site,
+    pub controller: u32,
+    pub request: PossessionRequest,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TargetTagEffect {
     pub entity: u32,
@@ -349,10 +372,14 @@ pub struct TargetCandidate {
     /// The authoritative component26 word, including kind/routing and
     /// current team, death and status bits. Never inferred from ownership.
     pub filter: u64,
-    /// The entity that controls it (its primary possessor, `STU_DB742151`):
-    /// a player's controller, an AI hero's AI entity, a training bot's
-    /// stand-in controller; none when the match has none.
+    /// The controller it belongs to: a player's, an AI hero's AI entity, a
+    /// training bot's stand-in controller; none when the match has none.
+    /// Which of his bodies that controller possesses is [`Self::possession`].
     pub controller: Option<u32>,
+    /// The two body pointers of that controller's component 44: a body he
+    /// keeps while he plays another (D.Va's pilot in her mech) is the
+    /// primary one only.
+    pub possession: expr::BodyPossession,
     /// The player whose body it is: his controller, whose component 44
     /// the clients see possessing it (a human's is also its `controller`;
     /// an AI hero's is not, it is his AI entity); none for a training bot.
@@ -437,6 +464,7 @@ pub struct OwnedEntity {
     /// A projectile the body shot (component 50, whose `+0x18` names the
     /// body); else an entity it left (the Biotic Field).
     pub projectile: bool,
+    pub position: [f64; 3],
     /// Its pools (component 51), for the natives that read them from
     /// another entity's graph ([`World::listed_health`]): Reinhardt's
     /// `0095` pos21 keeps its barrier's health in #586 from
@@ -588,9 +616,25 @@ impl TargetCandidate {
     }
 }
 
+/// Where `entity` stands, as far as the listed bodies tell: a body's feet,
+/// or the place of an entity the match runs for one (its projectile in
+/// flight, then where it landed).
+pub fn listed_position(bodies: &[TargetCandidate], entity: u32) -> Option<[f64; 3]> {
+    bodies.iter().find_map(|body| {
+        if body.entity == entity {
+            return Some(body.feet);
+        }
+        body.spawned
+            .iter()
+            .find(|owned| owned.entity == entity)
+            .map(|owned| owned.position)
+    })
+}
+
 /// How `entity` relates, as far as the listed bodies tell: a listed body's
-/// controller, which also possesses it now; a listed controller or player
-/// is its own (it has component 44) and possesses its body; a spawned
+/// controller while it is his primary body, and its current possessor while
+/// it is his current one; a listed controller or player is its own (it has
+/// component 44) and possesses his bodies; a spawned
 /// entity a body lists ([`TargetCandidate::spawned`]) is owned by that
 /// body's controller, and a projectile among them was shot by that body,
 /// while a listed body, controller or spawned entity that isn't a
@@ -632,12 +676,13 @@ pub fn listed_relation(
         ),
         EntityRelation::Controller
         | EntityRelation::CurrentPossessor
-        | EntityRelation::PossessedBody => {
-            let (controller, body) = match bodies.iter().find(|body| body.entity == entity) {
-                Some(body) => (body.controller, body.entity),
-                None => (Some(entity), by_controller()?.entity),
+        | EntityRelation::PossessedBody
+        | EntityRelation::CurrentBody => {
+            let (controller, possession) = match bodies.iter().find(|body| body.entity == entity) {
+                Some(body) => (body.controller, body.possession),
+                None => (Some(entity), by_controller()?.possession),
             };
-            relation.possession(entity, controller, Some(body))
+            relation.possession(entity, controller, possession)
         }
         EntityRelation::Owner => owner_of()?.0.controller,
         EntityRelation::Shooter => match owner_of() {
@@ -657,6 +702,19 @@ pub fn listed_relation(
         },
         _ => None,
     }
+}
+
+/// The team of a listed body, or of the controller or player it belongs to:
+/// the enemy test counts an owned entity (D.Va's mech) as its owner, her
+/// controller.
+pub fn listed_team(bodies: &[TargetCandidate], entity: u32) -> Option<i64> {
+    bodies
+        .iter()
+        .find(|body| {
+            body.entity == entity || body.controller == Some(entity) || body.player == Some(entity)
+        })?
+        .team
+        .map(i64::from)
 }
 
 /// Where a ray meets the map's collision.
@@ -695,6 +753,9 @@ pub trait MapRays: fmt::Debug + Send + Sync {
     /// The map's collision categories a cast of ray profile `profile` (none:
     /// the default profile) meets.
     fn map_mask(&self, profile: Option<u64>) -> u16;
+
+    /// The body categories it meets, as [`Self::map_mask`].
+    fn body_mask(&self, profile: Option<u64>) -> u16;
 
     /// Native selector casts retain the hit entity and scene flags and
     /// accept an exact radius and exclusion list. None means unavailable.
@@ -1018,13 +1079,21 @@ pub trait World {
     /// `STU_BD2D717B` ([`expr::Context::participant_bodies`]): the bodies
     /// of [`Self::target_candidates`] that a participant possesses (a
     /// player's or an AI hero's, [`TargetCandidate::player`]; a training
-    /// bot is no participant), in their order, which is the match's player
-    /// order. None: this world lists no bodies.
-    fn participant_bodies(&self, site: Site) -> Option<Vec<u32>> {
+    /// bot is no participant), his current or his primary one, in their
+    /// order, which is the match's player order. None: this world lists no
+    /// bodies.
+    fn participant_bodies(&self, site: Site, primary: bool) -> Option<Vec<u32>> {
         Some(
             self.target_candidates(site)?
                 .iter()
-                .filter(|body| body.player.is_some())
+                .filter(|body| {
+                    let named = if primary {
+                        body.possession.primary()
+                    } else {
+                        body.possession.current()
+                    };
+                    body.player.is_some() && named == Some(body.entity)
+                })
                 .map(|body| body.entity)
                 .collect(),
         )
@@ -1103,12 +1172,10 @@ pub trait World {
             .then_some(true)
     }
 
-    /// Where `entity` stands; by default a listed body's feet.
+    /// Where `entity` stands; by default what the listed bodies tell
+    /// ([`listed_position`]).
     fn entity_position(&self, site: Site, entity: u32) -> Option<[f64; 3]> {
-        self.target_candidates(site)?
-            .iter()
-            .find(|body| body.entity == entity)
-            .map(|body| body.feet)
+        listed_position(self.target_candidates(site)?, entity)
     }
 
     /// `STU_A851EEDD`: the movement parent's component 1 +0x1D0
@@ -1180,6 +1247,12 @@ pub trait World {
             .eye_position
     }
 
+    /// Set the target mover's additional eye offset (`STU_64CFBC4E`,
+    /// component 31 `+0xD30`). Ending the state writes zero.
+    fn set_eye_offset(&mut self, _site: Site, _entity: u32, _offset: f64) -> bool {
+        false
+    }
+
     /// A body's yaw alone (its facing along the ground): the facing's, else
     /// a listed body's.
     fn entity_yaw(&self, site: Site, entity: u32) -> Option<i32> {
@@ -1214,6 +1287,12 @@ pub trait World {
     /// placed transforms overrides this with their actual rotation.
     fn entity_up(&self, site: Site, entity: u32) -> Option<[f64; 3]> {
         self.entity_yaw(site, entity).map(|_| [0.0, 1.0, 0.0])
+    }
+
+    /// `STU_5AFB02C7` and `STU_CA861E44` (server-only, `vm/possession.rs`)
+    /// hold a controller's body relations from the state's begin to its end.
+    fn set_possession(&mut self, _change: PossessionChange) -> bool {
+        false
     }
 
     /// The move-speed scale `entity`'s mover keeps (component 31 `+0x4D8`,
@@ -1282,6 +1361,20 @@ pub trait World {
         None
     }
 
+    /// Where `capsule` fits when pushed out of what it overlaps at `place`,
+    /// meeting the world as ray profile `profile` does
+    /// ([`TrialMove::make_room`](lucy_physics::mover::trial::TrialMove::make_room)):
+    /// Some(None) when nowhere near. None: unknown here.
+    fn make_room(
+        &self,
+        _site: Site,
+        _place: [f32; 3],
+        _capsule: lucy_physics::mover::trial::PlacedCapsule,
+        _profile: Option<u64>,
+    ) -> Option<Option<[f32; 3]>> {
+        None
+    }
+
     /// Native BC45C0 target endpoint: authored hardpoint when present,
     /// otherwise the model's eye (a mover) or model position plus normal.
     fn placement_sight_target(
@@ -1338,11 +1431,7 @@ pub trait World {
     /// `entity`'s team index (0 to 4); by default a listed body's team. A
     /// free-for-all body lists no team, so it is unknown.
     fn entity_team(&self, site: Site, entity: u32) -> Option<i64> {
-        self.target_candidates(site)?
-            .iter()
-            .find(|body| body.entity == entity)?
-            .team
-            .map(i64::from)
+        listed_team(self.target_candidates(site)?, entity)
     }
 
     /// Whether `position` is inside `entity`'s volume (`STU_73E1C5F0`: the
@@ -1580,9 +1669,8 @@ pub trait World {
     }
 
     /// An Unkillable state (`STU_61FE0F01`, `vm/statuses.rs`) began with
-    /// its floor's fraction of the maximum (Some, itself None when unset)
-    /// or ended (None). False: this world keeps none.
-    fn set_unkillable(&mut self, _site: Site, _fraction: Option<Option<f64>>) -> bool {
+    /// its floor (Some) or ended (None). False: this world keeps none.
+    fn set_unkillable(&mut self, _site: Site, _floor: Option<UnkillableFloor>) -> bool {
         false
     }
 
@@ -1921,6 +2009,12 @@ pub enum Motion {
     EndRewind { seconds: f32 },
     /// An element of a velocity action (`STU_FF3471E9`) for the next pose.
     Velocity(VelocityElement),
+    /// The body stands at `position` at rest from now on, facing `yaw`
+    /// (movement units) when given (`STU_746F8777`).
+    Teleport {
+        position: [f64; 3],
+        yaw: Option<i32>,
+    },
 }
 
 /// Where a graph puts a body ([`World::move_body`]): its place and, when
@@ -2008,6 +2102,9 @@ pub enum StateKind {
     },
     MovementMod,
     MovementSample(u16),
+    /// The target mover's eye offset (`STU_64CFBC4E`), evaluated at begin,
+    /// each frame and on a watched change; ending writes zero.
+    EyeOffset,
     Anim,
     /// An emote's blend tree (`STU_A875CA49`, `vm/timers.rs`
     /// `begin_blend_tree`): the blend tree set its begin read
@@ -2033,6 +2130,11 @@ pub enum StateKind {
     /// HeroSelect (`STU_0E913A0B`, `vm/hero_select.rs`): it keeps the
     /// controller's hero limits while it runs.
     HeroSelect,
+    /// `STU_5AFB02C7` and `STU_CA861E44` (`vm/possession.rs`), with the
+    /// controller each named at its begin.
+    Possession {
+        controller: Option<u32>,
+    },
     /// A target search (`vm/targets.rs`): the bodies it finds while active
     /// are [`State::tracked`]. Forms the server can't run find nothing
     /// (an assumption, as in the Python reference).
@@ -2054,6 +2156,11 @@ pub enum StateKind {
     /// A placement selector's landing search (`STU_4C96470A`,
     /// `vm/landing.rs`): it searches each tick while its gate holds.
     Landing,
+    /// The search for a free place for a capsule (`STU_C3CA88AA`,
+    /// `vm/teleport.rs`) and what it found last.
+    FreePlace(teleport::FreePlace),
+    /// A teleport (`STU_746F8777`, `vm/teleport.rs`).
+    Teleport(teleport::Teleport),
     /// Native `STU_43DB06B1` selector: frozen byte and retained outputs.
     Placement {
         frozen: u8,
@@ -2223,6 +2330,7 @@ impl StateKind {
                 | Self::FilterArray
                 | Self::HeroSelect
                 | Self::ViewLimits { .. }
+                | Self::EyeOffset
         )
     }
 }
@@ -3977,21 +4085,28 @@ impl Volley {
             .max(0)
     }
 
-    /// The normalized spread (0 to 1, not an angle) of launch
-    /// `STU_239B571E`: the completed shots plus one over the ramp, added to
-    /// the spread the volley began with, at most 1; a ramp below 1e-7 is
-    /// full spread at once. Client PC104319 `D80A50`-`D80A99`, the shots
-    /// from `D5F979`-`D5F996`, as leafall903/ORPHEUS (MIT) has it in
-    /// `nodes.py` `WeaponVolley.spread_at` (commit e5463e3).
+    /// The spread output's value (0x7FF789C6F920): the spread after the
+    /// shots fired by `now_ms`, the one at the volley's start included.
+    /// leafall903/ORPHEUS (MIT) `nodes.py` `WeaponVolley.spread_at` (commit
+    /// e5463e3).
     fn spread_at(&self, now_ms: u64) -> f64 {
+        self.spread_after(self.shots_at(now_ms).map_or(0, |shots| shots + 1))
+    }
+
+    /// The normalized spread (0 to 1, not an angle) of launch
+    /// `STU_239B571E` after `shots` shots (0x7FF789C90A50): `shots` over the
+    /// ramp, added to the spread the volley began with, at most 1; a ramp
+    /// below 1e-7 is full spread at once. A shot leaves with the spread of
+    /// those before it, so a rested gun's first is exact (the shot step
+    /// 0x7FF7899F6DF0 passes its 0-based number to 0x7FF789C6FF60).
+    fn spread_after(&self, shots: i64) -> f64 {
         let Some(ramp) = self.ramp else {
             return self.spread0;
         };
         if ramp < 1e-7 {
             return 1.0;
         }
-        let shots = self.shots_at(now_ms).map_or(0, |shots| (shots + 1).max(0));
-        let increase = (shots as f64 / f64::from(ramp)) as f32;
+        let increase = (shots.max(0) as f64 / f64::from(ramp)) as f32;
         f64::from((increase + self.spread0 as f32).min(1.0))
     }
 
@@ -4685,14 +4800,6 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             .is_some_and(|value| value == Value::Asset(message))
     }
 
-    /// Parameter `id` of the message being delivered: `0009` is its
-    /// sender, whatever the message carries (the dispatch's parameter
-    /// source `sub_7FF78AAA32F0` answers it from the message's `+152`
-    /// before its own parameters), the others the message's.
-    fn message_parameter(&self, id: u32) -> Value {
-        held_parameter(self.sender, self.parameters.as_deref(), id)
-    }
-
     /// Whether a message entry's filter (`m_filter`) lets the message in.
     /// The client tests the message's sender with
     /// `ScriptHost_EntityPassesFilter` (an EntryGameMessage in the dispatch
@@ -4901,7 +5008,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                         })
                         .collect(),
                 ),
-                None => self.message_parameter(parameter),
+                None => held_parameter(self.sender, self.parameters.as_deref(), parameter),
             };
             if !self.write_output(id, node, target, value)? {
                 return Ok(false);
@@ -5270,19 +5377,8 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         } else {
             self.evaluate(id, node, target, None)?
         };
-        let mut entities: Vec<u32> = match value {
-            Value::Entity(entity) if entity != 0 => vec![entity],
-            Value::Array(items) => items
-                .into_iter()
-                .filter_map(|value| {
-                    let Value::Entity(entity) = value else {
-                        return None;
-                    };
-                    (entity != 0 && entity & 0x1fff_ffff != 0x1fff_ffff).then_some(entity)
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
+        let mut entities = Vec::new();
+        named_entities(&value, &mut entities);
         entities.dedup();
         Some(Recipients {
             message,
@@ -5597,6 +5693,20 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         old: &Value,
         source: Option<StateKey>,
     ) -> Result<(), InitFault> {
+        self.notify_dependents(key, old, source, false)
+    }
+
+    /// [`Self::notify_value`], which also has the switches and stacks look
+    /// again when only the variable's links changed: a priority query
+    /// (`STU_3ACE35FB`) reads those, and a lock that holds null comes and
+    /// goes without changing the value.
+    fn notify_dependents(
+        &mut self,
+        key: VarKey,
+        old: &Value,
+        source: Option<StateKey>,
+        links_changed: bool,
+    ) -> Result<(), InitFault> {
         let changed = !same(old, &self.machine.value(key, None));
         let watchers = self.machine.watchers.get(&key).cloned().unwrap_or_default();
         for watcher in watchers {
@@ -5619,7 +5729,15 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                         continue;
                     }
                 }
-            } else if !changed {
+            } else if !changed
+                && !(links_changed
+                    && matches!(
+                        state.kind,
+                        StateKind::BooleanSwitch(_)
+                            | StateKind::DelayedSwitch { .. }
+                            | StateKind::Stack { .. }
+                    ))
+            {
                 continue;
             }
             // A state that re-evaluates its own fields takes the change
@@ -5813,15 +5931,36 @@ fn parameter_id(config: &Json) -> u32 {
         .map_or(0, |guid| u32::from(guid as u16))
 }
 
-/// One parameter of a message from `sender` with `parameters`: `0009` is
-/// the sender, the others the message's own.
+/// The entities a message's target names: one, or a list's, its lists'
+/// too (the client's value iterator goes into an array's arrays,
+/// `0x7FF78AA8F700`; the send's target dispatch `0x7FF789C5C3E0` runs it).
+/// `0F4A` st101 collects each payload's and point's list of doors
+/// (`097B`), a list of lists, and st99/st100 send the doors `0702`.
+fn named_entities(value: &Value, entities: &mut Vec<u32>) {
+    match value {
+        Value::Entity(entity) if expr::valid_entity(*entity) => entities.push(*entity),
+        Value::Array(items) => {
+            for item in items {
+                named_entities(item, entities);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// One parameter a receiver takes into its output, of a message from
+/// `sender` with `parameters`: the message's own row, a `0009` it carries
+/// too (the client copies the message's rows, `0x7FF78AAA55F0`), else
+/// `0009` is the sender. A waypoint's `121E` tells every entity which
+/// payload reached it so (`007C`), and `1225` rid56 counts it only when
+/// that is itself. A filter's `0009` is the sender always
+/// ([`MESSAGE_SENDER`]).
 fn held_parameter(sender: Option<u32>, parameters: Option<&Variables>, id: u32) -> Value {
-    match sender {
-        Some(sender) if id == MESSAGE_SENDER => Value::Entity(sender),
-        _ => parameters
-            .and_then(|parameters| parameters.get(&id))
-            .cloned()
-            .unwrap_or(Value::Null),
+    let own = parameters.and_then(|parameters| parameters.get(&id));
+    match (own, sender) {
+        (Some(value), _) => value.clone(),
+        (None, Some(sender)) if id == MESSAGE_SENDER => Value::Entity(sender),
+        _ => Value::Null,
     }
 }
 

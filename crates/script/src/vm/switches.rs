@@ -30,6 +30,12 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 self.refresh_filter_array(key)?;
             } else if state.active && state.kind == StateKind::HeroSelect {
                 self.refresh_hero_select(key);
+            } else if state.active && state.kind == StateKind::EyeOffset {
+                let node = self
+                    .graph(key.instance)
+                    .state(usize::from(key.raw))
+                    .expect("active eye offset");
+                self.apply_eye_offset(key, node, false);
             } else if state.active && matches!(state.kind, StateKind::ViewLimits { .. }) {
                 self.refresh_view_limits(key);
             } else if state.active && matches!(state.kind, StateKind::HealthPool { pool: Some(_) })

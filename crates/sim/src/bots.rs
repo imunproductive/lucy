@@ -308,7 +308,10 @@ fn yaw_of([_, y, _, w]: [f64; 4]) -> i32 {
     s16((y.atan2(w) * YAW_UNITS / consts::PI).round_ties_even()) as i32
 }
 
-fn heading([dx, dz]: [f64; 2]) -> f64 {
+/// A ground direction's yaw in 1/65536 turns: 0 along +z, a quarter turn
+/// along +x (the client's yaw, `refs/reports/Payloads.md` "ModeGraph5
+/// payload position").
+pub(crate) fn heading([dx, dz]: [f64; 2]) -> f64 {
     s16((dx.atan2(dz) * YAW_UNITS / consts::TAU).round_ties_even())
 }
 

@@ -43,6 +43,7 @@ use std::{
 
 use lucy_core::tick::TICK_PERIOD;
 use lucy_lobby::handoff::Handoff;
+use lucy_script::client::ScriptHosts;
 use lucy_wire::{
     jam::codec::Schemas,
     link::{ACK, KIND_CONTROL, KIND_FRAME, LinkCipher, Packet, ReceiveWindow, SYN},
@@ -237,6 +238,10 @@ pub(crate) struct Client {
     connection: u32,
     next: u32,
     pub(crate) window: ReceiveWindow,
+    /// The scripts the client has, by the chunks it got.
+    pub(crate) hosts: ScriptHosts,
+    /// Every datagram whose number this divides never comes; 0: all do.
+    pub(crate) loses_every: u32,
 }
 
 impl Client {
@@ -255,6 +260,8 @@ impl Client {
             connection: ticket.conn,
             next: 0,
             window: ReceiveWindow::default(),
+            hosts: ScriptHosts::default(),
+            loses_every: 0,
         }
     }
 
@@ -286,7 +293,8 @@ impl Client {
     pub(crate) fn receive(&self) -> Packet {
         loop {
             let (_, packet) = self.receive_any();
-            if !is_bare_ack(&packet) {
+            let lost = self.loses_every != 0 && packet.seq % self.loses_every == 0;
+            if !lost && !is_bare_ack(&packet) {
                 return packet;
             }
         }

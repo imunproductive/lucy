@@ -124,9 +124,14 @@
 //! (`STU_7D7D2470`), which the same graph's rid6 tops a body up to
 //! (assumption). `m_target` names the entity it holds (always the owner
 //! where set; the owner when unset, an assumption: Echo's `1544` rid9).
-//! `m_source` (Baptiste: the field's maker), `m_9E6692C4` (Echo `1544`
-//! rid25) and `m_69603948` (the barriers, Echo) are not known and not
-//! applied.
+//! `m_9E6692C4` is set where the floor stands for a death, on D.Va's mech
+//! (`0276` rid21) and Echo's copy (`1544` rid25): there #33688e
+//! ([`DOWNED`]) tells the graphs the body is down [INFERENCE: no graph
+//! writes #33688e, and beside the kill feed's (`01CF`, `1544`) only those
+//! two heroes' graphs read it: `0276` st69 wrecks the mech and ejects the
+//! pilot, `19EB` st11 ends Duplicate].
+//! `m_source` (Baptiste: the field's maker) and `m_69603948` (the
+//! barriers, Echo) are not known and not applied.
 //!
 //! `STU_D07EBF01` (server-only as well: no registration of its own) is the
 //! Workshop's Invincible: Set Status `1C4B` begins it for its Invincible
@@ -144,6 +149,20 @@
 
 use super::*;
 use crate::weapons::DamageTags;
+
+/// The entity variable (#33688) of a body that an Unkillable state with
+/// `m_9E6692C4` keeps at its floor instead of dead (see the module notes).
+pub const DOWNED: u32 = 33688;
+
+/// The floor an Unkillable state (`STU_61FE0F01`) holds an entity's pools
+/// at (see the module notes).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct UnkillableFloor {
+    /// The fraction of the maximum (`m_9516110B`); 0 when unset.
+    pub fraction: f64,
+    /// Whether the entity is [`DOWNED`] at the floor (`m_9E6692C4`).
+    pub downs: bool,
+}
 
 /// `STU_0DB9E66B` `m_86DFF239` of an offensive assist: the targets are
 /// the assister's enemies, credited when one dies.
@@ -349,26 +368,35 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
             return;
         }
         let fraction = match field(fields, "m_9516110B") {
-            Json::Null => None,
+            Json::Null => 0.0,
             fraction => match self.evaluate(id, node, fraction, Some(key)) {
-                Some(fraction) => Some(expr::to_float(&fraction)),
+                Some(fraction) => expr::to_float(&fraction),
                 None => {
                     self.assume(site, &node.class, "no effect (an unevaluated m_9516110B)");
                     return;
                 }
             },
         };
-        if ["m_source", "m_9E6692C4", "m_69603948"]
+        let downs = match field(fields, "m_9E6692C4") {
+            Json::Null => false,
+            downs => self
+                .evaluate(id, node, downs, Some(key))
+                .is_some_and(|downs| expr::truthy(&downs)),
+        };
+        if ["m_source", "m_69603948"]
             .iter()
             .any(|name| !field(fields, name).is_null())
         {
             self.assume(
                 site,
                 &node.class,
-                "m_source, m_9E6692C4 and m_69603948 not applied (meaning unknown)",
+                "m_source and m_69603948 not applied (meaning unknown)",
             );
         }
-        if !self.world.set_unkillable(site, Some(fraction)) {
+        if !self
+            .world
+            .set_unkillable(site, Some(UnkillableFloor { fraction, downs }))
+        {
             self.assume(site, &node.class, "no effect (the world keeps no floor)");
         }
     }
@@ -526,9 +554,8 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
 #[derive(Debug, Default)]
 pub struct BodyEffects {
     statuses: Vec<(Site, i64)>,
-    /// The Unkillable states (`STU_61FE0F01`) on it, each with its floor's
-    /// fraction of the maximum (`m_9516110B`), if set.
-    unkillable: Vec<(Site, Option<f64>)>,
+    /// The Unkillable states (`STU_61FE0F01`) on it.
+    unkillable: Vec<(Site, UnkillableFloor)>,
     /// The Invincible states (`STU_D07EBF01`) its graphs run, each with the
     /// entity it holds (its own, or another's: Zarya's Projected Barrier).
     invincible: Vec<(Site, u32)>,
@@ -563,14 +590,26 @@ impl BodyEffects {
             .any(|&(_, status)| status == PHASED_OUT)
     }
 
-    /// [`World::set_unkillable`]: an Unkillable state's floor fraction
-    /// (Some, itself `None` when unset) or its end (None).
-    pub fn set_unkillable(&mut self, site: Site, fraction: Option<Option<f64>>) -> bool {
+    /// [`World::set_unkillable`]: an Unkillable state's floor (Some) or its
+    /// end (None).
+    pub fn set_unkillable(&mut self, site: Site, floor: Option<UnkillableFloor>) -> bool {
         self.unkillable.retain(|(held, _)| *held != site);
-        if let Some(fraction) = fraction {
-            self.unkillable.push((site, fraction));
+        if let Some(floor) = floor {
+            self.unkillable.push((site, floor));
         }
         true
+    }
+
+    /// Whether the entity with these pools is [`DOWNED`]; none while no
+    /// state would down it.
+    pub fn downed(&self, vitals: &crate::vitals::Vitals) -> Option<bool> {
+        self.unkillable
+            .iter()
+            .any(|(_, floor)| floor.downs)
+            .then(|| {
+                self.unkillable()
+                    .is_some_and(|floor| vitals.at_floor(floor))
+            })
     }
 
     /// While an Unkillable state holds it, the fraction of its normal
@@ -580,7 +619,7 @@ impl BodyEffects {
     pub fn unkillable(&self) -> Option<f64> {
         self.unkillable
             .iter()
-            .map(|(_, fraction)| fraction.unwrap_or(0.0))
+            .map(|(_, floor)| floor.fraction)
             .reduce(f64::max)
     }
 

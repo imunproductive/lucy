@@ -59,6 +59,14 @@ const COLOR_ENUM: Id = 0x50A6;
 /// parser takes both.
 const HERO_ALIASES: &[(&str, &str)] = &[("McCree", "Cassidy")];
 
+/// The settings blocks that list maps or heroes by name.
+const NAME_LISTS: [&str; 4] = [
+    "enabled maps",
+    "disabled maps",
+    "enabled heroes",
+    "disabled heroes",
+];
+
 /// One line of the `settings` block.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Setting {
@@ -398,7 +406,7 @@ impl<'a> Parser<'a> {
             }
             if self.eat_word("settings") {
                 self.expect("{")?;
-                script.settings = self.settings_block()?;
+                script.settings = self.settings_block(false)?;
                 script.logic.workshop_settings = workshop_settings(&script.settings);
             } else if self.eat_word("variables") {
                 self.variables()?;
@@ -416,8 +424,10 @@ impl<'a> Parser<'a> {
         Ok(script)
     }
 
-    /// The lines of a settings block up to its `}`.
-    fn settings_block(&mut self) -> Result<Vec<Setting>> {
+    /// The lines of a settings block up to its `}`; in a list of `names`
+    /// each line is one name, its colon too ("Watchpoint: Gibraltar",
+    /// "Soldier: 76").
+    fn settings_block(&mut self, names: bool) -> Result<Vec<Setting>> {
         let mut settings = Vec::new();
         loop {
             self.skip_space();
@@ -432,8 +442,10 @@ impl<'a> Parser<'a> {
             let line = rest[..end].trim().to_owned();
             self.at += end;
             if self.eat("{") {
-                let block = self.settings_block()?;
+                let block = self.settings_block(NAME_LISTS.contains(&line.as_str()))?;
                 settings.push(Setting::Block(line, block));
+            } else if names {
+                settings.push(Setting::Line(line));
             } else if line.starts_with('"') || line.ends_with('"') {
                 // Description: "…" may hold ": ".
                 let (key, value) = line.split_once(':').unwrap_or((&line, ""));
@@ -1095,6 +1107,74 @@ mod tests {
         assert_eq!(letter_index("AA"), Some(26));
         assert_eq!(letter_index("DX"), Some(127));
         assert_eq!(letter_index("Ab"), None);
+    }
+
+    /// The names with a colon among the 1.74 maps (Watchpoint: Gibraltar,
+    /// Ecopoint: Antarctica) and heroes (Soldier: 76) stay whole in their
+    /// lists; a hero's own block and a setting's value read as before.
+    #[test]
+    fn a_name_list_keeps_a_names_colon() {
+        const TEXT: &str = r#"settings
+{
+	modes
+	{
+		Escort
+		{
+			Payload Speed: 100%
+			enabled maps
+			{
+				Watchpoint: Gibraltar
+				Dorado
+			}
+		}
+	}
+	heroes
+	{
+		General
+		{
+			Soldier: 76
+			{
+				Helix Rockets: Off
+			}
+			disabled heroes
+			{
+				Soldier: 76
+			}
+		}
+	}
+}
+"#;
+        let line = |name: &str| Setting::Line(name.into());
+        let pair = |name: &str, value: &str| Setting::Pair(name.into(), value.into());
+        let block = |name: &str, lines: Vec<Setting>| Setting::Block(name.into(), lines);
+        assert_eq!(
+            parse(TEXT, &Catalog::default()).unwrap().settings,
+            [
+                block(
+                    "modes",
+                    vec![block(
+                        "Escort",
+                        vec![
+                            pair("Payload Speed", "100%"),
+                            block(
+                                "enabled maps",
+                                vec![line("Watchpoint: Gibraltar"), line("Dorado")]
+                            ),
+                        ]
+                    )]
+                ),
+                block(
+                    "heroes",
+                    vec![block(
+                        "General",
+                        vec![
+                            block("Soldier: 76", vec![pair("Helix Rockets", "Off")]),
+                            block("disabled heroes", vec![line("Soldier: 76")]),
+                        ]
+                    )]
+                ),
+            ]
+        );
     }
 
     #[test]

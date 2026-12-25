@@ -22,6 +22,7 @@ mod placement_probes;
 mod placement_prompt;
 mod rays;
 mod recall;
+mod teleport;
 mod track;
 mod voice;
 
@@ -2213,6 +2214,81 @@ fn timed_chase_values_propagate_through_volatile_stacks() {
     }
 }
 
+/// A lock that holds null (the weapon draw's on `#33`) takes and gives back
+/// the priority without changing the variable's value: a switch that asks
+/// for the priority follows in the same millisecond.
+#[test]
+fn a_priority_switch_follows_a_lock_that_holds_null() {
+    const LOCK: u64 = 0x0240_0000_0000_0001;
+    const UNLOCK: u64 = 0x0240_0000_0000_0002;
+    let message = |position, message: u64, input| {
+        node(
+            position,
+            "STUStatescriptEntryGameMessage",
+            None,
+            json!({
+                "m_gameMessage":{"m_gameMessage":format!("0x{message:016X}")},
+                "m_outPlug":plug(&[(2, input)], &[]),
+            }),
+        )
+    };
+    let fixture = graph(
+        42,
+        vec![
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({"m_outPlug":plug(&[(1, "m_beginPlug")], &[])}),
+            ),
+            node(
+                1,
+                "STUStatescriptStateBooleanSwitch",
+                Some(0),
+                json!({"m_condition":{
+                    "$":"STU_3ACE35FB",
+                    "m_E50CF556":var(33, true),
+                    "m_012B7AF7":{"m_priority":"0x0C40000000000002"},
+                }}),
+            ),
+            node(
+                2,
+                "STUStatescriptStateStack",
+                Some(1),
+                json!({
+                    "m_out_Var":var(33, true),
+                    "m_priority":{"m_priority":"0x0C4000000000003E"},
+                }),
+            ),
+            message(3, LOCK, "m_beginPlug"),
+            message(4, UNLOCK, ABORT_PLUG),
+        ],
+        json!([1, 2]),
+        json!([0, 3, 4]),
+    );
+    let mut component = Component::start(
+        Arc::new(store(vec![fixture])),
+        42,
+        Variables::from([(33, Value::Null)]),
+        vec![Root::new(1, 42)],
+        0,
+        &mut EmptyWorld,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    let switch =
+        |component: &Component| component.snapshot().unwrap().instances[&1].states[&0].kind;
+    assert_eq!(switch(&component), StateKind::BooleanSwitch(true));
+    for (message, free) in [(LOCK, false), (UNLOCK, true), (LOCK, false)] {
+        component
+            .queue_message(1, message, Variables::new())
+            .unwrap();
+        component.run_now(&mut EmptyWorld).unwrap();
+        assert_eq!(component.now_ms(), 0);
+        assert_eq!(switch(&component), StateKind::BooleanSwitch(free));
+    }
+}
+
 #[test]
 fn ability_cooldown_restarts_and_stack_displacement_stops_the_running_ability() {
     let message = |position, message, target, input| {
@@ -2823,7 +2899,10 @@ fn a_dead_owners_volley_fires_only_when_it_allows_it() {
 /// leafall903/ORPHEUS (MIT) e5463e3 `WeaponVolley.tick`: a launch
 /// `STU_239B571E` volley's spread grows by 1/ramp a shot from the value the
 /// volley began with, each tick publishes it on the linked variable until
-/// it is full, each shot carries it, and the end bakes it 1 ms later.
+/// it is full, and the end bakes it 1 ms later. A shot leaves with the
+/// spread of the shots before it, as the client's does (Tracer's cone:
+/// 0, 1/3, 2/3, 1), and the frame the volley begins in still shows the
+/// spread it began with (`tick_volley`).
 #[test]
 fn volley_spread_grows_each_shot_and_ticks_until_full() {
     let weapon = graph(
@@ -2876,15 +2955,15 @@ fn volley_spread_grows_each_shot_and_ticks_until_full() {
             published.push(value.clone());
         }
     }
-    // Shots at 0, 100, ..., 500 ms: 1/8 plus a quarter for each shot so
-    // far, the first included, at most 1.
+    // Shots at 0, 100, ..., 500 ms: 1/8 plus a quarter for each shot
+    // before it, at most 1; the variable counts the shot just fired too.
     assert_eq!(
         shots.iter().map(|shot| shot.spread).collect::<Vec<_>>(),
-        [0.375, 0.625, 0.875, 1.0, 1.0, 1.0].map(Some)
+        [0.125, 0.375, 0.625, 0.875, 1.0, 1.0].map(Some)
     );
     assert_eq!(
         published,
-        [0.375, 0.625, 0.875, 1.0].map(Value::Float),
+        [0.125, 0.375, 0.625, 0.875, 1.0].map(Value::Float),
         "the linked variable follows each shot until full"
     );
     let snapshot = component.snapshot().unwrap();
@@ -4233,6 +4312,92 @@ fn message(component: &mut Component, message: u64, world: &mut impl World) {
         .queue_message(1, 0x0240_0000_0000_0000 | message, Variables::new())
         .unwrap();
     component.run_now(world).unwrap();
+}
+
+/// The eye offset reads the graph's value at begin and slot15, and native
+/// inputs again each frame. End ignores the authored third field and
+/// writes zero, rather than restoring it or continuing to poll.
+#[test]
+fn eye_offset_tracks_evaluated_values_and_clears_on_end() {
+    for (config, native) in [
+        (var(1165, true), false),
+        (
+            json!({"$":"STU_ED807E07", "m_entity":{"$":"STU_B5A0CAF0"}}),
+            true,
+        ),
+    ] {
+        let graphs = Arc::new(store(vec![graph(
+            42,
+            vec![
+                entry(&[(1, "m_beginPlug")]),
+                node(
+                    1,
+                    "STU_64CFBC4E",
+                    Some(0),
+                    json!({
+                        "m_target":{"$":"STU_B5A0CAF0"},
+                        "m_F35B6FEA":config,
+                        "m_D94084AF":{"$":"STUConfigVarFloat","m_value":7.0},
+                    }),
+                ),
+                on_message(2, 1, 1, ABORT_PLUG),
+            ],
+            json!([1]),
+            json!([0, 2]),
+        )]));
+        let mut world = PlayerWorld::new(Arc::clone(&graphs), 0xa000_0100, 0xa000_0101, 0, 0, 0);
+        world.speed_scale = Some(-0.25);
+        let mut component = start_with(
+            graphs,
+            Variables::from([(1165, Value::Float(-0.25))]),
+            100,
+            &mut world,
+        );
+        assert_eq!(world.eye_offset, -0.25);
+        for (frame, offset) in [(101, -0.5), (102, -0.8), (103, 0.0)] {
+            if native {
+                // A world-native input changes without a VM variable
+                // notification: the per-frame update must read it again.
+                world.speed_scale = Some(offset);
+            } else {
+                component
+                    .set_entity_variable(1165, Value::Float(offset), &mut world)
+                    .unwrap();
+                component.run_now(&mut world).unwrap();
+                assert_eq!(world.eye_offset, f64::from(offset as f32));
+            }
+            component.advance_frame(frame, &mut world).unwrap();
+            assert_eq!(world.eye_offset, f64::from(offset as f32));
+        }
+        // End while nonzero, so the reset cannot be mistaken for a
+        // retained zero value or the authored end field (7).
+        world.speed_scale = Some(-0.5);
+        component
+            .set_entity_variable(1165, Value::Float(-0.5), &mut world)
+            .unwrap();
+        component.advance_frame(104, &mut world).unwrap();
+        assert_eq!(world.eye_offset, -0.5);
+        message(&mut component, 1, &mut world);
+        assert_eq!(world.eye_offset, 0.0);
+        world.speed_scale = Some(-0.8);
+        component
+            .set_entity_variable(1165, Value::Float(-0.8), &mut world)
+            .unwrap();
+        component.advance_frame(105, &mut world).unwrap();
+        assert_eq!(world.eye_offset, 0.0);
+        let snapshot = component.snapshot().unwrap();
+        assert!(!snapshot.instances[&1].states[&0].active);
+        assert!(
+            snapshot.initialization_complete(),
+            "{:?}",
+            snapshot.diagnostics
+        );
+        assert!(
+            snapshot.assumptions.is_empty(),
+            "{:?}",
+            snapshot.assumptions
+        );
+    }
 }
 
 #[test]
@@ -5881,6 +6046,7 @@ const SECOND_ENEMY: u32 = 0xa000_0302;
 
 fn body(entity: u32, team: u8, feet: [f64; 3]) -> TargetCandidate {
     TargetCandidate {
+        possession: expr::BodyPossession::same(Some(entity)),
         published_hero: None,
         entity,
         velocity: None,
@@ -5987,8 +6153,25 @@ fn the_participants_bodies_are_the_listed_bodies_of_players() {
         ..body(ALLY, 1, [0.0; 3])
     };
     let world = Bodies(vec![player(ENEMY), training_bot, player(SEARCHER)]);
-    assert_eq!(world.participant_bodies(site), Some(vec![ENEMY, SEARCHER]));
-    assert_eq!(EmptyWorld.participant_bodies(site), None);
+    for primary in [false, true] {
+        assert_eq!(
+            world.participant_bodies(site, primary),
+            Some(vec![ENEMY, SEARCHER])
+        );
+        assert_eq!(EmptyWorld.participant_bodies(site, primary), None);
+    }
+    // One player's pilot kept behind the mech he plays.
+    let bodies = expr::BodyPossession::new(Some(SECOND_ENEMY), Some(ENEMY));
+    let mut kept = player(ENEMY);
+    kept.possession = bodies;
+    let mut played = player(SECOND_ENEMY);
+    played.possession = bodies;
+    let world = Bodies(vec![played, kept]);
+    assert_eq!(
+        world.participant_bodies(site, false),
+        Some(vec![SECOND_ENEMY])
+    );
+    assert_eq!(world.participant_bodies(site, true), Some(vec![ENEMY]));
 }
 
 #[test]
@@ -6064,8 +6247,10 @@ fn foreign_health_reads_keep_pool_kinds_and_a_known_zero_pool_set() {
     world.0[0].spawned = vec![OwnedEntity {
         entity: BARRIER,
         projectile: false,
+        position: [1.0, 2.0, 3.0],
         health: Some(barrier.health_snapshot()),
     }];
+    assert_eq!(world.entity_position(site, BARRIER), Some([1.0, 2.0, 3.0]));
     assert_eq!(
         world.listed_health(site, BARRIER, HealthScope::All, None, false),
         Some(1577.5)
@@ -6142,13 +6327,15 @@ fn a_cone_takes_a_body_whose_surface_is_inside_it() {
         0.407_256_245_613_098_14,
         -0.903_170_049_190_521_2,
     ]);
-    assert!(targets::in_cone(&bot, centre, &taken, 45.0));
+    assert!(targets::in_cone(&bot, centre, &taken, 45.0, 0.0));
     let left = cone([
         0.132_273_226_976_394_65,
         0.456_022_411_584_854_1,
         -0.880_083_680_152_893_1,
     ]);
-    assert!(!targets::in_cone(&bot, centre, &left, 45.0));
+    assert!(!targets::in_cone(&bot, centre, &left, 45.0, 0.0));
+    // A metre more of body (`m_16BDE607`) reaches into it.
+    assert!(targets::in_cone(&bot, centre, &left, 45.0, 1.0));
 }
 
 /// The listed bodies tell another body's current possessor
@@ -6667,6 +6854,80 @@ fn a_target_search_started_before_the_body_list_keeps_its_authored_cadence() {
     assert_eq!(targets, Vec::<u32>::new());
     assert_eq!(output, Value::Array(Vec::new()));
     assert_eq!(count, Value::Integer(0));
+}
+
+/// The two searches of a hammer swing (`0048` st1 and st8) write the same
+/// list: neither drops the other's bodies, and none comes in twice. The
+/// first one sweeps from x = -2 to 2 in 64 ms, so the bodies on its way
+/// come in as it passes them.
+#[test]
+fn moving_searches_fill_one_shared_list() {
+    let point = |x: f64| json!({"$":"STUConfigVarVec3","m_value":{"X":x,"Y":1.0,"Z":3.0}});
+    let search = |start, end| {
+        json!({
+            "m_8DCA77B6":{"$":"STU_B5A0CAF0"},
+            "m_05BE62DD":point(start),
+            "m_B3A77CD0":point(end),
+            "m_2F88C5F2":{"$":"STUConfigVarFloat","m_value":0.064},
+            "m_radius":{"$":"STUConfigVarFloat","m_value":0.25},
+            "m_filter":allies_filter(),
+            "m_8A2905A0":var(375, false),
+            "m_32AFE9AA":0,
+            "m_DD792FF0":0,
+        })
+    };
+    let graphs = Arc::new(store(vec![graph(
+        42,
+        vec![
+            entry(&[(1, "m_beginPlug"), (2, "m_beginPlug")]),
+            node(1, CLASS, Some(0), search(-2.0, 2.0)),
+            node(2, CLASS, Some(1), search(4.0, 4.0)),
+        ],
+        json!([1, 2]),
+        json!([0]),
+    )]));
+    const CLASS: &str = "STUStatescriptStateTrackTargets";
+    let mut world = Bodies(vec![
+        body(SEARCHER, 0, [0.0; 3]),
+        body(ALLY, 0, [-2.0, 0.0, 3.0]),
+        body(FAR_ALLY, 0, [4.0, 0.0, 3.0]),
+        body(DEAD_ALLY, 0, [0.0, 0.0, 3.0]),
+        body(ENEMY, 0, [2.0, 0.0, 3.0]),
+    ]);
+    let mut component = Component::start(
+        graphs,
+        SEARCHER,
+        Variables::new(),
+        vec![Root::new(1, 42)],
+        0,
+        &mut world,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    let list = |component: &Component| {
+        component.resolved_variable(
+            1,
+            Variable {
+                scope: Scope::Instance,
+                id: 375,
+            },
+        )
+    };
+    let entities = |ids: &[u32]| {
+        Some(Value::Array(
+            ids.iter().copied().map(Value::Entity).collect(),
+        ))
+    };
+    assert_eq!(list(&component), entities(&[ALLY, FAR_ALLY]));
+    component.advance_frame(1, &mut world).unwrap();
+    assert_eq!(list(&component), entities(&[ALLY, FAR_ALLY, DEAD_ALLY]));
+    for frame in [5, 10] {
+        component.advance_frame(frame, &mut world).unwrap();
+        assert_eq!(
+            list(&component),
+            entities(&[ALLY, FAR_ALLY, DEAD_ALLY, ENEMY])
+        );
+    }
 }
 
 /// The filter as the client's `Filter_TestTeamMasks`: required relation
@@ -7653,8 +7914,8 @@ impl World for Aurad {
         self.effects.set_status(site, status)
     }
 
-    fn set_unkillable(&mut self, site: Site, fraction: Option<Option<f64>>) -> bool {
-        self.effects.set_unkillable(site, fraction)
+    fn set_unkillable(&mut self, site: Site, floor: Option<UnkillableFloor>) -> bool {
+        self.effects.set_unkillable(site, floor)
     }
 
     fn set_invincible(&mut self, site: Site, target: Option<u32>) -> bool {
@@ -7733,6 +7994,7 @@ fn an_aura_runs_its_graph_on_the_body_until_its_instance_ends() {
                 "STU_61FE0F01",
                 Some(4),
                 json!({"m_target":{"$":"STU_B5A0CAF0"},
+                    "m_9E6692C4":{"$":"STUConfigVarBool","m_value":1},
                     "m_9516110B":{"$":"STUConfigVarFloat","m_value":0.1}}),
             ),
             node(
@@ -7804,6 +8066,21 @@ fn an_aura_runs_its_graph_on_the_body_until_its_instance_ends() {
     assert_eq!(healing(&world.effects), 0.0);
     // The config's float is the authored f32 0.1.
     assert_eq!(world.effects.unkillable(), Some(f64::from(0.1_f32)));
+    // `m_9E6692C4`: down at the floor of 20, not above it.
+    let mut vitals = crate::vitals::Vitals::new(200.0, 0.0, 0.0);
+    assert_eq!(world.effects.downed(&vitals), Some(false));
+    let hit = crate::vitals::Death {
+        time: 0.0,
+        frame: 0,
+        killer: ENEMY,
+    };
+    vitals.damage_with_floor(
+        500.0,
+        hit,
+        world.effects.unkillable(),
+        crate::vitals::PoolKinds::ALL,
+    );
+    assert_eq!(world.effects.downed(&vitals), Some(true));
     assert!(world.effects.invincible(SEARCHER) && world.effects.invincible(ENEMY));
     assert_eq!(
         world.effects.invincible_targets().collect::<Vec<_>>(),
@@ -7818,6 +8095,7 @@ fn an_aura_runs_its_graph_on_the_body_until_its_instance_ends() {
     assert!(!world.effects.invulnerable());
     assert_eq!(healing(&world.effects), 1.0);
     assert_eq!(world.effects.unkillable(), None);
+    assert_eq!(world.effects.downed(&vitals), None);
     assert_eq!(world.effects.invincible_targets().count(), 0);
     assert!(component.snapshot().unwrap().initialization_complete());
     // Destroyed from outside before its wait ends (a closed scope's
@@ -9041,4 +9319,120 @@ fn a_computed_target_eye_reads_the_explicit_point_through_the_vm() {
     world.0[0].entity = SEARCHER;
     world.0[0].eye_position = Some(eye);
     assert_eq!(world.entity_eye_position(site, SEARCHER), None);
+}
+
+/// D.Va's `026A` st11 and st7, RIP-Tire's `0232` st24 and st23 and
+/// Duplicate's `19EB` st1 and st3 name the controller and the created body
+/// #38: the view target, and inside it the control. Echo's alone makes the
+/// copy the player's primary body.
+#[test]
+fn form_graph_possession_holds_and_releases_the_same_controller() {
+    const CONTROLLER: u32 = 0xa000_0100;
+    const BODY: u32 = 0xa000_0101;
+    const CREATED: u32 = 0xa000_0102;
+    let possessor = json!({"$":"STU_DB742151","m_entity":{"$":"STU_B5A0CAF0"}});
+    for (index, controller, primary) in [
+        (0x026a, possessor.clone(), false),
+        (0x0232, possessor, false),
+        (0x19eb, var(9737, true), true),
+    ] {
+        let graphs = Arc::new(store(vec![graph(
+            index,
+            vec![
+                entry(&[(1, "m_beginPlug")]),
+                node(
+                    1,
+                    "STU_CA861E44",
+                    Some(0),
+                    json!({
+                        "m_F3E612FD":controller.clone(),
+                        "m_C98661CF":var(38, true),
+                        "m_ABB82E7C":i32::from(primary),
+                        "m_subgraphPlug":plug(&[(2, "m_beginPlug")], &[1]),
+                    }),
+                ),
+                node(
+                    2,
+                    "STU_5AFB02C7",
+                    Some(1),
+                    json!({
+                        "m_F3E612FD":controller,
+                        "m_50D63347":var(38, true),
+                    }),
+                ),
+                on_message(3, 1, 1, ABORT_PLUG),
+            ],
+            json!([1, 2]),
+            json!([0, 3]),
+        )]));
+        let mut world = PlayerWorld::new(Arc::clone(&graphs), CONTROLLER, BODY, 0, 0, 0);
+        let mut component = Component::start(
+            graphs,
+            BODY,
+            Variables::from([
+                (38, Value::Entity(CREATED)),
+                (9737, Value::Entity(CONTROLLER)),
+            ]),
+            vec![Root::new(1, index)],
+            100,
+            &mut world,
+            MAX_INIT_WORK,
+        )
+        .unwrap();
+        let change = |node, request| PossessionChange {
+            site: Site {
+                entity: BODY,
+                instance: 1,
+                graph: index,
+                node: Some(node),
+            },
+            controller: CONTROLLER,
+            request,
+        };
+        assert_eq!(
+            world.take_possession_changes(),
+            [
+                change(
+                    1,
+                    PossessionRequest::View {
+                        body: CREATED,
+                        primary,
+                    }
+                ),
+                change(2, PossessionRequest::Control(CREATED)),
+            ],
+            "{index:X}"
+        );
+        component.advance_frame(101, &mut world).unwrap();
+        assert!(
+            world.take_possession_changes().is_empty(),
+            "{index:X}: hold repeats"
+        );
+        // Ending must release the originally held controller, even if the
+        // authored config's entity variable has since changed.
+        component
+            .set_entity_variable(9737, Value::Entity(0xa000_0103), &mut world)
+            .unwrap();
+        component.run_now(&mut world).unwrap();
+        message(&mut component, 1, &mut world);
+        assert_eq!(
+            world.take_possession_changes(),
+            [
+                change(2, PossessionRequest::Release),
+                change(1, PossessionRequest::Release),
+            ],
+            "{index:X}: the inner hold first"
+        );
+        let snapshot = component.snapshot().unwrap();
+        assert!(
+            snapshot.initialization_complete(),
+            "{:?}",
+            snapshot.diagnostics
+        );
+        assert!(
+            snapshot.assumptions.is_empty(),
+            "{:?}",
+            snapshot.assumptions
+        );
+    }
 }

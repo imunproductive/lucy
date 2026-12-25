@@ -1058,6 +1058,10 @@ impl MapRays for SceneRays {
         self.profiles.map_mask(profile)
     }
 
+    fn body_mask(&self, profile: Option<u64>) -> u16 {
+        self.profiles.body_mask(profile)
+    }
+
     /// Entity-owned proxies are admitted as the static world is, as the
     /// terrain cast does (loose end: their owners' include words).
     fn scene_point(

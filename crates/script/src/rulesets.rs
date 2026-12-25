@@ -203,7 +203,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            generation_variables(|key| rulesets.default(key, TRACER, PRACTICE_RANGE)),
+            generation_variables(|key| rulesets.default(key, TRACER, PRACTICE_RANGE))
+                .collect::<crate::wire::Variables>(),
             crate::wire::Variables::from([
                 (9532, Value::Float(2.0)),
                 (12918, Value::Float(0.25)),
@@ -211,7 +212,9 @@ mod tests {
             ])
         );
         assert!(
-            generation_variables(|key| rulesets.default(key, SOLDIER, PRACTICE_RANGE)).is_empty()
+            generation_variables(|key| rulesets.default(key, SOLDIER, PRACTICE_RANGE))
+                .next()
+                .is_none()
         );
     }
 

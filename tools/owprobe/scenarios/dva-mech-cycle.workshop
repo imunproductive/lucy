@@ -1,0 +1,84 @@
+settings
+{
+	lobby
+	{
+		Max Team 1 Players: 6
+		Max Team 2 Players: 6
+	}
+	modes
+	{
+		Assault
+		{
+			enabled maps
+			{
+				Hanamura
+			}
+		}
+		General
+		{
+			Game Mode Start: Immediately
+			Hero Limit: Off
+		}
+	}
+}
+rule("Scenario")
+{
+	event
+	{
+		Ongoing - Each Player;
+		All;
+		All;
+	}
+	conditions
+	{
+		Is Dummy Bot(Event Player) == False;
+		Is Alive(Event Player) == True;
+		Global Variable(A) == Null;
+	}
+	actions
+	{
+		Set Global Variable(A, True);
+		Wait(2, Ignore Condition);
+		Teleport(Event Player, Vector(5.5, 0, -3.078));
+		Wait(0.5, Ignore Condition);
+		Create Dummy Bot(Hero(Soldier: 76), Team 2, 5, Vector(8.5, 0, 6), Direction Towards(Vector(8.5, 0, 6), Position Of(Event Player)));
+	}
+}
+rule("Interact: wreck the mech, then fill Call Mech")
+{
+	event
+	{
+		Ongoing - Each Player;
+		All;
+		All;
+	}
+	conditions
+	{
+		Is Dummy Bot(Event Player) == False;
+		Is Button Held(Event Player, Button(Interact)) == True;
+	}
+	actions
+	{
+		Damage(Event Player, Null, 5000);
+		Wait(1.5, Ignore Condition);
+		Set Ultimate Charge(Event Player, 100);
+	}
+}
+rule("Reload: fill Self-Destruct")
+{
+	event
+	{
+		Ongoing - Each Player;
+		All;
+		All;
+	}
+	conditions
+	{
+		Is Dummy Bot(Event Player) == False;
+		Is Button Held(Event Player, Button(Reload)) == True;
+	}
+	actions
+	{
+		Set Ultimate Charge(Event Player, 100);
+	}
+}

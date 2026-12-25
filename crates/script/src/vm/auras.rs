@@ -69,8 +69,12 @@
 //! "while listed" part: the auras of 28 uses have 0 s and graphs that never
 //! end (Biotic Field `0258` st7 → `025F` → `0B3C`: a heal rate while the
 //! body is in the field), and Nano Boost's (`0B9E` st12 → `0269`) has
-//! 99999 s, so the state's end must take it off. `m_6D7701B7` (in `0CCC`
-//! and `1100` the creator of the owner's shot) is not read.
+//! 99999 s, so the state's end must take it off. The auras of 27 uses have
+//! 5 s, and some states hold theirs for longer (Infra-Sight's `0067` 15 s,
+//! Mercy's beams). So the 5 s run from the last time the state renewed the
+//! aura ([`AuraChange::Renew`]), and only end it when its state went
+//! without a word. `m_6D7701B7` (in `0CCC` and `1100` the creator of the
+//! owner's shot) is not read.
 //! The aura goes to the target's own component through the match
 //! ([`World::change_aura`]); the same body can be the target.
 
@@ -113,6 +117,13 @@ pub enum AuraChange {
         /// The parameters (`0A4` GUID and value).
         parameters: Vec<(u64, Value)>,
     },
+    /// The body is still listed: the aura's own time limit starts again.
+    Renew {
+        source: AuraSource,
+        host: u32,
+        target: u32,
+        aura: u64,
+    },
     Remove {
         source: AuraSource,
         host: u32,
@@ -124,7 +135,7 @@ impl AuraChange {
     /// The entity whose component takes it.
     pub fn host(&self) -> u32 {
         match *self {
-            Self::Apply { host, .. } | Self::Remove { host, .. } => host,
+            Self::Apply { host, .. } | Self::Renew { host, .. } | Self::Remove { host, .. } => host,
         }
     }
 }
@@ -176,14 +187,8 @@ impl Component {
             applied = true;
             if found.reapply {
                 vm.machine.aura_instances.insert((aura, target), id);
-                vm.machine
-                    .queues
-                    .retain(id, |_, event| !matches!(event, Event::ExitInstance));
             }
-            if found.seconds > 0.0 {
-                let delay = (found.seconds * 1000.0).round() as u64;
-                vm.post_after(id, delay, Event::ExitInstance)?;
-            }
+            vm.limit_aura(id, found.seconds)?;
             vm.start_aura(id, instigator, creator, parameters)?;
             vm.run()
         })?;
@@ -216,6 +221,24 @@ impl Component {
                 }
                 Ok(created.is_some())
             }
+            AuraChange::Renew {
+                source,
+                target,
+                aura,
+                ..
+            } => {
+                let Some(&id) = self.machine.applied_auras.get(&(*source, *target)) else {
+                    return Ok(false);
+                };
+                let Some(found) = self.graphs.aura(*aura).copied() else {
+                    return Ok(false);
+                };
+                if !self.machine.snapshot.instances.contains_key(&id) {
+                    return Ok(false);
+                }
+                self.run(erase(world), |vm| vm.limit_aura(id, found.seconds))?;
+                Ok(true)
+            }
             AuraChange::Remove { source, target, .. } => {
                 let Some(id) = self.machine.applied_auras.remove(&(*source, *target)) else {
                     return Ok(false);
@@ -234,6 +257,19 @@ impl Component {
 }
 
 impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
+    /// The aura's instance ends `seconds` from now, whatever its limit was
+    /// before; with 0 it has none.
+    fn limit_aura(&mut self, id: u16, seconds: f64) -> Result<(), InitFault> {
+        self.machine
+            .queues
+            .retain(id, |_, event| !matches!(event, Event::ExitInstance));
+        if seconds > 0.0 {
+            let delay = (seconds * 1000.0).round() as u64;
+            self.post_after(id, delay, Event::ExitInstance)?;
+        }
+        Ok(())
+    }
+
     /// The instance's `#27`: written, else the entity it was created with.
     pub(super) fn creator_of(&self, id: u16) -> u32 {
         match self.machine.value(VarKey::Instance(id, CREATOR), None) {
@@ -300,7 +336,8 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
     }
 
     /// ApplyAura's begin and tick: the aura on each body that came into
-    /// `m_targets`, off each body that left it.
+    /// `m_targets`, off each body that left it, and renewed on each that
+    /// stays, when half of the aura's time limit has passed.
     pub(super) fn refresh_auras(&mut self, key: StateKey, node: &Node) -> Result<(), InitFault> {
         let id = key.instance;
         let mut listed = self.listed_entities(key, node, "m_targets");
@@ -311,6 +348,14 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
             let site = self.site(id, node);
             listed.retain(|&entity| self.world.entity_exists(site, entity) != Some(false));
         }
+        let aura = match self.evaluate(id, node, field(&node.fields, "m_A76A8CF6"), Some(key)) {
+            Some(Value::Asset(aura)) => Some(aura),
+            _ => None,
+        };
+        let limit = aura
+            .and_then(|aura| self.graphs.aura(aura))
+            .map_or(0.0, |found| found.seconds);
+        let now = self.machine.now_ms;
         let state = self.state(key).expect("active ApplyAura");
         let source = AuraSource {
             entity: self.machine.snapshot.entity,
@@ -318,6 +363,16 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
             state: key.raw,
             activation: state.activation,
         };
+        let renewed: Vec<u32> = state
+            .tracked
+            .iter()
+            .filter(|seen| {
+                limit > 0.0
+                    && now.saturating_sub(seen.since_ms) as f64 >= limit * 500.0
+                    && listed.contains(&seen.entity)
+            })
+            .map(|seen| seen.entity)
+            .collect();
         let left: Vec<u32> = state
             .tracked
             .iter()
@@ -328,18 +383,36 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
             .into_iter()
             .filter(|&entity| !state.tracked.iter().any(|seen| seen.entity == entity))
             .collect();
-        if left.is_empty() && came.is_empty() {
+        if left.is_empty() && came.is_empty() && renewed.is_empty() {
             return Ok(());
         }
         let site = self.site(id, node);
         let mut taken = true;
+        if let Some(aura) = aura {
+            for &target in &renewed {
+                let host = self
+                    .machine
+                    .aura_hosts
+                    .get(&(source, target))
+                    .copied()
+                    .unwrap_or(target);
+                taken &= self.world.change_aura(
+                    site,
+                    AuraChange::Renew {
+                        source,
+                        host,
+                        target,
+                        aura,
+                    },
+                );
+            }
+        }
         for &target in &left {
             taken &= self.remove_aura(site, source, target);
         }
         let mut applied = Vec::new();
         if !came.is_empty()
-            && let Some(Value::Asset(aura)) =
-                self.evaluate(id, node, field(&node.fields, "m_A76A8CF6"), Some(key))
+            && let Some(aura) = aura
         {
             let named = match field(&node.fields, "m_3273B2AB") {
                 Json::Null => None,
@@ -389,9 +462,13 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
         if !taken {
             self.assume(site, &node.class, "no effect (the world applies no aura)");
         }
-        let now = self.machine.now_ms;
         let state = self.state_mut(key).expect("active ApplyAura");
         state.tracked.retain(|seen| !left.contains(&seen.entity));
+        for seen in &mut state.tracked {
+            if renewed.contains(&seen.entity) {
+                seen.since_ms = now;
+            }
+        }
         state
             .tracked
             .extend(applied.into_iter().map(|entity| TrackedTarget {

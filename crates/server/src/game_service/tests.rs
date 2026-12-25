@@ -2075,6 +2075,23 @@ impl Watcher {
             .map(|item| item.message)
             .collect();
         let records = world_records(schemas, packet);
+        for record in &records {
+            if let Some(chunk) = &record.script {
+                let chunk = lucy_script::client::Chunk {
+                    first: chunk.first,
+                    span: chunk.span,
+                    part: chunk.part,
+                    width: chunk.width,
+                    data: chunk.data.clone(),
+                };
+                if let Err(error) = self.client.hosts.receive(record.entity, chunk, self.tick) {
+                    panic!("tick {}: the client crashes: {error}", self.tick);
+                }
+            }
+            if record.operation == Some(3) {
+                self.client.hosts.destroy(record.entity);
+            }
+        }
         self.alive.extend(alive_bytes(schemas, packet).0);
         self.client.window.accept(packet.seq);
         self.client.send(ACK, Vec::new());
@@ -3380,6 +3397,101 @@ fn practice_world_on<const N: usize>(
         }
     }
     (server, schemas, watchers, spawns)
+}
+
+#[test]
+#[ignore = "requires an Overwatch 1.74 install"]
+fn dva_spawn_possesses_the_graph_created_mech_without_destroying_her_pilot() {
+    use lucy_script::vm::Unknowns;
+    use lucy_sim::scene_assets::SceneAssets;
+
+    // Run the installed 026A creation/hold path, rather than constructing a
+    // fake mech or changing the hero catalog's authored pilot definition.
+    let mut assets = SceneAssets::load(lucy_testkit::runtime_dir()).unwrap();
+    assets.set_player_unknowns(Unknowns::Tolerate);
+    assets.set_bot_unknowns(Unknowns::Tolerate);
+    let (mut server, schemas, [mut dva], _) =
+        practice_world([("Dva#1111", 0, "D.Va")], &assets, |_| {});
+    let pilot = dva.owner | 1;
+    let current_body = |watcher: &Watcher| {
+        watcher
+            .datagrams
+            .iter()
+            .flat_map(|(_, records)| records)
+            .rev()
+            .filter(|record| record.entity == watcher.owner)
+            .filter_map(|record| record.components.as_ref())
+            .flatten()
+            .find_map(|(index, fields)| {
+                if *index != 44 {
+                    return None;
+                }
+                match fields.first()?.as_ref()? {
+                    DecodedField::Entity(entity) => Some(*entity),
+                    _ => None,
+                }
+            })
+    };
+    pump_until(
+        &mut [&mut dva],
+        &schemas,
+        "D.Va's graph-created mech possession",
+        |watchers| current_body(watchers[0]).is_some_and(|body| body != pilot),
+    );
+    let mech = current_body(&dva).unwrap();
+    assert_ne!(mech, pilot);
+    assert!(
+        dva.datagrams
+            .iter()
+            .flat_map(|(_, records)| records)
+            .any(|record| {
+                record.entity == mech && record.is_create() && record.definition == Some(0x0407)
+            }),
+        "the owned body must be the 0407 created by 026A"
+    );
+    assert!(
+        dva.created(pilot).is_some(),
+        "the authored 040A pilot also exists"
+    );
+    assert!(
+        !dva.datagrams
+            .iter()
+            .flat_map(|(_, records)| records)
+            .any(|record| { record.entity == pilot && record.operation == Some(3) }),
+        "a possession hold must not retire the healthy pilot"
+    );
+    assert_eq!(forms::mech_gaps(&server, mech), forms::known_mech_gaps());
+    let body = &server.bodies(MATCH).unwrap()[0];
+    assert!(body.scripted, "the mech retains the live actor VM");
+    assert_eq!(
+        body.hero,
+        Some(assets.heroes().find_hero("D.Va").unwrap().guid)
+    );
+    server.stop().unwrap();
+}
+
+/// The body the newest component 44 of the watcher's controller gives him:
+/// the one he controls, the one he sees through and his own.
+fn possessed_bodies(watcher: &Watcher) -> Option<[u32; 3]> {
+    watcher
+        .datagrams
+        .iter()
+        .flat_map(|(_, records)| records)
+        .rev()
+        .filter(|record| record.entity == watcher.owner)
+        .filter_map(|record| record.components.as_ref())
+        .flatten()
+        .find_map(|(index, fields)| {
+            let [
+                Some(DecodedField::Entity(current)),
+                Some(DecodedField::Entity(view)),
+                Some(DecodedField::Entity(primary)),
+            ] = fields.as_slice()
+            else {
+                return None;
+            };
+            (*index == 44).then_some([*current, *view, *primary])
+        })
 }
 
 /// A hero change in the Practice Range and back (the user's report of
@@ -7883,8 +7995,11 @@ fn a_firing_practice_bot_shoots_the_player() {
 
 mod assault;
 mod collision_ready;
+mod forms;
 mod host;
 mod load;
+mod payload;
+mod payload_match;
 mod rooms;
 mod victims;
 mod workshop;

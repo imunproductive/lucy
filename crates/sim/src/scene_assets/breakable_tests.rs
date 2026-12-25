@@ -23,6 +23,7 @@ use crate::{
 const TICK: f64 = 0.016;
 const SHOOTER: Shooter = Shooter {
     source: 0xa000_0101,
+    owner: Some(0xa000_0100),
     team: 0,
     bot: false,
 };

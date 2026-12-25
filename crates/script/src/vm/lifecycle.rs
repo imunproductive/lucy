@@ -34,6 +34,22 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             StateKind::MovementSample(previous) => {
                 self.update_movement_sample(key, node, previous, false)?;
             }
+            StateKind::EyeOffset => self.apply_eye_offset(key, node, true),
+            StateKind::Possession {
+                controller: Some(controller),
+            } => {
+                let change = super::PossessionChange {
+                    site: self.site(id, node),
+                    controller,
+                    request: super::PossessionRequest::Release,
+                };
+                if !self.world.set_possession(change) {
+                    self.report(
+                        change.site,
+                        super::Issue::UnsupportedField("possession release"),
+                    );
+                }
+            }
             StateKind::TargetTag {
                 effect: Some(effect),
             } => {
@@ -128,7 +144,10 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 self.machine.grapples.remove(&key);
                 self.unlink_outputs(key, depth + 1)?;
             }
-            StateKind::Ray | StateKind::Placement { .. } | StateKind::PlacementProbe { .. } => {
+            StateKind::Ray
+            | StateKind::Placement { .. }
+            | StateKind::PlacementProbe { .. }
+            | StateKind::FreePlace(_) => {
                 self.unlink_outputs(key, depth + 1)?;
             }
             StateKind::AiMove => {

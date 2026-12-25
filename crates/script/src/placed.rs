@@ -167,7 +167,9 @@ pub enum DummyChange {
 
 /// The roots a placement starts with, in the client's order (see the
 /// module notes). The definition's graphs keep their list position as
-/// instance id, as a body's do; the extra graphs follow.
+/// instance id, as a body's do; the extra graphs follow. Each starts with
+/// its bindings over its graph's public schema defaults
+/// ([`crate::vm::bind_defaults`]).
 pub fn placed_roots(
     graphs: &GraphStore,
     placement: &Placement<'_>,
@@ -195,6 +197,11 @@ pub fn placed_roots(
         bind_values(&mut root, binding.sync.iter().flatten(), &mut context)?;
         roots.push(root);
     }
+    for root in &mut roots {
+        if let Some(graph) = graphs.graph(root.graph) {
+            crate::vm::bind_defaults(root, graph)?;
+        }
+    }
     Ok(roots)
 }
 
@@ -206,9 +213,14 @@ pub struct PlacedEntity {
     pub entity: u32,
     /// Its entity definition (`003`); none for a spawned one.
     definition: Option<u64>,
+    /// Where it stands: where the map or its maker put it, or where its
+    /// track puts it ([`MapEntityWorld::set_tracks`]).
     pub position: [f64; 3],
     /// Native distance along its parametric track once placed on it.
     track_distance: Option<f64>,
+    /// The way it faces once a track it faces along placed it (a payload's,
+    /// [`Track::facing`]; a unit vector); none: its placement's.
+    facing: Option<[f64; 3]>,
     component: Option<Component>,
     /// Why the component stopped or never started.
     fault: Option<String>,
@@ -284,6 +296,12 @@ impl PlacedEntity {
     pub fn track_distance(&self) -> Option<f64> {
         self.track_distance
     }
+
+    /// The way it faces once its track placed it (the payload along its
+    /// track, a unit vector); none: as the map placed it.
+    pub fn facing(&self) -> Option<[f64; 3]> {
+        self.facing
+    }
 }
 
 /// The volumes of the placed entities that have one: a spawn room's area
@@ -304,6 +322,9 @@ struct Outputs {
     /// maker) since the match last looked.
     destroyed: Vec<u32>,
     ends: Vec<MessageEnd>,
+    /// The new parameters of the scripts' held sends
+    /// ([`World::update_message`]).
+    updates: Vec<GameMessage>,
     /// The stats the spawned entities counted ([`World::track_stat`]).
     tracked_stats: Vec<TrackedStat>,
     /// The scope instances the scope states opened or closed on their
@@ -353,6 +374,8 @@ struct Shared<'a> {
     map_tags: Option<&'a MapTags>,
     map_rays: Option<&'a dyn MapRays>,
     volumes: Option<&'a dyn EntityVolumes>,
+    /// The map's GUID ([`MapEntityWorld::set_map`]).
+    map: u64,
     tracks: &'a Tracks,
     /// Whether the graphs may make entities ([`MapEntityWorld::make_entities`]).
     makes: bool,
@@ -374,6 +397,7 @@ struct EntityWorld<'a, 'b> {
     definition: Option<u64>,
     position: &'b mut [f64; 3],
     track_distance: &'b mut Option<f64>,
+    facing: &'b mut Option<[f64; 3]>,
     team: &'b mut Option<i64>,
     target_tags: &'b mut TargetTags,
     owner: Option<u32>,
@@ -467,6 +491,7 @@ impl World for EntityWorld<'_, '_> {
     /// AI players' too: the controllers of the listed bodies, in their
     /// order (the room's slots; the pool's order is its entities' creation
     /// order [inference], and orders only the scope state's frame record).
+    /// The game mode `STU_37F20D24` is the match's (`0BF9` rid11).
     fn native(&mut self, _site: Site, config: &Json) -> Option<Value> {
         match config.get("$")?.as_str()? {
             "STU_082FA44E" => self
@@ -490,6 +515,13 @@ impl World for EntityWorld<'_, '_> {
                 }
                 Some(Value::Array(players))
             }
+            "STU_37F20D24" => Some(Value::Asset(self.shared.mode)),
+            // The map the match is on: `Eval_STU_90CFE6AF` 0x7FF789C05C60
+            // reads the entity's game's map (`sub_7FF78AA63D00`, the map
+            // asset's GUID at +0x190) as an asset value (kind 4), which
+            // Hollywood's payload `096C` rid63 compares with
+            // `STUConfigVarMap` 06AB.002 [inference: +0x190 the GUID].
+            "STU_90CFE6AF" => Some(Value::Asset(self.shared.map)),
             _ => None,
         }
     }
@@ -612,11 +644,7 @@ impl World for EntityWorld<'_, '_> {
         if entity == self.entity {
             return Some(*self.position);
         }
-        self.shared
-            .players
-            .iter()
-            .find(|player| player.entity == entity)
-            .map(|player| player.feet)
+        crate::vm::listed_position(self.shared.players, entity)
             .or_else(|| self.shared.tagged(entity).map(|placed| placed.position))
             .or_else(|| {
                 self.shared
@@ -646,6 +674,7 @@ impl World for EntityWorld<'_, '_> {
             return false;
         };
         *self.position = track.position(distance);
+        *self.facing = track.facing(distance);
         *self.track_distance = Some(distance);
         true
     }
@@ -654,9 +683,13 @@ impl World for EntityWorld<'_, '_> {
     /// ([`TaggedEntity::forward`]): the client reads an entity's world
     /// transform for `STU_2200A66D`/`STU_021D01CD` (0x7FF789C28780,
     /// ScriptGap.md), a body's along its aim. The console `265F` gives its
-    /// Training Partner the facing of its pad `3992` so (#634).
+    /// Training Partner the facing of its pad `3992` so (#634). An entity
+    /// its track placed faces along it.
     fn entity_facing(&self, _site: Site, entity: u32) -> Option<[i32; 2]> {
-        let [x, y, z] = self.shared.tagged(entity)?.forward();
+        let [x, y, z] = match *self.facing {
+            Some(facing) if entity == self.entity => facing,
+            _ => self.shared.tagged(entity)?.forward(),
+        };
         let units = |angle: f64| (angle * 65_536.0 / std::f64::consts::TAU).round() as i32;
         Some([units(x.atan2(z)), units((-y).clamp(-1.0, 1.0).asin())])
     }
@@ -824,6 +857,17 @@ impl World for EntityWorld<'_, '_> {
         true
     }
 
+    /// The payload holds `097B` with the gates to open and to close to the
+    /// mode entity (`1225` st101), and changes both lists at a checkpoint.
+    fn update_message(&mut self, _source: Site, target: u32, message: u64, parameters: &Variables) {
+        self.shared.out.updates.push(GameMessage {
+            sender: self.entity,
+            target,
+            message,
+            parameters: parameters.clone(),
+        });
+    }
+
     /// A scope state's instances on its targets go to the match, which
     /// opens them in the targets' components.
     fn change_scope(&mut self, _site: Site, change: ScopeChange) -> bool {
@@ -920,6 +964,8 @@ pub struct MapEntityWorld {
     /// The map's collision the scripts' ray casts meet.
     map_rays: Option<Arc<dyn MapRays>>,
     volumes: Option<Arc<dyn EntityVolumes>>,
+    /// The map's GUID ([`Self::set_map`]).
+    map: u64,
     tracks: Tracks,
     /// Whether the graphs may make entities ([`Self::make_entities`]).
     makes: bool,
@@ -961,6 +1007,7 @@ impl MapEntityWorld {
             map_tags,
             map_rays,
             volumes,
+            map: 0,
             tracks: Tracks::new(),
             makes: false,
             out: Outputs::default(),
@@ -1031,8 +1078,14 @@ impl MapEntityWorld {
         self.makes = true;
     }
 
+    /// The map the match is on (`STU_90CFE6AF`).
+    pub fn set_map(&mut self, map: u64) {
+        self.map = map;
+    }
+
+    /// The tracks the placeables move on, by entity ([`crate::track`]).
     /// Set before starting placements: their graphs read their tracks at
-    /// once. This does not enable payload tracks or change mode flow.
+    /// once.
     pub fn set_tracks(&mut self, tracks: Tracks) {
         self.tracks = tracks;
     }
@@ -1163,6 +1216,7 @@ impl MapEntityWorld {
             map_tags,
             map_rays,
             volumes,
+            map,
             tracks,
             makes,
             out,
@@ -1181,6 +1235,7 @@ impl MapEntityWorld {
             map_tags: map_tags.as_deref(),
             map_rays: map_rays.as_deref(),
             volumes: volumes.as_deref(),
+            map: *map,
             tracks,
             makes: *makes,
             out,
@@ -1206,6 +1261,7 @@ impl MapEntityWorld {
                     definition,
                     position,
                     track_distance: None,
+                    facing: None,
                     component: None,
                     fault: Some(error.to_string()),
                     team: None,
@@ -1221,6 +1277,7 @@ impl MapEntityWorld {
         let graphs = Arc::clone(&self.graphs);
         let (mut shared, entities) = self.split();
         let mut track_distance = None;
+        let mut facing = None;
         let mut team = None;
         let mut target_tags = TargetTags::default();
         let mut speed_scale = 1.0;
@@ -1230,6 +1287,7 @@ impl MapEntityWorld {
             definition,
             position: &mut position,
             track_distance: &mut track_distance,
+            facing: &mut facing,
             team: &mut team,
             target_tags: &mut target_tags,
             owner,
@@ -1258,6 +1316,7 @@ impl MapEntityWorld {
             definition,
             position,
             track_distance,
+            facing,
             component,
             fault,
             team,
@@ -1447,6 +1506,7 @@ impl MapEntityWorld {
                 definition: placed.definition,
                 position: &mut placed.position,
                 track_distance: &mut placed.track_distance,
+                facing: &mut placed.facing,
                 team: &mut placed.team,
                 target_tags: &mut placed.target_tags,
                 owner: placed.owner,
@@ -1515,6 +1575,7 @@ impl MapEntityWorld {
             definition: placed.definition,
             position: &mut placed.position,
             track_distance: &mut placed.track_distance,
+            facing: &mut placed.facing,
             team: &mut placed.team,
             target_tags: &mut placed.target_tags,
             owner: placed.owner,
@@ -1553,6 +1614,13 @@ impl MapEntityWorld {
     /// ([`World::end_message`]), for the match to route.
     pub fn take_message_ends(&mut self) -> Vec<MessageEnd> {
         std::mem::take(&mut self.out.ends)
+    }
+
+    /// The new parameters of the scripts' persistent sends that other
+    /// entities still hold ([`World::update_message`]), since the last
+    /// call, for the match to route.
+    pub fn take_message_updates(&mut self) -> Vec<GameMessage> {
+        std::mem::take(&mut self.out.updates)
     }
 
     /// The stats the spawned entities counted since the last call, for the
@@ -1906,6 +1974,7 @@ mod tests {
             dead: false,
             filter: 0x80_0000 | 0x1_0041,
             controller: Some(PLAYER & !0xff),
+            possession: crate::expr::BodyPossession::same(Some(PLAYER)),
             player: Some(PLAYER & !0xff),
             ai: false,
             ai_control: None,
@@ -2038,6 +2107,73 @@ mod tests {
         assert_eq!(
             snapshot.variables.get(&1),
             Some(&Value::Entity(GAME_MODE_ENTITY))
+        );
+    }
+
+    /// A placed root starts with its graph's public schema defaults under
+    /// its bindings: Gibraltar's first checkpoint binds no objective order
+    /// (#10548) for its `0F4C`, so the default 0 stands; a bound one wins,
+    /// over a default that has no value too (`1241`'s entity, #2012).
+    #[test]
+    fn a_placed_root_starts_with_its_graphs_public_schema_defaults() {
+        let entry = |id: &str, value: i64| {
+            json!({
+                "$": "STUStatescriptSchemaEntry",
+                "m_0D09D2D9": id,
+                "m_value": {"$": "STUConfigVarInt", "m_value": value, "m_EE729DCB": 0},
+            })
+        };
+        let entity = |definition: Json| json!({"$": "STU_8556841E", "m_entityDef": definition, "m_resourceKey": null, "m_EE729DCB": 0});
+        let graph = json!({
+            "index": 0x0f4c, "items": 0, "nodes": [], "states": [],
+            "entries": [], "remote": [], "sync_vars": [], "containers": {},
+            "unknown_nodes": [],
+            "fields": {"m_publicSchema": {
+                "$": "STUStatescriptSchema",
+                "m_entries": [entry("0x0D80000000002934", 0), entry("0x0D80000000002A33", 240), {
+                    "$": "STUStatescriptSchemaEntry",
+                    "m_0D09D2D9": "0x0D800000000007DC",
+                    "m_value": entity(Json::Null),
+                }],
+            }},
+            "header": {
+                "m_nodesBitCount": 4, "m_statesBitCount": 4,
+                "m_remoteSyncNodesBitCount": 4, "m_syncVarsBitCount": 4
+            }
+        });
+        let graphs = GraphStore::from_json(
+            &serde_json::to_vec(&json!({
+                "version": 1, "graphs": [graph], "bodies": {}, "missing": []
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let extra = [GraphBinding {
+            graph: Some(0x0f4c),
+            sync: Some(vec![
+                entry("0x0D80000000002A33", 300),
+                json!({"m_0D09D2D9": "0x0D800000000007DC", "m_value": entity(json!("0x04000000000004D3"))}),
+            ]),
+            flags: 0,
+        }];
+        let roots = placed_roots(
+            &graphs,
+            &Placement {
+                entity: ENTITY,
+                definition: 0,
+                position: [0.0; 3],
+                overrides: &[],
+                extra: &extra,
+                references: &EntityReferences::default(),
+            },
+        )
+        .unwrap();
+        assert_eq!(roots.len(), 1);
+        assert_eq!(roots[0].variables.get(&0x2934), Some(&Value::Integer(0)));
+        assert_eq!(roots[0].variables.get(&0x2A33), Some(&Value::Integer(300)));
+        assert_eq!(
+            roots[0].variables.get(&0x07DC),
+            Some(&Value::Asset(0x0400_0000_0000_04d3))
         );
     }
 

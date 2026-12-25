@@ -22,7 +22,7 @@ use serde_json::Value as Json;
 
 use crate::{
     ai_definitions::AiControl,
-    expr::{EntityRelation, native_shape, team_from_filter, valid_entity},
+    expr::{BodyPossession, EntityRelation, native_shape, team_from_filter, valid_entity},
     graph::GraphStore,
     map_tags::{MapTags, TaggedEntity},
     placed::{DummyChange, EntityVolumes, NextDummy},
@@ -31,18 +31,23 @@ use crate::{
     vm::{
         AssistLink, AuraChange, BodyEffects, BodyMove, CombatMod, DEAD_FILTER_BIT, DummyBot,
         EntityCreation, EnvironmentCredit, GameMessage, HealthChange, Knockback, MapRays,
-        MessageEnd, ParentWrite, Pickup, PlayRequest, RaisedCriteria, RevivePlacement, ScopeChange,
-        SeenBodies, SeenBody, Site, Surroundings, TargetCandidate, TargetTagEffect, TrackedStat,
-        Unknowns, VoiceRequest, World,
+        MessageEnd, ParentWrite, Pickup, PlayRequest, PossessionChange, RaisedCriteria,
+        RevivePlacement, ScopeChange, SeenBodies, SeenBody, Site, Surroundings, TargetCandidate,
+        TargetTagEffect, TrackedStat, UnkillableFloor, Unknowns, VoiceRequest, World,
     },
     voice_lines::{VoiceLine, VoiceState},
     wheel::{Cosmetic, Cosmetics},
     wire::{Value, Variables},
 };
 use lucy_content::maps::TUTORIAL_MODE;
-use lucy_physics::mover::{
-    ground_walk::GroundWalk, landing::LandingSearch, movement_restarted, sample_movement_flags,
-    trial::TrialMove,
+use lucy_physics::{
+    contact::world::SceneFilter,
+    mover::{
+        ground_walk::GroundWalk,
+        landing::LandingSearch,
+        movement_restarted, sample_movement_flags,
+        trial::{PlacedCapsule, TrialMove},
+    },
 };
 use lucy_wire::entity::{GAME_MODE_ENTITY, Movement};
 
@@ -108,6 +113,11 @@ pub struct PlayerWorld {
     /// The player's controller (his participant entity, `0C90`'s).
     pub controller: u32,
     pub entity: u32,
+    /// The body pointers of the controller's component 44: this body, and
+    /// another of his bodies while he plays that. None for a spawned entity
+    /// no controller has possessed: it reads its owner's from the bodies the
+    /// match lists.
+    pub bodies: Option<BodyPossession>,
     /// An AI hero's AI entity, which possesses the body
     /// ([`crate::ai_definitions`]); none for a human player's body, whose
     /// primary possessor is his controller.
@@ -126,6 +136,8 @@ pub struct PlayerWorld {
     /// The body's base eye height above its feet (crouched or not), before
     /// the graph's additional offset; none when the match doesn't say.
     pub eye_height: Option<f64>,
+    /// Additional mover eye offset (`STU_64CFBC4E`, component 31 `+0xD30`).
+    pub eye_offset: f64,
     pub movement: Movement,
     /// `movement` came from this frame's move (not retained over a command
     /// gap or a timer advance).
@@ -233,6 +245,8 @@ pub struct PlayerWorld {
     /// A graph revived the body (`0C8E`'s `STU_621AF478` on the
     /// Workshop's Resurrect), for the match to bring it back.
     revive: bool,
+    /// Controller possession holds requested by the body's graphs.
+    possessions: Vec<PossessionChange>,
     /// The player and first body the next dummy bot the body's graphs make
     /// gets (the Training Partner console's scope 12 on this body makes
     /// one on a re-pick, `265F` node 30); none: they make none now.
@@ -613,8 +627,8 @@ impl World for PlayerWorld {
         self.is_player_site(site) && self.effects.set_status(site, status)
     }
 
-    fn set_unkillable(&mut self, site: Site, fraction: Option<Option<f64>>) -> bool {
-        self.is_player_site(site) && self.effects.set_unkillable(site, fraction)
+    fn set_unkillable(&mut self, site: Site, floor: Option<UnkillableFloor>) -> bool {
+        self.is_player_site(site) && self.effects.set_unkillable(site, floor)
     }
 
     fn set_invincible(&mut self, site: Site, target: Option<u32>) -> bool {
@@ -659,16 +673,7 @@ impl World for PlayerWorld {
     /// `03A3` st59, subtracts Genji from the attacker); the origin when
     /// unknown.
     fn position(&mut self, entity: u32) -> [f64; 3] {
-        if entity == self.entity {
-            return self.position;
-        }
-        if let Some(position) = self.created_entities.get(&entity) {
-            return *position;
-        }
-        self.listed(entity)
-            .map(|body| body.feet)
-            .or_else(|| self.map_entity(entity).map(|placed| placed.position))
-            .unwrap_or([0.0; 3])
+        self.place_of(entity).unwrap_or([0.0; 3])
     }
 
     fn movement_sample(&self, site: Site) -> Option<u16> {
@@ -869,9 +874,9 @@ impl World for PlayerWorld {
                     .mode_variables(self.mode, self.ruleset)
                     .is_some())
             || self.listed(entity).is_some()
-            || self.entity_changes.iter().any(|change| {
-                matches!(change, EntityChange::Create { entity: created, .. } if *created == entity)
-            })
+            // Its own creations exist at once: the match may admit one and
+            // run his next command before it publishes the next snapshot.
+            || self.created_entities.contains_key(&entity)
             || self.map_variables.as_ref().is_some_and(|snapshot| {
                 snapshot.iter().any(|(current, _)| *current == entity)
             })
@@ -886,15 +891,7 @@ impl World for PlayerWorld {
         if !self.is_player_site(site) {
             return None;
         }
-        if entity == self.entity {
-            return Some(self.position);
-        }
-        if let Some(position) = self.created_entities.get(&entity) {
-            return Some(*position);
-        }
-        self.listed(entity)
-            .map(|body| body.feet)
-            .or_else(|| self.map_entity(entity).map(|placed| placed.position))
+        self.place_of(entity)
     }
 
     fn entity_transform(
@@ -976,11 +973,27 @@ impl World for PlayerWorld {
         }
         if entity == self.entity {
             let [x, y, z] = self.position;
-            let eye = self.eye_height?;
+            let eye = self.eye_height? + self.eye_offset;
             return Some(([x, y + eye, z], [self.movement.yaw, self.movement.pitch]));
         }
         let body = self.listed(entity)?;
         Some((body.eye_position?, [body.yaw_units(), 0]))
+    }
+
+    fn set_eye_offset(&mut self, site: Site, entity: u32, offset: f64) -> bool {
+        if !self.is_player_site(site) || entity != self.entity {
+            return false;
+        }
+        self.eye_offset = offset;
+        true
+    }
+
+    fn set_possession(&mut self, change: PossessionChange) -> bool {
+        if !self.is_player_site(change.site) || change.controller != self.controller {
+            return false;
+        }
+        self.possessions.push(change);
+        true
     }
 
     /// The prompt selector's view (`0x7FF789C2D280`): the body's eye and aim,
@@ -1063,6 +1076,27 @@ impl World for PlayerWorld {
         self.trial.as_ref()?.landing(category, search).ok()
     }
 
+    /// The push-out in the body's own world.
+    fn make_room(
+        &self,
+        site: Site,
+        place: [f32; 3],
+        capsule: PlacedCapsule,
+        profile: Option<u64>,
+    ) -> Option<Option<[f32; 3]>> {
+        if !self.is_player_site(site) {
+            return None;
+        }
+        let map = self.map_rays.as_deref()?;
+        let filter = SceneFilter {
+            mask: map.map_mask(profile),
+            bodies: map.body_mask(profile),
+            group: 0,
+            skip_mask: false,
+        };
+        self.trial.as_ref()?.make_room(place, capsule, filter).ok()
+    }
+
     /// The map's areas ([`Self::volumes`]): the capture area aura's `0F00`
     /// asks whether the body stands in its point's (`vm/residency.rs`).
     fn in_entity_volume(&self, _site: Site, entity: u32, position: [f64; 3]) -> Option<bool> {
@@ -1097,15 +1131,21 @@ impl World for PlayerWorld {
             .map(|point| point.is_some())
     }
 
-    /// The body's team from its filter bits; the other bodies' as listed.
+    /// The body's team from its filter bits; the others' as listed. Its
+    /// controller without a listed body (a free-for-all lists none) has
+    /// the body's.
     fn entity_team(&self, site: Site, entity: u32) -> Option<i64> {
         if !self.is_player_site(site) {
             return None;
         }
+        let own = team_from_filter(self.body_filter);
         if entity == self.entity {
-            return Some(team_from_filter(self.body_filter));
+            return Some(own);
         }
-        self.listed(entity)?.team.map(i64::from)
+        self.targets
+            .as_deref()
+            .and_then(|bodies| crate::vm::listed_team(bodies, entity))
+            .or_else(|| (valid_entity(entity) && entity == self.controller).then_some(own))
     }
 
     fn target_candidates(&self, site: Site) -> Option<&[TargetCandidate]> {
@@ -1227,17 +1267,31 @@ impl World for PlayerWorld {
             };
         }
         // A spawned actor's retained caster controller does not possess
-        // that actor. Foreign relations come from the published bodies.
+        // that actor. Foreign relations come from the published bodies,
+        // its controller's from its own once a player has taken it over.
         if self.actor_owner.is_some() && entity != self.entity {
-            return crate::vm::listed_relation(self.targets.as_deref()?, relation, entity);
+            return match (relation, self.bodies) {
+                (EntityRelation::PossessedBody, Some(bodies)) if entity == self.controller => {
+                    Some(bodies.primary().unwrap_or(0))
+                }
+                (EntityRelation::CurrentBody, Some(bodies)) if entity == self.controller => {
+                    Some(bodies.current().unwrap_or(0))
+                }
+                _ => crate::vm::listed_relation(self.targets.as_deref()?, relation, entity),
+            };
         }
         if entity == self.entity && self.actor_owner.is_some() {
             return match relation {
                 EntityRelation::Owner => self.actor_owner,
                 EntityRelation::Shooter => Some(self.projectile_shooter.unwrap_or(0)),
                 EntityRelation::ShotCreator => Some(self.shot_creator.unwrap_or(0)),
-                // Nobody possesses it, and it has no component 44.
-                _ => relation.possession(entity, None, None),
+                // It has no component 44; nobody possesses it until a player
+                // takes it over.
+                _ => relation.possession(
+                    entity,
+                    Some(self.controller),
+                    self.bodies.unwrap_or_default(),
+                ),
             };
         }
         if !self.is_player_site(site)
@@ -1255,16 +1309,30 @@ impl World for PlayerWorld {
             // The controller, which the clients see possessing every
             // player's body. Assumption for an AI hero's body: whether
             // retail's current possessor was its AI entity is open.
-            EntityRelation::CurrentPossessor if entity == self.entity => Some(self.controller),
+            EntityRelation::CurrentPossessor if entity == self.entity => relation.possession(
+                entity,
+                Some(self.controller),
+                self.bodies.unwrap_or_default(),
+            ),
+            // His bodies aren't told yet: the listed ones may say.
+            EntityRelation::PossessedBody | EntityRelation::CurrentBody
+                if known && entity != self.entity && self.bodies.is_none() =>
+            {
+                crate::vm::listed_relation(self.targets.as_deref()?, relation, entity)
+            }
             // The body's primary possessor (component 44): a human's
             // controller, an AI hero's AI entity (`crate::ai_definitions`).
-            EntityRelation::Controller | EntityRelation::PossessedBody if known => {
+            EntityRelation::Controller
+            | EntityRelation::PossessedBody
+            | EntityRelation::CurrentBody
+                if known =>
+            {
                 let controller = if entity == self.entity {
                     ai.unwrap_or(self.controller)
                 } else {
                     entity
                 };
-                relation.possession(entity, Some(controller), Some(self.entity))
+                relation.possession(entity, Some(controller), self.bodies.unwrap_or_default())
             }
             // Neither a body nor a controller has component 72.
             EntityRelation::Owner if known => Some(0),
@@ -1389,6 +1457,7 @@ impl PlayerWorld {
             graphs,
             controller,
             entity,
+            bodies: Some(BodyPossession::same(Some(entity))),
             ai: None,
             body_filter,
             position: [0.0; 3],
@@ -1396,6 +1465,7 @@ impl PlayerWorld {
             model_lift: 0.0,
             model_transform: None,
             eye_height: None,
+            eye_offset: 0.0,
             movement: Movement::default(),
             movement_fresh: false,
             speed_scale: None,
@@ -1436,6 +1506,7 @@ impl PlayerWorld {
             tracked_stats: Vec::new(),
             environment_credits: Vec::new(),
             revive: false,
+            possessions: Vec::new(),
             next_dummy: None,
             dummies: Vec::new(),
             scopes: Vec::new(),
@@ -1473,6 +1544,11 @@ impl PlayerWorld {
     /// order.
     pub fn take_aura_changes(&mut self) -> Vec<AuraChange> {
         std::mem::take(&mut self.aura_changes)
+    }
+
+    /// Possession pushes and releases since the last call, in graph order.
+    pub fn take_possession_changes(&mut self) -> Vec<PossessionChange> {
+        std::mem::take(&mut self.possessions)
     }
 
     /// The stats the body's graphs counted since the last call, in order.
@@ -1576,6 +1652,18 @@ impl PlayerWorld {
         site.entity == self.entity && valid_entity(self.entity)
     }
 
+    /// Where `entity` stands: this body, one the match lists or runs for a
+    /// listed body, one a graph of this body created in this command
+    /// (`created_entities`), or a tagged placeable.
+    fn place_of(&self, entity: u32) -> Option<[f64; 3]> {
+        if entity == self.entity {
+            return Some(self.position);
+        }
+        crate::vm::listed_position(self.targets.as_deref().unwrap_or(&[]), entity)
+            .or_else(|| self.created_entities.get(&entity).copied())
+            .or_else(|| self.map_entity(entity).map(|placed| placed.position))
+    }
+
     /// A body the match lists this tick.
     fn listed(&self, entity: u32) -> Option<&TargetCandidate> {
         self.targets
@@ -1650,6 +1738,7 @@ mod tests {
             published_hero: None,
             entity,
             velocity: None,
+            possession: BodyPossession::same(Some(entity)),
             team,
             dead: false,
             filter: (0x80_0000 << team.unwrap_or(4)) | 0x1_0041,
@@ -1691,6 +1780,8 @@ mod tests {
             0,
             0,
         );
+        // A spawned actor starts possessed by nobody.
+        world.bodies = None;
         world.projectile_shooter = Some(SHOOTER);
         world.targets = Some(vec![TargetCandidate {
             controller: Some(CASTER_CONTROLLER),
@@ -1737,11 +1828,17 @@ mod tests {
                 world.related_entity(site, EntityRelation::CurrentPossessor, CASTER_BODY),
                 Some(CASTER_CONTROLLER),
             );
+            // The enemy test counts an owned entity as its owner: D.Va's
+            // Self-Destruct (`0B2F` pos8) asks her controller's team.
+            assert_eq!(world.entity_team(site, CASTER_CONTROLLER), Some(0));
+            assert_eq!(world.entity_team(site, CASTER_PLAYER), Some(0));
+            assert_eq!(world.entity_team(site, UNLISTED), None);
             // A body has no component 44; whether another entity has one is
             // unknown.
             assert_eq!(
-                world.related_entity(site, EntityRelation::PossessedBody, CASTER_BODY),
-                Some(0)
+                [EntityRelation::PossessedBody, EntityRelation::CurrentBody]
+                    .map(|relation| world.related_entity(site, relation, CASTER_BODY)),
+                [Some(0), Some(0)]
             );
             assert_eq!(
                 world.related_entity(site, EntityRelation::PossessedBody, UNLISTED),
@@ -1752,6 +1849,129 @@ mod tests {
         assert_eq!(
             world.related_entity(site, EntityRelation::PossessedBody, CASTER_CONTROLLER),
             None,
+        );
+    }
+
+    /// The match knows where a projectile is (Sombra's beacon in flight);
+    /// the place an entity was created at counts only until it lists it.
+    #[test]
+    fn an_entity_the_match_runs_stands_where_the_match_says() {
+        const BEACON: u32 = 0x8001_0000;
+        let graphs =
+            GraphStore::from_json(br#"{"version":1,"graphs":[],"bodies":{},"missing":[]}"#)
+                .unwrap();
+        let mut world = PlayerWorld::new(Arc::new(graphs), CONTROLLER, BODY, 0x0004_0001, 0, 0);
+        let site = Site {
+            entity: BODY,
+            instance: 1,
+            graph: 0x0c19,
+            node: None,
+        };
+        world.targets = Some(vec![body(BODY, Some(0), [0.0; 3])]);
+        assert_eq!(world.entity_position(site, BEACON), None);
+        assert_eq!(World::position(&mut world, BEACON), [0.0; 3]);
+        world.created_entities.insert(BEACON, [1.0, 2.0, 3.0]);
+        assert_eq!(world.entity_position(site, BEACON), Some([1.0, 2.0, 3.0]));
+        world.targets.as_mut().unwrap()[0].spawned = vec![crate::vm::OwnedEntity {
+            entity: BEACON,
+            projectile: true,
+            position: [4.0, 5.0, 6.0],
+            health: None,
+        }];
+        assert_eq!(world.entity_position(site, BEACON), Some([4.0, 5.0, 6.0]));
+        assert_eq!(World::position(&mut world, BEACON), [4.0, 5.0, 6.0]);
+    }
+
+    #[test]
+    fn retained_bodies_read_the_controllers_actual_possession() {
+        let graphs =
+            GraphStore::from_json(br#"{"version":1,"graphs":[],"bodies":{},"missing":[]}"#)
+                .unwrap();
+        let mut world = PlayerWorld::new(Arc::new(graphs), CONTROLLER, BODY, 0, 0, 0);
+        let site = Site {
+            entity: BODY,
+            instance: 1,
+            graph: 42,
+            node: None,
+        };
+        const MECH: u32 = 0x9000_0001;
+        for current in [Some(BODY), Some(MECH), None, Some(BODY)] {
+            world.bodies = Some(BodyPossession::new(current, Some(BODY)));
+            let possessor = if current == Some(BODY) { CONTROLLER } else { 0 };
+            assert_eq!(
+                world.related_entity(site, EntityRelation::CurrentPossessor, BODY),
+                Some(possessor)
+            );
+            // DB742151 uses the primary reverse table, not the current one.
+            assert_eq!(
+                world.related_entity(site, EntityRelation::Controller, BODY),
+                Some(CONTROLLER)
+            );
+            assert_eq!(
+                world.related_entity(site, EntityRelation::PossessedBody, CONTROLLER),
+                Some(BODY)
+            );
+            assert_eq!(
+                world.related_entity(site, EntityRelation::CurrentBody, CONTROLLER),
+                Some(current.unwrap_or(0))
+            );
+            assert_eq!(world.entity_exists(site, BODY), Some(true));
+        }
+        world.actor_owner = Some(CONTROLLER);
+        world.bodies = Some(BodyPossession::default());
+        assert_eq!(
+            world.related_entity(site, EntityRelation::Controller, BODY),
+            Some(0)
+        );
+        world.bodies = Some(BodyPossession::new(Some(MECH), Some(BODY)));
+        // With no body listed yet, as on the frame it is taken over.
+        assert_eq!(
+            [EntityRelation::PossessedBody, EntityRelation::CurrentBody]
+                .map(|relation| world.related_entity(site, relation, CONTROLLER)),
+            [Some(BODY), Some(MECH)]
+        );
+        assert_eq!(
+            world.related_entity(site, EntityRelation::Controller, BODY),
+            Some(CONTROLLER)
+        );
+        assert_eq!(
+            world.related_entity(site, EntityRelation::CurrentPossessor, BODY),
+            Some(0)
+        );
+        assert_eq!(
+            world.related_entity(site, EntityRelation::Owner, BODY),
+            Some(CONTROLLER)
+        );
+        // Before adoption an actor has no local C44 context. Its owner's
+        // pointers come from the canonical bodies, not from the actor id.
+        const ACTOR: u32 = 0x8800_0014;
+        world.entity = ACTOR;
+        world.bodies = None;
+        world.targets = Some(vec![TargetCandidate {
+            controller: Some(CONTROLLER),
+            player: Some(CONTROLLER),
+            possession: BodyPossession::new(Some(MECH), Some(BODY)),
+            ..body(BODY, Some(0), [0.0; 3])
+        }]);
+        let site = Site {
+            entity: ACTOR,
+            ..site
+        };
+        assert_eq!(
+            world.related_entity(site, EntityRelation::Controller, ACTOR),
+            Some(0)
+        );
+        assert_eq!(
+            world.related_entity(site, EntityRelation::CurrentPossessor, ACTOR),
+            Some(0)
+        );
+        assert_eq!(
+            world.related_entity(site, EntityRelation::PossessedBody, CONTROLLER),
+            Some(BODY)
+        );
+        assert_eq!(
+            world.related_entity(site, EntityRelation::CurrentBody, CONTROLLER),
+            Some(MECH)
         );
     }
 
@@ -1944,12 +2164,32 @@ mod tests {
         );
         assert!(world.destroy_entity(site, anchor));
         assert!(!world.destroy_entity(site, anchor));
+        assert_eq!(world.entity_exists(site, anchor), Some(false));
         assert_eq!(world.entity_position(site, anchor), None);
         assert_eq!(world.take_entity_changes(), [EntityChange::Destroy(anchor)]);
         assert_eq!(
             world.parent_translation_velocity(site, BODY),
             Some([0.0; 3])
         );
+        assert_eq!(world.eye(site, BODY), None);
+        world.eye_height = Some(1.75);
+        for offset in [0.0, -0.5, -0.75, 0.0] {
+            assert!(world.set_eye_offset(site, BODY, offset));
+            let eye = [1.0, 3.75 + offset, 3.0];
+            assert_eq!(world.eye(site, BODY), Some((eye, [16384, -100])));
+            assert_eq!(world.entity_eye_position(site, BODY), Some(eye));
+            assert_eq!(world.eye(site, 0xa000_0102), None);
+        }
+        assert!(!world.set_eye_offset(site, 0xa000_0102, -1.0));
+        assert!(!world.set_eye_offset(
+            Site {
+                entity: CONTROLLER,
+                ..site
+            },
+            BODY,
+            -1.0,
+        ));
+        assert_eq!(world.eye_offset, 0.0);
         world.movement.parent = Some(lucy_wire::entity::MovementParent {
             entity: 0x8000_0011,
             node: 0,
@@ -2203,6 +2443,9 @@ mod tests {
             .unwrap();
         assert_eq!(world.entity_exists(site, actor), Some(true));
         world.take_entity_changes();
+        // Admitted, not published yet: D.Va's next command asks here for
+        // the mech she called (`026A` pos28), and `false` ends Call Mech.
+        assert_eq!(world.entity_exists(site, actor), Some(true));
         let published: Arc<[(u32, Variables)]> = Arc::from([(actor, Variables::new())]);
         world.install_foreign_snapshot(&published);
         assert_eq!(world.entity_exists(site, actor), Some(true));

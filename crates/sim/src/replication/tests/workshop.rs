@@ -93,7 +93,7 @@ impl Parkour {
             .unwrap();
         let players = vec![ModePlayer {
             controller: OWNER,
-            body: world.current_body(),
+            bodies: world.possession_bodies(),
             hero: world.current_hero(),
             team: 0,
         }];
@@ -136,7 +136,7 @@ impl Parkour {
         }
         let players = vec![ModePlayer {
             controller: OWNER,
-            body: self.world.current_body(),
+            bodies: self.world.possession_bodies(),
             hero: self.world.current_hero(),
             team: 0,
         }];
@@ -199,6 +199,7 @@ impl Parkour {
             body,
             shooter: Shooter {
                 source: body,
+                owner: None,
                 team: 0,
                 bot: false,
             },

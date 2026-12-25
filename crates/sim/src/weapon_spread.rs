@@ -4,19 +4,11 @@
 //!
 //! Ported from leafall903/ORPHEUS (MIT), `src/ow174/game/weapon_spread.py`
 //! (commit c239a84). The tables are the client's
-//! (`lucy_script::random_tables`).
-//! What is known and what is a guess:
-//! - The tables (`uniform_table`, `float_table`), the seed arithmetic
-//!   (`seed_base`, `seed_index`), the cone (`direction`), the ring layout
-//!   (`ring_directions`) and the fan (`fan_directions`) are the client's
-//!   (addresses in each item).
-//! - Which server values stand for the seed's four identities (owner,
-//!   instance, state, counter) is not mapped to the client's: the shot's
-//!   body entity, instance id, state node and activation counter are a
-//!   reconstruction (`mccree.py` `fan_direction`, `shot_seed`), so a server
-//!   shot does not leave along the very direction the client drew where
-//!   the layout draws from the tables (the cone, a ring's jitter and drawn
-//!   roll). The fan draws nothing.
+//! (`lucy_script::random_tables`), as are the seed (`shot_seed`,
+//! `seed_index`), the cone (`direction`), the ring layout
+//! (`ring_directions`) and the fan (`fan_directions`; addresses in each
+//! item). The cone and its seed give 56 pellets recorded from Tracer's
+//! client exactly (`tests::tracers_pellets_leave_as_her_client_drew_them`).
 
 use lucy_physics::static_ray::Vec3;
 use lucy_script::{
@@ -132,13 +124,8 @@ fn fan_pellet(forward: Vec3, axis: Vec3, count: u8, width: f32, pellet: u32) -> 
 /// direction `0x7FF789C6EBA0` takes the pellet's number, which the seed
 /// `0x7FF789C6F8D0` weighs × 3; the launches `0x7FF7899F43F0` and
 /// `0x7FF789C89250` number a shot's pellets 0, 1, …), else `aim` for each.
-/// The seed's identities are the shot's body entity, instance, the
-/// volley's `m_states` index (the client's seed reads the index written at
-/// `1B914DD`, `D74B68`; upstream main `9ed63eed`) and activation counter,
-/// and the shot number its ordinal in the volley: upstream's
-/// reconstruction (`mccree.py` `fan_direction`, which it uses for McCree's
-/// Fan the Hammer alone; here for every such volley). The owner word stays
-/// a guess.
+/// The seed is the volley's (`shot_seed`), the shot number its 0-based
+/// ordinal in the volley.
 pub fn shot_directions(
     shot: &ShotEvent,
     node: &Node,
@@ -178,13 +165,15 @@ pub fn lifted(direction: Vec3, lift: f64) -> Vec3 {
     raised.map(|part| f64::from(part / length))
 }
 
-/// The seed of a volley's shot (`seed_base`) from the shot's body entity,
-/// instance, the volley's `m_states` index and activation counter:
-/// upstream's reconstruction (see `shot_directions`), the owner word a
-/// guess.
+/// The seed of a volley's shots (`seed_base`), which the client works out
+/// as the volley begins (`0x7FF789C70880`): the graph's instance, the
+/// volley's `m_states` index and activation counter. Its owner word is not
+/// the body's entity but a word of the body's component 49 (`+0x98`,
+/// `m_560FEF99`): 0 in every recorded session, and the server sends that
+/// component no state.
 pub fn shot_seed(shot: &ShotEvent, state: u16) -> u16 {
     seed_base(
-        shot.entity,
+        0,
         u32::from(shot.instance),
         u32::from(state),
         u32::from(shot.activation),
@@ -200,7 +189,7 @@ fn uniform(index: usize, low: f32, high: f32) -> f32 {
 
 /// The seed passed to the native expiry child's layout (`C89250`):
 /// the parent's current command frame XOR 131 times its entity's low word.
-/// This is not the body's reconstructed `shot_seed`.
+/// This is not the body's `shot_seed`.
 pub fn expiry_seed(frame: u32, entity: u32) -> u16 {
     frame as u16 ^ (entity as u16).wrapping_mul(131)
 }
@@ -292,10 +281,8 @@ pub fn expiry_directions(
 ///   lift (`lifted`).
 ///
 /// So a ring's first pellet, at roll 0, tilts up from the aim, the next
-/// ones go round toward −x for an aim along +z. The seed identities are
-/// upstream's reconstruction (`shot_seed`), so the jitter and a drawn
-/// roll are not the client's own draws; the rest is exact. Float32 at the
-/// client's steps.
+/// ones go round toward −x for an aim along +z. Float32 at the client's
+/// steps.
 pub fn ring_directions(
     forward: Vec3,
     count: u8,
@@ -430,6 +417,26 @@ mod tests {
                 (actual - expected).abs() <= tolerance,
                 "{actual} vs {expected}"
             );
+        }
+    }
+
+    /// The shots Tracer's client fired in three bursts (2026-12-24,
+    /// `refs/evidence/SoldierSpread/check3`): seed, shot number, cone, aim
+    /// and the two pellets it drew, all as the client had them. The weapon
+    /// is instance 10, its volley state 8, and the bursts its first three
+    /// activations.
+    #[test]
+    fn tracers_pellets_leave_as_her_client_drew_them() {
+        type Row = (u16, u32, f32, Vec3, [Vec3; 2]);
+        let rows: Vec<Row> =
+            serde_json::from_str(include_str!("weapon_spread/tracer_pellets.json")).unwrap();
+        assert_eq!(rows.len(), 28);
+        for (seed, shot, cone, aim, pellets) in rows {
+            let burst = u32::from(seed) - 286;
+            assert_eq!(seed_base(0, 10, 8, burst), seed);
+            for (pellet, drawn) in (0..).zip(pellets) {
+                close(direction(aim, cone, seed, shot, pellet, false), drawn, 1e-6);
+            }
         }
     }
 

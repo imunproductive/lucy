@@ -48,8 +48,8 @@ impl RoomState {
                 .collect();
             connections.sort_by_key(|&(_, slot)| slot);
             // The mode graph's players: those in the world, each with his
-            // controller, body and team (a free-for-all's players are on
-            // its one team, as their filter bits say).
+            // controller, current/primary bodies and team (a free-for-all's
+            // players are on its one team, as their filter bits say).
             let players: Vec<ModePlayer> = connections
                 .iter()
                 .filter(|&&(connection, slot)| {
@@ -57,7 +57,7 @@ impl RoomState {
                 })
                 .map(|&(connection, slot)| ModePlayer {
                     controller: room.players[slot].entity,
-                    body: self.peers[&connection].world.current_body(),
+                    bodies: self.peers[&connection].world.possession_bodies(),
                     hero: self.peers[&connection].world.current_hero(),
                     team: if room.map.free_for_all {
                         i64::from(FREE_FOR_ALL_TEAM)
@@ -352,23 +352,23 @@ impl RoomState {
 }
 
 /// The stats a player's graphs counted (TrackStat, TrackStatTime;
-/// `lucy_script::vm` `stats`) go to the stat table of each target's
-/// player, as the catalog keeps each ([`StatsCatalog::credit`]: a "Best"
-/// stat its best single amount): the target is a player's controller or
-/// one of his bodies (the body ids share the controller's high bits). A
-/// target outside the room's players (a Training Bot, an entity of the
-/// map) keeps no stats.
+/// `lucy_script::vm` `stats`) go to each target's player. Controllers
+/// match directly; bodies resolve through the owning world's retained
+/// body slots, not an entity-id prefix. Targets outside the room's
+/// players (a Training Bot or map entity) keep no stats.
 pub(super) fn credit_tracked_stats(
     players: &mut [Player],
     catalog: &StatsCatalog,
     tracked: Vec<TrackedStat>,
+    mut body_seat: impl FnMut(u32) -> Option<usize>,
 ) {
     for stat in tracked {
         for target in stat.targets {
-            let Some(player) = players
-                .iter_mut()
-                .find(|player| player.entity == target & !0xff)
-            else {
+            let slot = players
+                .iter()
+                .position(|player| player.entity == target)
+                .or_else(|| body_seat(target));
+            let Some(player) = slot.and_then(|slot| players.get_mut(slot)) else {
                 continue;
             };
             for &counted in &stat.stats {
@@ -438,4 +438,71 @@ fn medal_counts(medals: &Medals) -> [u32; 3] {
         }
     }
     counts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lucy_content::stats::PlayerStats;
+    use lucy_sim::scene::PlayerCard;
+
+    #[test]
+    fn tracked_stats_credit_generic_bodies_by_owner_not_entity_prefix() {
+        let player = |entity| Player {
+            info: super::super::MatchPlayer {
+                name: String::new(),
+                team: 0,
+                tournament: false,
+                ranked: false,
+            },
+            card: PlayerCard::default(),
+            hero: 0,
+            entity,
+            gone: false,
+            stats: PlayerStats::default(),
+            ai: false,
+            dummy: false,
+        };
+        let mut players = [player(0x100), player(0x9000_0000)];
+        const STAT: u64 = 0x0860_0000_0000_0025;
+        const MECH: u32 = 0x9000_0042;
+        const PILOT: u32 = 0x4000_0099;
+        credit_tracked_stats(
+            &mut players,
+            &StatsCatalog::default(),
+            vec![
+                TrackedStat {
+                    stats: vec![STAT],
+                    amount: 2.0,
+                    targets: vec![MECH],
+                },
+                TrackedStat {
+                    stats: vec![STAT],
+                    amount: 3.0,
+                    targets: vec![PILOT],
+                },
+                TrackedStat {
+                    stats: vec![STAT],
+                    amount: 5.0,
+                    targets: vec![0x100],
+                },
+                TrackedStat {
+                    stats: vec![STAT],
+                    amount: 7.0,
+                    targets: vec![0x9000_0000],
+                },
+                TrackedStat {
+                    stats: vec![STAT],
+                    amount: 100.0,
+                    targets: vec![0x1fe],
+                },
+            ],
+            |body| match body {
+                MECH | PILOT => Some(0),
+                _ => None,
+            },
+        );
+        assert_eq!(players[0].stats.value(STAT), 10.0);
+        assert_eq!(players[1].stats.value(STAT), 7.0);
+    }
 }

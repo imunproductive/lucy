@@ -86,3 +86,51 @@ fn assault_runs_on_its_mode_graph_on_every_map_a_queue_offers() {
     assert_eq!(played.len(), 44, "{played:?}");
     assert!(gaps.is_empty(), "{gaps:#?}");
 }
+
+/// The setup's area (graph `0BF9`, definition `14E0`) of every Assault,
+/// Escort and Hybrid map a queue offers holds the attackers' first spawns
+/// and none of the defenders': during setup its graph respawns the attackers
+/// outside it, every 1.5 s.
+#[test]
+#[ignore = "requires the derived 104319 data"]
+fn the_setups_area_holds_the_attackers_first_spawns() {
+    use lucy_content::maps::SpawnChoice;
+    use lucy_sim::{
+        map_areas::MapAreaData,
+        match_flow::{ESCORT, HYBRID},
+    };
+
+    const SETUP_AREA: u64 = 0x0400_0000_0000_14E0;
+    let data = lucy_testkit::runtime_dir().join("data");
+    let areas = MapAreaData::load(&data).unwrap();
+    let catalog = MapCatalog::load(&data).unwrap();
+    let queues = load_rules(&data.join("game_queues_174.json")).unwrap();
+    let mut seen = BTreeSet::new();
+    let mut wrong = Vec::new();
+    for rules in queues.values() {
+        for (map, _) in map_choices(&catalog, &rules.maps, &rules.rulesets) {
+            if ![ASSAULT, ESCORT, HYBRID].contains(&map.mode_guid)
+                || !seen.insert((map.map_guid, map.mode_guid))
+            {
+                continue;
+            }
+            let placed = areas.placed_scripts(&map, &BTreeSet::new());
+            let Some(area) = placed.iter().find(|placed| placed.definition == SETUP_AREA) else {
+                wrong.push(format!("{}: no setup area", map.name));
+                continue;
+            };
+            for (team, inside) in [(1, true), (0, false)] {
+                for number in 0..6 {
+                    let (feet, _) = map
+                        .spawn_point_in(team, number, SpawnChoice::First)
+                        .unwrap();
+                    if area.boxes.iter().any(|area| area.contains(feet)) != inside {
+                        wrong.push(format!("{}: team {team} at {feet:?}", map.name));
+                    }
+                }
+            }
+        }
+    }
+    assert!(!seen.is_empty());
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

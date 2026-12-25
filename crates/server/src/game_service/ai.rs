@@ -32,7 +32,7 @@
 
 use std::{io, time::Duration};
 
-use lucy_content::heroes::SOLDIER;
+use lucy_content::{heroes::SOLDIER, maps::ObjectiveKind};
 use lucy_lobby::login::Identity;
 use lucy_script::{
     placed::{DummyChange, NextDummy},
@@ -176,14 +176,34 @@ impl Room {
 /// (the nearest enemy without one); in setup, the defenders to the
 /// objective while the attackers wait behind their doors (rule 3); in
 /// hero select, once a round is over and without a match flow, nowhere.
-fn goal(flow: Option<&MatchFlow>, team: u8) -> Goal {
+/// While the mode graph's objective is a checkpoint, the objective is the
+/// payload heading for it, where its graph `1225` has moved it.
+fn goal(flow: Option<&MatchFlow>, scene: &PreparedScene, team: u8) -> Goal {
     let Some(flow) = flow else {
         return Goal::Hold;
     };
+    let objective = || {
+        let checkpoint = flow
+            .graph_target()
+            .is_some_and(|objective| objective.kind == ObjectiveKind::Checkpoint);
+        let payload = scene
+            .map()
+            .objectives_of(ObjectiveKind::Payload)
+            .next()
+            .filter(|_| checkpoint)
+            .and_then(|payload| {
+                scene
+                    .placed_scripts()
+                    .world()?
+                    .entity(0x8000_0000 | payload.placeable)
+            })
+            .map(|payload| payload.position);
+        payload.or_else(|| flow.objective())
+    };
     match flow.phase() {
-        Phase::Round => flow.objective().map_or(Goal::Hunt, Goal::Objective),
+        Phase::Round => objective().map_or(Goal::Hunt, Goal::Objective),
         Phase::Setup if flow.attackers() != Some(team) => {
-            flow.objective().map_or(Goal::Hold, Goal::Objective)
+            objective().map_or(Goal::Hold, Goal::Objective)
         }
         _ => Goal::Hold,
     }
@@ -307,7 +327,7 @@ impl AiSeat {
             eye: me.map_or(1.5, |me| me.pose.eye),
             health: delivery.health_share().unwrap_or(1.0),
             others: &others,
-            goal: goal(flow, team),
+            goal: goal(flow, scene, team),
             home,
             navigation: scene.navigation(),
             paths,
@@ -499,6 +519,36 @@ impl RoomState {
         }
     }
 
+    /// Tests: the match's payload as its graph keeps it, and the mode
+    /// graph's match; none without a payload or a world.
+    #[cfg(test)]
+    pub(super) fn payload_sample(&self) -> Option<super::PayloadSample> {
+        use lucy_script::expr::to_float;
+        let room = &self.room;
+        let scene = &room.world.as_ref()?.scene;
+        let payload = scene.map().objectives_of(ObjectiveKind::Payload).next()?;
+        let world = scene.placed_scripts().world()?;
+        let placed = world.entity(0x8000_0000 | payload.placeable)?;
+        let variables = placed.entity_variables();
+        let value = |id: u32| variables.get(&id).map_or(0.0, to_float);
+        Some(super::PayloadSample {
+            position: placed.position,
+            distance: value(479),
+            best: value(7926),
+            complete: placed.complete(),
+            gaps: world
+                .gaps()
+                .into_keys()
+                .filter(|&(graph, _)| graph == 0x1225)
+                .map(|(_, gap)| gap)
+                .collect(),
+            state: room
+                .mode
+                .as_ref()
+                .and_then(lucy_sim::mode_script::ModeRunner::match_state),
+        })
+    }
+
     /// Tests: every player of the match and his body, in slot order.
     #[cfg(test)]
     pub(super) fn bodies(&self) -> Vec<BodyState> {
@@ -514,9 +564,11 @@ impl RoomState {
                 team: player.info.team,
                 ai: player.ai,
                 hero: None,
+                content_gaps: std::collections::BTreeSet::new(),
                 scripted: false,
                 position: None,
                 health: None,
+                health_totals: None,
                 spawn_room: None,
                 room_heal: false,
                 room_hurt: false,
@@ -536,9 +588,11 @@ impl RoomState {
             let slot = self.seats[connection];
             let body = &mut bodies[slot];
             body.hero = peer.world.current_hero();
+            body.content_gaps = peer.world.content_gaps();
             body.scripted = peer.world.combat_body_active();
             body.position = peer.world.body_position();
             body.health = peer.world.health_share();
+            body.health_totals = peer.world.health_totals();
             body.spawn_room = peer.world.in_spawn_room();
             body.room_heal = peer.world.body_state_active(0x0c8e, 13);
             body.room_hurt = peer.world.body_state_active(0x0c8e, 45);
@@ -632,11 +686,16 @@ pub(crate) struct BodyState {
     pub team: u8,
     pub ai: bool,
     pub hero: Option<u64>,
+    /// What his bodies' graphs met that the server leaves out or assumes
+    /// (`WorldDelivery::content_gaps`).
+    pub content_gaps: std::collections::BTreeSet<(u32, u32, Option<u16>, String)>,
     /// His body runs its statescript (it has weapons).
     pub scripted: bool,
     /// His living body's feet.
     pub position: Option<[f64; 3]>,
+    /// Its health as a share of its most, and both.
     pub health: Option<f64>,
+    pub health_totals: Option<[f64; 2]>,
     /// His living body stands in his team's spawn room (the server's
     /// component 74 field 6 flag), if the map has one.
     pub spawn_room: Option<bool>,

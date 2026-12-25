@@ -310,6 +310,12 @@ enum RoomRequest {
         id: MatchId,
         reply: mpsc::SyncSender<Option<WorkshopReport>>,
     },
+    /// Tests: the match's payload and the mode graph's match.
+    #[cfg(test)]
+    Payload {
+        id: MatchId,
+        reply: mpsc::SyncSender<Option<PayloadSample>>,
+    },
     /// Tests: the match's next tick panics (a build that unwinds only).
     #[cfg(all(test, unwinds))]
     Fail {
@@ -380,9 +386,10 @@ impl RoomRequest {
             | Self::Kick { id, .. }
             | Self::Stop { id, .. } => Target::Match(id),
             #[cfg(test)]
-            Self::Bodies { id, .. } | Self::WorkshopReport { id, .. } | Self::Hold { id, .. } => {
-                Target::Match(id)
-            }
+            Self::Bodies { id, .. }
+            | Self::WorkshopReport { id, .. }
+            | Self::Payload { id, .. }
+            | Self::Hold { id, .. } => Target::Match(id),
             #[cfg(all(test, unwinds))]
             Self::Fail { id, .. } => Target::Match(id),
             Self::Pending { connection, .. }
@@ -422,6 +429,10 @@ impl RoomRequest {
                 let _ = reply.send(None);
             }
             #[cfg(test)]
+            Self::Payload { reply, .. } => {
+                let _ = reply.send(None);
+            }
+            #[cfg(test)]
             Self::Hold { reply, .. } => {
                 let _ = reply.send(());
             }
@@ -441,6 +452,23 @@ impl RoomRequest {
 struct RoomSnapshot {
     started: Instant,
     snapshot: MatchSnapshot,
+}
+
+/// Tests: a match's payload as its graph `1225` keeps it, and the mode
+/// graph's match ([`GameService::payload`]).
+#[cfg(test)]
+#[derive(Clone, Debug)]
+pub(crate) struct PayloadSample {
+    /// Where its track put it.
+    pub position: [f64; 3],
+    /// Its distance along the track (#479e) and its best share of the
+    /// track (#7926e).
+    pub distance: f64,
+    pub best: f64,
+    /// Its script runs whole (it sends frames); else its gaps.
+    pub complete: bool,
+    pub gaps: Vec<String>,
+    pub state: Option<lucy_sim::match_flow::MatchState>,
 }
 
 /// Tests: what a Workshop match's rules met so far
@@ -738,6 +766,13 @@ impl GameService {
     #[cfg(test)]
     pub(crate) fn workshop_report(&self, id: MatchId) -> io::Result<Option<WorkshopReport>> {
         self.room_request(|reply| RoomRequest::WorkshopReport { id, reply })
+    }
+
+    /// Tests: the match's payload and the mode graph's match; none without
+    /// a payload.
+    #[cfg(test)]
+    pub(crate) fn payload(&self, id: MatchId) -> io::Result<Option<PayloadSample>> {
+        self.room_request(|reply| RoomRequest::Payload { id, reply })
     }
 
     /// Tests: the match's next tick panics, as a bug in its simulation
