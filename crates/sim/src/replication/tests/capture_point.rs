@@ -28,11 +28,11 @@ const TICK: f64 = 0.016;
 const POINT_A: u32 = 0x8000_0332;
 const PROGRESS: u32 = 9866;
 const ON_POINT: [u32; 2] = [9836, 9837];
-/// How long a body of the point's own team counts once it is off the point
-/// or dead, in ticks: `0F00` waits `0E8E`'s #12049 (st4), whose public
-/// default is 1 s (62.5 ticks), from the tick after. The other team's
-/// bodies go at once (rid9 compares the teams).
-const LINGER: u32 = 64;
+/// How long a body of the point's own team counts once its aura knows it is
+/// off the point or dead, in ticks: `0F00` waits `0E8E`'s #12049 (st4),
+/// whose public default is 1 s, 62.5 ticks. The other team's bodies go at
+/// once (rid9 compares the teams).
+const LINGER: u32 = 63;
 
 struct Player {
     team: u8,
@@ -375,7 +375,8 @@ fn a_defender_who_died_on_the_point_does_not_hold_it_from_his_spawn() {
     let world = &mut game.players[moved].world;
     world.teleport_current([x, y, z - 40.0], None);
     let alone = [vec![defender], vec![attacker]];
-    assert_eq!(game.until(2, |game| game.on_point() == alone), LINGER);
+    // His aura tests the area again in the next tick.
+    assert_eq!(game.until(2, |game| game.on_point() == alone), 1 + LINGER);
     game.change_hero(defender);
     game.step();
     game.step();

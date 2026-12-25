@@ -2458,9 +2458,11 @@ mod tests {
             scene
                 .moving_bodies
                 .record_place(payload, time, place(distance));
-            let feet = place(distance)
+            // Set down 0.2 m over his place.
+            let [x, y, z] = place(distance)
                 .frame()
                 .place(stood.map(|step| step as f32 / 1024.0));
+            let feet = [x, y + 0.2, z];
             let body = scene.heroes().get(SOLDIER).unwrap().body;
             let mut mover = scene
                 .player_mover_at(body, 1, feet.map(f64::from), 0)
