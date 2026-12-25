@@ -2507,11 +2507,10 @@ mod tests {
             let mut mover = scene
                 .player_mover_at(body, 1, feet.map(f64::from), 0)
                 .unwrap();
-            let mut last = [0; 3];
-            let mut places = places.iter().peekable();
+            let mut ridden = Vec::new();
             let mut stands = 60;
             let mut tick = 0;
-            while places.peek().is_some() {
+            while ridden.len() < places.len() {
                 tick += 1;
                 time += TICK;
                 if stands > 0 {
@@ -2541,21 +2540,16 @@ mod tests {
                     .unwrap();
                 let record = mover.record();
                 let local = record.position.map(|axis| (axis * 1024.0).round() as i32);
-                if local != last {
-                    println!("RIDE {speed} tick {tick} {distance:.2} m: {local:?}");
-                    last = local;
-                }
-                if places
-                    .next_if(|(at, _)| *at <= distance && (*at != stop || stands == 1))
-                    .is_some_and(|(_, place)| *place != local)
-                {
-                    println!("RIDE UNEQUAL");
+                let (at, _) = places[ridden.len()];
+                if at <= distance && (at != stop || stands == 1) {
+                    ridden.push((at, local));
                 }
                 if distance > start + 1.0 {
                     assert_eq!(record.parent.map(|parent| parent.entity), Some(payload));
                     assert_eq!(record.velocity, [0.0; 3], "tick {tick}, {distance} m");
                 }
             }
+            assert_eq!(ridden, places, "at {speed} m/s");
         }
     }
 
