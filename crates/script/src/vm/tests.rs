@@ -2213,6 +2213,81 @@ fn timed_chase_values_propagate_through_volatile_stacks() {
     }
 }
 
+/// A lock that holds null (the weapon draw's on `#33`) takes and gives back
+/// the priority without changing the variable's value: a switch that asks
+/// for the priority follows in the same millisecond.
+#[test]
+fn a_priority_switch_follows_a_lock_that_holds_null() {
+    const LOCK: u64 = 0x0240_0000_0000_0001;
+    const UNLOCK: u64 = 0x0240_0000_0000_0002;
+    let message = |position, message: u64, input| {
+        node(
+            position,
+            "STUStatescriptEntryGameMessage",
+            None,
+            json!({
+                "m_gameMessage":{"m_gameMessage":format!("0x{message:016X}")},
+                "m_outPlug":plug(&[(2, input)], &[]),
+            }),
+        )
+    };
+    let fixture = graph(
+        42,
+        vec![
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({"m_outPlug":plug(&[(1, "m_beginPlug")], &[])}),
+            ),
+            node(
+                1,
+                "STUStatescriptStateBooleanSwitch",
+                Some(0),
+                json!({"m_condition":{
+                    "$":"STU_3ACE35FB",
+                    "m_E50CF556":var(33, true),
+                    "m_012B7AF7":{"m_priority":"0x0C40000000000002"},
+                }}),
+            ),
+            node(
+                2,
+                "STUStatescriptStateStack",
+                Some(1),
+                json!({
+                    "m_out_Var":var(33, true),
+                    "m_priority":{"m_priority":"0x0C4000000000003E"},
+                }),
+            ),
+            message(3, LOCK, "m_beginPlug"),
+            message(4, UNLOCK, ABORT_PLUG),
+        ],
+        json!([1, 2]),
+        json!([0, 3, 4]),
+    );
+    let mut component = Component::start(
+        Arc::new(store(vec![fixture])),
+        42,
+        Variables::from([(33, Value::Null)]),
+        vec![Root::new(1, 42)],
+        0,
+        &mut EmptyWorld,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    let switch =
+        |component: &Component| component.snapshot().unwrap().instances[&1].states[&0].kind;
+    assert_eq!(switch(&component), StateKind::BooleanSwitch(true));
+    for (message, free) in [(LOCK, false), (UNLOCK, true), (LOCK, false)] {
+        component
+            .queue_message(1, message, Variables::new())
+            .unwrap();
+        component.run_now(&mut EmptyWorld).unwrap();
+        assert_eq!(component.now_ms(), 0);
+        assert_eq!(switch(&component), StateKind::BooleanSwitch(free));
+    }
+}
+
 #[test]
 fn ability_cooldown_restarts_and_stack_displacement_stops_the_running_ability() {
     let message = |position, message, target, input| {

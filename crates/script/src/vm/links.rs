@@ -60,7 +60,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             })
             .unwrap_or(entries.len());
         entries.insert(at, link);
-        self.notify_value(target, &old, None)?;
+        self.notify_dependents(target, &old, None, true)?;
         self.sync_stack(target, depth)
     }
 
@@ -192,7 +192,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 self.machine.links.remove(&target);
             }
         }
-        self.notify_value(target, &old, None)
+        self.notify_dependents(target, &old, None, true)
     }
 
     pub(super) fn update_stack(&mut self, key: StateKey) -> Result<(), InitFault> {

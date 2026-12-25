@@ -5565,6 +5565,20 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         old: &Value,
         source: Option<StateKey>,
     ) -> Result<(), InitFault> {
+        self.notify_dependents(key, old, source, false)
+    }
+
+    /// [`Self::notify_value`], which also has the switches and stacks look
+    /// again when only the variable's links changed: a priority query
+    /// (`STU_3ACE35FB`) reads those, and a lock that holds null comes and
+    /// goes without changing the value.
+    fn notify_dependents(
+        &mut self,
+        key: VarKey,
+        old: &Value,
+        source: Option<StateKey>,
+        links_changed: bool,
+    ) -> Result<(), InitFault> {
         let changed = !same(old, &self.machine.value(key, None));
         let watchers = self.machine.watchers.get(&key).cloned().unwrap_or_default();
         for watcher in watchers {
@@ -5587,7 +5601,15 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                         continue;
                     }
                 }
-            } else if !changed {
+            } else if !changed
+                && !(links_changed
+                    && matches!(
+                        state.kind,
+                        StateKind::BooleanSwitch(_)
+                            | StateKind::DelayedSwitch { .. }
+                            | StateKind::Stack { .. }
+                    ))
+            {
                 continue;
             }
             // A state that re-evaluates its own fields takes the change
