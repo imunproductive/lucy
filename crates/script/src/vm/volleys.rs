@@ -248,6 +248,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 .expect("active volley");
             self.flag_set(key, node, "m_58631C73")
         };
+        let creator = self.creator_of(key.instance);
         let instance = &self.machine.snapshot.instances[&key.instance];
         let Some(volley) = self.machine.volleys.get_mut(&key) else {
             return Ok(());
@@ -268,6 +269,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             }
             self.machine.shots.push(ShotEvent {
                 entity: self.machine.snapshot.entity,
+                creator,
                 instance: key.instance,
                 graph: instance.graph,
                 raw_state: key.raw,

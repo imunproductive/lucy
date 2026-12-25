@@ -253,6 +253,9 @@ pub struct PlayerWorld {
     /// component) and optional projectile source. None for a possessed body.
     pub actor_owner: Option<u32>,
     pub projectile_shooter: Option<u32>,
+    /// The creator of the script that shot it
+    /// ([`EntityRelation::ShotCreator`]).
+    pub shot_creator: Option<u32>,
     pub projectile_speed: f64,
     entity_changes: Vec<EntityChange>,
     created_entities: BTreeMap<u32, [f64; 3]>,
@@ -924,14 +927,21 @@ impl World for PlayerWorld {
         listed?.model_frames.as_ref()?.frame(root, bone, hardpoint)
     }
 
-    /// Own aim comes from its movement record; listed bodies expose their
+    /// Own aim comes from its movement record; a projectile has no view and
+    /// faces along its entity's own turn (as the client's transform does
+    /// without a mover, `0x7FF789C2C220`); listed bodies expose their
     /// model's ground facing (the snapshot does not carry aim pitch).
     fn entity_facing(&self, site: Site, entity: u32) -> Option<[i32; 2]> {
         if !self.is_player_site(site) {
             return None;
         }
         if entity == self.entity {
-            return Some([self.movement.yaw, self.movement.pitch]);
+            let pitch = if self.projectile_shooter.is_some() {
+                self.movement.euler_pitch
+            } else {
+                self.movement.pitch
+            };
+            return Some([self.movement.yaw, pitch]);
         }
         self.listed(entity).map(|body| [body.yaw_units(), 0])
     }
@@ -1216,6 +1226,7 @@ impl World for PlayerWorld {
             return match relation {
                 EntityRelation::Owner => self.actor_owner,
                 EntityRelation::Shooter => Some(self.projectile_shooter.unwrap_or(0)),
+                EntityRelation::ShotCreator => Some(self.shot_creator.unwrap_or(0)),
                 // Nobody possesses it, and it has no component 44.
                 _ => relation.possession(entity, None, None),
             };
@@ -1423,6 +1434,7 @@ impl PlayerWorld {
             knockbacks: Vec::new(),
             actor_owner: None,
             projectile_shooter: None,
+            shot_creator: None,
             projectile_speed: 1.0,
             entity_changes: Vec::new(),
             created_entities: BTreeMap::new(),
