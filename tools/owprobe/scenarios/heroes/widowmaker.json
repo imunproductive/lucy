@@ -51,8 +51,8 @@
   },
   {
    "name": "Infra-Sight",
-   "input": "wait 500ms; ultimate 100ms; wait 3s",
-   "seconds": 5,
+   "input": "wait 500ms; ultimate 100ms; wait 17s",
+   "seconds": 19,
    "bots": [
     "Roadhog; 24,0.1,1; team 2; slot 5"
    ],

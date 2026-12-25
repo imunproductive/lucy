@@ -3973,9 +3973,12 @@ fn infra_sight_holds_its_aura_past_the_auras_own_limit() {
     let (mut held, _) = hero_body(SOLDIER, None, None);
     let (mut forgotten, _) = hero_body(SOLDIER, None, None);
     let [x, y, z] = spawn.pose.position;
+    let mut enemy = standing(ENEMY, 1, 0xa000_0200, [x, y, z + 20.0]);
+    // The search leaves out bodies with some tags.
+    enemy.tags = Some(Arc::new(BTreeSet::new()));
     widow.set_target_candidates(&[
         standing(spawn.entity, 0, spawn.controller, spawn.pose.position),
-        standing(ENEMY, 1, 0xa000_0200, [x, y, z + 20.0]),
+        enemy,
     ]);
     let mover = Mover::new(
         MoverSettings::default(),

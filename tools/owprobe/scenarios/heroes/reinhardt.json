@@ -22,6 +22,29 @@
    ]
   },
   {
+   "name": "Rocket Hammer on two",
+   "input": "wait 500ms; fire 2s",
+   "seconds": 4,
+   "bots": [
+    "Roadhog; 23,0.1,-4; team 2; slot 5",
+    "Roadhog; 25,0.1,-4; team 2; slot 6"
+   ],
+   "shots": [
+    1.2
+   ]
+  },
+  {
+   "name": "Rocket Hammer walking",
+   "input": "wait 500ms; press fire; walk 1200ms; wait 1s; release fire; wait 500ms",
+   "seconds": 4.5,
+   "bots": [
+    "Roadhog; 24,0.1,2; team 2; slot 5"
+   ],
+   "shots": [
+    1.8
+   ]
+  },
+  {
    "name": "Barrier Field",
    "input": "press fire2; wait 2s; release fire2; wait 1s",
    "seconds": 4,
