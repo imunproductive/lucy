@@ -1,7 +1,7 @@
 # The client's Earthshatter front up Hanamura's ramp from (23, 0.02, -20.5), heading +x, build 104319 (tools/owprobe, 2026-12-25).
-# wave: centre. step: reach. cast: start end points. hit: point normal fraction barrier (none: no hit).
+# wave: centre, m_D45E22FA in degrees, the yaw the client made of it. step: reach. cast: start end points. hit: point normal fraction barrier (none: no hit).
 # segment: angle half height from low high marked reference payload.
-wave 23.0 0.01953125 -20.5 1.5707964
+wave 23.0 0.01953125 -20.5 90.0 1.5707964
 step 0.64000005
 cast 23.0 0.51953125 -20.5 23.610018 0.51953125 -20.364761 0.029981613 0.0 -0.13523865 -0.029981613 0.0 0.13523674
 none

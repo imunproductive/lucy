@@ -1,7 +1,7 @@
 # The client's Earthshatter front over Hanamura's 2 m ledge from (20, 0.02, -26), heading -z, build 104319 (tools/owprobe, 2026-12-25).
-# wave: centre. step: reach. cast: start end points. hit: point normal fraction barrier (none: no hit).
+# wave: centre, m_D45E22FA in degrees, the yaw the client made of it. step: reach. cast: start end points. hit: point normal fraction barrier (none: no hit).
 # segment: angle half height from low high marked reference payload.
-wave 20.0 0.0 -26.0 3.1415925
+wave 20.0 0.0 -26.0 -180.0 3.1415925
 step 0.64000005
 cast 20.0 0.5 -26.0 20.135239 0.5 -26.610018 -0.13523865 0.0 -0.029981613 0.13523674 0.0 0.029981613
 none
