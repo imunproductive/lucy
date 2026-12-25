@@ -131,6 +131,6 @@ fn the_setups_area_holds_the_attackers_first_spawns() {
             }
         }
     }
-    println!("{} maps and modes", seen.len());
+    assert!(!seen.is_empty());
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
