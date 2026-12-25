@@ -1927,9 +1927,11 @@ mod tests {
     }
 
     /// A log of Horizon Lunar Colony (`1CB2`, graph `0C20`): a player within
-    /// 6 m starts it, its line `9FA0` (4008 ms) is on for 251 frames, and as
-    /// it ends the log notes that it spoke (#10862, whose SetVar goes on to
-    /// the placement's end effect).
+    /// 6 m starts it: half a second later (the public default of st4's wait
+    /// #955, 31.25 frames) its line `9FA0` begins, 4008 ms or 250.5 frames
+    /// long, so it is on from the 32nd frame to the 282nd. As it ends the log
+    /// notes that it spoke (#10862, whose SetVar goes on to the placement's
+    /// end effect).
     #[test]
     #[ignore = "requires the derived 104319 data"]
     fn horizons_log_speaks_for_its_lines_length() {
@@ -2022,7 +2024,7 @@ mod tests {
         else {
             panic!("{changes:?}");
         };
-        assert_eq!(ended - begun, 251);
+        assert_eq!(ended - begun, 250);
     }
 
     /// A spawn marker as the Practice Range's `01CE` starts: it stores the

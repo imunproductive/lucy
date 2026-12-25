@@ -1362,9 +1362,9 @@ fn the_server_placeables_follow_the_player_and_the_mode() {
 /// Escort, and in Assault Volskaya's 159 less the 8 whose identifier
 /// `2962` only modes `1D`, `1E`, `59` and `70` list (its four `00F6`
 /// barriers, 1100 among them, and four `0D73` frames). Component-28 creates
-/// carry their placement at frame 0, including the lift and shape-less robot.
-/// Collision doors do so only when their own mode graph controls them:
-/// Assault's `0F4A` runs, while Escort still uses the Rust flow stand-in.
+/// carry their placement at frame 0, including the lift, the shape-less
+/// robot and Rialto's payload 1629; so do the collision doors (`0D32`),
+/// which their own mode graph controls: `0F4A` runs both modes.
 #[test]
 #[ignore = "requires a derived 104319 pack and the install (Rialto's and Volskaya's collision)"]
 fn rialto_and_volskaya_get_their_server_placeables() {
@@ -1384,12 +1384,7 @@ fn rialto_and_volskaya_get_their_server_placeables() {
         let loading = map.placeables.len();
         let scene = assets.prepare(map).unwrap();
         let runner = ModeRunner::start(&scene, 0, Vec::new());
-        assert_eq!(
-            runner.holds_rooms(),
-            name == "Assault",
-            "{:?}",
-            runner.gaps()
-        );
+        assert!(runner.holds_rooms(), "{name}: {:?}", runner.gaps());
         let creates: Vec<(u32, Option<Box<Movement>>)> = scene
             .initial_world(&viewer(&card))
             .unwrap()
@@ -1410,7 +1405,9 @@ fn rialto_and_volskaya_get_their_server_placeables() {
         let expected: &[u32] = if name == "Assault" {
             &[437, 565, 574, 848, 1361, 1474, 1931, 1945]
         } else {
-            &[1629]
+            &[
+                354, 370, 404, 832, 1029, 1279, 1309, 1474, 1547, 1629, 1920, 1924,
+            ]
         };
         assert_eq!(
             placed.iter().map(|(entity, _)| *entity).collect::<Vec<_>>(),
@@ -1491,10 +1488,9 @@ fn the_selected_mode_runner_controls_collision_door_placement() {
             let own_graph = runner.as_ref().is_some_and(ModeRunner::holds_rooms);
             if !workshop {
                 match mode {
-                    ASSAULT | SKIRMISH => {
+                    ASSAULT | ESCORT | HYBRID | SKIRMISH => {
                         assert!(own_graph, "{name}: {:?}", runner.as_ref().unwrap().gaps())
                     }
-                    ESCORT | HYBRID => assert!(!own_graph, "{name} still runs on the flow"),
                     _ => {}
                 }
             }

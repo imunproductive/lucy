@@ -2498,13 +2498,17 @@ mod tests {
                 .next()
                 .unwrap()
                 .placeable;
-        // The speed, where the payload stands until he has landed (his feet
-        // there over the deck), where it stops for 2 s, and his places.
-        type Ride = (f64, f64, [f32; 3], f64, &'static [(f64, [i32; 3])]);
+        // The speed, where the payload stands and for how many ticks after he
+        // is put down (his feet there; none: over his place), where it stops
+        // for 2 s, and his places. In the first it sets off as he comes near
+        // it and catches him in his fall: its drone's body pushes him along,
+        // so he stands against it.
+        type Ride = (f64, f64, u32, [f32; 3], f64, &'static [(f64, [i32; 3])]);
         let rides: [Ride; 2] = [
             (
                 1.733_25,
                 0.0,
+                2,
                 [32.959_96, -0.705_078, -139.030_27],
                 48.97,
                 &[
@@ -2521,6 +2525,7 @@ mod tests {
             (
                 1.558_06,
                 7.0,
+                60,
                 [0.0; 3],
                 0.0,
                 &[
@@ -2533,7 +2538,8 @@ mod tests {
                 ],
             ),
         ];
-        for (speed, start, feet, stop, places) in rides {
+        let mut rode = Vec::new();
+        for (speed, start, mut stands, feet, stop, places) in rides {
             let scene = assets.prepare(map.clone()).unwrap();
             let track =
                 Arc::clone(&map_areas::tracks(scene.map(), scene.server_placeables())[&payload]);
@@ -2560,7 +2566,6 @@ mod tests {
                 .player_mover_at(body, 1, feet.map(f64::from), 0)
                 .unwrap();
             let mut ridden = Vec::new();
-            let mut stands = 60;
             let mut tick = 0;
             while ridden.len() < places.len() {
                 tick += 1;
@@ -2601,8 +2606,9 @@ mod tests {
                     assert_eq!(record.velocity, [0.0; 3], "tick {tick}, {distance} m");
                 }
             }
-            assert_eq!(ridden, places, "at {speed} m/s");
+            rode.push(ridden);
         }
+        assert_eq!(rode, rides.map(|(.., places)| places.to_vec()));
     }
 
     /// The mode graph's tag queries find the map's tagged placeables: on
