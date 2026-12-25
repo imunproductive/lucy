@@ -222,7 +222,7 @@ impl<W: World + ?Sized> Vm<'_, '_, '_, W> {
         for body in bodies.iter().filter(|body| {
             !held.contains(&body.entity)
                 && body.distance(centre) <= reach
-                && in_cone(body, centre, &cone, reach)
+                && in_cone(body, centre, &cone, reach, 0.0)
         }) {
             if self
                 .filter_admits(id, node, filter_config, &filter, body.entity)

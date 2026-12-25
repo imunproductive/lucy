@@ -6217,13 +6217,15 @@ fn a_cone_takes_a_body_whose_surface_is_inside_it() {
         0.407_256_245_613_098_14,
         -0.903_170_049_190_521_2,
     ]);
-    assert!(targets::in_cone(&bot, centre, &taken, 45.0));
+    assert!(targets::in_cone(&bot, centre, &taken, 45.0, 0.0));
     let left = cone([
         0.132_273_226_976_394_65,
         0.456_022_411_584_854_1,
         -0.880_083_680_152_893_1,
     ]);
-    assert!(!targets::in_cone(&bot, centre, &left, 45.0));
+    assert!(!targets::in_cone(&bot, centre, &left, 45.0, 0.0));
+    // A metre more of body (`m_16BDE607`) reaches into it.
+    assert!(targets::in_cone(&bot, centre, &left, 45.0, 1.0));
 }
 
 /// The listed bodies tell another body's current possessor
@@ -6742,6 +6744,80 @@ fn a_target_search_started_before_the_body_list_keeps_its_authored_cadence() {
     assert_eq!(targets, Vec::<u32>::new());
     assert_eq!(output, Value::Array(Vec::new()));
     assert_eq!(count, Value::Integer(0));
+}
+
+/// The two searches of a hammer swing (`0048` st1 and st8) write the same
+/// list: neither drops the other's bodies, and none comes in twice. The
+/// first one sweeps from x = -2 to 2 in 64 ms, so the bodies on its way
+/// come in as it passes them.
+#[test]
+fn moving_searches_fill_one_shared_list() {
+    let point = |x: f64| json!({"$":"STUConfigVarVec3","m_value":{"X":x,"Y":1.0,"Z":3.0}});
+    let search = |start, end| {
+        json!({
+            "m_8DCA77B6":{"$":"STU_B5A0CAF0"},
+            "m_05BE62DD":point(start),
+            "m_B3A77CD0":point(end),
+            "m_2F88C5F2":{"$":"STUConfigVarFloat","m_value":0.064},
+            "m_radius":{"$":"STUConfigVarFloat","m_value":0.25},
+            "m_filter":allies_filter(),
+            "m_8A2905A0":var(375, false),
+            "m_32AFE9AA":0,
+            "m_DD792FF0":0,
+        })
+    };
+    let graphs = Arc::new(store(vec![graph(
+        42,
+        vec![
+            entry(&[(1, "m_beginPlug"), (2, "m_beginPlug")]),
+            node(1, CLASS, Some(0), search(-2.0, 2.0)),
+            node(2, CLASS, Some(1), search(4.0, 4.0)),
+        ],
+        json!([1, 2]),
+        json!([0]),
+    )]));
+    const CLASS: &str = "STUStatescriptStateTrackTargets";
+    let mut world = Bodies(vec![
+        body(SEARCHER, 0, [0.0; 3]),
+        body(ALLY, 0, [-2.0, 0.0, 3.0]),
+        body(FAR_ALLY, 0, [4.0, 0.0, 3.0]),
+        body(DEAD_ALLY, 0, [0.0, 0.0, 3.0]),
+        body(ENEMY, 0, [2.0, 0.0, 3.0]),
+    ]);
+    let mut component = Component::start(
+        graphs,
+        SEARCHER,
+        Variables::new(),
+        vec![Root::new(1, 42)],
+        0,
+        &mut world,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    let list = |component: &Component| {
+        component.resolved_variable(
+            1,
+            Variable {
+                scope: Scope::Instance,
+                id: 375,
+            },
+        )
+    };
+    let entities = |ids: &[u32]| {
+        Some(Value::Array(
+            ids.iter().copied().map(Value::Entity).collect(),
+        ))
+    };
+    assert_eq!(list(&component), entities(&[ALLY, FAR_ALLY]));
+    component.advance_frame(1, &mut world).unwrap();
+    assert_eq!(list(&component), entities(&[ALLY, FAR_ALLY, DEAD_ALLY]));
+    for frame in [5, 10] {
+        component.advance_frame(frame, &mut world).unwrap();
+        assert_eq!(
+            list(&component),
+            entities(&[ALLY, FAR_ALLY, DEAD_ALLY, ENEMY])
+        );
+    }
 }
 
 /// The filter as the client's `Filter_TestTeamMasks`: required relation

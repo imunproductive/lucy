@@ -224,6 +224,14 @@
 //!   read by the drawing slots 57-62 only); `m_4A6E0895` calls slot 64,
 //!   which returns at once. No client code writes `m_24A4AB8A`.
 //!
+//! Moving shapes (`0x7FF789BAA430`): `m_2F88C5F2` is a time in seconds, and
+//! the offset and radius go from `m_05BE62DD` and `m_radius` to
+//! `m_B3A77CD0` and `m_8862A75D` over it, straight in the state's age
+//! (clamped to it), before the offset turns with the entity. Without a
+//! time the two ends aren't used; without an end radius it stays.
+//! `m_16BDE607` widens the body's capsule in the cone's test, not the
+//! sphere (`0x7FF789B9E660`).
+//!
 //! The server runs the forms whose set fields are only these: the spawn
 //! rooms' `0D62` st0 and st3 (a 100 m sphere around the room's own
 //! placeable, whole: no assumption), `0257` st6 and Reinhardt's `0095`
@@ -250,14 +258,7 @@ const CLASS: &str = "STUStatescriptStateTrackTargets";
 
 /// The class's own fields the server doesn't model: set, the search finds
 /// nothing.
-const UNMODELLED: &[&str] = &[
-    "m_2F88C5F2",
-    "m_544C3E6F",
-    "m_762A56C0",
-    "m_B3A77CD0",
-    "m_16BDE607",
-    "m_8862A75D",
-];
+const UNMODELLED: &[&str] = &["m_544C3E6F", "m_762A56C0"];
 
 /// The filter's fields the server doesn't model.
 const UNMODELLED_FILTER: &[&str] = &[
@@ -350,6 +351,8 @@ struct Search {
     entity: Option<u32>,
     offset: [f64; 3],
     radius: f64,
+    /// Extra body radius in the cone's test (`m_16BDE607`).
+    padding: f64,
     filter: BodyFilter,
     /// The cone (the module notes); None: the whole sphere.
     cone: Option<Cone>,
@@ -710,11 +713,24 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         // itself (none without it), keeps them unless `m_32AFE9AA` tests
         // them again, and appends up to the limit's count of new ones (best
         // first); with a scoring, all of them then go best first, and the
-        // limit cuts the rest (`0x7FF789BBE3B0`). The server keeps them in
-        // the state, cleared at its end: the same while no other node
-        // writes the output.
+        // limit cuts the rest (`0x7FF789BBE3B0`). Other nodes may write the
+        // output meanwhile: both searches of a hammer swing fill `#375`.
         let keep = !is_set(field(&node.fields, RECHECK));
-        let listed = !field(&node.fields, FOUND).is_null();
+        let output = field(&node.fields, FOUND);
+        let listed = !output.is_null();
+        let before: Vec<u32> = match listed
+            .then(|| self.evaluate_quietly(key.instance, node, output))
+            .flatten()
+        {
+            Some(Value::Array(values)) => values
+                .into_iter()
+                .filter_map(|value| match value {
+                    Value::Entity(entity) => Some(entity),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
         let limit = limit.unwrap_or(usize::MAX);
         let grace = field(&node.fields, "m_93AB8C13");
         let grace_ms = if grace.is_null() {
@@ -727,7 +743,17 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         };
         let now = self.machine.now_ms;
         let state = self.state_mut(key).expect("active TrackTargets");
-        let before: Vec<u32> = state.tracked.iter().map(|target| target.entity).collect();
+        state
+            .tracked
+            .retain(|target| before.contains(&target.entity));
+        for &entity in &before {
+            if !state.tracked.iter().any(|target| target.entity == entity) {
+                state.tracked.push(TrackedTarget {
+                    entity,
+                    since_ms: now,
+                });
+            }
+        }
         if !listed {
             state.tracked.clear();
             state.dropped_targets.clear();
@@ -908,7 +934,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             let inside = search
                 .cone
                 .as_ref()
-                .is_none_or(|cone| in_cone(candidate, centre, cone, search.radius));
+                .is_none_or(|cone| in_cone(candidate, centre, cone, search.radius, search.padding));
             let admitted = inside
                 && self.filter_admits(id, node, filter_config, &search.filter, candidate.entity)?;
             if traced {
@@ -1389,17 +1415,32 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
                 _ => return Err(Gap::Field("m_05BE62DD")),
             },
         };
+        let progress = self.search_progress(id, node)?;
+        if progress > 0.0 {
+            let end = match field(fields, "m_B3A77CD0") {
+                Json::Null => [0.0; 3],
+                config => match self.evaluate_quietly(id, node, config) {
+                    Some(Value::Vector(end)) => end,
+                    _ => return Err(Gap::Field("m_B3A77CD0")),
+                },
+            };
+            offset = std::array::from_fn(|axis| interpolate(offset[axis], end[axis], progress));
+        }
         let follow_pitch = is_set(field(fields, FOLLOW_PITCH));
         match entity {
             Some(entity) => offset = self.entity_offset(id, node, entity, offset, follow_pitch)?,
             None if follow_pitch => offset = self.searcher_offset(id, node, offset)?,
             None => (),
         }
-        let radius = self
-            .evaluate_quietly(id, node, field(fields, "m_radius"))
-            .map(|radius| expr::to_float(&radius))
-            .filter(|radius| radius.is_finite() && *radius >= 0.0)
-            .ok_or(Gap::Field("m_radius"))?;
+        let mut radius = self.search_float(id, node, "m_radius", 0.0)?;
+        if progress > 0.0 {
+            let end = self.search_float(id, node, "m_8862A75D", radius)?;
+            radius = interpolate(radius, end, progress);
+        }
+        if radius < 0.0 {
+            return Err(Gap::Field("m_radius"));
+        }
+        let padding = self.search_float(id, node, "m_16BDE607", 0.0)?;
         let cone = self.cone(id, node, entity)?;
         let mut scoring = Vec::new();
         let mut order = Order::Found;
@@ -1434,12 +1475,47 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
             entity,
             offset,
             radius,
+            padding,
             filter,
             cone,
             scoring,
             order,
             limit,
         })
+    }
+
+    /// How far a moving shape is on its way, 0 to 1 (`0x7FF789BAA430`; the
+    /// state's age from `0x7FF78AA81D10`).
+    fn search_progress(&mut self, id: u16, node: &Node) -> Result<f32, Gap> {
+        let seconds = self.search_float(id, node, "m_2F88C5F2", 0.0)? as f32;
+        if seconds <= 0.0 {
+            return Ok(0.0);
+        }
+        let age = node
+            .state
+            .and_then(|raw| self.state(StateKey { instance: id, raw }))
+            .map_or(0, |state| {
+                self.machine.now_ms.saturating_sub(state.start_ms)
+            });
+        Ok((age as f32 * 0.001 / seconds).clamp(0.0, 1.0))
+    }
+
+    /// A field's number, or `unset` without one.
+    fn search_float(
+        &mut self,
+        id: u16,
+        node: &Node,
+        name: &'static str,
+        unset: f64,
+    ) -> Result<f64, Gap> {
+        match field(&node.fields, name) {
+            Json::Null => Ok(unset),
+            config => self
+                .evaluate_quietly(id, node, config)
+                .map(|value| expr::to_float(&value))
+                .filter(|value| value.is_finite())
+                .ok_or(Gap::Field(name)),
+        }
     }
 
     /// A config in degrees (unset: 0), as radians.
@@ -1776,8 +1852,15 @@ pub(super) struct Cone {
 /// diameter, taken between the two by the rise between the points (clamped
 /// to 1). The game showed the surface: 1082 of the client's own tests of
 /// the Tactical Visor's cone in a game run, 8 of them true where the axis
-/// point was outside (refs report `CombatFeel.md`).
-pub(super) fn in_cone(body: &TargetCandidate, centre: [f64; 3], cone: &Cone, radius: f64) -> bool {
+/// point was outside (refs report `CombatFeel.md`). `padding` is added to
+/// the body's radius.
+pub(super) fn in_cone(
+    body: &TargetCandidate,
+    centre: [f64; 3],
+    cone: &Cone,
+    radius: f64,
+    padding: f64,
+) -> bool {
     // The client's test of a half-angle wider than the whole sphere.
     const WHOLE: f64 = -0.9999;
     if cone.cos.iter().all(|&cos| cos <= WHOLE) {
@@ -1795,10 +1878,11 @@ pub(super) fn in_cone(body: &TargetCandidate, centre: [f64; 3], cone: &Cone, rad
     );
     let toward = sub(diameter, axis);
     let reach = dot(toward, toward).sqrt();
-    let (surface, gap) = if reach > body.radius {
+    let width = body.radius + padding;
+    let (surface, gap) = if reach > width {
         (
-            along(axis, toward.map(|value| value / reach), body.radius),
-            reach - body.radius,
+            along(axis, toward.map(|value| value / reach), width),
+            reach - width,
         )
     } else {
         (diameter, 0.0)
@@ -1824,6 +1908,12 @@ pub(super) fn in_cone(body: &TargetCandidate, centre: [f64; 3], cone: &Cone, rad
     };
     let [horizontal, vertical] = cone.cos;
     dot(unit, direction) >= horizontal + (vertical - horizontal) * unit[1].abs().clamp(0.0, 1.0)
+}
+
+/// From `start` to `end`, in the client's `f32`.
+fn interpolate(start: f64, end: f64, progress: f32) -> f64 {
+    let start = start as f32;
+    f64::from((end as f32 - start) * progress + start)
 }
 
 /// A body's score: each term's measure mapped onto `[0, 1]` times its

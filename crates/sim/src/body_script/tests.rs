@@ -3455,6 +3455,55 @@ fn standing(entity: u32, team: u8, controller: u32, feet: [f64; 3]) -> TargetCan
     }
 }
 
+/// Reinhardt's hammer (`0048`) and Brigitte's flail (`1248`) hit an enemy
+/// 3 m ahead once a swing: their moving searches find him after their
+/// ModifyHealth began. The attack button goes down once the weapon draw
+/// (`0015` st18, 0.5 s) gave the action priority back.
+#[test]
+#[ignore = "requires the derived 104319 statescript catalog"]
+fn hammer_and_flail_hurt_an_enemy_ahead() {
+    const ENEMY: u32 = 0xa000_0401;
+    const DRAW: u32 = 500_u32.div_ceil(FRAME_MS as u32);
+    for (hero, damage) in [(0x02e0_0000_0000_0007, 85.0), (0x02e0_0000_0000_0195, 35.0)] {
+        let (mut runtime, spawn) = hero_body(hero, None, None);
+        let [x, y, z] = spawn.pose.position;
+        runtime.set_target_candidates(&[
+            standing(spawn.entity, 0, spawn.controller, spawn.pose.position),
+            standing(ENEMY, 1, 0xa000_0400, [x, y, z + 3.0]),
+        ]);
+        let mover = Mover::new(
+            MoverSettings::default(),
+            Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+            spawn.pose.position,
+            0,
+            0x18,
+        )
+        .unwrap();
+        let hits = (spawn.frame + 1..=spawn.frame + 120).find_map(|frame| {
+            let command = Command {
+                frame,
+                buttons: if frame > spawn.frame + DRAW {
+                    lucy_wire::commands::FIRE
+                } else {
+                    0
+                },
+                ..Command::default()
+            };
+            runtime.advance(command, &mover, BodyStep::Posed).unwrap();
+            let hits: Vec<_> = runtime
+                .take_shots(Some(command), &mover)
+                .into_iter()
+                .filter_map(|shot| match shot {
+                    PosedShot::Health(change) => Some((change.target, change.amount)),
+                    _ => None,
+                })
+                .collect();
+            (!hits.is_empty()).then_some(hits)
+        });
+        assert_eq!(hits, Some(vec![(ENEMY, damage)]), "hero {hero:016X}");
+    }
+}
+
 #[test]
 fn published_hero_metadata_reaches_the_existing_body_world_snapshot() {
     const CASTER: u32 = 0xa000_0201;
