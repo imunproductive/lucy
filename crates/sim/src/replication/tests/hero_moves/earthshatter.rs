@@ -319,5 +319,10 @@ fn hanamura_answers_earthshatters_sweeps_as_in_the_client() {
         }
     }
     assert!(casts > 900);
-    assert!(wrong.is_empty(), "{} of {casts}:\n{}", wrong.len(), wrong.join("\n"));
+    assert!(
+        wrong.is_empty(),
+        "{} of {casts}:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
 }
