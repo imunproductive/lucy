@@ -183,6 +183,7 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         state.message_sender = None;
         state.dropped_targets.clear();
         state.presenter = None;
+        state.front = None;
         if matches!(kind, StateKind::SubScript { .. }) {
             state.kind = StateKind::SubScript { child: None };
         }

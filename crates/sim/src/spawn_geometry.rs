@@ -4,13 +4,21 @@
 //! Model-query parts (category zero) are separate from physics categories,
 //! exactly as the client's `AA3CDE0` model list is. See `Barriers.md`.
 
-use std::{collections::BTreeMap, fs, io, path::Path};
+use std::{collections::BTreeMap, fmt, fs, io, path::Path, sync::Arc};
 
 use lucy_core::guid::parse_guid;
 use lucy_physics::{
     collision::cache::{Hull, Shape},
+    contact::{
+        gjk::{PointSetSize, sweep::ShapeHit},
+        math::ContactFrame,
+        mesh::ContactMesh,
+        placement::geometry_points_sweep,
+        world::{StaticGeometry, scaled_solid},
+    },
     static_ray::{self, SurfaceHit, Vec3},
 };
+use lucy_script::vm::HullCast;
 use serde::Deserialize;
 
 use crate::{bot_animation::rotate, map_areas::RawShape};
@@ -18,19 +26,28 @@ use crate::{bot_animation::rotate, map_areas::RawShape};
 pub const FILE: &str = "game_spawn_geometry_174.json";
 const DEFAULT_PROFILE: u64 = 0x0690_0000_0000_0001;
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct SpawnGeometry(BTreeMap<u64, Model>);
 
-#[derive(Debug)]
+impl fmt::Debug for SpawnGeometry {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_tuple("SpawnGeometry")
+            .field(&self.0.len())
+            .finish()
+    }
+}
+
 struct Model {
     parts: Vec<Part>,
     receiver: Option<Receiver>,
 }
 
-#[derive(Debug)]
 struct Part {
     category: u16,
     shape: Shape,
+    /// The shape for the scene's own sweeps.
+    native: StaticGeometry,
 }
 
 #[derive(Debug, Deserialize)]
@@ -69,6 +86,26 @@ pub struct ModelHit {
     pub receiver: u32,
 }
 
+impl Model {
+    /// AFE420 returns13 for hostile/source-less contacts when no valid
+    /// receiver resolves, and0 for nonhostile contacts.
+    fn receiver(&self, profile: Option<u64>, hostile: bool) -> u32 {
+        let Some(receiver) = &self.receiver else {
+            return if hostile { 13 } else { 0 };
+        };
+        let row = receiver
+            .overrides
+            .iter()
+            .find(|row| row.profiles.contains(&profile.unwrap_or(DEFAULT_PROFILE)));
+        match (row, hostile) {
+            (Some(row), true) => row.result_b,
+            (Some(row), false) => row.result_a,
+            (None, true) => receiver.result_b,
+            (None, false) => receiver.result_a,
+        }
+    }
+}
+
 impl SpawnGeometry {
     pub fn load(path: impl AsRef<Path>) -> io::Result<Self> {
         Self::from_json(&fs::read_to_string(path)?)
@@ -84,9 +121,19 @@ impl SpawnGeometry {
                 .parts
                 .into_iter()
                 .map(|part| {
+                    let shape = part.shape.read_shape().map_err(invalid)?;
+                    let native = match &shape {
+                        Shape::Mesh { mask, mesh } => StaticGeometry::Mesh(Arc::new(
+                            ContactMesh::new(mesh.clone(), [1.0; 3], *mask)
+                                .map_err(|_| invalid("a model's mesh"))?,
+                        )),
+                        solid => scaled_solid(solid, [1.0; 3])
+                            .ok_or_else(|| invalid("a model's shape"))?,
+                    };
                     Ok(Part {
                         category: part.category,
-                        shape: part.shape.read_shape().map_err(invalid)?,
+                        shape,
+                        native,
                     })
                 })
                 .collect::<io::Result<_>>()?;
@@ -137,23 +184,7 @@ impl SpawnGeometry {
         hostile: bool,
     ) -> Option<ModelHit> {
         let model = self.0.get(&definition)?;
-        // AFE420 returns13 for hostile/source-less contacts when no valid
-        // receiver resolves, and0 for nonhostile contacts.
-        let receiver = model
-            .receiver
-            .as_ref()
-            .map_or(if hostile { 13 } else { 0 }, |receiver| {
-                let row = receiver
-                    .overrides
-                    .iter()
-                    .find(|row| row.profiles.contains(&profile.unwrap_or(DEFAULT_PROFILE)));
-                match (row, hostile) {
-                    (Some(row), true) => row.result_b,
-                    (Some(row), false) => row.result_a,
-                    (None, true) => receiver.result_b,
-                    (None, false) => receiver.result_a,
-                }
-            });
+        let receiver = model.receiver(profile, hostile);
         if receiver == 0 || reach <= 0.0 || radius < 0.0 {
             return None;
         }
@@ -177,6 +208,51 @@ impl SpawnGeometry {
             normal: rotate(rotation, hit.normal),
             receiver,
         })
+    }
+
+    /// The model of `definition` at `frame`, swept by `query`'s hull short
+    /// of `limit`: the parts whose category `bodies` names, and with
+    /// `model_shapes` its hit shapes.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn sweep(
+        &self,
+        definition: u64,
+        frame: ContactFrame,
+        query: &HullCast<'_>,
+        bodies: u16,
+        model_shapes: bool,
+        hostile: bool,
+        limit: f32,
+    ) -> Result<Option<(ShapeHit, u32)>, PointSetSize> {
+        let Some(model) = self.0.get(&definition) else {
+            return Ok(None);
+        };
+        if model.receiver(query.profile, hostile) == 0 {
+            return Ok(None);
+        }
+        let mut best: Option<(ShapeHit, u32)> = None;
+        for part in &model.parts {
+            let admitted = if part.category == 0 {
+                model_shapes
+            } else {
+                part.category & bodies != 0
+            };
+            if !admitted {
+                continue;
+            }
+            let hit = geometry_points_sweep(
+                &part.native,
+                Some(frame),
+                0,
+                [query.start, query.end],
+                query.points,
+                query.radius,
+                u16::MAX,
+                best.map_or(limit, |(hit, _)| hit.fraction),
+            )?;
+            best = hit.or(best);
+        }
+        Ok(best)
     }
 }
 

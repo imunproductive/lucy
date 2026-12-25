@@ -76,7 +76,8 @@ use lucy_script::{
         AssistLink, AuraChange, BodyEffects, BodyMove, BodyRole, DAMAGE_DEALT, DAMAGE_TAKEN,
         EnvironmentCredit, GameMessage, HEALING_DEALT, HEALING_TAKEN, Knockback, MessageEnd,
         Motion, MoveRequest, ParentWrite, Pickup, PlayRequest, RaisedCriteria, Revision, Scaled,
-        ScopeChange, ScopeSource, Snapshot, TargetCandidate, TrackedStat, combat_scale,
+        ScopeChange, ScopeSource, Snapshot, Surroundings, TargetCandidate, TrackedStat,
+        combat_scale,
     },
     voice_lines::{VoiceLine, is_death_cry},
     weapons::DamageTags,
@@ -748,6 +749,10 @@ pub trait OwnerBodyRuntime: Send {
     /// The bodies the body's target searches can find from now on
     /// (`Combat::target_candidates`).
     fn set_target_candidates(&mut self, _candidates: &[TargetCandidate]) {}
+
+    /// What stands in the match beside the map and the bodies, for the
+    /// body's waves over the ground (`lucy_script` `vm/wave_front.rs`).
+    fn set_surroundings(&mut self, _surroundings: &Arc<Surroundings>) {}
 
     /// The pickups the map's placeables hold now (the health packs), for
     /// the body's search (`0033` st11, `lucy_script` `vm/pickups.rs`).
@@ -4843,6 +4848,13 @@ impl WorldDelivery {
         self.target_candidates.extend_from_slice(candidates);
         if let Some(script) = &mut self.body_script {
             script.runtime.set_target_candidates(candidates);
+        }
+    }
+
+    /// What stands in the match beside the map and the bodies this tick.
+    pub fn set_surroundings(&mut self, surroundings: &Arc<Surroundings>) {
+        if let Some(script) = &mut self.body_script {
+            script.runtime.set_surroundings(surroundings);
         }
     }
 

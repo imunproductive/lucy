@@ -5,7 +5,11 @@ use crate::{
     spawn_geometry::{ModelHit, SpawnGeometry},
     spawned::Actor,
 };
-use lucy_script::expr::team_from_filter;
+use lucy_physics::contact::math::ContactFrame;
+use lucy_script::{
+    expr::team_from_filter,
+    vm::{BodyTrail, ModelActor, Surroundings},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct ActorContact {
@@ -131,6 +135,55 @@ pub(super) fn query_actors(
         Ok(())
     })?;
     Ok(nearest)
+}
+
+impl Combat {
+    /// What a wave's front meets beside the map and the bodies, and where
+    /// the bodies were (`lucy_script` `vm/wave_front.rs`), as recorded this
+    /// tick.
+    pub fn surroundings(&mut self, scene: &PreparedScene) -> io::Result<Surroundings> {
+        let geometry = scene.spawn_geometry();
+        let free_for_all = scene.map().free_for_all;
+        let mut around = Surroundings::default();
+        let players = &self.players;
+        let resolve = |entity| body_party(players, scene.bots(), entity);
+        self.spawned.try_for_each_actor(|actor| {
+            if !geometry.has_model(actor.creation.definition) || !actor.native_model_enabled()? {
+                return Ok(());
+            }
+            let party = actor_party(actor, &resolve);
+            around.actors.push(ModelActor {
+                entity: actor.entity,
+                definition: actor.creation.definition,
+                party: party.entity,
+                team: if free_for_all { 4 } else { party.team },
+                filter: actor.filter_word(),
+                tags: actor.world.target_tags.clone(),
+                frame: ContactFrame {
+                    translation: actor.model_frame().translation.map(|lane| lane as f32),
+                    rotation: actor.create.rotation,
+                },
+            });
+            Ok(())
+        })?;
+        let trail = |entity, history: &TargetHistory| BodyTrail {
+            entity,
+            feet: history.trail(),
+        };
+        around.trails.extend(
+            players
+                .iter()
+                .map(|slot| trail(slot.target.body, &slot.history)),
+        );
+        around.trails.extend(
+            scene
+                .bots()
+                .iter()
+                .zip(&self.targets)
+                .map(|(bot, target)| trail(bot.entity, &target.history)),
+        );
+        Ok(around)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -7,4 +7,5 @@ pub mod collision;
 pub mod contact;
 pub mod mover;
 pub mod nav;
+pub mod shock_front;
 pub mod static_ray;

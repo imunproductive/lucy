@@ -39,7 +39,7 @@ use lucy_script::{
         AssistLink, AuraChange, BodyEffects, BodyVelocity, Component, GameMessage, Knockback,
         MAX_INIT_WORK, MapRays, MessageEnd, Motion, MoveRequest, ParentWrite, Pickup, PlayRequest,
         RaisedCriteria, Root, Scaled, ScopeChange, ScopeSource, ShotEvent, Site, Snapshot,
-        StateKind, TargetCandidate, TrackedStat, Unknowns, World,
+        StateKind, Surroundings, TargetCandidate, TrackedStat, Unknowns, World,
     },
     voice_lines::VoiceLine,
     weapons::{
@@ -1041,6 +1041,10 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         let targets = self.world.targets.get_or_insert_with(Vec::new);
         targets.clear();
         targets.extend_from_slice(candidates);
+    }
+
+    fn set_surroundings(&mut self, surroundings: &Arc<Surroundings>) {
+        self.world.surroundings = Some(Arc::clone(surroundings));
     }
 
     fn set_pickups(&mut self, pickups: &[Pickup]) {

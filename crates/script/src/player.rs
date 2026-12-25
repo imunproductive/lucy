@@ -32,8 +32,8 @@ use crate::{
         AssistLink, AuraChange, BodyEffects, BodyMove, CombatMod, DEAD_FILTER_BIT, DummyBot,
         EntityCreation, EnvironmentCredit, GameMessage, HealthChange, Knockback, MapRays,
         MessageEnd, ParentWrite, Pickup, PlayRequest, RaisedCriteria, RevivePlacement, ScopeChange,
-        SeenBodies, SeenBody, Site, TargetCandidate, TargetTagEffect, TrackedStat, Unknowns,
-        VoiceRequest, World,
+        SeenBodies, SeenBody, Site, Surroundings, TargetCandidate, TargetTagEffect, TrackedStat,
+        Unknowns, VoiceRequest, World,
     },
     voice_lines::{VoiceLine, VoiceState},
     wheel::{Cosmetic, Cosmetics},
@@ -180,6 +180,9 @@ pub struct PlayerWorld {
     /// his body's script runs now, for the searches that rewind
     /// (`World::seen_bodies`); none: the match can't tell.
     pub seen: Option<Vec<SeenBody>>,
+    /// What stands in the match beside the map and the bodies
+    /// (`World::surroundings`); none: the match doesn't say.
+    pub surroundings: Option<Arc<Surroundings>>,
     /// The pickups the map's placeables hold now (a health pack's `0046`
     /// st5), which the body's search finds (`0033` st11, `STU_87621906`,
     /// `vm/pickups.rs`); none: the match doesn't say.
@@ -1127,6 +1130,12 @@ impl World for PlayerWorld {
             .map(SeenBodies::Rewound)
     }
 
+    fn surroundings(&self, site: Site) -> Option<&Surroundings> {
+        self.is_player_site(site)
+            .then_some(self.surroundings.as_deref())
+            .flatten()
+    }
+
     fn map_rays(&self) -> Option<&dyn MapRays> {
         self.map_rays.as_deref()
     }
@@ -1420,6 +1429,7 @@ impl PlayerWorld {
             controller_on_fire: false,
             targets: None,
             seen: None,
+            surroundings: None,
             pickups: None,
             victim_tags: None,
             unknowns: Unknowns::for_build(),

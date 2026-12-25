@@ -1475,7 +1475,7 @@ impl FilterMasks {
 
     /// ScriptHost_EntityPassesFilter (0x7FF789C1DA20) skips the entire mask
     /// stage when all six words are zero; tags and conditions still run.
-    fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.any | self.all | self.none | self.include | self.require | self.exclude == 0
     }
 

@@ -53,6 +53,7 @@ mod turn;
 mod view_limits;
 mod volleys;
 mod walls;
+mod wave_front;
 mod workshop;
 
 use std::{
@@ -82,6 +83,9 @@ pub use statuses::{
 };
 pub(crate) use targets::DEAD as DEAD_FILTER_BIT;
 pub use timers::{AnimationEvent, AnimationRequest};
+pub use wave_front::{
+    Admission, BodyTrail, HullCast, ModelActor, Surroundings, TRAIL, TRAIL_STEP_MS, WaveFront,
+};
 pub use workshop::{ACTION_PARAMETERS, ActionOutcome, RuleTest};
 
 use crate::{
@@ -721,6 +725,18 @@ pub trait MapRays: fmt::Debug + Send + Sync {
         None
     }
 
+    /// A native scene query of a hull through the map and the entities the
+    /// query admits, its actors among them; None means unavailable.
+    fn hull_cast(&self, _query: &HullCast<'_>) -> Option<Option<placement::PlacementHit>> {
+        None
+    }
+
+    /// The top of the physics shapes of the map's `entity`; None: it has
+    /// none.
+    fn entity_top(&self, _entity: u32) -> Option<f32> {
+        None
+    }
+
     /// Native selector clearance: first overlapping entity (0 for the
     /// static map); Some(None) means clear, None means unavailable.
     fn placement_overlap(&self, _query: &placement::PlacementOverlap<'_>) -> Option<Option<u32>> {
@@ -1314,6 +1330,12 @@ pub trait World {
     /// evaluated separately by the VM.
     fn placement_overlap_ignored(&self, _site: Site, entity: u32) -> Option<bool> {
         self.map_rays()?.placement_overlap_ignored(entity)
+    }
+
+    /// What stands in the match beside the map and the bodies, for the
+    /// waves of `site`; none: the match doesn't say, and nothing does.
+    fn surroundings(&self, _site: Site) -> Option<&Surroundings> {
+        None
     }
 
     /// Whether the ground walk of a shockwave on `site` reaches a body, its
@@ -2288,6 +2310,8 @@ pub struct State {
     pub scopes: Vec<ScopeHit>,
     /// A presenter's fades while active (`vm/presenter.rs`).
     pub presenter: Option<Presenter>,
+    /// A timed shockwave's front while active (`vm/wave_front.rs`).
+    pub front: Option<WaveFront>,
     interception: Option<interception::InterceptionState>,
     attachment: Option<ModelAttachment>,
 }
@@ -2316,6 +2340,7 @@ impl State {
             ability_stack: None,
             scopes: Vec::new(),
             presenter: None,
+            front: None,
             interception: None,
             attachment: None,
         }
