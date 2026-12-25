@@ -1514,6 +1514,8 @@ mod tests {
                 entity: 0x8001_0000 | token,
                 definition: 0x0400_0000_0000_0000 | flight_id,
                 position: [f64::from(token), 0.0, 3.0],
+                direction: [0.0, 0.0, 1.0],
+                creator: owner | 1,
                 hero,
                 owner,
                 team: 0,
