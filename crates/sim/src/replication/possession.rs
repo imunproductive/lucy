@@ -507,7 +507,7 @@ impl WorldDelivery {
         let bodies = self.possession_bodies();
         let selected = self.selected_hero().unwrap_or(body.hero);
         if let Some(controller) = &mut self.controller_script {
-            controller.possessed(bodies, selected).map_err(invalid)?;
+            controller.possessed(bodies, selected);
         }
         self.push(Record::new(
             EntityUpdate {

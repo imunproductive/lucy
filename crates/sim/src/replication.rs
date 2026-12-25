@@ -7669,12 +7669,10 @@ impl WorldDelivery {
         self.spawn_room = None;
         self.spawn_view = placed.then_some((id, movement.yaw));
         if let Some(controller) = &mut self.controller_script {
-            controller
-                .possessed(
-                    lucy_script::expr::BodyPossession::same(Some(entity)),
-                    hero.guid,
-                )
-                .map_err(invalid)?;
+            controller.possessed(
+                lucy_script::expr::BodyPossession::same(Some(entity)),
+                hero.guid,
+            );
         }
         // A switch from one hero to another, not the first pick: `037F.025`
         // to the player's controller script, whose `0C90` rid220 keeps it

@@ -1223,9 +1223,7 @@ mod tests {
                 112,
             )
             .unwrap();
-        controller
-            .possessed(lucy_script::expr::BodyPossession::same(Some(BODY)), SOLDIER)
-            .unwrap();
+        controller.possessed(lucy_script::expr::BodyPossession::same(Some(BODY)), SOLDIER);
         let picker = controller.change_scope(113, scope_126).unwrap().unwrap();
         controller.take_messages();
         let pick = Variables::from([(0x08e6, Value::Asset(ANA)), (0x08e7, Value::Bool(true))]);

@@ -527,6 +527,8 @@ pub struct ControllerScript {
     component: Component,
     world: ControllerWorld,
     frame: u32,
+    /// Its bodies changed since the last frame ([`Self::possessed`]).
+    repossessed: bool,
 }
 
 impl ControllerScript {
@@ -546,6 +548,7 @@ impl ControllerScript {
             component,
             world,
             frame,
+            repossessed: false,
         })
     }
 
@@ -566,6 +569,19 @@ impl ControllerScript {
             return Ok(false);
         }
         self.frame = frame;
+        if std::mem::take(&mut self.repossessed) {
+            self.component.natives_changed(
+                &[
+                    "STU_F7262B36",
+                    "STU_DB742151",
+                    "STU_0AC15F78",
+                    "STU_00707E1E",
+                    "STU_69DBE90D",
+                    "STU_93DCDDFD",
+                ],
+                &mut self.world,
+            )?;
+        }
         self.component.advance_frame(frame, &mut self.world)?;
         Ok(true)
     }
@@ -876,10 +892,12 @@ impl ControllerScript {
     }
 
     /// Update the controller's native component 44 and selected hero
-    /// (component 75), invalidating states that read either body pointer.
-    pub fn possessed(&mut self, bodies: BodyPossession, hero: u64) -> Result<(), InitFault> {
+    /// (component 75). The states that read either body pointer see it in
+    /// the script's next frame: a pick's frame has hero select still open,
+    /// which `288B` st95 closes once the body lives.
+    pub fn possessed(&mut self, bodies: BodyPossession, hero: u64) {
         if self.world.bodies == bodies && self.world.hero == Some(hero) {
-            return Ok(());
+            return;
         }
         if self.world.bodies.current() != bodies.current() {
             self.world.body_dead = false;
@@ -887,18 +905,7 @@ impl ControllerScript {
         }
         self.world.bodies = bodies;
         self.world.hero = Some(hero);
-        self.component.natives_changed(
-            &[
-                "STU_F7262B36",
-                "STU_DB742151",
-                "STU_0AC15F78",
-                "STU_00707E1E",
-                "STU_69DBE90D",
-                "STU_93DCDDFD",
-            ],
-            &mut self.world,
-        )?;
-        self.component.run_now(&mut self.world)
+        self.repossessed = true;
     }
 
     /// The native hero/possession change finished. `06E4` has no parameters
@@ -1147,9 +1154,8 @@ mod tests {
         ));
         assert_eq!(read(&script, 603), Value::Integer(111));
         assert_eq!(read(&script, 604), Value::Integer(111));
-        script
-            .possessed(BodyPossession::new(Some(MECH), Some(PILOT)), SOLDIER)
-            .unwrap();
+        script.possessed(BodyPossession::new(Some(MECH), Some(PILOT)), SOLDIER);
+        script.advance(script.frame + 1).unwrap();
         assert_eq!(read(&script, 600), Value::Entity(MECH));
         assert_eq!(read(&script, 601), Value::Entity(PILOT));
         assert_eq!(
@@ -1191,9 +1197,8 @@ mod tests {
         assert_eq!(read(&script, 604), Value::Integer(333));
         script.sync_body_variables(|_| Value::Integer(444)).unwrap();
         script.component.run_now(&mut script.world).unwrap();
-        script
-            .possessed(BodyPossession::same(Some(MECH)), SOLDIER)
-            .unwrap();
+        script.possessed(BodyPossession::same(Some(MECH)), SOLDIER);
+        script.advance(script.frame + 1).unwrap();
         assert_eq!(read(&script, 601), Value::Entity(MECH));
         assert_eq!(read(&script, 602), Value::Array(vec![Value::Entity(MECH)]));
         assert_eq!(read(&script, 604), Value::Integer(444));
@@ -1270,9 +1275,7 @@ mod tests {
         // Soldier lives (`06E4`: st71 sets #2114e) and stands out of his
         // spawn room as heroes start to assemble: st36 opens #2438e, so
         // st47 clears #2114e, and st98 closes #2438e again above st36.
-        script
-            .possessed(BodyPossession::same(Some(0x22)), SOLDIER)
-            .unwrap();
+        script.possessed(BodyPossession::same(Some(0x22)), SOLDIER);
         script.hero_ready(11).unwrap();
         script.set_may_pick(false);
         script.advance(12).unwrap();
@@ -1288,9 +1291,7 @@ mod tests {
         script
             .receive(FORCE, Variables::from([(0x5d, Value::Asset(ANA))]))
             .unwrap();
-        script
-            .possessed(BodyPossession::same(Some(0x23)), ANA)
-            .unwrap();
+        script.possessed(BodyPossession::same(Some(0x23)), ANA);
         script.hero_switched(21, SOLDIER, ANA, CONTROLLER).unwrap();
         script.hero_ready(22).unwrap();
         script.advance(30).unwrap();
@@ -1430,9 +1431,7 @@ mod tests {
         assert!(broadcasts.contains(&(0x070b, role)), "{broadcasts:?}");
         let picked = Variables::from([(0x5d, Value::Asset(SOLDIER))]);
         assert!(broadcasts.contains(&(0x08be, picked)), "{broadcasts:?}");
-        script
-            .possessed(BodyPossession::same(Some(0x20)), SOLDIER)
-            .unwrap();
+        script.possessed(BodyPossession::same(Some(0x20)), SOLDIER);
         script.hero_ready(32).unwrap();
         assert_eq!(
             script.snapshot().unwrap().instances[&1]
@@ -1459,9 +1458,7 @@ mod tests {
             .unwrap();
         let dead = script.hero_select(80, HeroSelectRequest::Pick(ANA));
         assert_eq!(dead.unwrap(), state(false, Some(ANA)));
-        script
-            .possessed(BodyPossession::same(Some(0x21)), ANA)
-            .unwrap();
+        script.possessed(BodyPossession::same(Some(0x21)), ANA);
         script.hero_ready(80).unwrap();
         assert_eq!(
             script.snapshot().unwrap().instances[&1]
@@ -1474,9 +1471,7 @@ mod tests {
             .unwrap();
         let back = script.hero_select(92, HeroSelectRequest::Pick(SOLDIER));
         assert_eq!(back.unwrap(), state(true, Some(SOLDIER)));
-        script
-            .possessed(BodyPossession::same(Some(0x22)), SOLDIER)
-            .unwrap();
+        script.possessed(BodyPossession::same(Some(0x22)), SOLDIER);
         script.hero_ready(92).unwrap();
         assert_eq!(
             script.snapshot().unwrap().instances[&1]
@@ -1573,9 +1568,7 @@ mod tests {
         assert_eq!(close.unwrap(), state(true, None));
         let pick = script.hero_select(30, HeroSelectRequest::Pick(SOLDIER));
         assert_eq!(pick.unwrap(), state(true, Some(SOLDIER)));
-        script
-            .possessed(BodyPossession::same(Some(0x20)), SOLDIER)
-            .unwrap();
+        script.possessed(BodyPossession::same(Some(0x20)), SOLDIER);
         script.advance(40).unwrap();
         assert_eq!(script.hero_select_state(), state(false, Some(SOLDIER)));
     }
@@ -1630,9 +1623,7 @@ mod tests {
                 &message.parameters,
             ) == (0x0685, GAME_MODE_ENTITY, &request)
         }));
-        script
-            .possessed(BodyPossession::same(Some(0x20)), SOLDIER)
-            .unwrap();
+        script.possessed(BodyPossession::same(Some(0x20)), SOLDIER);
         script.hero_ready(30).unwrap();
         let spawn = Variables::from([(0x3a1, Value::Entity(0x8000_0254)), (0x3d9, Value::Null)]);
         script.receive(RESPAWN_HERE, spawn.clone()).unwrap();
