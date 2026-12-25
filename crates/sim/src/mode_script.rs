@@ -36,7 +36,7 @@ use lucy_wire::entity::GAME_MODE_ENTITY;
 
 use crate::{
     match_flow::{self, MatchState},
-    placed_script::PlacedFrame,
+    placed_script::{PlacedFrame, ProjectedFrame},
     scene_assets::PreparedScene,
 };
 
@@ -115,12 +115,12 @@ pub enum ModeRunner {
 /// frame (none while it can't be made).
 pub struct Created {
     pub entity: CreatedEntity,
-    frame: Option<(ProjectedSnapshot, PlacedFrame)>,
+    frame: Option<ProjectedFrame>,
 }
 
 impl Created {
-    pub fn frame(&self) -> Option<&PlacedFrame> {
-        self.frame.as_ref().map(|(_, frame)| frame)
+    pub fn frame(&self) -> Option<&ProjectedFrame> {
+        self.frame.as_ref()
     }
 }
 

@@ -8,7 +8,7 @@ use lucy_script::weapons::DamageTags;
 use lucy_script::{
     graph::GraphStore,
     player::PlayerWorld,
-    snapshot::{ProjectedSnapshot, SnapshotEncoder, View},
+    snapshot::{SnapshotEncoder, View},
     vm::{
         Component, EntityCreation, GameMessage, InitFault, MAX_INIT_WORK, MapRays, Site,
         TargetCandidate, World, player_entity_variables, player_roots,
@@ -22,7 +22,7 @@ use lucy_wire::entity::{
 
 use crate::{
     map_areas::StatePlace,
-    placed_script::PlacedFrame,
+    placed_script::{PlacedFrame, ProjectedFrame},
     scene::{DEAD, SHIELDED, filter_component, team_bit},
 };
 
@@ -56,7 +56,7 @@ pub struct Actor {
     pub world: PlayerWorld,
     pub create: Create,
     pub(super) component: Component,
-    pub(super) frame: Option<(ProjectedSnapshot, PlacedFrame)>,
+    pub(super) frame: Option<ProjectedFrame>,
     logged_assumptions: usize,
     logged_diagnostics: usize,
     /// Startup already consumed the birth frame. Message/health processing
@@ -525,6 +525,10 @@ impl Actor {
 
     pub fn frame(&self) -> Option<&PlacedFrame> {
         self.frame.as_ref().map(|(_, frame)| frame)
+    }
+
+    pub(crate) fn projected_frame(&self) -> Option<&ProjectedFrame> {
+        self.frame.as_ref()
     }
 
     pub fn into_parts(mut self) -> (Component, PlayerWorld) {

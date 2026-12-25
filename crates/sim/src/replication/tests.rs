@@ -63,6 +63,7 @@ fn actor_movement_waits_for_create_ack_and_uses_only_the_latest_live_pose() {
     let update = |world: &mut WorldDelivery, create: &Create| {
         world.update_made(
             MadeBy::Spawned,
+            None,
             &[MadeView {
                 entity: ACTOR,
                 definition: 1,
@@ -130,7 +131,7 @@ fn actor_movement_waits_for_create_ack_and_uses_only_the_latest_live_pose() {
 
     create.movement = Some(moved);
     update(&mut world, &create);
-    world.update_made(MadeBy::Spawned, &[]);
+    world.update_made(MadeBy::Spawned, None, &[]);
     assert!(world.actor_movements().next().is_none());
     assert!(world.spawned_movement.is_empty());
     assert!(

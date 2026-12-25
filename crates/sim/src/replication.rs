@@ -30,7 +30,7 @@ use crate::{
         ObservedScript, ObserverActivity, ObserverCache, OtherDelivery, Others, PlayerView,
         RemoteBody, RemoteDeath, ShowContext, ShowOutput, ViewerReadiness,
     },
-    placed_script::{MadeView, PlacedFrame, PlacedViews},
+    placed_script::{MadeView, PlacedFrame, PlacedViews, ProjectedFrame},
     pools::FALLBACK_POOLS,
     projectile_flight::{FlightEnd, ProjectileFlight, ProjectileImpactCreation},
     projectiles::{
@@ -3404,27 +3404,11 @@ impl WorldDelivery {
         if removed {
             self.remove_stale();
         }
-        let created = |entity| self.created.contains(&entity);
-        let watched_from_ms = self.watched_from_ms();
-        let chunks = match self.placed_views.update(
-            scene.placed_scripts().frames(),
-            created,
-            watched_from_ms,
-        ) {
-            Ok(chunks) => chunks,
-            Err(error) => {
-                eprintln!("a placed entity's frame failed ({error})");
-                return;
-            }
-        };
-        for chunk in chunks {
-            self.push(Record::new(
-                chunk.update,
-                Delivery::Placed { last: chunk.last },
-            ));
-        }
-        let made: Vec<MadeView<'_>> = scene.placed_scripts().made().collect();
-        self.update_made(MadeBy::Placeables, &made);
+        let scripts = scene.placed_scripts();
+        let encoder = scripts.encoder();
+        self.queue_placed(encoder.as_ref(), scripts.frames());
+        let made: Vec<MadeView<'_>> = scripts.made().collect();
+        self.update_made(MadeBy::Placeables, encoder.as_ref(), &made);
     }
 
     /// The entities the mode entity's graphs made (the Workshop's effects
@@ -3445,7 +3429,7 @@ impl WorldDelivery {
                 create: None,
             })
             .collect();
-        self.update_made(MadeBy::Mode, &made);
+        self.update_made(MadeBy::Mode, mode.encoder().as_ref(), &made);
     }
 
     pub fn update_spawned_entities(&mut self, spawned: &crate::spawned::SpawnedEntities) {
@@ -3459,18 +3443,24 @@ impl WorldDelivery {
                 entity: actor.entity,
                 definition: actor.creation.definition,
                 position: actor.world.position,
-                frame: actor.frame(),
+                frame: actor.projected_frame(),
                 create: Some(&actor.create),
             })
             .collect();
-        self.update_made(MadeBy::Spawned, &made);
+        self.update_made(MadeBy::Spawned, Some(&spawned.encoder()), &made);
     }
 
     /// The entities a graph made, as they are now: a create for each new
     /// one (its definition where the graph put it), its frames once the
     /// create arrived and whenever they change (as a server placeable's,
     /// on the entity's own stream), a destroy for each that went.
-    fn update_made(&mut self, by: MadeBy, made: &[MadeView<'_>]) {
+    /// `encoder` is their frames'.
+    fn update_made(
+        &mut self,
+        by: MadeBy,
+        encoder: Option<&SnapshotEncoder<'_>>,
+        made: &[MadeView<'_>],
+    ) {
         if matches!(by, MadeBy::Spawned) {
             self.spawned_movement.clear();
             self.spawned_movement.extend(
@@ -3531,19 +3521,28 @@ impl WorldDelivery {
                 Delivery::ModeEntity { destroy: false },
             ));
         }
-        let created = |entity| self.created.contains(&entity);
-        let frames = made
-            .iter()
-            .filter_map(|made| Some((made.entity, made.frame?)));
-        let watched_from_ms = self.watched_from_ms();
-        let chunks = match self.placed_views.update(frames, created, watched_from_ms) {
-            Ok(chunks) => chunks,
-            Err(error) => {
-                eprintln!("a made entity's frame failed ({error})");
-                return;
-            }
+        self.queue_placed(
+            encoder,
+            made.iter()
+                .filter_map(|made| Some((made.entity, made.frame?))),
+        );
+    }
+
+    /// What this client lacks of `frames`, made with `encoder`.
+    fn queue_placed<'a>(
+        &mut self,
+        encoder: Option<&SnapshotEncoder<'_>>,
+        frames: impl Iterator<Item = (u32, &'a ProjectedFrame)>,
+    ) {
+        let Some(encoder) = encoder else {
+            return; // no script runs, so there are no frames
         };
-        for chunk in chunks {
+        let created = |entity| self.created.contains(&entity);
+        let watched_from_ms = self.watched_from_ms();
+        for chunk in self
+            .placed_views
+            .update(encoder, frames, created, watched_from_ms)
+        {
             self.push(Record::new(
                 chunk.update,
                 Delivery::Placed { last: chunk.last },
@@ -3840,8 +3839,11 @@ impl WorldDelivery {
                     (true, Delivery::Field(FieldDelivery::Destroy)) => {
                         self.fields.destroy_arrived(record.update.entity);
                     }
-                    (true, Delivery::Placed { last }) => {
-                        self.placed_views.arrived(record.update.entity, last);
+                    (arrived, Delivery::Placed { last }) => {
+                        let entity = record.update.entity;
+                        if self.placed_views.delivered(entity, last, arrived) {
+                            retry.push(record);
+                        }
                     }
                     (true, Delivery::ModeEntity { destroy: false }) => {
                         self.created.insert(record.update.entity);
@@ -4006,6 +4008,10 @@ impl WorldDelivery {
                     self.bot_views.sent(entity, last);
                 }
                 Delivery::Mode { last, .. } => self.mode.sent(last),
+                Delivery::Placed { last } => {
+                    let entity = self.queued[index].update.entity;
+                    self.placed_views.sent(entity, last);
+                }
                 _ => {}
             }
         }
