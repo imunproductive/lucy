@@ -390,7 +390,8 @@ fn a_plain_state_whose_payload_is_a_link_goes_out_with_no_link() {
 /// search (`refs/reports/Doomfist.md` §15). So do his slam's shockwave
 /// (`STU_01D67FA0`, an empty hit list) and the view limits of his punch and
 /// slam (`STU_9935FBC8`: the angles for owner full frames, the absent link
-/// in deltas), which were left out too.
+/// in deltas), which were left out too. The hold on another entity
+/// (`STU_72DDE005`, D.Va's pilot in her mech, `026A` st45) goes out bare.
 #[test]
 fn the_searches_the_owners_client_runs_go_out_in_its_frames() {
     let (graphs, mut snapshot) = fixture();
@@ -414,6 +415,13 @@ fn the_searches_the_owners_client_runs_go_out_in_its_frames() {
         ),
         (
             StateKind::WallCheck,
+            "none",
+            json!([]),
+            StatePayload::new(),
+            0,
+        ),
+        (
+            StateKind::Attachment,
             "none",
             json!([]),
             StatePayload::new(),
