@@ -1633,8 +1633,9 @@ fn pellet_fan_fields(
 /// float32 steps. None when the launch isn't `STU_239B571E`. Ported from
 /// leafall903/ORPHEUS (MIT) `mccree.py` `fan_direction`, commit c239a84.
 /// A launch's `m_23C72C36` replaces the shots' `normalized`
-/// (0x7FF789C6FF60): 0.075 on the only two that have one, Sombra's (`012E`,
-/// 0.09° of her 1.2°) and Soldier: 76's (`0254`, whose cone is 0).
+/// (0x7FF789C6FF60): 0.075 on the only two that have one, Bastion's Recon
+/// rifle (`012E`, 0.09° of its 1.2°) and Soldier: 76's (`0254`, whose cone
+/// is 0).
 pub fn spread_cone(
     node: &Node,
     normalized: f64,
@@ -2942,13 +2943,13 @@ mod tests {
         assert!((cone(0.0) - 0.5f32.to_radians()).abs() < 1e-8);
         assert!((cone(0.25) - 1.0f32.to_radians()).abs() < 1e-8);
         assert!((cone(1.0) - 2.5f32.to_radians()).abs() < 1e-8);
-        // Sombra's Machine Pistol (`012E` st14): 0.075 of 1.2° at any count.
-        let sombra = volley(json!({"m_5EC1EB38":{"$":"STU_239B571E",
+        // Bastion's Recon rifle (`012E` st14): 0.075 of 1.2° at any count.
+        let recon = volley(json!({"m_5EC1EB38":{"$":"STU_239B571E",
             "m_23C72C36":{"$":"STUConfigVarFloat","m_value":0.075},
             "m_7F0FED02":{"$":"STUConfigVarInt","m_value":0},
             "m_429A6C85":{"$":"STUConfigVarFloat","m_value":1.2}}}));
         for normalized in [0.0, 1.0] {
-            let cone = spread_cone(&sombra, normalized, |value| {
+            let cone = spread_cone(&recon, normalized, |value| {
                 evaluate(value, &mut EmptyContext)
             })
             .unwrap()
