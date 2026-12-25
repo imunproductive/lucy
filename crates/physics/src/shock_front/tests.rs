@@ -84,7 +84,9 @@ fn replayed(text: &str) -> usize {
         climb: 1.75,
         drop: 1.75,
     };
-    let mut front = Front::new(&wave, start[3].to_degrees(), false);
+    // Half a turn in radians is a little over 180 degrees.
+    let degrees = start[3].to_degrees().min(180.0);
+    let mut front = Front::new(&wave, degrees, false);
     while let Some(reach) = replay.take("step ") {
         front.step(&wave, reach[0], &mut replay).unwrap();
         let ours: Vec<f32> = front

@@ -140,11 +140,16 @@ fn same_fronts(ours: &[WaveFront], client: &str) {
     assert!(ours.len() >= client.len(), "{} steps", ours.len());
     for (ours, (reach, theirs)) in ours.iter().zip(&client) {
         assert!((ours.reach - reach).abs() < 1e-4, "{} {reach}", ours.reach);
+        // His facing may read as half a turn to the left or to the right.
+        let turns = theirs.first().zip(ours.front.segments().first());
+        let turns = turns.map_or(0.0, |(theirs, ours)| {
+            ((theirs[0] - ours.angle) / std::f32::consts::TAU).round() * std::f32::consts::TAU
+        });
         let segments: Vec<[f32; 3]> = ours
             .front
             .segments()
             .iter()
-            .map(|segment| [segment.angle, segment.half, segment.height])
+            .map(|segment| [segment.angle + turns, segment.half, segment.height])
             .collect();
         assert!(
             segments.len() == theirs.len()
