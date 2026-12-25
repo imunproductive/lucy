@@ -19,7 +19,8 @@ use super::{RoomState, combat::room_peers};
 
 impl RoomState {
     /// Admit body graph creations before possession, messages and plays
-    /// consume the handles returned synchronously to those graphs.
+    /// consume the handles returned synchronously to those graphs, and
+    /// remove what each hero change left behind.
     pub(super) fn admit_body_entities(&mut self, tick: u32) {
         let room = &mut self.room;
         let Some(world) = &mut room.world else { return };
@@ -32,6 +33,17 @@ impl RoomState {
             .flatten()
             .flat_map(|peer| peer.world.take_entity_changes());
         combat.spawned_mut().change_entities(tick, changes);
+        // A hero change takes what the old hero left behind, before the
+        // room's messages reach it.
+        for (controller, hero) in peers
+            .iter_mut()
+            .flatten()
+            .flat_map(|peer| peer.world.take_heroes_left())
+        {
+            combat
+                .spawned_mut()
+                .remove_left_behind(tick, controller, Some(hero));
+        }
     }
 
     /// The game messages the room's entities sent since the last tick
