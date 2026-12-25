@@ -1402,6 +1402,7 @@ fn projectile_retirement_retries_destroys_and_ignores_stale_confirmations() {
         .admit(
             ShotEvent {
                 entity: id.entity,
+                creator: id.entity,
                 instance: 1,
                 graph: 42,
                 raw_state: 0,
@@ -1497,6 +1498,7 @@ fn expiry_children_outlive_parent_aliases_without_duplicating_the_shot() {
     };
     let shot = ShotEvent {
         entity: id.entity,
+        creator: id.entity,
         instance: 1,
         graph: 42,
         raw_state: 0,
@@ -1630,6 +1632,7 @@ fn tracked_pellets_each_keep_their_explosion_without_duplicating_damage_or_auras
     script.launch_projectile(PosedProjectile {
         shot: ShotEvent {
             entity: id.entity,
+            creator: id.entity,
             instance: 1,
             graph: 42,
             raw_state: 0,
@@ -2241,6 +2244,7 @@ fn own_projectile_impulse_waits_for_native_posed_command_boundary() {
             token: None,
             shot: lucy_script::vm::ShotEvent {
                 entity: id.entity,
+                creator: id.entity,
                 instance: 1,
                 graph: 42,
                 raw_state: 0,
@@ -2686,6 +2690,7 @@ fn an_output_volley_holds_later_commands_until_the_room_publishes_its_actor() {
             .launch_projectile(PosedProjectile {
                 shot: ShotEvent {
                     entity: id.entity,
+                    creator: id.entity,
                     instance: 1,
                     graph: 42,
                     raw_state: 0,
@@ -2778,6 +2783,7 @@ fn every_physical_index_keeps_its_damage_and_frozen_canonical_identity() {
     script.launch_projectile(PosedProjectile {
         shot: ShotEvent {
             entity: id.entity,
+            creator: id.entity,
             instance: 1,
             graph: 42,
             raw_state: 0,

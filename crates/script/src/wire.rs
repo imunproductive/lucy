@@ -710,37 +710,24 @@ impl FullHead {
         states_bits: impl Fn(u16) -> Option<u8>,
     ) -> Result<(), WireError> {
         let mut bits = BitReader::new(bytes);
-        if bits.bit()? {
-            return Err(WireError::InvalidValue);
-        }
-        let command_frame = if bits.bit()? {
-            bits.bit()?; // correction
-            let frame = bits.w_var()?;
-            bits.w_var()?; // body width; per-instance payload is not decoded
-            Some(frame)
-        } else {
-            None
-        };
-        let mut id = 0_u16;
-        loop {
-            let step = bits.w_u16()?;
-            if step == 0 {
-                break;
-            }
-            id = id.checked_add(step).ok_or(WireError::InstanceId)?;
+        let (command_frame, listed) = delta_instances(&mut bits)?;
+        for listed in listed {
+            let (DeltaInstance::Removed(id)
+            | DeltaInstance::Changed(id)
+            | DeltaInstance::Described((id, ..))) = listed;
             let position = self.instances.binary_search_by_key(&id, |&(id, ..)| id);
-            if bits.bit()? {
-                if let Ok(index) = position {
+            match (listed, position) {
+                (DeltaInstance::Removed(_), Ok(index)) => {
                     self.instances.remove(index);
                 }
-            } else if bits.bit()? {
-                let instance = read_descriptor(&mut bits, id)?;
-                match position {
-                    Ok(index) => self.instances[index] = instance,
-                    Err(index) => self.instances.insert(index, instance),
+                (DeltaInstance::Described(instance), Ok(index)) => {
+                    self.instances[index] = instance;
                 }
-            } else if position.is_err() {
-                return Err(WireError::InstanceId);
+                (DeltaInstance::Described(instance), Err(index)) => {
+                    self.instances.insert(index, instance);
+                }
+                (DeltaInstance::Changed(_), Err(_)) => return Err(WireError::InstanceId),
+                (DeltaInstance::Removed(_), Err(_)) | (DeltaInstance::Changed(_), Ok(_)) => {}
             }
         }
         if bits.bit()? {
@@ -769,13 +756,10 @@ impl FullHead {
 /// entity) and parent (instance, raw state).
 pub type ListedInstance = (u16, u16, Option<u32>, Option<(u32, u32)>);
 
-/// `states_bits` gives a graph's `m_statesBitCount`, for the states the
-/// entity variables' Stack links name.
-pub fn read_full_head(
-    bytes: &[u8],
-    states_bits: impl Fn(u16) -> Option<u8>,
-) -> Result<FullHead, WireError> {
-    let mut bits = BitReader::new(bytes);
+/// The command frame and the instance list at the head of a full frame.
+pub(crate) fn full_instances(
+    bits: &mut BitReader<'_>,
+) -> Result<(Option<u32>, Vec<ListedInstance>), WireError> {
     if bits.bit()? {
         return Err(WireError::InvalidValue);
     }
@@ -790,11 +774,21 @@ pub fn read_full_head(
     loop {
         let step = bits.w_u16()?;
         if step == 0 {
-            break;
+            return Ok((command_frame, instances));
         }
         id = id.checked_add(step).ok_or(WireError::InstanceId)?;
-        instances.push(read_descriptor(&mut bits, id)?);
+        instances.push(read_descriptor(bits, id)?);
     }
+}
+
+/// `states_bits` gives a graph's `m_statesBitCount`, for the states the
+/// entity variables' Stack links name.
+pub fn read_full_head(
+    bytes: &[u8],
+    states_bits: impl Fn(u16) -> Option<u8>,
+) -> Result<FullHead, WireError> {
+    let mut bits = BitReader::new(bytes);
+    let (command_frame, instances) = full_instances(&mut bits)?;
     let mut variables = Variables::new();
     let mut links = BTreeMap::new();
     if bits.bit()? {
@@ -845,7 +839,7 @@ fn read_descriptor(bits: &mut BitReader<'_>, id: u16) -> Result<ListedInstance, 
     Ok((id, graph, creator, parent))
 }
 
-/// An instance an observer delta lists: what it says of it.
+/// An instance a delta lists: what it says of it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DeltaInstance {
     /// Gone.
@@ -856,31 +850,46 @@ pub enum DeltaInstance {
     Described(ListedInstance),
 }
 
-/// The instance list at the head of an observer delta (`SnapshotEncoder`'s
-/// `delta_frame`). For tests and logs.
-pub fn read_delta_instances(bytes: &[u8]) -> Result<Vec<DeltaInstance>, WireError> {
-    let mut bits = BitReader::new(bytes);
-    if bits.bit()? || bits.bit()? {
-        // Not a delta, or an owner's (CmFD).
+/// The command frame (an owner's delta) and the instance list at the head
+/// of a delta (`SnapshotEncoder`'s `delta_frame`).
+pub(crate) fn delta_instances(
+    bits: &mut BitReader<'_>,
+) -> Result<(Option<u32>, Vec<DeltaInstance>), WireError> {
+    if bits.bit()? {
         return Err(WireError::InvalidValue);
     }
+    let command_frame = if bits.bit()? {
+        bits.bit()?; // correction
+        let frame = bits.w_var()?;
+        bits.w_var()?; // body width; per-instance payload is not decoded
+        Some(frame)
+    } else {
+        None
+    };
     let mut instances = Vec::new();
     let mut id = 0_u16;
     loop {
         let step = bits.w_u16()?;
         if step == 0 {
-            break;
+            return Ok((command_frame, instances));
         }
         id = id.checked_add(step).ok_or(WireError::InstanceId)?;
         instances.push(if bits.bit()? {
             DeltaInstance::Removed(id)
         } else if bits.bit()? {
-            DeltaInstance::Described(read_descriptor(&mut bits, id)?)
+            DeltaInstance::Described(read_descriptor(bits, id)?)
         } else {
             DeltaInstance::Changed(id)
         });
     }
-    Ok(instances)
+}
+
+/// The instance list of an observer delta. For tests and logs.
+pub fn read_delta_instances(bytes: &[u8]) -> Result<Vec<DeltaInstance>, WireError> {
+    match delta_instances(&mut BitReader::new(bytes))? {
+        (None, instances) => Ok(instances),
+        (Some(_), _) => Err(WireError::InvalidValue),
+    }
 }
 
 /// A tagged value as [`write_value`] writes it, in either encoding. For

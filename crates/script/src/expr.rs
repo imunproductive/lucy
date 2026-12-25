@@ -107,6 +107,11 @@ pub enum EntityRelation {
     /// and copies to `+0x20` (kind 4's raw field); the null entity for an
     /// entity that isn't a projectile.
     Shooter,
+    /// `STU_2B2E2F6D` kinds 2 and 3 of such a projectile: `+0x1C`, which
+    /// its creation copies from the volley's setup (`+0x108`), where
+    /// `0x7FF789C97AF0` puts the `#27` of the script instance that fired it
+    /// (`0x7FF78AAA2ED0`): the entity that instance was created with.
+    ShotCreator,
     /// `STU_42259244`: the native movement state's parent entity
     /// (component 31 state +0xB0, else component 28 +0x380;
     /// `Eval_STU_42259244` 0x7FF789BE5950), null when unparented.
@@ -3664,10 +3669,11 @@ impl Evaluator<'_> {
             // kind `m_7BDB02D1` 0 is the last re-owner (a deflect), else the
             // `+0x240` override, else the shooter `+0x18`; 1 the override,
             // else the shooter; 4 the raw `+0x20`, the shooter at the
-            // creation. The server re-owns no projectile and sets no
-            // override, so all three are its shooter
-            // ([`EntityRelation::Shooter`]). Kinds 2 and 3 (`+0x1C` from the
-            // volley's state, `+0x244`) are not modelled. No entity, or one
+            // creation. 2 and 3 are the same for the creator of the script
+            // that fired it (a re-owner's, else `+0x244`, else `+0x1C`).
+            // The server re-owns no projectile and sets no override, so
+            // they are its shooter ([`EntityRelation::Shooter`]) and that
+            // creator ([`EntityRelation::ShotCreator`]). No entity, or one
             // that isn't a projectile, reads the null entity.
             "STU_2B2E2F6D" if native_fields(config, &["m_81A364DE", "m_7BDB02D1"]) => {
                 let unsupported = || EvalError::UnsupportedConfig(class.into());
@@ -3675,19 +3681,21 @@ impl Evaluator<'_> {
                     Json::Null => 0,
                     kind => kind.as_i64().ok_or_else(unsupported)?,
                 };
-                if !matches!(kind, 0 | 1 | 4) {
-                    return Err(unsupported());
-                }
+                let relation = match kind {
+                    0 | 1 | 4 => EntityRelation::Shooter,
+                    2 | 3 => EntityRelation::ShotCreator,
+                    _ => return Err(unsupported()),
+                };
                 let entity =
                     to_entity(&self.config(child(config, "m_81A364DE"), context, nested)?)
                         .ok_or_else(unsupported)?;
                 if !valid_entity(entity) {
                     return Ok(Value::Entity(0));
                 }
-                let shooter = context
-                    .related_entity(EntityRelation::Shooter, entity)
+                let related = context
+                    .related_entity(relation, entity)
                     .ok_or_else(unsupported)?;
-                Value::Entity(shooter)
+                Value::Entity(related)
             }
             // Whether something of `m_entity` keeps it from `m_82B6345B`
             // (`Eval_STU_7C005F8F` 0x7FF789BDBF90 → `0x7FF789B2DB30`): false

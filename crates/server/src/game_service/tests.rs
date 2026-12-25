@@ -2075,6 +2075,23 @@ impl Watcher {
             .map(|item| item.message)
             .collect();
         let records = world_records(schemas, packet);
+        for record in &records {
+            if let Some(chunk) = &record.script {
+                let chunk = lucy_script::client::Chunk {
+                    first: chunk.first,
+                    span: chunk.span,
+                    part: chunk.part,
+                    width: chunk.width,
+                    data: chunk.data.clone(),
+                };
+                if let Err(error) = self.client.hosts.receive(record.entity, chunk, self.tick) {
+                    panic!("tick {}: the client crashes: {error}", self.tick);
+                }
+            }
+            if record.operation == Some(3) {
+                self.client.hosts.destroy(record.entity);
+            }
+        }
         self.alive.extend(alive_bytes(schemas, packet).0);
         self.client.window.accept(packet.seq);
         self.client.send(ACK, Vec::new());

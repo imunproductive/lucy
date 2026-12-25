@@ -467,7 +467,7 @@ impl<W: World + ?Sized> Context for InstanceContext<'_, W> {
             EntityRelation::Controller => &["STU_DB742151"],
             // A server-side relation, not an expression native of its own.
             EntityRelation::AiControlEntity => &[],
-            EntityRelation::Shooter => &["STU_2B2E2F6D"],
+            EntityRelation::Shooter | EntityRelation::ShotCreator => &["STU_2B2E2F6D"],
             EntityRelation::MovementParent => &["STU_42259244"],
         };
         for &class in classes {

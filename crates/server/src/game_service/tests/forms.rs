@@ -381,6 +381,90 @@ fn dva_leaves_her_mech_where_it_stands_and_calls_a_new_one() {
     server.stop().unwrap();
 }
 
+/// D.Va's mech changes hands four ways while her client and an enemy's lose
+/// every third datagram: she takes the first one at her spawn, is put out
+/// of its wreck, takes a called one that both clients watched land, and
+/// leaves it to its Self-Destruct. Each client has every script instance a
+/// frame changes (`Watcher::record`), and the scripts of each body she is
+/// in.
+#[test]
+#[ignore = "requires an Overwatch 1.74 install"]
+fn both_clients_follow_dva_through_her_mechs_with_datagrams_lost() {
+    let rules = rule(
+        "Team 1",
+        &(teleport(PLACE)
+            + "Wait(3, Ignore Condition);\n\
+               Damage(Event Player, Null, 5000);\n\
+               Wait(1.5, Ignore Condition);\n\
+               Set Ultimate Charge(Event Player, 100);\n\
+               Wait(8, Ignore Condition);\n\
+               Set Ultimate Charge(Event Player, 100);"),
+    ) + &rule("Team 2", &teleport(AHEAD));
+    let (mut server, schemas, _, [mut dva, mut enemy]) =
+        workshop_world(&rules, [(0, "D.Va"), (1, "Soldier: 76")]);
+    let pilot = dva.owner | 1;
+    dva.client.loses_every = 3;
+    enemy.client.loses_every = 3;
+    let mut hers = Play {
+        schemas: Arc::clone(&schemas),
+        next: dva.tick + 1,
+        yaw: yaw(PLACE, AHEAD),
+    };
+    let mut his = Play {
+        schemas,
+        next: enemy.tick + 1,
+        yaw: 0,
+    };
+    // They go on in turns until `done`, she with a tap of `buttons` in each.
+    let mut both = |what: &str,
+                    seconds: f64,
+                    (buttons, forward): (u32, bool),
+                    done: &dyn Fn(&Watcher, &Watcher) -> bool| {
+        let end = server.now() + Duration::from_secs_f64(seconds);
+        while !done(&dva, &enemy) {
+            assert!(
+                server.now() < end,
+                "waiting for {what}: {:?}, {:?}",
+                possessed_bodies(&dva),
+                server.workshop_report(MATCH),
+            );
+            hers.hold(&server, &mut dva, 0.05, (buttons, forward), |_, _| false);
+            hers.hold(&server, &mut dva, 0.05, (0, forward), |_, _| false);
+            his.wait(&server, &mut enemy, 0.05);
+        }
+        possessed_bodies(&dva).unwrap()[0]
+    };
+    // She controls a body, and both clients have its scripts.
+    let controls = |dva: &Watcher, enemy: &Watcher, wanted: &dyn Fn(u32) -> bool| {
+        possessed_bodies(dva).is_some_and(|[body, ..]| {
+            wanted(body)
+                && [dva, enemy]
+                    .iter()
+                    .all(|watcher| watcher.client.hosts.instances(body).next().is_some())
+        })
+    };
+    let first = both("her mech", 10.0, (0, false), &|dva, enemy| {
+        controls(dva, enemy, &|body| body != pilot)
+    });
+    both("the eject", 10.0, (0, true), &|dva, enemy| {
+        controls(dva, enemy, &|body| body == pilot)
+    });
+    let called = both("a called mech", 10.0, (ULTIMATE, false), &|dva, enemy| {
+        controls(dva, enemy, &|body| body != pilot)
+    });
+    assert_ne!(called, first);
+    both("the way out", 12.0, (ULTIMATE, true), &|dva, enemy| {
+        controls(dva, enemy, &|body| body == pilot)
+    });
+    both("the blast", 8.0, (0, true), &|dva, enemy| {
+        destroyed(dva, called) && destroyed(enemy, called)
+    });
+    for watcher in [&dva, &enemy] {
+        assert!(!destroyed(watcher, pilot), "her own body lives on");
+    }
+    server.stop().unwrap();
+}
+
 /// More damage than her mech holds wrecks it and puts D.Va out of it alive
 /// (`0276` st13's floor, `016C`'s eject): her own 150 health is whole.
 /// Neither the rest of that damage follows her nor a second such hit in

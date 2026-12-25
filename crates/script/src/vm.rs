@@ -674,6 +674,11 @@ pub fn listed_relation(
             }
             None => None,
         },
+        // Not listed for another body's projectile.
+        EntityRelation::ShotCreator => match owner_of() {
+            Some((_, true)) => None,
+            _ => listed_relation(bodies, EntityRelation::Shooter, entity),
+        },
         _ => None,
     }
 }
@@ -2883,6 +2888,8 @@ pub struct StackBinding {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShotEvent {
     pub entity: u32,
+    /// The entity the firing instance was created with ([`CREATOR`]).
+    pub creator: u32,
     pub instance: u16,
     pub graph: u32,
     pub raw_state: u16,

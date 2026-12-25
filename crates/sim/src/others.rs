@@ -461,8 +461,8 @@ struct Watch {
 }
 
 impl Watch {
-    fn new(entity: u32, arrived: bool) -> Self {
-        let mut stream = BodyStream::new(entity);
+    fn new(entity: u32, arrived: bool, last: u32) -> Self {
+        let mut stream = BodyStream::after(entity, last);
         if arrived {
             stream.create_arrived();
         }
@@ -508,11 +508,12 @@ impl Others {
 
     /// Adopt a standalone actor after its old delivery has been invalidated.
     /// `arrived` means its create was acknowledged: no duplicate create is
-    /// queued, and its observer stream may start immediately. Otherwise
+    /// queued, and its observer stream may start immediately, after `last`,
+    /// the actor's last chunk on this client. Otherwise
     /// [`Self::ensure_body`] queues a fresh body create on the next view.
     /// Call once per transfer; health and tags are sent from that view,
     /// since the standalone actor's component revisions are not known here.
-    pub(crate) fn adopt_body(&mut self, owner: u32, id: BodyId, arrived: bool) {
+    pub(crate) fn adopt_body(&mut self, owner: u32, id: BodyId, arrived: bool, last: u32) {
         self.seen.insert(
             id.entity,
             Seen {
@@ -522,7 +523,7 @@ impl Others {
                 create_queued: arrived,
                 sent: arrived,
                 arrived,
-                watch: Some(Watch::new(id.entity, arrived)),
+                watch: Some(Watch::new(id.entity, arrived, last)),
                 health: None,
                 filter: 0,
                 updates: 0,
@@ -1103,7 +1104,7 @@ impl Others {
             return;
         };
         let tick = context.tick;
-        let chunk = if watch.stream.last() == 0 {
+        let chunk = if watch.stream.latest_data() == 0 {
             let Some(projected) = script.projected() else {
                 return;
             };
@@ -1431,7 +1432,7 @@ impl Others {
                 filter: body.filter,
                 updates: 0,
                 tags: Some(body.tags.map_or(0, |(revision, _)| revision)),
-                watch: Some(Watch::new(body.id.entity, false)),
+                watch: Some(Watch::new(body.id.entity, false, 0)),
             },
         );
         output.records.push((create, OtherDelivery::Body(body.id)));
@@ -1857,7 +1858,7 @@ mod tests {
         let id = native.id;
         room[1].body = Some(native);
         room[1].bodies = BodyPossession::same(Some(id.entity));
-        others.adopt_body(OTHER, id, true);
+        others.adopt_body(OTHER, id, true, 3);
         assert!(others.observes(id));
         assert_eq!(
             others.retained(OTHER, Duration::ZERO).collect::<Vec<_>>(),
@@ -1934,7 +1935,7 @@ mod tests {
         room[1].body = Some(native);
         room[1].bodies = BodyPossession::same(Some(id.entity));
         let mut others = Others::default();
-        others.adopt_body(OTHER, id, false);
+        others.adopt_body(OTHER, id, false, 0);
         assert!(!others.observes(id));
         let ready = ViewerReadiness::default();
         let output = others.show(&context, &room, 0, &ready).unwrap();

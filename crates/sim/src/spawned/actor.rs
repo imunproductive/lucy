@@ -120,7 +120,7 @@ impl Actor {
         map_rays: Option<Arc<dyn MapRays>>,
         foreign_variables: &Arc<[(u32, lucy_script::wire::Variables)]>,
         filter_bits: u64,
-        projectile: bool,
+        shot_creator: Option<u32>,
         candidates: &mut Vec<TargetCandidate>,
     ) -> io::Result<Self> {
         let definition = graphs.entity_body(creation.definition).ok_or_else(|| {
@@ -163,7 +163,8 @@ impl Actor {
         } else {
             0
         });
-        world.projectile_shooter = projectile.then_some(source.entity);
+        world.projectile_shooter = shot_creator.map(|_| source.entity);
+        world.shot_creator = shot_creator;
         world.map_rays = map_rays;
         world.map_variables = Some(Arc::clone(foreign_variables));
         world.mode_random = Some(mode_random);
@@ -604,7 +605,7 @@ mod tests {
             None,
             &Arc::from([]),
             0,
-            false,
+            None,
             &mut Vec::new(),
         )
         .unwrap()

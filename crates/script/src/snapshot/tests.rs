@@ -2365,6 +2365,117 @@ fn observer_delta_removes_an_instance_introduced_by_an_unacknowledged_chunk() {
     );
 }
 
+/// An entity the client watched becomes a player's body (D.Va's called
+/// mech): the script instances the client has once the body's stream
+/// `takes over` after the onlooker's three frames, a chunk a tick, each
+/// report two ticks after its datagram, and the `lost` ones of the first
+/// ten datagrams never arriving. Instance 3 is one no onlooker's frame
+/// lists; it changes in every tick, and instance 2 ends in the tenth.
+fn instances_after_a_takeover(
+    takes_over: impl Fn(u32, u32) -> BodyStream<ProjectedSnapshot>,
+    view: View,
+    lost: u32,
+) -> Result<Vec<u16>, String> {
+    use crate::{client, stream::Stream};
+    use lucy_core::bits::BitReader;
+
+    let (graphs, snapshot) = fixture();
+    let codecs = CodecTable::from_json(CODECS).unwrap();
+    let encoder = SnapshotEncoder::new(&graphs, &codecs);
+    let watched = encoder.project(&snapshot, View::Observer).unwrap();
+    let mut owned = encoder.project(&snapshot, view).unwrap();
+    let another = owned.instances[&1].clone();
+    owned.instances.insert(3, another);
+
+    let mut hosts = client::ScriptHosts::default();
+    let mut sent = 0;
+    let mut datagram = |chunk: &BitWriter, tick: u32| -> Result<bool, String> {
+        let arrives = sent >= 10 || lost >> sent & 1 == 0;
+        sent += 1;
+        if arrives {
+            let mut bits = BitReader::with_range(chunk.as_bytes(), 0, chunk.bit_len()).unwrap();
+            hosts.receive(ENTITY, client::Chunk::read(&mut bits).unwrap(), tick)?;
+        }
+        Ok(arrives)
+    };
+    let mut onlooker = Stream::new(ENTITY);
+    for tick in 1000..1003 {
+        let chunk = onlooker.full(&encoder.full(&watched).unwrap()).unwrap();
+        datagram(chunk.update.chunk.as_ref().unwrap(), tick)?;
+    }
+
+    let mut stream = takes_over(ENTITY, onlooker.latest_data());
+    stream.create_arrived();
+    let mut reports = std::collections::VecDeque::from([None, None]);
+    let mut again = None;
+    for tick in 1003..1060 {
+        if let Some((chunk, arrived)) = reports.pop_front().unwrap() {
+            let chunk: crate::stream::ScriptChunk = chunk;
+            if arrived {
+                stream.arrived(chunk.last);
+            } else if stream.lost(chunk.last).retry {
+                again = Some(chunk);
+            }
+        }
+        if tick == 1012 {
+            owned.instances.remove(&2);
+            instance_mut(&mut owned, 1).states.remove(&1);
+        }
+        instance_mut(&mut owned, 3)
+            .variables
+            .values
+            .insert(100, Value::Integer(i64::from(tick)));
+        let kind = match view {
+            View::Owner => stream.owner_kind(tick, false, false).unwrap(),
+            View::Observer => stream.base().map(|_| DeltaKind::Observer { resend: false }),
+        };
+        let chunk = if let Some(chunk) = again.take() {
+            Some(chunk)
+        } else if stream.latest_data() == 0 {
+            Some(encoder.queue_full(&mut stream, &owned).unwrap())
+        } else if let Some(kind) = kind {
+            encoder.queue_delta(&mut stream, &owned, kind, 16).unwrap()
+        } else {
+            None
+        };
+        let Some(chunk) = chunk else {
+            reports.push_back(None);
+            continue;
+        };
+        if stream.base().is_none() {
+            stream.full_sent(tick);
+        }
+        stream.sent(chunk.last);
+        let arrived = datagram(chunk.update.chunk.as_ref().unwrap(), tick)?;
+        reports.push_back(Some((chunk, arrived)));
+    }
+    Ok(hosts.instances(ENTITY).collect())
+}
+
+/// Whichever datagrams are lost, the owner's client and an onlooker's have
+/// the body's instances and get no change of one they don't have, when the
+/// body's stream goes on from the onlooker's numbers. One that starts at 1
+/// again crashes the client: its full frame is dropped as old, and a later
+/// delta changes instance 3 (the crash of 2026-12-25, 0x7FF78991BA5C).
+#[test]
+fn a_stream_that_takes_an_entity_over_goes_on_from_its_numbers() {
+    for view in [View::Owner, View::Observer] {
+        for lost in 0..1 << 10 {
+            assert_eq!(
+                instances_after_a_takeover(BodyStream::after, view, lost),
+                Ok(vec![1, 3]),
+                "{view:?}, lost {lost:010b}"
+            );
+        }
+        let error = instances_after_a_takeover(|entity, _| BodyStream::new(entity), view, 0)
+            .expect_err("the full frame is dropped");
+        assert!(
+            error.ends_with("a change of instance 3, which it doesn't have"),
+            "{error}"
+        );
+    }
+}
+
 /// An observer delta made while an older one is on its way carries that
 /// one's keys (the client may hold its values), but once the older one
 /// arrived and is the base, only what the queued chunks hold differently

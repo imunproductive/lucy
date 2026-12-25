@@ -295,14 +295,24 @@ impl WorldDelivery {
     }
 
     /// Drop standalone actor delivery bookkeeping without destroying its
-    /// entity. Its exact component is now owned by a player body stream.
+    /// entity. Its exact component is now owned by a player body stream,
+    /// which goes on from the actor's chunk numbers: the client drops a
+    /// chunk numbered at or below the last it applied, so a full frame
+    /// numbered from 1 again never reached the called mech's scripts, and
+    /// the first delta past the old number crashed the game (2026-12-25).
     pub fn adopt_spawned_entity(&mut self, owner: u32, entity: u32, generation: u64) {
         let arrived = self.created.contains(&entity);
         self.spawned_entities.remove(&entity);
-        self.placed_views.forget(entity);
+        let last = self.placed_views.forget(entity);
         if self.owner != owner {
             self.others
-                .adopt_body(owner, BodyId { entity, generation }, arrived);
+                .adopt_body(owner, BodyId { entity, generation }, arrived, last);
+        } else if let Some(script) = self
+            .retained
+            .get_mut(&entity)
+            .and_then(|body| body.script.as_mut())
+        {
+            script.stream = BodyStream::after(entity, last);
         }
         self.remove_stale();
     }

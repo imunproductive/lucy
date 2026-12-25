@@ -600,9 +600,14 @@ impl PlacedViews {
         self.views.clear();
     }
 
-    /// The entity went: a later one with its id starts a new stream.
-    pub(crate) fn forget(&mut self, entity: u32) {
-        self.views.remove(&entity);
+    /// The entity went, or another stream sends its frames from here on:
+    /// that one goes on after the chunk returned, the last of this one
+    /// (`BodyStream::after`). A later entity with its id starts a new
+    /// stream.
+    pub(crate) fn forget(&mut self, entity: u32) -> u32 {
+        self.views
+            .remove(&entity)
+            .map_or(0, |view| view.stream.latest_data())
     }
 
     /// The chunks of the frames this client doesn't have yet, for the
