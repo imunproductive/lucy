@@ -245,10 +245,13 @@ const WRECK_GAPS: [(u32, u16, &str); 5] = [
 
 /// What they pass over while it self-destructs. None decides whom the blast
 /// hits or how hard (`0B2F` pos8 and pos22).
-const SELF_DESTRUCT_GAPS: [(u32, u16, &str); 6] = [
+const SELF_DESTRUCT_GAPS: [(u32, u16, &str); 7] = [
     // Whom her voice lines address: nobody.
     (0x01ca, 126, "STU_ED45C5E8"),
     (0x0b2f, 61, "STU_ED45C5E8"),
+    // A contact set on each body the blast hits, beside its damage (pos22),
+    // as a melee hit's (`0043`): it runs only once somebody is hit.
+    (0x0b2f, 46, "STU_23A00A53"),
     // Server-only: the blast's place, radius, team and time left, for no
     // reader Lucy knows (Pulse Bomb `0C1B` has it too).
     (0x0b2f, 49, "STU_D74BF5C8"),
