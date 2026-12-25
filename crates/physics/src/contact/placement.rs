@@ -55,7 +55,7 @@ impl ContactWorld {
         radius: f32,
         category: impl Fn(u32) -> u16,
     ) -> Result<Option<PlacementQueryHit>, PointSetSize> {
-        let points = [segment];
+        let points = [[0.0; 3], segment];
         let points = if segment == [0.0; 3] {
             &[]
         } else {
@@ -64,8 +64,10 @@ impl ContactWorld {
         self.placement_points_sweep(start, end, points, radius, category)
     }
 
-    /// The sweep of the hull of the moving point and `points`, which are
-    /// from it (query `+0x1A8`).
+    /// The sweep of the hull of `points`, each from the moving point (query
+    /// `+0x1A8`, their count `+0x1B0`; `0x7FF789AFEEB0` hands them to the
+    /// world's sweep `0x7FF789D25900` as they are); of the moving point
+    /// alone when there are none.
     pub fn placement_points_sweep(
         &self,
         start: Vec3,
@@ -260,7 +262,7 @@ pub fn geometry_segment_sweep(
     category: u16,
     max_fraction: f32,
 ) -> Result<Option<(ShapeHit, u32)>, PointSetSize> {
-    let points = [segment];
+    let points = [[0.0; 3], segment];
     let points = if segment == [0.0; 3] {
         &[]
     } else {
@@ -278,11 +280,8 @@ pub fn geometry_segment_sweep(
     )
 }
 
-/// The most points beside the moving one a query brings (the triangle under
-/// a shockwave's front, `crate::shock_front`).
-const MOST_POINTS: usize = 3;
-
-/// [`geometry_segment_sweep`] of the hull of the moving point and `points`.
+/// [`geometry_segment_sweep`] of the hull of `points`
+/// ([`ContactWorld::placement_points_sweep`]).
 #[allow(clippy::too_many_arguments)]
 pub fn geometry_points_sweep(
     geometry: &StaticGeometry,
@@ -314,11 +313,6 @@ pub fn geometry_points_sweep(
         };
         cast_shape(geometry, frame, query, max_fraction)?
     } else {
-        let mut hull = [[0.0; 3]; 1 + MOST_POINTS];
-        hull.get_mut(1..=points.len())
-            .ok_or(PointSetSize)?
-            .copy_from_slice(points);
-        let points = &hull[..=points.len()];
         let frame = frame.unwrap_or(ContactFrame::IDENTITY);
         let point;
         let capsule;

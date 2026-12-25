@@ -5,7 +5,7 @@
 use super::*;
 use crate::combat::PosedShot;
 use lucy_physics::contact::math::ContactFrame;
-use lucy_script::vm::{ModelActor, Surroundings, TargetCandidate, WaveFront};
+use lucy_script::vm::{Admission, HullCast, ModelActor, Surroundings, TargetCandidate, WaveFront};
 
 const REINHARDT: u64 = 0x02e0_0000_0000_0007;
 const ULTIMATE: u32 = 0x20;
@@ -228,7 +228,9 @@ fn reinhardts_earthshatter_falls_down_a_ledge_as_his_client_saw_it() {
 fn an_enemys_barrier_stops_reinhardts_earthshatter() {
     const FEET: [f64; 3] = [24.0, 0.02, -7.0];
     let bodies = [
-        body(ENEMY, 1, [25.5, 0.0, -3.0], SLIM),
+        // 2.42 m from the slam's point, 3 m ahead of him: past its 1.75 m,
+        // so only the wave strikes her.
+        body(ENEMY, 1, [25.5, 0.0, -2.1], SLIM),
         body(ENEMY + 1, 1, [24.0, 0.0, 4.0], WIDE),
     ];
     let hits = |team: u8| {
@@ -261,4 +263,66 @@ fn an_enemys_barrier_stops_reinhardts_earthshatter() {
     };
     assert_eq!(hits(1), [(ENEMY, 50.0)]);
     assert_eq!(hits(0), [(ENEMY, 50.0), (ENEMY + 1, 50.0)]);
+}
+
+/// Each sweep of the client's fronts on the ramp and the ledge meets the
+/// map where it did in the client.
+#[test]
+#[ignore = "requires the derived 104319 data and the Hanamura collision"]
+fn hanamura_answers_earthshatters_sweeps_as_in_the_client() {
+    const PROFILE: u64 = 0x0690_0000_0000_012d;
+    let reinhardt = Player::on_hanamura(REINHARDT, [24.0, 0.02, -7.0], 0);
+    let map = reinhardt.scene.map_rays();
+    let mut wrong = Vec::new();
+    let mut casts = 0;
+    for text in [
+        include_str!("../../../../../physics/fixtures/earthshatter_ramp.txt"),
+        include_str!("../../../../../physics/fixtures/earthshatter_ledge.txt"),
+    ] {
+        let mut lines = text.lines();
+        while let Some(line) = lines.next() {
+            let Some(cast) = line.strip_prefix("cast ") else {
+                continue;
+            };
+            let numbers = |text: &str| -> Vec<f32> {
+                text.split(' ').map(|word| word.parse().unwrap()).collect()
+            };
+            let cast = numbers(cast);
+            let (vectors, _) = cast.as_chunks::<3>();
+            let theirs = lines.next().unwrap();
+            let ours = map
+                .hull_cast(&HullCast {
+                    start: vectors[0],
+                    end: vectors[1],
+                    points: &vectors[2..],
+                    radius: 0.01,
+                    profile: Some(PROFILE),
+                    actors: &[],
+                    admit: &|_| Admission::Meets { hostile: true },
+                })
+                .unwrap();
+            let same = match (ours, theirs.strip_prefix("hit ").map(numbers)) {
+                (None, None) => true,
+                (Some(ours), Some(theirs)) => ours
+                    .point
+                    .iter()
+                    .chain(&ours.normal)
+                    .chain([&ours.fraction])
+                    .zip(&theirs)
+                    .all(|(a, b)| (a - b).abs() < 1e-4),
+                _ => false,
+            };
+            casts += 1;
+            if !same {
+                wrong.push(format!("{line}\n  {theirs}\n  {ours:?}"));
+            }
+        }
+    }
+    assert!(casts > 900);
+    assert!(
+        wrong.is_empty(),
+        "{} of {casts}:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
 }

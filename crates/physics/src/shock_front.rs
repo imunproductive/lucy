@@ -82,8 +82,8 @@ pub struct Wave {
     pub drop: f32,
 }
 
-/// A sweep of the front: a point set (`points` from the moving start, which
-/// is itself one of them) with [`RADIUS`].
+/// A sweep of the front: the hull of `points`, each from the moving point
+/// (that point alone when there are none), with [`RADIUS`].
 #[derive(Clone, Copy, Debug)]
 pub struct FrontCast<'a> {
     pub start: Vec3,
