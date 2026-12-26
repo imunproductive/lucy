@@ -4,6 +4,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io,
     sync::Arc,
+    time::Instant,
 };
 
 use serde_json::Value as Json;
@@ -15,7 +16,7 @@ use crate::{
     others::ObserverActivity,
     pools::{BODY_GRAPH, FALLBACK_POOLS, HealthPools},
     projectiles::{ProjectileLeases, local_prediction, predicted_sync, projectiles_per_shot},
-    replication::{BodyStep, OwnerBodyRuntime, RESPAWN_READY, hero_setting_variables},
+    replication::{BodyStep, OwnerBodyRuntime, RESPAWN_READY, SLOW_STEP, hero_setting_variables},
     scene::target_tags_component,
     weapon_spread::{fan_directions, lifted, ring_directions, shot_directions, shot_seed},
 };
@@ -908,7 +909,11 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                 .map_err(unsupported)?;
         }
         self.frame = command.frame;
+        let posing = Instant::now();
         self.tick_pose(command.frame, mover);
+        if posing.elapsed() > SLOW_STEP {
+            tracing::warn!(frame = command.frame, pose = ?posing.elapsed(), "a body's pose was slow");
+        }
         self.record_recall_health();
         self.apply_recall_health_motions(mover)?;
         self.log_assumptions();
