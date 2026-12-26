@@ -465,6 +465,49 @@ fn both_clients_follow_dva_through_her_mechs_with_datagrams_lost() {
     server.stop().unwrap();
 }
 
+/// A client's second command comes late, and another one later on: the
+/// server's ticks go on without them. The client still reads every owner
+/// frame (`ScriptHosts::receive`). D.Va's pilot, set aside for the mech in
+/// the first of those ticks, runs ahead of the commands (four of the first
+/// seven starts recorded in the game): a first owner frame not past the
+/// datagram of her full frame leaves her script standing still, and the
+/// pilot pushes the mech from inside.
+#[test]
+#[ignore = "requires an Overwatch 1.74 install"]
+fn a_client_reads_every_owner_frame_while_its_commands_come_late() {
+    let rules = rule("Team 1", &teleport(PLACE));
+    for hero in ["Soldier: 76", "D.Va"] {
+        eprintln!("{hero}");
+        let (mut server, schemas, _, [mut player]) = workshop_world(&rules, [(0, hero)]);
+        let body = player.owner | 1;
+        let joined = server.now() + Duration::from_secs(10);
+        while player
+            .find(0, |record| record.entity == body && record.is_create())
+            .is_none()
+        {
+            assert!(server.now() < joined, "{hero}'s body never came");
+            player.pump(&schemas);
+        }
+        let mut play = Play {
+            schemas,
+            next: player.tick + 1,
+            yaw: yaw(PLACE, AHEAD),
+        };
+        for _ in 0..2 {
+            send_input(&mut player, &mut play.next, play.yaw, 0, 0, false);
+            // Two ticks late the first owner frame still comes past the
+            // full one's.
+            for _ in 0..3 {
+                player.pump(&play.schemas);
+            }
+            play.wait(&server, &mut player, 1.0);
+        }
+        let mech = possessed_bodies(&player).is_some_and(|[held, ..]| held != body);
+        assert_eq!(mech, hero == "D.Va", "{hero} plays a body of its own");
+        server.stop().unwrap();
+    }
+}
+
 /// More damage than her mech holds wrecks it and puts D.Va out of it alive
 /// (`0276` st13's floor, `016C`'s eject): her own 150 health is whole.
 /// Neither the rest of that damage follows her nor a second such hit in
