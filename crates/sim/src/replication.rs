@@ -4201,17 +4201,18 @@ impl WorldDelivery {
         let indexes = Self::sent_indices(&queued, &sent.records);
         let traced = tracing::enabled!(target: "lucy::join", tracing::Level::DEBUG);
         for &index in &indexes {
-            let record = &self.queued[index];
             // The client takes this datagram's frame as the body's command
-            // frame (`BodyStream::full_sent`).
+            // frame (`BodyStream::full_sent`), also for a body its player
+            // has left since the frame was queued: D.Va's pilot, whose
+            // graph takes the mech in her first ticks.
             if let Delivery::BodyScript {
                 id, delta: false, ..
-            } = record.delivery
+            } = self.queued[index].delivery
+                && let Some(script) = self.script_for_mut(id)
             {
-                if let Some(script) = self.body_script.as_mut().filter(|script| script.id == id) {
-                    script.stream.full_sent(tick);
-                }
+                script.stream.full_sent(tick);
             }
+            let record = &self.queued[index];
             if let Some(kind) = traced.then(|| self.join_kind(record)).flatten() {
                 tracing::debug!(
                     target: "lucy::join",

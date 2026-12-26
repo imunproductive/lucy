@@ -1961,6 +1961,38 @@ fn owner_health_waits_for_creation_and_discards_superseded_lifetimes() {
     assert!(matches!(destroy.delivery, Delivery::DestroyBody(retired) if retired == id));
 }
 
+/// D.Va's pilot is set aside for her mech before her full frame leaves. Its
+/// datagram still gives the client the frame it takes as hers, so her first
+/// owner delta waits for a command past it: the client would read past an
+/// earlier one and never begin her states (`0x7FF78991E050`).
+#[test]
+fn a_body_set_aside_waits_past_the_datagram_of_its_full_frame() {
+    let mut world = WorldDelivery::new(OWNER);
+    let (pilot, mech) = (avatar(1, 1), avatar(2, 2));
+    world.started = Some(100);
+    activate_script(&mut world, pilot, 7, Arc::default());
+    world.push(record(pilot.entity, Delivery::CreateBody(pilot)));
+    let mut egress = GameEgress::default();
+    transmit(&mut world, &mut egress, 100, 0);
+    transport_outcome(&mut world, &mut egress, 0, true);
+    let mut stored = StoredBody::default();
+    stored.body = world.body.take();
+    stored.script = world.body_script.take();
+    world.retained.insert(pilot.entity, stored);
+    activate_script(&mut world, mech, 7, Arc::default());
+
+    let (_, sent) = transmit(&mut world, &mut egress, 101, 1);
+    assert_eq!(sent.records, [RecordSource::Queued(0)]);
+    transport_outcome(&mut world, &mut egress, 1, true);
+    let stream = &world.script_for(pilot).unwrap().stream;
+    assert_eq!(stream.base().unwrap().0, 1);
+    assert_eq!(stream.owner_kind(101, false, false), Ok(None));
+    assert_eq!(
+        stream.owner_kind(102, false, false),
+        Ok(Some(DeltaKind::InitialOwner(102)))
+    );
+}
+
 #[test]
 fn body_script_retries_frozen_initial_frames_and_ignores_old_generation_reports() {
     let mut world = WorldDelivery::new(OWNER);

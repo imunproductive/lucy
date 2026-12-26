@@ -85,7 +85,7 @@ impl ScriptHosts {
     /// `chunk` of `entity` came in the datagram of `tick`. The queue is
     /// taken in order (`0x7FF78991E630`): a chunk up to the newest applied
     /// is dropped, one that begins past the next waits. An error is what
-    /// the client can't apply; it would crash.
+    /// the client can't apply: it would crash or lose the frame for good.
     pub fn receive(&mut self, entity: u32, chunk: Chunk, tick: u32) -> Result<(), String> {
         let host = self.hosts.entry(entity).or_default();
         let last = chunk.first + chunk.span;
@@ -141,10 +141,14 @@ impl Host {
             wire::delta_instances(&mut bits).map_err(|error| error.to_string())?
         };
         // An owner frame not past the last one is read past
-        // (`0x7FF78991E050` returns 2); a frame without a command frame has
-        // its datagram's.
-        if frame.is_some_and(|frame| frame <= self.frame) {
-            return Ok(());
+        // (`0x7FF78991E050` returns 2), yet its chunk counts as applied: the
+        // server never sends its changes again. A frame without a command
+        // frame has its datagram's.
+        if let Some(frame) = frame.filter(|&frame| frame <= self.frame) {
+            return Err(format!(
+                "an owner frame of command {frame}, not past {}, is read past",
+                self.frame
+            ));
         }
         self.frame = frame.unwrap_or(queued.tick);
         if full {
