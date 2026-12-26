@@ -257,11 +257,12 @@ pub(crate) fn idle_rig(skeleton: &Skeleton, clip: &Animation) -> Value {
 }
 
 /// The rig of a spawn door (`crate::map_areas`): its skeleton's bones and
-/// the keys of its open and its close clip on them, as [`rig`] writes them.
-pub(crate) fn door_rig(skeleton: &Skeleton, open: &Animation, close: &Animation) -> Value {
+/// the keys of its open and its close clip on them, as [`rig`] writes them;
+/// null for a door without a close clip.
+pub(crate) fn door_rig(skeleton: &Skeleton, open: &Animation, close: Option<&Animation>) -> Value {
     json!({
         "bones": bones(skeleton),
         "open": Clips::keys(open, skeleton),
-        "close": Clips::keys(close, skeleton),
+        "close": close.map(|close| Clips::keys(close, skeleton)),
     })
 }

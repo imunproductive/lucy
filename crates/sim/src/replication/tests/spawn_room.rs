@@ -1545,6 +1545,173 @@ fn the_selected_mode_runner_controls_collision_door_placement() {
     }
 }
 
+/// A door's doorway: the middle of its shut hulls, at the height of its
+/// place on the floor, and the way through it over the ground.
+struct Doorway {
+    placeable: u64,
+    centre: [f64; 3],
+    normal: [f64; 2],
+}
+
+/// The doorways of the doors (graph `0D32`) of the map `map` whose hulls
+/// hang on the model's animated nodes.
+fn doorways(areas: &serde_json::Value, map: u64) -> Vec<Doorway> {
+    const DOOR: u64 = 0x0D32;
+    let axis = |value: &serde_json::Value| value.as_f64().unwrap();
+    let placed = &areas["maps"][format!("0x{map:016X}")]["server_placeables"];
+    let mut ways = Vec::new();
+    for door in placed.as_array().unwrap() {
+        let bindings = ["overrides", "extra"].map(|list| door["script"][list].as_array());
+        let runs_door = bindings
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|binding| binding["graph"] == DOOR);
+        let definition = door["definition"].as_str().unwrap();
+        let model = match door["model_look"].as_str() {
+            Some(look) => format!("{definition}/{look}"),
+            None => definition.to_owned(),
+        };
+        let Some(shapes) = areas["models"][&model].as_array().filter(|_| runs_door) else {
+            continue;
+        };
+        let mut low = [f64::INFINITY; 3];
+        let mut high = [f64::NEG_INFINITY; 3];
+        for vertex in shapes
+            .iter()
+            .filter(|shape| shape["category"] == 0x1000 && shape["node"].is_number())
+            .filter_map(|shape| shape["vertices"].as_array())
+            .flatten()
+        {
+            for (index, value) in vertex.as_array().unwrap().iter().enumerate() {
+                low[index] = low[index].min(axis(value));
+                high[index] = high[index].max(axis(value));
+            }
+        }
+        if low[0] > high[0] {
+            continue;
+        }
+        // The doors stand upright: a turn about the height alone.
+        let turn = 2.0 * axis(&door["rotation"][1]).atan2(axis(&door["rotation"][3]));
+        let (sin, cos) = turn.sin_cos();
+        let turned = |x: f64, z: f64| [x * cos + z * sin, z * cos - x * sin];
+        let [x, z] = turned((low[0] + high[0]) / 2.0, (low[2] + high[2]) / 2.0);
+        ways.push(Doorway {
+            placeable: door["placeable"].as_u64().unwrap(),
+            centre: [
+                axis(&door["position"][0]) + x,
+                axis(&door["position"][1]),
+                axis(&door["position"][2]) + z,
+            ],
+            normal: if high[0] - low[0] < high[2] - low[2] {
+                turned(1.0, 0.0)
+            } else {
+                turned(0.0, 1.0)
+            },
+        });
+    }
+    ways
+}
+
+/// Every collision door of these maps (graph `0D32`) stops a hero while it
+/// is shut and lets him through once the mode's `0702` {`03C5` true} opened
+/// it: a body walks straight at the doorway from either side, whichever
+/// spawn room or gate it is. The doorway is where the door's own hulls
+/// stand in the closed model; Junkertown's two gates (`1CA3`, `1E68`) have
+/// hulls on no node, which their clips don't move: they stand at the
+/// track's sides, open or shut.
+#[test]
+#[ignore = "requires a derived 104319 pack and the install (three maps' collision)"]
+fn an_open_door_lets_a_body_through_and_a_shut_one_stops_it() {
+    use crate::match_flow::{ESCORT, HYBRID};
+    use lucy_script::{mode::EVERY_ENTITY, wire::Value};
+    use lucy_wire::commands::Command;
+
+    const OPEN_SECONDS: f64 = 20.0;
+    let runtime = lucy_testkit::runtime_dir();
+    let assets = SceneAssets::load(&runtime)
+        .unwrap()
+        .with_collision_build(install_collision_build(lucy_testkit::game_dir()));
+    let catalog = lucy_content::maps::MapCatalog::load(runtime.join("data")).unwrap();
+    let areas = lucy_testkit::runtime_json("data/game_map_areas_174.json");
+    let mut wrong = Vec::new();
+    for (map, mode, name) in [
+        (0x0800_0000_0000_0184, ESCORT, "Gibraltar"),
+        (0x0800_0000_0000_00d4, HYBRID, "King's Row"),
+        (0x0800_0000_0000_0756, ESCORT, "Junkertown"),
+    ] {
+        let ways = doorways(&areas, map);
+        assert!(!ways.is_empty(), "{name}");
+        let map = catalog.game_map(map, mode, name, false, &[6, 6]).unwrap();
+        let mut scene = assets.prepare(map).unwrap();
+        let mode = ModeRunner::start(&scene, 0, Vec::new());
+        assert!(mode.holds_rooms(), "{name}: {:?}", mode.gaps());
+        let body = scene.heroes().get(SOLDIER).unwrap().body;
+        let walk = |scene: &PreparedScene, way: &Doorway, side: f64| {
+            let [nx, nz] = way.normal.map(|axis| axis * side);
+            let from = [
+                way.centre[0] - 1.5 * nx,
+                way.centre[1] + 0.1,
+                way.centre[2] - 1.5 * nz,
+            ];
+            let yaw = (nx.atan2(nz) * 65_536.0 / std::f64::consts::TAU).round() as i32;
+            let mut mover = scene.player_mover_at(body, 1, from, yaw).unwrap();
+            for frame in 1..=60 {
+                let command = Command {
+                    frame,
+                    yaw,
+                    forward: 127,
+                    ..Command::default()
+                };
+                let mut poses = mover.pending_poses(command);
+                mover
+                    .step_pending(
+                        scene.movement_index(),
+                        &mut poses,
+                        0.016,
+                        usize::MAX,
+                        |_, _| {},
+                    )
+                    .unwrap();
+            }
+            let feet = mover.pose().position;
+            (feet[0] - way.centre[0]) * nx + (feet[2] - way.centre[2]) * nz
+        };
+        let mut reach = HeldReach::default();
+        for open in [false, true] {
+            let held = [GameMessage {
+                sender: lucy_wire::entity::GAME_MODE_ENTITY,
+                target: EVERY_ENTITY,
+                message: 0x0240_0000_0000_0702,
+                parameters: [(0x03C5, Value::Bool(true))].into_iter().collect(),
+            }];
+            let ticks = if open {
+                crate::ai::ticks(OPEN_SECONDS)
+            } else {
+                5
+            };
+            let start = if open { 6 } else { 1 };
+            for tick in start..start + ticks {
+                let (_, placed) = scene.message_recipients(tick);
+                deliver_held(if open { &held } else { &[] }, &mut reach, &mut [placed]);
+                scene.advance_placed(tick, &[]);
+            }
+            for way in &ways {
+                for side in [1.0, -1.0] {
+                    let past = walk(&scene, way, side);
+                    if (past > 1.0) != open {
+                        wrong.push(format!(
+                            "{name}: door {} at {:.1?}, open {open}, side {side}: {past:.2} m past it",
+                            way.placeable, way.centre
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Zarya's Projected Barrier holds another's body Invincible from her own
 /// graph (`025C` rid37, `STU_D07EBF01` on #536): with the match's
 /// Invincible set naming his body, a hit leaves his pools whole and his
