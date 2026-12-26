@@ -19,21 +19,22 @@ use serde::Deserialize;
 use crate::bot_animation::{Clip, RawBone, RawClip, Transform};
 use crate::idle_animation::{moves_from_rest, places};
 
-/// A door model's skeleton and its two clips.
+/// A door model's skeleton and its clips; a door without a close clip is
+/// shut by its rest pose.
 #[derive(Debug)]
 pub struct DoorRig {
     parents: Vec<Option<usize>>,
     rest: Vec<Transform>,
     rest_places: Vec<Transform>,
     open: (Clip, bool),
-    close: (Clip, bool),
+    close: Option<(Clip, bool)>,
 }
 
 #[derive(Deserialize)]
 pub(crate) struct RawDoorRig {
     bones: Vec<RawBone>,
     open: RawClip,
-    close: RawClip,
+    close: Option<RawClip>,
 }
 
 impl RawDoorRig {
@@ -46,7 +47,7 @@ impl RawDoorRig {
             Ok((clip, additive))
         };
         let open = clip(self.open)?;
-        let close = clip(self.close)?;
+        let close = self.close.map(clip).transpose()?;
         let rest_places = places(&parents, rest.clone());
         Ok(DoorRig {
             parents,
@@ -85,11 +86,14 @@ impl DoorRig {
     /// `play`, the clip held at its ends; `None` plays nothing (shut).
     pub(crate) fn moves(&self, play: Option<DoorPlay>) -> Vec<Transform> {
         let mut pose = self.rest.clone();
-        if let Some(play) = play {
-            let (clip, additive) = match play.clip {
-                DoorClip::Open => &self.open,
-                DoorClip::Close => &self.close,
+        let playing = play.and_then(|play| {
+            let clip = match play.clip {
+                DoorClip::Open => Some(&self.open),
+                DoorClip::Close => self.close.as_ref(),
             };
+            Some((play, clip?))
+        });
+        if let Some((play, (clip, additive))) = playing {
             let frame = clip.frame(play.start * clip.duration + play.elapsed, false);
             if *additive {
                 clip.add(frame, &mut pose);

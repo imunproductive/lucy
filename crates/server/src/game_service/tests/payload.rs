@@ -399,7 +399,26 @@ fn slow_a_practice_vs_ai_escort_match_pushes_the_payload_to_the_end() {
                     (payload.distance, state)
                 })
                 .collect();
-            panic!("waiting for the end of the match: {trace:?}");
+            // Who stands where in the last samples, from the payload.
+            let last: Vec<_> = samples
+                .iter()
+                .rev()
+                .step_by(60)
+                .take(5)
+                .map(|(payload, bodies)| {
+                    let bodies: Vec<_> = bodies
+                        .iter()
+                        .map(|body| {
+                            let from = body.position.map(|feet| {
+                                [0, 1, 2].map(|axis| (feet[axis] - payload.position[axis]).round())
+                            });
+                            (body.team, &body.name, from, body.health)
+                        })
+                        .collect();
+                    (payload.position, bodies)
+                })
+                .collect();
+            panic!("waiting for the end of the match: {trace:?}\nlast: {last:#?}");
         }
     }
     assert!(!samples.is_empty());

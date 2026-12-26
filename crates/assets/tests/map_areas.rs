@@ -154,3 +154,46 @@ fn payloads_have_their_tracks_and_barriers() {
     assert_eq!(barriers, [86.3, 182.6, 199.2, 211.5]);
     assert!((length - 268.38).abs() < 0.01, "{length}");
 }
+
+/// Every spawn door in use opens: each placed door (graph `0D32` on a
+/// definition with component 39) whose model has shapes on animated nodes
+/// has its open clip, on every map.
+#[test]
+#[ignore = "requires the derived 104319 data"]
+fn every_placed_door_has_its_open_clip() {
+    let areas = lucy_testkit::runtime_json("data/game_map_areas_174.json");
+    let mut doors = 0;
+    let mut shut = std::collections::BTreeSet::new();
+    for (map, map_areas) in areas["maps"].as_object().unwrap() {
+        for placed in map_areas["server_placeables"].as_array().unwrap() {
+            let runs_door = ["overrides", "extra"]
+                .iter()
+                .filter_map(|list| placed["script"][list].as_array())
+                .flatten()
+                .any(|binding| binding["graph"] == 0x0D32);
+            if !runs_door || placed["posed"] != true {
+                continue;
+            }
+            let definition = placed["definition"].as_str().unwrap();
+            let model = match placed["model_look"].as_str() {
+                Some(look) => format!("{definition}/{look}"),
+                None => definition.to_owned(),
+            };
+            let moves = ["models", "query_models"]
+                .iter()
+                .filter_map(|table| areas[table][&model].as_array())
+                .flatten()
+                .any(|shape| shape["category"] == 0x1000 && shape["node"].is_number());
+            if !moves {
+                continue;
+            }
+            doors += 1;
+            let open = areas["door_animations"][definition]["open"]["tracks"].as_array();
+            if open.is_none_or(Vec::is_empty) {
+                shut.insert((map.clone(), definition.to_owned()));
+            }
+        }
+    }
+    assert!(doors > 100, "{doors} doors");
+    assert!(shut.is_empty(), "doors without an open clip: {shut:?}");
+}

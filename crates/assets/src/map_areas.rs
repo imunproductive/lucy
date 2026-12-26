@@ -286,7 +286,8 @@ rotation, scale, translation relative to the parent), its idle clip's keys on th
 m_idleAnimation) and the loop's length in 30 fps frames (embedded STUAnimGameData_Animation \
 m_8E7A6FDE); its door animations: each definition with STU_496257B5 and animated shapes (whose \
 shapes then name their bone too): its model's skeleton and the keys of the clips its embedded \
-STU_7D00A73D plays for the aliases 0C8.0011 (open) and 0C8.0015 (close); its tagged entities: every entity placeable on \
+STU_7D00A73D plays for the aliases 0C8.0011 (open) and 0C8.0015 (close, null when that alias plays no \
+clip); its tagged entities: every entity placeable on \
 the loading list or with client id 0 that has target tags (STUTargetTagInstanceData.m_targetTags, then \
 its definition's STUTargetTagComponent.m_targetTags, each once), with its first identifier, \
 position and rotation x y z w; its entity_references: the same loading-list and server-owned \
@@ -871,8 +872,19 @@ fn placeable_shapes(
     } else {
         None
     };
-    let door = if posed && animated && idle.is_none() {
-        door_animation(install, definition, model)?
+    // Junkertown's gates have animated query meshes only: their hulls hang
+    // on no node.
+    let hangs = |part: &props::ModelPart| part.category == ANIMATED && part.node.is_some();
+    let door = if posed && idle.is_none() && (animated || query_parts.iter().any(hangs)) {
+        let door = door_animation(install, definition, model)?;
+        if door.is_none() {
+            eprintln!(
+                "door {}: model {} has animated shapes but no open clip; it stays shut",
+                guid_hex(definition),
+                guid_hex(model)
+            );
+        }
+        door
     } else {
         None
     };
@@ -913,7 +925,9 @@ fn placeable_shapes(
 /// has animated shapes): its model's skeleton and the keys of the clips
 /// its embedded animation game data plays for the open and the close
 /// alias ([`DOOR_ALIASES`]: the alias selector's node for the alias, its
-/// leaf's record, the record's clip); none when a part is missing.
+/// leaf's record, the record's clip); none without an open clip. The close
+/// alias's leaf may name no record (Gibraltar's `26B2`): that door is only
+/// ever put back to its rest pose, shut.
 fn door_animation(
     install: &Install,
     definition: u64,
@@ -956,9 +970,10 @@ fn door_animation(
             _ => None,
         }
     };
-    let (Some(open), Some(close)) = (clip(DOOR_ALIASES[0]), clip(DOOR_ALIASES[1])) else {
+    let Some(open) = clip(DOOR_ALIASES[0]) else {
         return Ok(None);
     };
+    let close = clip(DOOR_ALIASES[1]);
     let Some(skeleton) = Skeleton::read(&install.raw(model)?)
         .map_err(|reason| asset_error(format!("{}: {reason}", guid_hex(model))))?
     else {
@@ -968,7 +983,8 @@ fn door_animation(
         animation::read(&install.raw(clip)?)
             .map_err(|reason| asset_error(format!("{}: {reason}", guid_hex(clip))))
     };
-    let json = bot_animation::door_rig(&skeleton, &read(open)?, &read(close)?);
+    let close = close.map(read).transpose()?;
+    let json = bot_animation::door_rig(&skeleton, &read(open)?, close.as_ref());
     Ok(Some((skeleton, json)))
 }
 
@@ -1344,5 +1360,19 @@ mod tests {
             .map(|shape| shape["bone"].as_i64().unwrap())
             .collect();
         assert_eq!(bones, [2, 1]);
+    }
+
+    /// Gibraltar's `26B2` names no close clip: it still opens.
+    #[test]
+    #[ignore = "requires an Overwatch 1.74 install (LUCY_GAME_DIR)"]
+    fn a_door_without_a_close_clip_still_opens() {
+        let install = Install::open(&lucy_testkit::game_dir(), "enUS").unwrap();
+        let door = 0x0400_0000_0000_26B2;
+        let (model, _) = props::definition_query_shapes(&install, door, u16::MAX, None)
+            .unwrap()
+            .unwrap();
+        let (_, rig) = door_animation(&install, door, model).unwrap().unwrap();
+        assert!(!rig["open"]["tracks"].as_array().unwrap().is_empty());
+        assert!(rig["close"].is_null());
     }
 }
