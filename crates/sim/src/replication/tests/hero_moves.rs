@@ -515,6 +515,11 @@ impl ProjectileRoom {
             })
             .unwrap();
         deliver_projectiles(scene, combat, &mut [Some(world)], tick);
+        // Her messages reach the entities at the tick's end, as the
+        // server's router has them (her teleport's `003F` takes the beacon).
+        for message in world.take_messages() {
+            combat.spawned_mut().receive_message(&message);
+        }
     }
 
     /// Where the entity of the player's one projectile is.
@@ -545,11 +550,14 @@ fn sombras_translocator_takes_her_to_her_beacon_in_flight_and_at_rest() {
     for (flight, landed) in [(24, false), (80, true)] {
         let mut room = ProjectileRoom::new(Player::on_hanamura(SOMBRA, START, 0));
         room.step(press);
-        for _ in 1..flight {
+        for _ in 2..flight {
             room.step(Command::default());
         }
-        // The beacon as the last search before the press sees it.
-        let searched = room.projectile();
+        // The beacon as the last search before the press sees it: a tick
+        // lists the places before its flights go on, as the server's does,
+        // so a script sees the place of two frames before.
+        let searched = room.projectile().expect("the beacon is out");
+        room.step(Command::default());
         room.step(Command::default());
         let Some(beacon) = room.projectile() else {
             panic!(
@@ -573,10 +581,9 @@ fn sombras_translocator_takes_her_to_her_beacon_in_flight_and_at_rest() {
             );
         }
         let mut command = press;
-        let mut path = vec![(room.player.position(), searched)];
+        let mut path = Vec::new();
         let mut teleport_records = false;
         for _ in 0..60 {
-            // What her script sees in the frame.
             let beacon = room.projectile();
             room.step(command);
             teleport_records |= room.player.graph_state(0x0c19, 61)
@@ -600,11 +607,13 @@ fn sombras_translocator_takes_her_to_her_beacon_in_flight_and_at_rest() {
         else {
             panic!("landed {landed}: she stays: {path:?}");
         };
-        let (there, beacon) = (path[at].0, path[at - 1].1.expect("the beacon is out"));
-        // On the floor her capsule stands beside the beacon's 0.01 m.
-        let height = if landed { 0.011 } else { 1.0 / 1024.0 };
+        let (there, beacon) = (path[at].0, searched);
+        // The floor pushes the search's wider capsule up: her client's own
+        // search puts her at (24, 0.130000114, 4.984775066) for the landed
+        // beacon (`refs/evidence/PharahEmote/sombra-2`, 08, frame 13151).
+        let height = if landed { 0.130_000_114 } else { beacon[1] };
         assert!(
-            horizontal(there, beacon) < 1.0 / 1024.0 && (there[1] - beacon[1]).abs() < height,
+            horizontal(there, beacon) < 1.0 / 1024.0 && (there[1] - height).abs() < 1.0 / 1024.0,
             "landed {landed}, frame {at}: {there:?} for {beacon:?}: {path:?}"
         );
         assert!(teleport_records, "landed {landed}: no records for her");
