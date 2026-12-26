@@ -2463,21 +2463,106 @@ mod tests {
     use lucy_core::tick::FIRST_TICK;
 
     /// A player rides Watchpoint: Gibraltar's payload as his client did in
-    /// two sessions (`refs/evidence/ModeGraph5`, `escort1` and `platform1`),
-    /// at the speed each match drew: his place on the deck at distances
-    /// along the track, his client's numbers in steps of 1/1024 m. In the
-    /// first, from the track's start and with a stop on the climb at
-    /// 48.97 m, the probe's disc holds him (the centre ray finds no ground
-    /// where he will be a tick on), and he keeps his height up and down the
-    /// slopes. In the second the ray does, and he rides 11 steps higher up
-    /// the climb and 12 lower down the slope before it: the deck's way in a
-    /// tick. His velocity stays 0.
+    /// two sessions of 2026-12-23 (`refs/evidence/ModeGraph5`, `escort1` and
+    /// `platform1`): his places on the deck in steps of 1/1024 m, where the
+    /// client moved him by its own prediction. The servers of that day still
+    /// corrected him on slopes, and a corrected place is not the client's.
+    ///
+    /// In the first the probe's disc holds him (the centre ray finds no
+    /// ground where he will be a tick on), and he keeps his place to the
+    /// step, down the slopes, up them and at the stop. The test compares
+    /// every tick of the stretches without an accepted correction
+    /// (`free.py`), by the server log's command frames:
+    /// - 4525 to 4853 (0.9 to 10.0 m) and 5210 to 5404 (19.9 to 25.3 m);
+    /// - 5999 to 6614 (41.8 m to the checkpoint, and standing there), but
+    ///   for 6258 to 6260, where the payload stops: corrected to 1142 high,
+    ///   the client had 1140 again a tick on;
+    /// - and one that was corrected throughout, 6656 to 6855 (the climb from
+    ///   50.1 to 55.7 m): the server put him at (-4, 1152, -2804) each tick,
+    ///   and the client predicted (-4, 1140, -2810) from it on all 200.
+    ///
+    /// Left out are his landing (corrected at 4512 to 4522), 34 m (5542 to
+    /// 5967) and 57.5 m (6617 on): there his place carries the server's.
+    ///
+    /// Each ride starts with him put down on his place, to the step, while
+    /// the payload stands; nothing after that is fitted. He is put down on the world's grid, which lies turned to the
+    /// deck's and hasn't every place on it: at 5209, where the second
+    /// stretch begins, the nearest is a step beside, so it starts at 5210.
+    ///
+    /// The payload stands each tick where it stood in the match, which it
+    /// crossed in whole milliseconds (`setoff.py`): it set off 76 ms, 4.75
+    /// ticks, after frame 4487, in which he was put over the deck (his first
+    /// falling place is 4488's).
+    ///
+    /// In the second the ray holds him, and he rides 11 steps higher up the
+    /// climb and 12 lower down the slope before it: the deck's way in a
+    /// tick. He is compared at six distances of one ride, which lie in
+    /// stretches without a correction as well (from frame 5111, 7.27 m). His
+    /// velocity stays 0 in both.
     #[test]
     #[ignore = "requires the derived 104319 data and the install"]
     fn a_player_rides_the_payload_as_his_client_did() {
         use lucy_content::maps::MapCatalog;
 
         const TICK: f64 = 0.016;
+        /// The first match's speed, and where its checkpoint held the
+        /// payload.
+        const SPEED: f64 = 1.733_25;
+        const STOP: f64 = 48.974_77;
+        /// From which command frame on the payload was how many milliseconds
+        /// ahead of its even way.
+        const AHEAD: [(u32, i32); 35] = [
+            (4582, -1),
+            (4695, 0),
+            (4707, -1),
+            (4720, 0),
+            (4726, -1),
+            (4744, 0),
+            (4754, -1),
+            (4794, 0),
+            (4807, -1),
+            (4814, 0),
+            (4824, 1),
+            (4825, 0),
+            (4885, -1),
+            (4889, 0),
+            (4906, -1),
+            (4915, 0),
+            (4932, -1),
+            (4942, 0),
+            (4955, -1),
+            (4966, 0),
+            (4978, -1),
+            (4991, 0),
+            (5005, -1),
+            (5014, 0),
+            (5106, -1),
+            (5135, -2),
+            (5148, -3),
+            (5161, -4),
+            (5173, -5),
+            (5193, -6),
+            (5220, -7),
+            (5290, -8),
+            (5525, -7),
+            (6222, -8),
+            (6223, -7),
+        ];
+        let after = |milliseconds: i32| SPEED * f64::from(milliseconds) / 1000.0;
+        // To the checkpoint: it set off 76 ms after frame 4487.
+        let way = |frame: u32| {
+            let ahead = AHEAD
+                .iter()
+                .rev()
+                .find(|(from, _)| *from <= frame)
+                .map_or(0, |(_, ahead)| *ahead);
+            after((frame as i32 - 4487) * 16 - 76 + ahead).min(STOP)
+        };
+        // And past it.
+        let onwards = |frame: u32| {
+            STOP + after((frame as i32 - 6656) * 16 + if frame < 6679 { 662 } else { 661 })
+        };
+
         let runtime = lucy_testkit::runtime_dir();
         let assets = SceneAssets::load(&runtime)
             .unwrap()
@@ -2498,117 +2583,118 @@ mod tests {
                 .next()
                 .unwrap()
                 .placeable;
-        // The speed, where the payload stands and for how many ticks after he
-        // is put down (his feet there; none: over his place), where it stops
-        // for 2 s, and his places. In the first it sets off as he comes near
-        // it and catches him in his fall: its drone's body pushes him along,
-        // so he stands against it.
-        type Ride = (f64, f64, u32, [f32; 3], f64, &'static [(f64, [i32; 3])]);
-        let rides: [Ride; 2] = [
-            (
-                1.733_25,
-                0.0,
-                2,
-                [32.959_96, -0.705_078, -139.030_27],
-                48.97,
-                &[
-                    (3.0, [-4, 1138, -2809]),
-                    (18.0, [-4, 1138, -2809]),
-                    (22.5, [-4, 1140, -2809]),
-                    (34.0, [-4, 1140, -2813]),
-                    (45.0, [-4, 1140, -2810]),
-                    (48.97, [-4, 1140, -2810]),
-                    (54.0, [-4, 1140, -2810]),
-                    (57.5, [-4, 1140, -2809]),
-                ],
-            ),
-            (
-                1.558_06,
-                7.0,
-                60,
-                [0.0; 3],
-                0.0,
-                &[
-                    (13.0, [-7, 1136, -2635]),
-                    (22.0, [-7, 1140, -2635]),
-                    (29.7, [-7, 1128, -2633]),
-                    (45.0, [-7, 1140, -2636]),
-                    (52.0, [-7, 1151, -2631]),
-                    (55.0, [-7, 1151, -2631]),
-                ],
-            ),
-        ];
-        let mut rode = Vec::new();
-        for (speed, start, mut stands, feet, stop, places) in rides {
+        let local = |mover: &Mover| {
+            mover
+                .record()
+                .position
+                .map(|axis| (axis * 1024.0).round() as i32)
+        };
+        // Rest him on the standing payload's deck, `steps` from its node,
+        // and move it to the next of `distances` each tick: his place at
+        // each.
+        let ride = |steps: [i32; 3], distances: Vec<f64>| -> Vec<(f64, [i32; 3])> {
             let scene = assets.prepare(map.clone()).unwrap();
             let track =
                 Arc::clone(&map_areas::tracks(scene.map(), scene.server_placeables())[&payload]);
             let place = |distance: f64| {
                 map_areas::StatePlace::along(track.position(distance), track.direction(distance))
             };
-            let mut distance = start;
             let mut time = 1.0;
-            scene
-                .moving_bodies
-                .record_place(payload, time, place(distance));
-            scene.pose_moving_at(time as f32, time);
-            let feet = if feet == [0.0; 3] {
-                // 0.05 m over his place.
-                let [x, y, z] = place(distance)
-                    .frame()
-                    .place([-7.0, 1138.0, -2635.0].map(|step: f32| step / 1024.0));
-                [x, y + 0.05, z]
-            } else {
-                feet
-            };
-            let body = scene.heroes().get(SOLDIER).unwrap().body;
-            let mut mover = scene
-                .player_mover_at(body, 1, feet.map(f64::from), 0)
-                .unwrap();
-            let mut ridden = Vec::new();
-            let mut tick = 0;
-            while ridden.len() < places.len() {
-                tick += 1;
+            let start = place(distances[0]);
+            // For two ticks, so it has no speed from its spawn's place.
+            for _ in 0..2 {
                 time += TICK;
-                if stands > 0 {
-                    stands -= 1;
-                } else {
-                    let before = distance;
-                    distance += speed * TICK;
-                    if before < stop && stop <= distance {
-                        distance = stop;
-                        stands = 125;
-                    }
-                }
+                scene.moving_bodies.record_place(payload, time, start);
+                scene.pose_moving_at(time as f32, time);
+            }
+            let deck = scene
+                .contacts
+                .as_ref()
+                .unwrap()
+                .shapes()
+                .iter()
+                .filter_map(|shape| shape.platform())
+                .find(|platform| platform.entity == payload && platform.node == 2)
+                .unwrap();
+            let body = scene.heroes().get(SOLDIER).unwrap().body;
+            let tick = |mover: &mut Mover, frame: u32| {
+                let command = Command {
+                    frame,
+                    ..Command::default()
+                };
+                mover
+                    .step(scene.ground.triangles(), command, TICK, |_, _| {})
+                    .unwrap();
+            };
+            let on_deck = deck
+                .node_place
+                .place(steps.map(|step| step as f32 / 1024.0));
+            let feet = start.frame().place(on_deck).map(f64::from);
+            let mut mover = scene.player_mover_at(body, 1, feet, 0).unwrap();
+            tick(&mut mover, 100);
+            let mut ridden = Vec::new();
+            for (frame, distance) in (101..).zip(distances) {
+                time += TICK;
                 scene
                     .moving_bodies
                     .record_place(payload, time, place(distance));
                 scene.pose_moving_at(time as f32, time);
-                mover
-                    .step(
-                        scene.ground.triangles(),
-                        Command {
-                            frame: 101 + tick,
-                            ..Command::default()
-                        },
-                        TICK,
-                        |_, _| {},
-                    )
-                    .unwrap();
+                tick(&mut mover, frame);
                 let record = mover.record();
-                let local = record.position.map(|axis| (axis * 1024.0).round() as i32);
-                let (at, _) = places[ridden.len()];
-                if at <= distance && (at != stop || stands == 1) {
-                    ridden.push((at, local));
-                }
-                if distance > start + 1.0 {
-                    assert_eq!(record.parent.map(|parent| parent.entity), Some(payload));
-                    assert_eq!(record.velocity, [0.0; 3], "tick {tick}, {distance} m");
-                }
+                assert_eq!(
+                    (record.parent.map(|parent| parent.entity), record.velocity),
+                    (Some(payload), [0.0; 3]),
+                    "frame {frame}, {distance} m: {record:?}"
+                );
+                ridden.push((distance, local(&mover)));
             }
-            rode.push(ridden);
-        }
-        assert_eq!(rode, rides.map(|(.., places)| places.to_vec()));
+            ridden
+        };
+
+        let stretches = [
+            ([-4, 1138, -2809], (4525..=4853).map(way).collect()),
+            ([-4, 1140, -2809], (5210..=5404).map(way).collect()),
+            ([-4, 1140, -2810], (5999..=6614).map(way).collect()),
+            (
+                [-4, 1140, -2810],
+                (6656..=6855).map(onwards).collect::<Vec<_>>(),
+            ),
+        ];
+        let changes: Vec<Vec<_>> = stretches
+            .into_iter()
+            .map(|(steps, distances)| {
+                let mut ridden = ride(steps, distances);
+                ridden.dedup_by_key(|(_, local)| *local);
+                ridden
+            })
+            .collect();
+        assert_eq!(
+            changes,
+            [
+                vec![(way(4525), [-4, 1138, -2809])],
+                vec![(way(5210), [-4, 1140, -2809])],
+                vec![(way(5999), [-4, 1140, -2810])],
+                vec![(onwards(6656), [-4, 1140, -2810])],
+            ]
+        );
+
+        let places = [
+            (13.0, [-7, 1136, -2635]),
+            (22.0, [-7, 1140, -2635]),
+            (29.7, [-7, 1128, -2633]),
+            (45.0, [-7, 1140, -2636]),
+            (52.0, [-7, 1151, -2631]),
+            (55.0, [-7, 1151, -2631]),
+        ];
+        let distances = (0..2000).map(|tick| 7.273 + f64::from(tick) * 1.558_06 * TICK);
+        let ridden = ride([-7, 1138, -2635], distances.collect());
+        assert_eq!(
+            places.map(|(at, _)| {
+                let (_, local) = ridden.iter().find(|(distance, _)| at <= *distance).unwrap();
+                (at, *local)
+            }),
+            places
+        );
     }
 
     /// The mode graph's tag queries find the map's tagged placeables: on
