@@ -5,6 +5,7 @@
 pub mod ai_definitions;
 pub mod anim_lengths;
 pub mod bot;
+pub mod client;
 pub mod codecs;
 pub mod controller;
 pub mod expr;

@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 from tools import paths
+from tools.gpugame import process_paths
 from tools.owdbg import win32 as w
 from tools.owdbg.game import (STATE_ITEMS, USER_STATE, _GameLock, capture, error_box, find_window, post_click,
                               post_key)
@@ -115,26 +116,37 @@ def _terminate(pids, wait):
 
 
 class MatchWatch:
-    """Reads the server's log for the player's leaving the match. After a leave without a new match for `limit`
-    seconds the session is idle in the menu: its script would wait there for nothing and keep the game lock
-    (2026-12-22: four survey runs, one for 7 minutes)."""
+    """Reads the server's log for a player who sits in the menu, where his session's script would wait for nothing
+    and keep the game lock: he left the match and no new one came for `limit` seconds (2026-12-22: four survey
+    runs, one for 7 minutes), the server can't open his `--workshop` script's match, or, with such a script
+    (`workshop`), no match came within `limit` seconds of his login (2026-12-23: two runs whose map the server
+    hadn't read)."""
     EVENT = re.compile(rb"\[MM\] Match found|\[game\] match [0-9A-F]+: (.+?) (left\b.*|is sent home\b.*)")
+    NO_MATCH = re.compile(rb"\[WS\] .*(no map of its modes plays here)")
 
-    def __init__(self, account, limit):
-        self.account, self.limit = account.encode(), limit
+    def __init__(self, account, limit, workshop=False):
+        self.account, self.limit, self.workshop = account.encode(), limit, workshop
         self.tail, self.left = b"", None
 
     def feed(self, data, now):
-        """New log bytes at `now` (seconds); returns why the player left once he has been out for `limit`."""
+        """New log bytes at `now` (seconds); returns why the player is out of a match once the session should end."""
         lines = (self.tail + data).split(b"\n")
         self.tail = lines.pop()
         for line in lines:
+            refused = self.NO_MATCH.search(line)
+            if refused:
+                return f"got no match: {refused[1].decode()}"
             event = self.EVENT.search(line)
             if event and event[1] is None:
-                self.left = None
+                self.left, self.workshop = None, False
             elif event and event[1] == self.account and self.left is None:
                 self.left = now, event[2].decode("utf-8", "replace").strip()
         return self.left[1] if self.left and now - self.left[0] >= self.limit else None
+
+    def logged_in(self, now):
+        """The player logged in at `now`: the Workshop script's match is due."""
+        if self.workshop and self.left is None:
+            self.left = now, "got no match after his login"
 
 
 LUCY_EXE = Path(os.environ.get("LUCY_BIN", paths.LUCY_EXE))
@@ -179,7 +191,8 @@ class Session:
         at its end; False when the caller holds it already (as `owner`, else the session refuses). play_args: more
         `lucy play` options, e.g.
         ("--workshop", FILE). menu_limit: seconds in the menu after leaving a match (dropped by the server, or the
-        client left) before the session ends its game, so the script's next probe call fails and the locks are
+        client left) or, with a --workshop script, after the login without a match (at once when the server says it
+        can't open one) before the session ends its game, so the script's next probe call fails and the locks are
         freed; None for a session that a person plays or that works in the menus."""
         self.seed_state = Path(seed_state) if seed_state else USER_STATE
         self.rust_log = rust_log
@@ -197,6 +210,7 @@ class Session:
         self.game_args = list(game_args)
         self.play_args = list(play_args)
         self._hero_select = None
+        self._logged_in = None
         self.timeout = timeout
         self.menu_limit = menu_limit
         self.match_lost = None
@@ -243,16 +257,33 @@ class Session:
             raise RuntimeError(f"the client was out of the match: {self.match_lost}") from exc[1]
         return False
 
+    def _reporters(self, name="*"):
+        """The PIDs of the install's own error reporter (its ErrorReporting folder: CrashMailer_64.exe, which runs
+        beside every game, and BlizzardError.exe, the window after a crash)."""
+        folder = self.game.resolve().parent / "ErrorReporting"
+        return [pid for pid, path in process_paths()
+                if Path(path).match(name) and Path(path).is_relative_to(folder)]
+
     def _watch_match(self):
-        """Ends the game once the player has been out of the match for `menu_limit` (a thread)."""
-        watch = MatchWatch(self.account, self.menu_limit)
+        """Ends the game once the player has been out of the match for `menu_limit`, or it crashed (a thread)."""
+        watch = MatchWatch(self.account, self.menu_limit, workshop="--workshop" in self.play_args)
         with open(self.state / "play.log", "rb") as log:
             while not self._closing.wait(2.0):
+                if self._logged_in is not None:
+                    watch.logged_in(self._logged_in)
+                window = self._reporters("BlizzardError.exe")
+                if window:
+                    # The window waits for a click, on the user's screen. The client has written its files by then.
+                    self.match_lost = (f"crashed: see Documents/Overwatch/Logs/errors/*_{self.pid}_*"
+                                       "_ErrorLog.txt and _Minidump.dmp")
+                    self.log(f"[owprobe] the client {self.match_lost}")
+                    _terminate([*window, self.pid], wait=30.0)
+                    return
                 why = watch.feed(log.read(), time.monotonic())
                 if why:
                     self.match_lost = why
-                    self.log(f"[owprobe] the player {why}; no new match for {self.menu_limit:.0f} s: "
-                             "ending the game")
+                    self.log(f"[owprobe] the player {why}; he is in the menu: ending the game (see "
+                             f"{self.state / 'play.log'})")
                     _terminate([self.pid], wait=30.0)
                     return
 
@@ -419,6 +450,7 @@ class Session:
             if pids:
                 self.log(f"[owprobe] game {sorted(pids)} stopped in {time.monotonic() - started:.1f} s"
                          + (f"; still running: {left}" if left else ""))
+            _terminate(self._reporters(), wait=5.0)
         if self.proc is not None and self.proc.poll() is None:
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(self.proc.pid)], capture_output=True)
             try:
@@ -493,6 +525,7 @@ class Session:
             relay += self.text("logs/relay.log")
             if "relay CONNECTED" in relay:
                 self.log(f"[owprobe] logged in (t={self.elapsed():.0f}s)")
+                self._logged_in = time.monotonic()
                 return
             px = self.pixel(LOGIN_PIXEL)
             if px and clicks < 8 and time.monotonic() > next_click:

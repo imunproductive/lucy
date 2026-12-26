@@ -498,6 +498,7 @@ fn entity_position_and_velocity_are_distinct() {
     world.velocities.insert(OTHER, [4.0, -5.0, 6.0]);
     for (class, vector, missing) in [
         ("STU_8CBDD81C", [1.0, 2.0, 3.0], Value::Null),
+        ("STU_0BA27A07", [1.0, 2.0, 3.0], Value::Null),
         ("STU_309B0570", [4.0, -5.0, 6.0], Value::Vector([0.0; 3])),
     ] {
         let config = query(class, "m_entity", var(1));
@@ -527,6 +528,46 @@ fn entity_position_and_velocity_are_distinct() {
     );
 }
 
+/// `STU_0165541D` and `STU_CF348C08` of a controller (0x7FF789CB6C30): the
+/// current body with the hero category 0x40000 (D.Va's mech), else the
+/// primary one with it (Junkrat while he drives his tire), else none.
+#[test]
+fn a_controllers_hero_body_is_the_current_one_only_if_it_is_a_hero() {
+    const CONTROLLER: u32 = 0xa000_0100;
+    struct Bodies([u64; 2]);
+    impl Context for Bodies {
+        fn owner(&mut self) -> Value {
+            Value::Entity(CONTROLLER)
+        }
+        fn related_entity(&mut self, relation: EntityRelation, entity: u32) -> Option<u32> {
+            assert_eq!(entity, CONTROLLER);
+            Some(match relation {
+                EntityRelation::CurrentBody => OTHER,
+                EntityRelation::PossessedBody => BODY,
+                EntityRelation::Controller => CONTROLLER,
+                relation => panic!("{relation:?}"),
+            })
+        }
+        fn entity_filter_flags(&mut self, entity: u32) -> Option<u64> {
+            Some(self.0[usize::from(entity == BODY)])
+        }
+    }
+    for class in ["STU_0165541D", "STU_CF348C08"] {
+        let config = query(class, "m_entity", json!({"$":"STU_B5A0CAF0"}));
+        for (current, primary, body) in [
+            (0x5_4041, 0x5_4041, OTHER),
+            (0x1_0000, 0x5_4041, BODY),
+            (0x1_0000, 0x1_0000, 0),
+        ] {
+            assert_eq!(
+                evaluate(&config, &mut Bodies([current, primary])),
+                Ok(Value::Entity(body)),
+                "{class}"
+            );
+        }
+    }
+}
+
 /// `driver.py` (2200A66D, 021D01CD, C8C4C20D): the aim, the direction
 /// along the ground and the heading in degrees, atan2(x, z); 66F3B89E the
 /// side axis of the body's world matrix (0x7FF789C2B5E0).
@@ -544,6 +585,7 @@ fn facing_natives_read_the_body_yaw_and_pitch() {
         panic!("the aim is a vector");
     };
     assert!((aim[0] - half).abs() < 1e-6 && (aim[1] + half).abs() < 1e-6 && aim[2].abs() < 1e-6);
+    assert_eq!(read("STU_2EDEE064", &mut world), Value::Vector(aim));
     let Value::Vector(flat) = read("STU_021D01CD", &mut world) else {
         panic!("the ground direction is a vector");
     };
@@ -559,6 +601,7 @@ fn facing_natives_read_the_body_yaw_and_pitch() {
         Value::Vector([0.0, 1.0, 0.0])
     );
     assert_eq!(read("STU_C8C4C20D", &mut world), Value::Float(90.0));
+    assert_eq!(read("STU_CC53F52B", &mut world), Value::Float(90.0));
     world.facing.insert(BODY, [-32768, 0]);
     assert_eq!(read("STU_C8C4C20D", &mut world), Value::Float(-180.0));
     world.facing.insert(BODY, [0, 0]);
@@ -567,6 +610,15 @@ fn facing_natives_read_the_body_yaw_and_pitch() {
     assert_eq!(
         evaluate(&query("STU_C8C4C20D", "m_entity", var(1)), &mut world),
         Err(EvalError::UnsupportedConfig("STU_C8C4C20D".into()))
+    );
+    world.variables.insert(1, Value::Entity(0));
+    assert_eq!(
+        evaluate(&query("STU_CC53F52B", "m_entity", var(1)), &mut world),
+        Ok(Value::Float(0.0))
+    );
+    assert_eq!(
+        evaluate(&query("STU_0F9E2904", "m_81A364DE", var(1)), &mut world),
+        Ok(Value::Vector([0.0; 3]))
     );
 }
 
@@ -597,6 +649,11 @@ fn canonical_entity_preserves_live_ids_and_reports_unknown_context() {
         }
     }
     assert_eq!(evaluate(&config, &mut Gone), Ok(Value::Entity(0)));
+    // The place of a projectile that is gone is zero, not unknown.
+    assert_eq!(
+        evaluate(&query("STU_0F9E2904", "m_81A364DE", var(1)), &mut Gone),
+        Ok(Value::Vector([0.0; 3]))
+    );
 }
 
 #[test]
@@ -1632,9 +1689,9 @@ fn eye_points_resolve_dynamic_entities_without_reconstructing_the_eye() {
     }
 }
 
-/// `STU_BD2D717B` walks the participant list: both selector bytes read
-/// each participant's body (component 44 `+0xD0` and `+0xD8`, which hold
-/// the one body a Lucy participant has), never its controller.
+/// `STU_BD2D717B` walks the participant list: selector byte 0 reads each
+/// participant's current body, 1 his primary one (component 44 `+0xD0` and
+/// `+0xD8`), neither his controller.
 #[test]
 fn the_participant_selector_reads_each_participants_body() {
     struct Participants(Option<Vec<u32>>);
@@ -1645,18 +1702,22 @@ fn the_participant_selector_reads_each_participants_body() {
         fn owner(&mut self) -> Value {
             Value::Entity(BODY)
         }
-        fn participant_bodies(&mut self) -> Option<Vec<u32>> {
-            self.0.clone()
+        fn participant_bodies(&mut self, primary: bool) -> Option<Vec<u32>> {
+            let mut bodies = self.0.clone()?;
+            if primary && !bodies.is_empty() {
+                bodies[0] = UNKNOWN;
+            }
+            Some(bodies)
         }
     }
     let selector = |byte: u64| json!({"$":"STU_BD2D717B","m_B257A3A4":byte,"m_EE729DCB":0});
     let unsupported = || Err(EvalError::UnsupportedConfig("STU_BD2D717B".into()));
     let mut world = Participants(Some(vec![OTHER, BODY]));
-    for byte in [0, 1] {
+    for (byte, first) in [(0, OTHER), (1, UNKNOWN)] {
         assert_eq!(
             evaluate(&selector(byte), &mut world),
             Ok(Value::Array(vec![
-                Value::Entity(OTHER),
+                Value::Entity(first),
                 Value::Entity(BODY)
             ]))
         );

@@ -88,6 +88,37 @@ impl<'graph, 'world, 'machine, W: World + ?Sized> Vm<'graph, 'world, 'machine, W
         true
     }
 
+    /// Native C5DC30 (begin C53AF0, update C53F00, slot15 C53F10) writes
+    /// the evaluated float to the evaluated target's mover `+0xD30`.
+    /// End C53B50 resolves the target again and writes zero, without
+    /// reading either float config (`m_D94084AF` is not an end value).
+    pub(super) fn apply_eye_offset(&mut self, key: StateKey, node: &Node, ending: bool) {
+        let site = self.site(key.instance, node);
+        let watcher = (!ending).then_some(key);
+        let Some(Value::Entity(target)) =
+            self.evaluate(key.instance, node, field(&node.fields, "m_target"), watcher)
+        else {
+            self.report(site, Issue::UnsupportedField("eye offset target"));
+            return;
+        };
+        let offset = if ending {
+            0.0
+        } else {
+            let Some(value) = self.evaluate(
+                key.instance,
+                node,
+                field(&node.fields, "m_F35B6FEA"),
+                watcher,
+            ) else {
+                return;
+            };
+            f64::from(expr::to_float(&value) as f32)
+        };
+        if !self.world.set_eye_offset(site, target, offset) {
+            self.report(site, Issue::UnsupportedField("eye offset mover"));
+        }
+    }
+
     pub(super) fn has_no_ai_control_target(&mut self, id: u16, node: &Node) -> bool {
         let site = self.site(id, node);
         node.is_networked()

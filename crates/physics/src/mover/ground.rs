@@ -11,7 +11,9 @@
 //! (0x7FF789B49610: 0.015 m high, the first at +z, each turned by float32
 //! sin/cos of 2 pi / count) is swept along the same segment (0x7FF789B4953D,
 //! disc setup 0x7FF789B49515; the circle shrinks with body scale down to 0.35,
-//! 0x7FF78B522748). The probe's ground test uses its own float32 cosf
+//! 0x7FF78B522748). On a moving platform the ray stands where the feet will
+//! be a tick on (`dt · p`, 0x7FF789B48E8B); the disc and the point it gives
+//! stay at the feet (0x7FF789B495BA). The probe's ground test uses its own float32 cosf
 //! (0x7FF789ACEE40). A mesh hit takes the face normal of the nearest triangle
 //! within 0.05 m (0x7FF789B506E0, slack 1.19e-5 at 0x7FF78B50B054; the face
 //! normal stays in the mesh's frame, so a turned prop's is not turned back).
@@ -62,6 +64,8 @@ pub struct GroundProbe {
 #[derive(Clone, Copy)]
 pub struct ProbePose {
     pub feet: [f64; 3],
+    /// Where the centre ray goes from the feet: the platform's way in a tick.
+    pub shift: [f64; 3],
     pub velocity: [f64; 3],
     pub spring: f32,
     pub crouched: bool,
@@ -155,7 +159,16 @@ impl GroundProbe {
                 .min(top_speed(settings, pose.crouched));
             reach = settings.step_down.max(self.slope_tan * dt * speed * 1.1);
         }
-        let (hit, shape) = ground_ray(rays, world, x, z, top, y - reach, category);
+        let [sx, sy, sz] = pose.shift;
+        let (hit, shape) = ground_ray(
+            rays,
+            world,
+            x + sx,
+            z + sz,
+            top + sy,
+            y + sy - reach,
+            category,
+        );
         let mut result = ProbeResult {
             ground: None,
             non_ground_under: hit.is_some_and(|hit| hit.surface & NOT_GROUND != 0),
@@ -496,6 +509,7 @@ mod tests {
         body.set_peers([peer]);
         let pose = ProbePose {
             feet: [0.0, 3.0, 0.0],
+            shift: [0.0; 3],
             velocity: [0.0; 3],
             spring: 0.0,
             crouched: false,
@@ -564,6 +578,7 @@ mod tests {
             .unwrap();
             let pose = ProbePose {
                 feet: [x, 0.125, 1.0],
+                shift: [0.0; 3],
                 velocity: [0.0; 3],
                 spring: 0.0,
                 crouched: false,
@@ -609,6 +624,7 @@ mod tests {
                 + [-0.25, -0.046875, 0.0, 0.0625, 0.25, 0.375, 0.875][(n % 7) as usize];
             let pose = ProbePose {
                 feet: [x, y, z],
+                shift: [0.0; 3],
                 velocity: [
                     f64::from(n % 19 - 9) / 2.0,
                     f64::from(n % 13 - 6) / 2.0,

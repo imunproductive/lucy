@@ -126,6 +126,9 @@ fn successful_probe_input_latches_before_scope_end_but_cancel_does_not() {
         fn map_mask(&self, _: Option<u64>) -> u16 {
             u16::MAX
         }
+        fn body_mask(&self, _: Option<u64>) -> u16 {
+            u16::MAX
+        }
         fn placement_cast(
             &self,
             _: &super::super::placement::PlacementCast<'_>,

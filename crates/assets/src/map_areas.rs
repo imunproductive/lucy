@@ -121,7 +121,7 @@ use crate::{
     },
     guid_hex,
     hitboxes::Skeleton,
-    map_chunk::{COLLISION, StuV1, areas, chunk_kind, guid_of, name_index, short},
+    map_chunk::{Area, COLLISION, StuV1, areas, chunk_kind, guid_of, name_index, short},
     props::{self, Shape},
 };
 
@@ -268,7 +268,10 @@ path: speed (+0x18), mode (+0x1C), offset (+0x20), pause (+0x24), orient (u8 +0x
 the first waypoint m_6545E9B3, each STUWaypointInstanceData's cubic coefficients a, b, c, d from +0x10 \
 while its next waypoint, m_2D9F5A0A at +0x80, has a next) and rotations (each waypoint's, the last's \
 too); when its definition has STU_FBBC6291 and any of STU_E272A026, STU_6235CCE1, STU_496257B5, \
-STUMirroredIdleAnimComponent or STU_66A032BC, platform: STU_FBBC6291 m_2F528438 (1 without it); its \
+STUMirroredIdleAnimComponent or STU_66A032BC, platform: STU_FBBC6291 m_2F528438 (1 without it); when its \
+STUParametricMovementComponentInstanceData names a waypoint of the map (m_destination: a payload, a lift), \
+track: from there along the links each STUWaypointInstanceData's placeable, position, cubic coefficients \
+a, b, c to the next, stored length and barrier flag; its \
 models: each such definition's shapes in model space with the \
 category the client files each under (0x1000 for a state_placed definition's category 1 shapes) \
 (meshes: holder mask, vertices, triangles as corners, wings, \
@@ -283,7 +286,8 @@ rotation, scale, translation relative to the parent), its idle clip's keys on th
 m_idleAnimation) and the loop's length in 30 fps frames (embedded STUAnimGameData_Animation \
 m_8E7A6FDE); its door animations: each definition with STU_496257B5 and animated shapes (whose \
 shapes then name their bone too): its model's skeleton and the keys of the clips its embedded \
-STU_7D00A73D plays for the aliases 0C8.0011 (open) and 0C8.0015 (close); its tagged entities: every entity placeable on \
+STU_7D00A73D plays for the aliases 0C8.0011 (open) and 0C8.0015 (close, null when that alias plays no \
+clip); its tagged entities: every entity placeable on \
 the loading list or with client id 0 that has target tags (STUTargetTagInstanceData.m_targetTags, then \
 its definition's STUTargetTagComponent.m_targetTags, each once), with its first identifier, \
 position and rotation x y z w; its entity_references: the same loading-list and server-owned \
@@ -322,7 +326,17 @@ pub(crate) fn derive(install: &Install, _out: &Path) -> Result<Vec<Output>> {
             Ok((base, entities)) => (
                 damage_areas(&data, base, &entities)
                     .map_err(|error| asset_error(format!("map {map:X}: {error}")))?,
-                server_placeables(install, &mut components, &mut models, base, &entities)
+                areas(&data)
+                    .and_then(|areas| {
+                        server_placeables(
+                            install,
+                            &mut components,
+                            &mut models,
+                            base,
+                            &entities,
+                            &areas,
+                        )
+                    })
                     .map_err(|error| asset_error(format!("map {map:X}: {error}")))?,
                 tagged(&components, base, &entities),
                 entity_references(&components, base, &entities),
@@ -593,6 +607,7 @@ fn server_placeables(
     models: &mut Models,
     base: usize,
     entities: &[Placed<'_>],
+    areas: &HashMap<[u8; 16], Area>,
 ) -> Result<Vec<Json>> {
     components.load(
         install,
@@ -654,6 +669,16 @@ fn server_placeables(
         if let Some(script) = placed_script(&placed.instances) {
             entry.insert("script".into(), script);
         }
+        // The area its graphs test bodies against (`STU_73E1C5F0`), named
+        // as a spawn room's is. One that isn't boxes only is left out, so
+        // the test stays unsupported.
+        if let Some(boxes) = instance(placed, TARGET_TAG_DATA)
+            .and_then(|(stu, root)| stu.uuid(root + TARGET_AREA))
+            .and_then(|area| areas.get(&area))
+            .and_then(|area| area.only_boxes("its area").ok())
+        {
+            entry.insert("boxes".into(), json!(boxes));
+        }
         if moving {
             entry.insert("moving".into(), json!(true));
             if let Some((stu, root)) = instance(placed, IDLE_START_DATA) {
@@ -671,8 +696,7 @@ fn server_placeables(
         }
         if state_placed {
             entry.insert("state_placed".into(), json!(true));
-            if !posed && let Some(track) = crate::objectives::placed_track(placed, base, entities)?
-            {
+            if let Some(track) = crate::objectives::placed_track(placed, base, entities)? {
                 entry.insert("track".into(), track);
             }
         }
@@ -848,8 +872,19 @@ fn placeable_shapes(
     } else {
         None
     };
-    let door = if posed && animated && idle.is_none() {
-        door_animation(install, definition, model)?
+    // Junkertown's gates have animated query meshes only: their hulls hang
+    // on no node.
+    let hangs = |part: &props::ModelPart| part.category == ANIMATED && part.node.is_some();
+    let door = if posed && idle.is_none() && (animated || query_parts.iter().any(hangs)) {
+        let door = door_animation(install, definition, model)?;
+        if door.is_none() {
+            eprintln!(
+                "door {}: model {} has animated shapes but no open clip; it stays shut",
+                guid_hex(definition),
+                guid_hex(model)
+            );
+        }
+        door
     } else {
         None
     };
@@ -890,7 +925,9 @@ fn placeable_shapes(
 /// has animated shapes): its model's skeleton and the keys of the clips
 /// its embedded animation game data plays for the open and the close
 /// alias ([`DOOR_ALIASES`]: the alias selector's node for the alias, its
-/// leaf's record, the record's clip); none when a part is missing.
+/// leaf's record, the record's clip); none without an open clip. The close
+/// alias's leaf may name no record (Gibraltar's `26B2`): that door is only
+/// ever put back to its rest pose, shut.
 fn door_animation(
     install: &Install,
     definition: u64,
@@ -933,9 +970,10 @@ fn door_animation(
             _ => None,
         }
     };
-    let (Some(open), Some(close)) = (clip(DOOR_ALIASES[0]), clip(DOOR_ALIASES[1])) else {
+    let Some(open) = clip(DOOR_ALIASES[0]) else {
         return Ok(None);
     };
+    let close = clip(DOOR_ALIASES[1]);
     let Some(skeleton) = Skeleton::read(&install.raw(model)?)
         .map_err(|reason| asset_error(format!("{}: {reason}", guid_hex(model))))?
     else {
@@ -945,7 +983,8 @@ fn door_animation(
         animation::read(&install.raw(clip)?)
             .map_err(|reason| asset_error(format!("{}: {reason}", guid_hex(clip))))
     };
-    let json = bot_animation::door_rig(&skeleton, &read(open)?, &read(close)?);
+    let close = close.map(read).transpose()?;
+    let json = bot_animation::door_rig(&skeleton, &read(open)?, close.as_ref());
     Ok(Some((skeleton, json)))
 }
 
@@ -1321,5 +1360,19 @@ mod tests {
             .map(|shape| shape["bone"].as_i64().unwrap())
             .collect();
         assert_eq!(bones, [2, 1]);
+    }
+
+    /// Gibraltar's `26B2` names no close clip: it still opens.
+    #[test]
+    #[ignore = "requires an Overwatch 1.74 install (LUCY_GAME_DIR)"]
+    fn a_door_without_a_close_clip_still_opens() {
+        let install = Install::open(&lucy_testkit::game_dir(), "enUS").unwrap();
+        let door = 0x0400_0000_0000_26B2;
+        let (model, _) = props::definition_query_shapes(&install, door, u16::MAX, None)
+            .unwrap()
+            .unwrap();
+        let (_, rig) = door_animation(&install, door, model).unwrap().unwrap();
+        assert!(!rig["open"]["tracks"].as_array().unwrap().is_empty());
+        assert!(rig["close"].is_null());
     }
 }

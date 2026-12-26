@@ -149,6 +149,7 @@ fn hit(body: u32, amount: f64) -> PlayerHit {
         body,
         shooter: Shooter {
             source: 0xa000_0201,
+            owner: Some(0xa000_0200),
             team: 1,
             bot: false,
         },
@@ -560,6 +561,7 @@ fn blasted(
     };
     let enemy = Shooter {
         source: 0xa000_0201,
+        owner: Some(0xa000_0200),
         team: 1,
         bot: false,
     };
@@ -990,6 +992,98 @@ fn a_fall_after_an_enemys_knock_is_the_enemys_kill() {
     );
 }
 
+/// A retired source has no world or body membership to look up. Its
+/// captured participant still receives damage and later elimination credit.
+#[test]
+#[ignore = "requires a derived 104319 Practice Range pack"]
+fn damage_from_a_retired_body_keeps_participant_credit() {
+    const ATTACKER: u32 = 0xa000_0200;
+    const RETIRED_BODY: u32 = 0x9012_3456;
+    let scene = scene();
+    let card = PlayerCard::default();
+    let viewer = viewer(&card);
+    let mut world = spawned(&scene, &viewer);
+    place(&mut world, &scene, outside(&scene), 0);
+    world.area_step(&scene, &viewer);
+    let body = world.current_body().unwrap();
+    let (mut stats, mut attacker_stats) = (PlayerStats::default(), PlayerStats::default());
+    let at = Duration::from_secs(5);
+    let mut damage = hit(body, 1.0);
+    damage.shooter = Shooter {
+        source: RETIRED_BODY,
+        owner: Some(ATTACKER),
+        team: 1,
+        bot: false,
+    };
+    let (_, events) = apply_player_hits(
+        &scene,
+        vec![damage],
+        &mut [
+            CombatPlayer {
+                entity: OWNER,
+                world: Some(&mut world),
+                stats: &mut stats,
+            },
+            CombatPlayer {
+                entity: ATTACKER,
+                world: None,
+                stats: &mut attacker_stats,
+            },
+        ],
+        FIRST_TICK,
+        at,
+    );
+    assert!(matches!(
+        events.as_slice(),
+        [PlayerEvent::Damage {
+            attacker: Some(ATTACKER),
+            dealt: 1.0,
+            killed: false,
+            ..
+        }]
+    ));
+    assert_eq!(attacker_stats.value(scene.board_stats().hero_damage), 1.0);
+    assert_eq!(world.recent_attackers(body, at), [ATTACKER]);
+
+    // A later self-kill has no enemy final blow, but credits the recorded
+    // participant's recent damage even though its source body is absent.
+    damage.amount = ENVIRONMENT_DAMAGE;
+    damage.shooter = Shooter {
+        source: body,
+        owner: Some(OWNER),
+        team: 0,
+        bot: false,
+    };
+    let (notices, _) = apply_player_hits(
+        &scene,
+        vec![damage],
+        &mut [
+            CombatPlayer {
+                entity: OWNER,
+                world: Some(&mut world),
+                stats: &mut stats,
+            },
+            CombatPlayer {
+                entity: ATTACKER,
+                world: None,
+                stats: &mut attacker_stats,
+            },
+        ],
+        FIRST_TICK + 1,
+        at + Duration::from_millis(16),
+    );
+    assert!(world.body_dead());
+    assert_eq!(attacker_stats.value(scene.board_stats().eliminations), 1.0);
+    assert_eq!(attacker_stats.value(FINAL_BLOWS), 0.0);
+    assert_eq!(
+        notices[0],
+        [CombatNotice::Death {
+            source: body,
+            killed_by: false
+        }]
+    );
+}
+
 /// Watchpoint: Gibraltar has no damage areas and no catch floor: a body that
 /// falls off it dies when its capsule centre enters one of its kill volumes,
 /// 4 m slabs a few metres below its lowest floor. The safety net, 20 m under
@@ -1268,9 +1362,9 @@ fn the_server_placeables_follow_the_player_and_the_mode() {
 /// Escort, and in Assault Volskaya's 159 less the 8 whose identifier
 /// `2962` only modes `1D`, `1E`, `59` and `70` list (its four `00F6`
 /// barriers, 1100 among them, and four `0D73` frames). Component-28 creates
-/// carry their placement at frame 0, including the lift and shape-less robot.
-/// Collision doors do so only when their own mode graph controls them:
-/// Assault's `0F4A` runs, while Escort still uses the Rust flow stand-in.
+/// carry their placement at frame 0, including the lift, the shape-less
+/// robot and Rialto's payload 1629; so do the collision doors (`0D32`),
+/// which their own mode graph controls: `0F4A` runs both modes.
 #[test]
 #[ignore = "requires a derived 104319 pack and the install (Rialto's and Volskaya's collision)"]
 fn rialto_and_volskaya_get_their_server_placeables() {
@@ -1290,12 +1384,7 @@ fn rialto_and_volskaya_get_their_server_placeables() {
         let loading = map.placeables.len();
         let scene = assets.prepare(map).unwrap();
         let runner = ModeRunner::start(&scene, 0, Vec::new());
-        assert_eq!(
-            runner.holds_rooms(),
-            name == "Assault",
-            "{:?}",
-            runner.gaps()
-        );
+        assert!(runner.holds_rooms(), "{name}: {:?}", runner.gaps());
         let creates: Vec<(u32, Option<Box<Movement>>)> = scene
             .initial_world(&viewer(&card))
             .unwrap()
@@ -1316,7 +1405,9 @@ fn rialto_and_volskaya_get_their_server_placeables() {
         let expected: &[u32] = if name == "Assault" {
             &[437, 565, 574, 848, 1361, 1474, 1931, 1945]
         } else {
-            &[1629]
+            &[
+                354, 370, 404, 832, 1029, 1279, 1309, 1474, 1547, 1629, 1920, 1924,
+            ]
         };
         assert_eq!(
             placed.iter().map(|(entity, _)| *entity).collect::<Vec<_>>(),
@@ -1397,10 +1488,9 @@ fn the_selected_mode_runner_controls_collision_door_placement() {
             let own_graph = runner.as_ref().is_some_and(ModeRunner::holds_rooms);
             if !workshop {
                 match mode {
-                    ASSAULT | SKIRMISH => {
+                    ASSAULT | ESCORT | HYBRID | SKIRMISH => {
                         assert!(own_graph, "{name}: {:?}", runner.as_ref().unwrap().gaps())
                     }
-                    ESCORT | HYBRID => assert!(!own_graph, "{name} still runs on the flow"),
                     _ => {}
                 }
             }
@@ -1453,6 +1543,197 @@ fn the_selected_mode_runner_controls_collision_door_placement() {
             }
         }
     }
+}
+
+/// A door's doorway: the middle of its shut hulls, at the height of its
+/// place on the floor, its width and the way through it over the ground.
+struct Doorway {
+    placeable: u32,
+    centre: [f64; 3],
+    width: f64,
+    normal: [f64; 2],
+}
+
+/// The doorways of the doors (graph `0D32`) of the map `map` whose hulls
+/// hang on the model's animated nodes, and reach down to its floor (one of
+/// Junkertown's, `1CA8`, is a crane's load 8 m below its place).
+fn doorways(areas: &serde_json::Value, map: u64) -> Vec<Doorway> {
+    const DOOR: u64 = 0x0D32;
+    let axis = |value: &serde_json::Value| value.as_f64().unwrap();
+    let placed = &areas["maps"][format!("0x{map:016X}")]["server_placeables"];
+    let mut ways = Vec::new();
+    for door in placed.as_array().unwrap() {
+        let bindings = ["overrides", "extra"].map(|list| door["script"][list].as_array());
+        let runs_door = bindings
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|binding| binding["graph"] == DOOR);
+        let definition = door["definition"].as_str().unwrap();
+        let model = match door["model_look"].as_str() {
+            Some(look) => format!("{definition}/{look}"),
+            None => definition.to_owned(),
+        };
+        let Some(shapes) = areas["models"][&model].as_array().filter(|_| runs_door) else {
+            continue;
+        };
+        let mut low = [f64::INFINITY; 3];
+        let mut high = [f64::NEG_INFINITY; 3];
+        for vertex in shapes
+            .iter()
+            .filter(|shape| shape["category"] == 0x1000 && shape["node"].is_number())
+            .filter_map(|shape| shape["vertices"].as_array())
+            .flatten()
+        {
+            for (index, value) in vertex.as_array().unwrap().iter().enumerate() {
+                low[index] = low[index].min(axis(value));
+                high[index] = high[index].max(axis(value));
+            }
+        }
+        if low[0] > high[0] || low[1] > 1.0 || high[1] < 1.0 {
+            continue;
+        }
+        // The doors stand upright: a turn about the height alone.
+        let turn = 2.0 * axis(&door["rotation"][1]).atan2(axis(&door["rotation"][3]));
+        let (sin, cos) = turn.sin_cos();
+        let turned = |x: f64, z: f64| [x * cos + z * sin, z * cos - x * sin];
+        let [x, z] = turned((low[0] + high[0]) / 2.0, (low[2] + high[2]) / 2.0);
+        ways.push(Doorway {
+            placeable: door["placeable"].as_u64().unwrap() as u32,
+            centre: [
+                axis(&door["position"][0]) + x,
+                axis(&door["position"][1]),
+                axis(&door["position"][2]) + z,
+            ],
+            width: (high[0] - low[0]).max(high[2] - low[2]),
+            normal: if high[0] - low[0] < high[2] - low[2] {
+                turned(1.0, 0.0)
+            } else {
+                turned(0.0, 1.0)
+            },
+        });
+    }
+    ways
+}
+
+/// Every collision door of these maps (graph `0D32`) stops a hero while it
+/// is shut and lets him through once the mode's `0702` {`03C5` true} opened
+/// it, whichever spawn room or gate it is: a body walks straight at the
+/// doorway from either side, in its middle and a quarter of its width to
+/// each side. An open door must let through whom the doorway lets through
+/// without its door (before the mode places the doors): the map itself lets
+/// no one into King's Row's 787 from one side. Not every one is a door to
+/// walk through: King's Row's 1243 (`20A9`) is a road block 1.3 m high that
+/// sinks into the road, and starts sunk. The doorway is where the door's
+/// own hulls stand in the closed model; Junkertown's two gates (`1CA3`,
+/// `1E68`) have hulls on no node, which their clips don't move: they stand
+/// at the track's sides, open or shut.
+#[test]
+#[ignore = "requires a derived 104319 pack and the install (three maps' collision)"]
+fn an_open_door_lets_a_body_through_and_a_shut_one_stops_it() {
+    use crate::match_flow::{ESCORT, HYBRID};
+    use lucy_script::{mode::EVERY_ENTITY, wire::Value};
+    use lucy_wire::commands::Command;
+
+    const CLIP_SECONDS: f64 = 20.0;
+    let runtime = lucy_testkit::runtime_dir();
+    let assets = SceneAssets::load(&runtime)
+        .unwrap()
+        .with_collision_build(install_collision_build(lucy_testkit::game_dir()));
+    let catalog = lucy_content::maps::MapCatalog::load(runtime.join("data")).unwrap();
+    let areas = lucy_testkit::runtime_json("data/game_map_areas_174.json");
+    let mut wrong = Vec::new();
+    for (map, mode, name) in [
+        (0x0800_0000_0000_0184, ESCORT, "Gibraltar"),
+        (0x0800_0000_0000_00d4, HYBRID, "King's Row"),
+        (0x0800_0000_0000_0756, ESCORT, "Junkertown"),
+    ] {
+        let ways = doorways(&areas, map);
+        assert!(!ways.is_empty(), "{name}");
+        let map = catalog.game_map(map, mode, name, false, &[6, 6]).unwrap();
+        let mut scene = assets.prepare(map).unwrap();
+        let body = scene.heroes().get(SOLDIER).unwrap().body;
+        let walk = |scene: &PreparedScene, way: &Doorway, side: f64, across: f64| {
+            let [nx, nz] = way.normal.map(|axis| axis * side);
+            let from = [
+                way.centre[0] - 1.5 * nx + across * way.width * nz,
+                way.centre[1] + 0.1,
+                way.centre[2] - 1.5 * nz - across * way.width * nx,
+            ];
+            let yaw = (nx.atan2(nz) * 65_536.0 / std::f64::consts::TAU).round() as i32;
+            let mut mover = scene.player_mover_at(body, 1, from, yaw).unwrap();
+            for frame in 1..=60 {
+                let command = Command {
+                    frame,
+                    yaw,
+                    forward: 127,
+                    ..Command::default()
+                };
+                let mut poses = mover.pending_poses(command);
+                mover
+                    .step_pending(
+                        scene.movement_index(),
+                        &mut poses,
+                        0.016,
+                        usize::MAX,
+                        |_, _| {},
+                    )
+                    .unwrap();
+            }
+            let feet = mover.pose().position;
+            (feet[0] - way.centre[0]) * nx + (feet[2] - way.centre[2]) * nz
+        };
+        let sides = [1.0, -1.0];
+        let past = |scene: &PreparedScene, way: &Doorway, side: f64| {
+            [-0.25, 0.0, 0.25]
+                .map(|across| walk(scene, way, side, across))
+                .into_iter()
+                .fold(f64::NEG_INFINITY, f64::max)
+        };
+        let clear: Vec<_> = ways
+            .iter()
+            .map(|way| sides.map(|side| past(&scene, way, side) > 1.0))
+            .collect();
+        for (way, clear) in ways.iter().zip(&clear) {
+            assert!(
+                clear.contains(&true),
+                "{name}: no way through {}",
+                way.placeable
+            );
+        }
+        let mode = ModeRunner::start(&scene, 0, Vec::new());
+        assert!(mode.holds_rooms(), "{name}: {:?}", mode.gaps());
+        let mut reach = HeldReach::default();
+        let mut tick = 0;
+        for open in [false, true] {
+            let held = [GameMessage {
+                sender: lucy_wire::entity::GAME_MODE_ENTITY,
+                target: EVERY_ENTITY,
+                message: 0x0240_0000_0000_0702,
+                parameters: [(0x03C5, Value::Bool(open))].into_iter().collect(),
+            }];
+            for _ in 0..crate::ai::ticks(CLIP_SECONDS) {
+                tick += 1;
+                let (_, placed) = scene.message_recipients(tick);
+                deliver_held(&held, &mut reach, &mut [placed]);
+                scene.advance_placed(tick, &[]);
+            }
+            let (_, placed) = scene.message_recipients(tick);
+            deliver_held(&[], &mut reach, &mut [placed]);
+            for (way, clear) in ways.iter().zip(&clear) {
+                for (side, clear) in sides.into_iter().zip(clear) {
+                    let past = past(&scene, way, side);
+                    if (past > 1.0) != (open && *clear) {
+                        wrong.push(format!(
+                            "{name}: door {} at {:.1?}, open {open}, side {side}: {past:.2} m past it",
+                            way.placeable, way.centre
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// Zarya's Projected Barrier holds another's body Invincible from her own
@@ -1552,6 +1833,7 @@ fn direct_force_refuses_invulnerable_dead_and_replaced_player_bodies() {
     let body = world.current_body().unwrap();
     let by = Shooter {
         source: 0xa000_0201,
+        owner: Some(0xa000_0200),
         team: 1,
         bot: false,
     };

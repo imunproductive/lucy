@@ -571,19 +571,24 @@ impl ControllerFrames {
     ) -> Option<(u32, ControllerShows)> {
         use lucy_script::wire::read_full_head;
         assert!(chunk.part.is_none(), "a whole controller chunk");
-        assert_eq!(
-            chunk.bits().bits(3).unwrap(),
-            if chunk.first == 0 || chunk.owner_ack() {
-                2
-            } else {
-                6
-            },
-            "full/ACK header 2, sparse controller data header 6"
-        );
+        // Lead 0, owner 1, then the correction bit: off in the full frame
+        // and the acks, on in controller data, except in the frame that
+        // closes hero select (checked below).
+        let header = chunk.bits().bits(3).unwrap();
+        let plain = chunk.first == 0 || chunk.owner_ack();
+        if plain {
+            assert_eq!(header, 2, "a full frame or an ack corrects nothing");
+        } else {
+            assert!(matches!(header, 2 | 6), "header {header}");
+        }
         let last = chunk.first + chunk.span;
         if last <= self.last {
             return None;
         }
+        let before = (!plain).then(|| {
+            let head = self.head.as_ref().expect("a controller bootstrap");
+            (head.instances.clone(), self.current().0)
+        });
         let states_bits = |graph| {
             graphs
                 .graph(u32::from(graph))
@@ -600,12 +605,22 @@ impl ControllerFrames {
                 .expect("a sparse frame's head");
         }
         self.last = last;
-        let cmfd = self
-            .head
-            .as_ref()
-            .unwrap()
-            .command_frame
-            .expect("an owner controller frame");
+        let head = self.head.as_ref().unwrap();
+        let cmfd = head.command_frame.expect("an owner controller frame");
+        if let Some((instances, open)) = before {
+            // Without the bit the client applies the frame at the present
+            // and keeps its undo journal: only the close goes so
+            // (`lucy_sim::controller`), and only when it destroys no
+            // instance the journal may name (a crash at the client's next
+            // rollback). With the bit, the close's replay left the hero
+            // preview behind.
+            let clean_close = open && !self.current().0 && head.instances == instances;
+            assert_eq!(
+                header == 2,
+                clean_close,
+                "the correction bit off exactly in a close that keeps the instances"
+            );
+        }
         Some((cmfd, self.current()))
     }
 
@@ -1468,14 +1483,8 @@ fn exercise_prepared_world(fixture: PreparedFixture) {
                 assert!(*controller, "a sparse update only after the whole frame");
             }
             let mut bits = script.bits();
-            assert_eq!(
-                bits.bits(3).unwrap(),
-                if script.first == 0 || script.owner_ack() {
-                    2
-                } else {
-                    6
-                }
-            );
+            // `ControllerFrames::apply` checks the correction bit.
+            bits.bits(3).unwrap();
             assert!(bits.w_var().unwrap() >= lucy_core::tick::FIRST_TICK);
             controller_frames.apply(assets.graphs(), script);
             *controller = true;
@@ -1751,7 +1760,8 @@ fn exercise_hero_selection(
         send_game_message(client, schemas, ordinal, guid, parameters);
     };
     // Only empty-body owner chunks are ACKs. Sparse controller data has a
-    // nonzero first chunk too, but header 6 rather than full/ACK header 2.
+    // nonzero first chunk too, and header 6 (the correction bit) unless it
+    // closes hero select (`ControllerFrames::apply`).
     let ack = |record: &WorldRecord| {
         record.entity == OWNER && record.script.as_ref().is_some_and(ReceivedChunk::owner_ack)
     };
@@ -1769,7 +1779,10 @@ fn exercise_hero_selection(
             .filter_map(|record| record.script.as_ref())
         {
             assert_ne!(script.first, 0, "the controller bootstrap was acknowledged");
-            assert_eq!(script.bits().bits(3).unwrap(), 6, "sparse owner data");
+            assert!(
+                matches!(script.bits().bits(3).unwrap(), 2 | 6),
+                "sparse owner data"
+            );
         }
         let frames = controller.records(assets.graphs(), OWNER, records);
         assert_eq!(
@@ -2075,6 +2088,23 @@ impl Watcher {
             .map(|item| item.message)
             .collect();
         let records = world_records(schemas, packet);
+        for record in &records {
+            if let Some(chunk) = &record.script {
+                let chunk = lucy_script::client::Chunk {
+                    first: chunk.first,
+                    span: chunk.span,
+                    part: chunk.part,
+                    width: chunk.width,
+                    data: chunk.data.clone(),
+                };
+                if let Err(error) = self.client.hosts.receive(record.entity, chunk, self.tick) {
+                    panic!("tick {}: the client crashes: {error}", self.tick);
+                }
+            }
+            if record.operation == Some(3) {
+                self.client.hosts.destroy(record.entity);
+            }
+        }
         self.alive.extend(alive_bytes(schemas, packet).0);
         self.client.window.accept(packet.seq);
         self.client.send(ACK, Vec::new());
@@ -3380,6 +3410,101 @@ fn practice_world_on<const N: usize>(
         }
     }
     (server, schemas, watchers, spawns)
+}
+
+#[test]
+#[ignore = "requires an Overwatch 1.74 install"]
+fn dva_spawn_possesses_the_graph_created_mech_without_destroying_her_pilot() {
+    use lucy_script::vm::Unknowns;
+    use lucy_sim::scene_assets::SceneAssets;
+
+    // Run the installed 026A creation/hold path, rather than constructing a
+    // fake mech or changing the hero catalog's authored pilot definition.
+    let mut assets = SceneAssets::load(lucy_testkit::runtime_dir()).unwrap();
+    assets.set_player_unknowns(Unknowns::Tolerate);
+    assets.set_bot_unknowns(Unknowns::Tolerate);
+    let (mut server, schemas, [mut dva], _) =
+        practice_world([("Dva#1111", 0, "D.Va")], &assets, |_| {});
+    let pilot = dva.owner | 1;
+    let current_body = |watcher: &Watcher| {
+        watcher
+            .datagrams
+            .iter()
+            .flat_map(|(_, records)| records)
+            .rev()
+            .filter(|record| record.entity == watcher.owner)
+            .filter_map(|record| record.components.as_ref())
+            .flatten()
+            .find_map(|(index, fields)| {
+                if *index != 44 {
+                    return None;
+                }
+                match fields.first()?.as_ref()? {
+                    DecodedField::Entity(entity) => Some(*entity),
+                    _ => None,
+                }
+            })
+    };
+    pump_until(
+        &mut [&mut dva],
+        &schemas,
+        "D.Va's graph-created mech possession",
+        |watchers| current_body(watchers[0]).is_some_and(|body| body != pilot),
+    );
+    let mech = current_body(&dva).unwrap();
+    assert_ne!(mech, pilot);
+    assert!(
+        dva.datagrams
+            .iter()
+            .flat_map(|(_, records)| records)
+            .any(|record| {
+                record.entity == mech && record.is_create() && record.definition == Some(0x0407)
+            }),
+        "the owned body must be the 0407 created by 026A"
+    );
+    assert!(
+        dva.created(pilot).is_some(),
+        "the authored 040A pilot also exists"
+    );
+    assert!(
+        !dva.datagrams
+            .iter()
+            .flat_map(|(_, records)| records)
+            .any(|record| { record.entity == pilot && record.operation == Some(3) }),
+        "a possession hold must not retire the healthy pilot"
+    );
+    assert_eq!(forms::mech_gaps(&server, mech), forms::known_mech_gaps());
+    let body = &server.bodies(MATCH).unwrap()[0];
+    assert!(body.scripted, "the mech retains the live actor VM");
+    assert_eq!(
+        body.hero,
+        Some(assets.heroes().find_hero("D.Va").unwrap().guid)
+    );
+    server.stop().unwrap();
+}
+
+/// The body the newest component 44 of the watcher's controller gives him:
+/// the one he controls, the one he sees through and his own.
+fn possessed_bodies(watcher: &Watcher) -> Option<[u32; 3]> {
+    watcher
+        .datagrams
+        .iter()
+        .flat_map(|(_, records)| records)
+        .rev()
+        .filter(|record| record.entity == watcher.owner)
+        .filter_map(|record| record.components.as_ref())
+        .flatten()
+        .find_map(|(index, fields)| {
+            let [
+                Some(DecodedField::Entity(current)),
+                Some(DecodedField::Entity(view)),
+                Some(DecodedField::Entity(primary)),
+            ] = fields.as_slice()
+            else {
+                return None;
+            };
+            (*index == 44).then_some([*current, *view, *primary])
+        })
 }
 
 /// A hero change in the Practice Range and back (the user's report of
@@ -5855,7 +5980,8 @@ fn moiras_damaging_orb_hurts_two_bots_at_its_rate_until_its_pool_is_spent() {
 
 /// Moira's healing Biotic Orb (E, then the primary fire: `10E4` rid18,
 /// `1E60.003`), thrown at her feet beside her wounded teammate (an enemy
-/// Soldier: 76 wounds him first). The server flies it, its graph `10FF`
+/// Soldier: 76 wounds him first; he spawns at Moira's own point, so she
+/// walks out of his line of fire before). The server flies it, its graph `10FF`
 /// puts its aura `02A1` on the hurt ally within 5 m, and his body's own
 /// graphs run the aura's `1102`, which heals him by 65 a second for Moira
 /// up to his full health. Moira's body tolerates unknown content: a debug
@@ -5872,6 +5998,8 @@ fn moiras_healing_orb_heals_a_wounded_teammate_at_its_rate() {
     /// 65 a second over a 16 ms tick.
     const TICK_HEAL: f32 = 1.04;
     const FULL: f32 = 200.0;
+    /// The way the spawn point faces, -170.3°.
+    const AHEAD: i16 = -31010;
 
     let mut assets = SceneAssets::load(lucy_testkit::runtime_dir()).unwrap();
     assets.set_player_unknowns(Unknowns::Tolerate);
@@ -5890,9 +6018,18 @@ fn moiras_healing_orb_heals_a_wounded_teammate_at_its_rate() {
             .last()
             .map(|&(_, health)| health)
     };
+    // Moira walks half a second, about 2.5 m.
+    let mut frames = [moira.tick + 1, ally.tick + 1, enemy.tick + 1];
+    for _ in 0..32 {
+        send_input(&mut moira, &mut frames[0], AHEAD, 0, 0, true);
+        send_input(&mut ally, &mut frames[1], 0, 0, 0, false);
+        send_input(&mut enemy, &mut frames[2], 0, 0, 0, false);
+        for watcher in [&mut moira, &mut ally, &mut enemy] {
+            watcher.pump(&schemas);
+        }
+    }
     // The enemy wounds the ally, aiming from where the two bodies stand
     // (bodies: Moira's, the ally's, the enemy's).
-    let mut frames = [moira.tick + 1, ally.tick + 1, enemy.tick + 1];
     let deadline = server.now() + Duration::from_secs(10);
     while !health(&ally).is_some_and(|health| health < FULL) {
         assert!(server.now() < deadline, "waiting for the wound");
@@ -5916,6 +6053,8 @@ fn moiras_healing_orb_heals_a_wounded_teammate_at_its_rate() {
     }
     let wounded = health(&ally).unwrap();
     assert!(wounded < FULL, "wounded to {wounded}");
+    let moiras = server.bodies(MATCH).unwrap()[0].health;
+    assert_eq!(moiras, Some(1.0), "no bullet hit Moira");
 
     let healing = ally.datagrams.len();
     let (thrown, copy) = throw_biotic_orb(
@@ -7883,8 +8022,11 @@ fn a_firing_practice_bot_shoots_the_player() {
 
 mod assault;
 mod collision_ready;
+mod forms;
 mod host;
 mod load;
+mod payload;
+mod payload_match;
 mod rooms;
 mod victims;
 mod workshop;

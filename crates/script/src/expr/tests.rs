@@ -1280,32 +1280,37 @@ fn a_fold_accumulates_its_items_in_its_frame() {
     assert_eq!(evaluate(&fold(None), &mut vars), Ok(Value::Null));
 }
 
-/// Component 44's rule for its four cases: a controller with and without a
-/// body, a body possessed and not.
+/// Component 44's rule: a controller with and without a body, a body
+/// possessed and not, and D.Va, whose pilot stays the primary body while
+/// she drives the mech.
 #[test]
 fn possession_answers_for_controllers_and_bodies() {
-    use EntityRelation::{Controller, CurrentPossessor, PossessedBody};
+    use EntityRelation::{Controller, CurrentBody, CurrentPossessor, PossessedBody};
     const CONTROLLER: u32 = 0xa000_0100;
     const BODY: u32 = 0xa000_0101;
+    const MECH: u32 = 0x9000_0001;
     let own = Some(CONTROLLER);
-    for (entity, controller, body, possessed, its_controller, possessor) in [
-        (CONTROLLER, own, Some(BODY), Some(BODY), own, None),
-        (CONTROLLER, own, None, Some(0), own, None),
-        (BODY, own, Some(BODY), Some(0), own, own),
-        (BODY, own, None, Some(0), Some(0), Some(0)),
+    let one = BodyPossession::same(Some(BODY));
+    let none = BodyPossession::default();
+    let mech = BodyPossession::new(Some(MECH), Some(BODY));
+    for (entity, controller, bodies, primary, current, its_controller, possessor) in [
+        (CONTROLLER, own, one, Some(BODY), Some(BODY), own, None),
+        (CONTROLLER, own, none, Some(0), Some(0), own, None),
+        (BODY, own, one, Some(0), Some(0), own, own),
+        (BODY, own, none, Some(0), Some(0), Some(0), Some(0)),
         // A possessed body whose possessor isn't known.
-        (BODY, None, Some(BODY), Some(0), None, None),
+        (BODY, None, one, Some(0), Some(0), None, None),
+        (CONTROLLER, own, mech, Some(BODY), Some(MECH), own, None),
+        (BODY, own, mech, Some(0), Some(0), own, Some(0)),
+        (MECH, own, mech, Some(0), Some(0), Some(0), own),
     ] {
-        let answers = [PossessedBody, Controller, CurrentPossessor]
-            .map(|relation| relation.possession(entity, controller, body));
+        let answers = [PossessedBody, CurrentBody, Controller, CurrentPossessor]
+            .map(|relation| relation.possession(entity, controller, bodies));
         assert_eq!(
             answers,
-            [possessed, its_controller, possessor],
-            "{entity:08X} of {controller:X?} with {body:X?}"
+            [primary, current, its_controller, possessor],
+            "{entity:08X} of {controller:X?} with {bodies:X?}"
         );
     }
-    assert_eq!(
-        EntityRelation::Owner.possession(BODY, own, Some(BODY)),
-        None
-    );
+    assert_eq!(EntityRelation::Owner.possession(BODY, own, one), None);
 }

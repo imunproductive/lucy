@@ -95,9 +95,15 @@ def distance(a, b):
     return math.sqrt(sum((x - y) ** 2 for x, y in zip(a, b)))
 
 
+def trace_bodies(trace):
+    """The bodies the trace's player possessed, in order (D.Va: her mech, then herself)."""
+    frames, _ = client_trace(trace)
+    return list(dict.fromkeys(f"{frames[frame]['body']:08X}" for frame in sorted(frames) if frames[frame].get("body")))
+
+
 def compare(server, trace, body=None, offset=0):
     """Rows per command frame both sides have (client frame + offset = server frame). The body: the given id,
-    else the one the trace recorded."""
+    else the first one the trace recorded; the frames he spent in another body are left out."""
     frames, marks = client_trace(trace)
     if body is None:
         body = next((f"{r['body']:08X}" for r in frames.values() if r.get("body")), None)
@@ -106,7 +112,7 @@ def compare(server, trace, body=None, offset=0):
     for frame in sorted(frames):
         sample = frames[frame]
         pose = poses.get(frame + offset)
-        if pose is None:
+        if pose is None or (sample.get("body") and f"{sample['body']:08X}" != body):
             continue
         mover = sample["mover"]
         rows.append({"frame": frame, "client": mover["position"], "server": pose["position"],

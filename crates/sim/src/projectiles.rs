@@ -1935,20 +1935,18 @@ impl ServerCopies {
         }
     }
 
-    /// `_ObservedProjectile.advance` for each copy, its source the body
+    /// `_ObservedProjectile.advance` for each copy. `source` answers a body
     /// whose script runs now with its acknowledged owner frame: a copy of
     /// another (an earlier life's) body ends.
-    pub(crate) fn advance(
+    pub(crate) fn advance<'a>(
         &mut self,
         tick: u32,
-        source: Option<(BodyId, Option<&ProjectedSnapshot>)>,
+        source: impl Fn(BodyId) -> Option<Option<&'a ProjectedSnapshot>>,
     ) -> Vec<(EntityUpdate, SeenDelivery)> {
         let mut records = Vec::new();
         let destroys = &mut self.destroys;
         self.copies.retain_mut(|copy| {
-            let base = source
-                .filter(|(body, _)| *body == copy.body)
-                .map(|(_, base)| base);
+            let base = source(copy.body);
             let volley = base
                 .flatten()
                 .is_some_and(|base| copy.projectile.volley_arrived(base));
@@ -3102,7 +3100,7 @@ mod tests {
             other_viewer.show(&fired, true, 1000),
             "every viewer gets the supplied canonical IDs"
         );
-        let source = Some((body, None));
+        let source = |id| (id == body).then_some(None);
         copies.set_frame(
             ProjectileActorKey {
                 shot: (body, token),

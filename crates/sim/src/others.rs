@@ -11,10 +11,10 @@
 //! - each other player's card (20308) and controller entity, his team list
 //!   entry (288D) after the entity arrived and again when his pick changes,
 //!   and his possession (44/75) once the client has his entity and body;
-//! - each other player's body: its create, a movement record in every send
-//!   frame from the frame after the create, its statescript as H=0 frames
-//!   once the create arrived (a full frame, then deltas), and its destroy
-//!   when he switches heroes or leaves;
+//! - each other player's live bodies: their creates, a movement record in
+//!   every send frame from the frame after each create, their statescripts
+//!   as H=0 frames once their creates arrived (a full frame, then deltas),
+//!   and their destroys when no longer live or when the player leaves;
 //! - "left the game" and the controller entity's destroy when he leaves.
 //!
 //! Client research (1.74): another player's 44 (his body) makes the client
@@ -44,7 +44,7 @@ use std::{
 };
 
 use crate::{
-    body::{BodyCreate, BodyView, body_create, remote_movement},
+    body::{Birth, BodyCreate, BodyView, body_create, remote_movement},
     notices::{Switch, card_message, card_record, joined_message, left_message},
     placed_script::PlacedFrame,
     pools::PoolCatalog,
@@ -59,6 +59,7 @@ use lucy_content::{heroes::Hero, maps::GameMap};
 use lucy_core::bits::BitWriter;
 use lucy_script::{
     codecs::{Codec, CodecTable},
+    expr::BodyPossession,
     graph::GraphStore,
     snapshot::{ProjectedSnapshot, ProjectionCache, SnapshotEncoder, View},
     stream::{BodyStream, DeltaKind, Stream},
@@ -135,12 +136,19 @@ pub(crate) struct PlayerView<'a> {
     pub(crate) slot: i8,
     pub(crate) team: u8,
     pub(crate) card: &'a PlayerCard,
+    /// The controller's selected hero, independent of a copied physical body.
+    pub(crate) selected_hero: Option<u64>,
     /// The tick he came into the world; None while he loads or after he left.
     pub(crate) entered: Option<u32>,
     /// His controller frame went out (match.py `steps_done >= 4`).
     pub(crate) presented: bool,
-    /// His body, once he picked a hero, while he is in the world.
+    /// His current body, once he picked a hero, while he is in the world.
     pub(crate) body: Option<RemoteBody<'a>>,
+    /// Native current and primary relations; the view relation is current.
+    pub(crate) bodies: BodyPossession,
+    /// Other live bodies he owns, without changing his controller's pick
+    /// or possession. Empty for the usual one-body player.
+    pub(crate) retained: Vec<RemoteBody<'a>>,
     /// His last hero switch.
     pub(crate) switch: Option<Switch>,
     /// A dummy bot (`STU_FC3921B1`, the Practice Range's Training Partner):
@@ -156,17 +164,30 @@ impl<'a> PlayerView<'a> {
             slot: player.slot,
             team: player.team,
             card: player.card,
+            selected_hero: None,
             entered: None,
             presented: false,
             body: None,
+            bodies: BodyPossession::default(),
+            retained: Vec::new(),
             switch: None,
             dummy: false,
         }
+    }
+
+    fn live_bodies(&self) -> impl Iterator<Item = &RemoteBody<'a>> {
+        self.body
+            .iter()
+            .chain(&self.retained)
+            .filter(|_| self.entered.is_some())
     }
 }
 
 pub(crate) struct RemoteBody<'a> {
     pub id: BodyId,
+    pub definition: u64,
+    pub birth: Birth,
+    pub hero_resource: Option<u64>,
     pub filter: u64,
     pub hero: &'a Hero,
     /// Its mover's gravity scale, which its movement records carry.
@@ -321,10 +342,12 @@ pub(crate) struct ShowOutput {
     pub switches: Vec<Switch>,
 }
 
-/// The (body, hero, skin theme) another player's 44 and 75 name.
+/// The current lifetime, native body relations, hero and skin another
+/// player's 44 and 75 name.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Held {
     body: BodyId,
+    bodies: BodyPossession,
     hero: u64,
     skin: u64,
 }
@@ -407,20 +430,25 @@ struct Shown {
 /// Another player's body on this client (match.py `viewer.seen`).
 struct Seen {
     id: BodyId,
+    /// Native actor ids need not belong to the controller's body-id ring.
+    owner: u32,
     lifetime: Lifetime,
+    /// Its create is queued, or was already delivered as a standalone actor.
+    create_queued: bool,
     /// Its create went out: movement records may follow.
     sent: bool,
     /// Its create arrived: possession and statescript may follow.
     arrived: bool,
     watch: Option<Watch>,
     /// The pool changes this client got (the create's, then updates).
-    health: u64,
+    /// None: not known yet.
+    health: Option<u64>,
     /// The filter word it got with them.
     filter: u64,
     /// Counts the updates of the two (0: only the create's).
     updates: u64,
-    /// The target tag revision this client got (0: none).
-    tags: u64,
+    /// The target tag revision this client got (None: not known yet).
+    tags: Option<u64>,
 }
 
 /// The body's statescript on this client (observers.py Watch).
@@ -430,6 +458,21 @@ struct Watch {
     next_lazy: u32,
     /// The newest chunk not sent yet: a newer delta replaces it.
     unsent: Option<u32>,
+}
+
+impl Watch {
+    fn new(entity: u32, arrived: bool, last: u32) -> Self {
+        let mut stream = BodyStream::after(entity, last);
+        if arrived {
+            stream.create_arrived();
+        }
+        Self {
+            stream,
+            sent: None,
+            next_lazy: 0,
+            unsent: None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -463,6 +506,32 @@ impl Others {
         &self.movements
     }
 
+    /// Adopt a standalone actor after its old delivery has been invalidated.
+    /// `arrived` means its create was acknowledged: no duplicate create is
+    /// queued, and its observer stream may start immediately, after `last`,
+    /// the actor's last chunk on this client. Otherwise
+    /// [`Self::ensure_body`] queues a fresh body create on the next view.
+    /// Call once per transfer; health and tags are sent from that view,
+    /// since the standalone actor's component revisions are not known here.
+    pub(crate) fn adopt_body(&mut self, owner: u32, id: BodyId, arrived: bool, last: u32) {
+        self.seen.insert(
+            id.entity,
+            Seen {
+                id,
+                owner,
+                lifetime: Lifetime::Live,
+                create_queued: arrived,
+                sent: arrived,
+                arrived,
+                watch: Some(Watch::new(id.entity, arrived, last)),
+                health: None,
+                filter: 0,
+                updates: 0,
+                tags: None,
+            },
+        );
+    }
+
     /// Whether this client may still reference a body under this entity
     /// (server.py `body_id_available`): until 30 s after its destroy arrived.
     pub(crate) fn retains(&self, entity: u32, now: Duration) -> bool {
@@ -476,9 +545,9 @@ impl Others {
 
     pub(crate) fn retained(&self, owner: u32, now: Duration) -> impl Iterator<Item = u32> + '_ {
         self.seen
-            .keys()
-            .copied()
-            .filter(move |&entity| entity & !0xff == owner && self.retains(entity, now))
+            .values()
+            .filter(move |seen| seen.owner == owner && self.retains(seen.id.entity, now))
+            .map(|seen| seen.id.entity)
     }
 
     pub(crate) fn current(&self, delivery: OtherDelivery, entity: u32) -> bool {
@@ -516,7 +585,7 @@ impl Others {
                 seen(body, Lifetime::Live) && self.seen[&body.entity].updates == revision
             }
             OtherDelivery::Tags { body, revision } => {
-                seen(body, Lifetime::Live) && self.seen[&body.entity].tags == revision
+                seen(body, Lifetime::Live) && self.seen[&body.entity].tags == Some(revision)
             }
             OtherDelivery::SeenCreate { serial } => self
                 .observed(serial)
@@ -868,8 +937,9 @@ impl Others {
     /// possession of it arrived). None for an entity that is not another
     /// player's body.
     pub(crate) fn possession_confirmed(&self, entity: u32) -> Option<bool> {
-        self.shown
-            .get(&(entity & !0xff))
+        self.seen
+            .get(&entity)
+            .and_then(|seen| self.shown.get(&seen.owner))
             .map(|shown| shown.confirmed.is_some_and(|body| body.entity == entity))
     }
 
@@ -904,8 +974,8 @@ impl Others {
         for other in others() {
             self.departed(other, &mut output);
         }
-        for other in others() {
-            self.observe(context, other, readiness, &mut output);
+        for body in others().flat_map(PlayerView::live_bodies) {
+            self.observe(context, body, readiness, &mut output);
         }
         if !self.card_sent {
             self.card_sent = true;
@@ -920,30 +990,40 @@ impl Others {
             self.show_player(context, me, entered, other, &mut cards, &mut output)?;
         }
         for other in others() {
-            self.ensure_body(context, other, &mut output)?;
+            for body in other.live_bodies() {
+                self.ensure_body(context, other, body, &mut output)?;
+            }
         }
         for other in others() {
-            self.send_health(other, &mut output)?;
-            self.send_tags(other, &mut output);
+            for body in other.live_bodies() {
+                self.send_health(context, body, &mut output)?;
+                self.send_tags(body, &mut output);
+            }
         }
-        self.movements = others()
-            .filter_map(|other| {
-                let body = other.body.as_ref()?;
-                let seen = self.seen.get(&body.id.entity)?;
-                (seen.id == body.id && seen.lifetime == Lifetime::Live && seen.sent).then(|| {
-                    EntityUpdate {
-                        entity: body.id.entity,
-                        movement: Some(remote_movement(body.record, context.tick, body.gravity)),
-                        ..EntityUpdate::default()
-                    }
-                })
-            })
-            .collect();
+        let seen = &self.seen;
+        self.movements.extend(
+            others()
+                .flat_map(PlayerView::live_bodies)
+                .filter_map(|body| {
+                    let seen = seen.get(&body.id.entity)?;
+                    (seen.id == body.id && seen.lifetime == Lifetime::Live && seen.sent).then(
+                        || EntityUpdate {
+                            entity: body.id.entity,
+                            movement: Some(remote_movement(
+                                body.record,
+                                context.tick,
+                                body.gravity,
+                            )),
+                            ..EntityUpdate::default()
+                        },
+                    )
+                }),
+        );
         Ok(output)
     }
 
     /// A player who left: "left the game" (notices.py `left`; not for a
-    /// dummy bot); and a body that is no longer his current one goes
+    /// dummy bot); and bodies he no longer keeps live go
     /// (match.py `destroy_for_others`).
     fn departed(&mut self, other: &PlayerView<'_>, output: &mut ShowOutput) {
         if other.entered.is_none() && !other.dummy {
@@ -951,18 +1031,13 @@ impl Others {
                 output.cards.push(left_message(shown.card.clone()));
             }
         }
-        let current = other
-            .body
-            .as_ref()
-            .filter(|_| other.entered.is_some())
-            .map(|body| body.id);
         let mut retired: Vec<_> = self
             .seen
             .values_mut()
             .filter(|seen| {
-                seen.id.entity & !0xff == other.entity
+                seen.owner == other.entity
                     && seen.lifetime == Lifetime::Live
-                    && Some(seen.id) != current
+                    && !other.live_bodies().any(|body| body.id == seen.id)
             })
             .map(|seen| {
                 seen.lifetime = Lifetime::Retiring;
@@ -976,7 +1051,10 @@ impl Others {
         retired.sort_unstable_by_key(|id| id.entity);
         for id in retired {
             if let Some(shown) = self.shown.get_mut(&other.entity) {
-                if shown.possession.is_some_and(|held| held.body == id) {
+                if shown
+                    .possession
+                    .is_some_and(|held| held.body == id || held.bodies.primary() == Some(id.entity))
+                {
                     shown.possession = None;
                 }
             }
@@ -998,30 +1076,23 @@ impl Others {
     fn observe(
         &mut self,
         context: &ShowContext<'_>,
-        other: &PlayerView<'_>,
+        remote: &RemoteBody<'_>,
         readiness: &ViewerReadiness<'_>,
         output: &mut ShowOutput,
     ) {
-        let Some((body, script)) = other
-            .body
-            .as_ref()
-            .and_then(|body| Some((body.id, body.script.as_ref()?)))
-        else {
+        let Some(script) = remote.script.as_ref() else {
             return;
         };
+        let body = remote.id;
         // A dead body's kill feed pulse waits for what this client can show
         // (observers.py `_frames`: `kill_feed_snapshot`, combat.py
         // `kill_feed_allowed`).
-        let kill_feed = other
-            .body
-            .as_ref()
-            .and_then(|body| body.death)
-            .map(|death| {
-                readiness.mode_ready
-                    && kill_feed_fresh(context.tick, death.tick)
-                    && self.identity_ready(body.entity, readiness)
-                    && self.identity_ready(death.killer, readiness)
-            });
+        let kill_feed = remote.death.map(|death| {
+            readiness.mode_ready
+                && kill_feed_fresh(context.tick, death.tick)
+                && self.identity_ready(body.entity, readiness)
+                && self.identity_ready(death.killer, readiness)
+        });
         let Some(seen) = self
             .seen
             .get_mut(&body.entity)
@@ -1033,7 +1104,7 @@ impl Others {
             return;
         };
         let tick = context.tick;
-        let chunk = if watch.stream.last() == 0 {
+        let chunk = if watch.stream.latest_data() == 0 {
             let Some(projected) = script.projected() else {
                 return;
             };
@@ -1212,7 +1283,9 @@ impl Others {
             shown.card_again = None;
             output.cards.push(card_message(shown.card.clone()));
         }
-        let pick = other.body.as_ref().map(|body| body.hero.guid);
+        let pick = other
+            .selected_hero
+            .or_else(|| other.body.as_ref().map(|body| body.hero.guid));
         if shown.create_acked && (shown.entry.latest_data() == 0 || shown.pick != Some(pick)) {
             let payload = (context.entry)(pick).map_err(invalid)?;
             let chunk = shown.entry.full(&payload).map_err(invalid)?;
@@ -1248,28 +1321,53 @@ impl Others {
             || !self.seen.get(&body.id.entity).is_some_and(|seen| {
                 seen.id == body.id && seen.lifetime == Lifetime::Live && seen.arrived
             })
+            || other
+                .bodies
+                .primary()
+                .filter(|&entity| entity != body.id.entity)
+                .is_some_and(|entity| {
+                    !other.live_bodies().any(|remote| {
+                        remote.id.entity == entity
+                            && self.seen.get(&entity).is_some_and(|seen| {
+                                seen.id == remote.id
+                                    && seen.owner == other.entity
+                                    && seen.lifetime == Lifetime::Live
+                                    && seen.arrived
+                            })
+                    })
+                })
         {
             return Ok(());
         }
+        let hero = other.selected_hero.unwrap_or(body.hero.guid);
         let held = Held {
             body: body.id,
-            hero: body.hero.guid,
+            bodies: other.bodies,
+            hero,
             skin: body.skin.guid,
         };
         if shown.possession == Some(held) {
             return Ok(());
         }
+        let pointers_only = shown
+            .possession
+            .is_some_and(|previous| previous.hero == held.hero && previous.skin == held.skin);
         shown.possession = Some(held);
         let possession = Possession {
-            body: body.id.entity,
-            hero: body.hero.guid,
+            bodies: other.bodies,
+            hero,
             skin: (body.skin.guid != 0).then_some(body.skin.guid),
-            wheel: other.card.wheel.get(&body.hero.guid).copied(),
+            wheel: other.card.wheel.get(&hero).copied(),
+        };
+        let components = if pointers_only {
+            vec![possession.body_component()]
+        } else {
+            possession.components()
         };
         output.records.push((
             EntityUpdate {
                 entity: other.entity,
-                operation: Some(Operation::Update(possession.components())),
+                operation: Some(Operation::Update(components)),
                 ..EntityUpdate::default()
             },
             OtherDelivery::Possession {
@@ -1280,7 +1378,7 @@ impl Others {
         Ok(())
     }
 
-    /// match.py `ensure_remote_body`: his current body's create, once, with
+    /// match.py `ensure_remote_body`: each live body's create, once, with
     /// the target tags its states hold now (later ones follow as updates:
     /// [`Self::send_tags`]). It carries the body's movement state at frame
     /// 0; movement records move it from the next frame on.
@@ -1288,22 +1386,26 @@ impl Others {
         &mut self,
         context: &ShowContext<'_>,
         other: &PlayerView<'_>,
+        body: &RemoteBody<'_>,
         output: &mut ShowOutput,
     ) -> io::Result<()> {
-        let Some(body) = other.body.as_ref().filter(|_| other.entered.is_some()) else {
-            return Ok(());
-        };
         if let Some(seen) = self.seen.get(&body.id.entity) {
             // An entity the client may still hold under an older lifetime
             // waits; the match picks body ids no client retains.
-            if seen.id == body.id || matches!(seen.lifetime, Lifetime::Live | Lifetime::Retiring) {
+            if (seen.id == body.id && seen.create_queued)
+                || (seen.id != body.id
+                    && matches!(seen.lifetime, Lifetime::Live | Lifetime::Retiring))
+            {
                 return Ok(());
             }
         }
         let create = body_create(
             BodyCreate {
                 entity: body.id.entity,
+                definition: body.definition,
                 hero: body.hero,
+                birth: body.birth,
+                hero_resource: body.hero_resource,
                 filter: body.filter,
                 position: body.pose.position,
                 yaw: body.pose.yaw,
@@ -1321,19 +1423,16 @@ impl Others {
             body.id.entity,
             Seen {
                 id: body.id,
+                owner: other.entity,
                 lifetime: Lifetime::Live,
+                create_queued: true,
                 sent: false,
                 arrived: false,
-                health: body.health,
+                health: Some(body.health),
                 filter: body.filter,
                 updates: 0,
-                tags: body.tags.map_or(0, |(revision, _)| revision),
-                watch: Some(Watch {
-                    stream: BodyStream::new(body.id.entity),
-                    sent: None,
-                    next_lazy: 0,
-                    unsent: None,
-                }),
+                tags: Some(body.tags.map_or(0, |(revision, _)| revision)),
+                watch: Some(Watch::new(body.id.entity, false, 0)),
             },
         );
         output.records.push((create, OtherDelivery::Body(body.id)));
@@ -1344,13 +1443,12 @@ impl Others {
     /// either changed since what this client has, once its create arrived.
     /// The word says that it is dead or that attacks pass it (`scene`
     /// module notes); the client applies it on arrival.
-    fn send_health(&mut self, other: &PlayerView<'_>, output: &mut ShowOutput) -> io::Result<()> {
-        let Some(body) = other.body.as_ref().filter(|_| other.entered.is_some()) else {
-            return Ok(());
-        };
-        let Some(vitals) = body.vitals else {
-            return Ok(());
-        };
+    fn send_health(
+        &mut self,
+        context: &ShowContext<'_>,
+        body: &RemoteBody<'_>,
+        output: &mut ShowOutput,
+    ) -> io::Result<()> {
         let Some(seen) = self
             .seen
             .get_mut(&body.id.entity)
@@ -1358,11 +1456,21 @@ impl Others {
         else {
             return Ok(());
         };
-        if seen.health == body.health && seen.filter == body.filter {
+        if seen.health == Some(body.health) && seen.filter == body.filter {
             return Ok(());
         }
-        let components = vec![vitals.component(), filter_component(body.filter)];
-        seen.health = body.health;
+        let health = body.vitals.map_or_else(
+            || {
+                context
+                    .pools
+                    .body_pools(body.hero.guid)
+                    .vitals()
+                    .component()
+            },
+            Vitals::component,
+        );
+        let components = vec![health, filter_component(body.filter)];
+        seen.health = Some(body.health);
         seen.filter = body.filter;
         seen.updates += 1;
         output.records.push((
@@ -1382,13 +1490,8 @@ impl Others {
     /// The body's target tags when they changed since what this client has,
     /// once its create arrived (an ally's `0D24` reads them, and the body's
     /// own client its own: ALLIED HEALTH BARS).
-    fn send_tags(&mut self, other: &PlayerView<'_>, output: &mut ShowOutput) {
-        let Some((body, (revision, tags))) = other
-            .body
-            .as_ref()
-            .filter(|_| other.entered.is_some())
-            .and_then(|body| Some((body, body.tags?)))
-        else {
+    fn send_tags(&mut self, body: &RemoteBody<'_>, output: &mut ShowOutput) {
+        let Some((revision, tags)) = body.tags else {
             return;
         };
         let Some(seen) = self
@@ -1398,10 +1501,10 @@ impl Others {
         else {
             return;
         };
-        if seen.tags == revision {
+        if seen.tags == Some(revision) {
             return;
         }
-        seen.tags = revision;
+        seen.tags = Some(revision);
         output.records.push((
             EntityUpdate {
                 entity: body.id.entity,
@@ -1443,6 +1546,482 @@ mod tests {
     const VIEWER: u32 = 0xa000_0100;
     const OTHER: u32 = 0xa000_0200;
 
+    #[test]
+    fn primary_pointer_changes_wait_for_creation_and_replace_the_cached_possession() {
+        let map = GameMap::practice_range();
+        let pools = PoolCatalog::default();
+        let entry = |_| Ok(BitWriter::new());
+        let context = ShowContext {
+            map: &map,
+            pools: &pools,
+            entry: &entry,
+            tick: 1000,
+            switch_notices: true,
+        };
+        let soldier = hero();
+        let (mine, theirs) = (card("viewer#1"), card("other#2"));
+        let mut room = [
+            view(VIEWER, 0, &mine, Some(1000)),
+            view(OTHER, 1, &theirs, Some(1000)),
+        ];
+        let pilot = body(&soldier, 1, 1);
+        let pilot_id = pilot.id;
+        let mut mech = body(&soldier, 2, 2);
+        mech.id.entity = 0x1000_0123;
+        let mech_id = mech.id;
+        room[1].body = Some(mech);
+        room[1].retained.push(pilot);
+        room[1].bodies = BodyPossession::new(Some(mech_id.entity), Some(pilot_id.entity));
+        let mut others = Others::default();
+        let ready = ViewerReadiness::default();
+        let initial = others.show(&context, &room, 0, &ready).unwrap();
+        for (update, delivery) in &initial.records {
+            if *delivery != OtherDelivery::Body(pilot_id) {
+                others.sent(*delivery);
+                others.delivered(*delivery, update.entity, true, Duration::ZERO);
+            }
+        }
+        let output = others.show(&context, &room, 0, &ready).unwrap();
+        assert_eq!(summary(&output), [(OTHER, "entry")]);
+        arrive(&mut others, &output);
+        others.sent(OtherDelivery::Body(pilot_id));
+        others.delivered(
+            OtherDelivery::Body(pilot_id),
+            pilot_id.entity,
+            true,
+            Duration::ZERO,
+        );
+        let output = others.show(&context, &room, 0, &ready).unwrap();
+        assert_eq!(summary(&output), [(OTHER, "possession")]);
+        let previous = output.records[0].1;
+        assert_eq!(
+            output.records[0].0.operation,
+            Some(Operation::Update(
+                Possession {
+                    bodies: room[1].bodies,
+                    hero: soldier.guid,
+                    skin: None,
+                    wheel: None,
+                }
+                .components()
+            ))
+        );
+        assert!(output.switches.is_empty());
+        arrive(&mut others, &output);
+
+        // Only D8 changes. D0, the selected hero, and both live bodies stay.
+        room[1].bodies = BodyPossession::same(Some(mech_id.entity));
+        let output = others.show(&context, &room, 0, &ready).unwrap();
+        assert_eq!(summary(&output), [(OTHER, "possession")]);
+        let replacement = output.records[0].1;
+        assert!(!others.current(previous, OTHER));
+        assert!(others.current(replacement, OTHER));
+        let OtherDelivery::Possession { held, .. } = replacement else {
+            panic!("new possession");
+        };
+        assert_eq!(held.body, mech_id);
+        assert_eq!(held.bodies, room[1].bodies);
+        assert_eq!(
+            output.records[0].0.operation,
+            Some(Operation::Update(vec![
+                Possession {
+                    bodies: room[1].bodies,
+                    hero: soldier.guid,
+                    skin: None,
+                    wheel: None,
+                }
+                .body_component()
+            ]))
+        );
+        assert!(output.switches.is_empty());
+        assert_eq!(others.movements().len(), 2);
+        assert!(others.observes(pilot_id));
+        arrive(&mut others, &output);
+        assert!(
+            others
+                .show(&context, &room, 0, &ready)
+                .unwrap()
+                .records
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn retained_and_current_bodies_each_keep_their_projection_and_lifetime() {
+        use crate::{body_script::fixture_body_factory, replication::OwnerBodyRuntime};
+
+        let map = GameMap::practice_range();
+        let pools = PoolCatalog::default();
+        let entry = |_| Ok(BitWriter::new());
+        let mut context = ShowContext {
+            map: &map,
+            pools: &pools,
+            entry: &entry,
+            tick: 1000,
+            switch_notices: false,
+        };
+        let soldier = hero();
+        let (mine, theirs) = (card("viewer#1"), card("other#2"));
+        let mut room = [
+            view(VIEWER, 0, &mine, Some(1000)),
+            view(OTHER, 1, &theirs, Some(1000)),
+        ];
+        let (factory, spawn) = fixture_body_factory();
+        let pilot_script = factory.start(spawn).unwrap();
+        let (factory, spawn) = fixture_body_factory();
+        let mech_script = factory.start(spawn).unwrap();
+        let pilot_cache = ObserverCache::default();
+        let mech_cache = ObserverCache::default();
+        let vitals = Vitals::new(100.0, 0.0, 0.0);
+        let damaged = Vitals::new(75.0, 0.0, 0.0);
+        let tags = crate::scene::target_tags_component(&Default::default());
+        let mut pilot = body(&soldier, 1, 1);
+        pilot.filter |= 0x1_0000;
+        let pilot_filter = pilot.filter;
+        pilot.vitals = Some(&vitals);
+        pilot.record.position = [1.0, 2.0, 3.0];
+        let pilot_id = pilot.id;
+        room[1].body = Some(pilot);
+        room[1].bodies = BodyPossession::same(Some(pilot_id.entity));
+        let ready = ViewerReadiness::default();
+        let mut others = Others::default();
+        let output = others.show(&context, &room, 0, &ready).unwrap();
+        assert!(output.records.iter().any(|(update, delivery)| {
+            *delivery == OtherDelivery::Body(pilot_id)
+                && matches!(&update.operation, Some(Operation::Create(create))
+                    if create.components.contains(&filter_component(pilot_filter)))
+        }));
+        arrive(&mut others, &output);
+
+        // First project this script after the body becomes retained.
+        let mut pilot = room[1].body.take().unwrap();
+        pilot.script = Some(ObservedScript::new(
+            pilot_script.encoder(),
+            pilot_script.snapshot().unwrap(),
+            || None,
+            0,
+            &pilot_cache,
+        ));
+        room[1].retained.push(pilot);
+        let mut mech = body(&soldier, 2, 2);
+        mech.definition = 0x0400_0000_0000_0407;
+        mech.hero_resource = None;
+        mech.filter |= 0x2_0000;
+        let mech_filter = mech.filter;
+        mech.record.position = [4.0, 5.0, 6.0];
+        mech.vitals = Some(&vitals);
+        mech.script = Some(ObservedScript::new(
+            mech_script.encoder(),
+            mech_script.snapshot().unwrap(),
+            || None,
+            0,
+            &mech_cache,
+        ));
+        let mech_id = mech.id;
+        let mech_definition = mech.definition;
+        room[1].body = Some(mech);
+        room[1].bodies = BodyPossession::new(Some(mech_id.entity), Some(pilot_id.entity));
+        context.tick += 1;
+        let output = others.show(&context, &room, 0, &ready).unwrap();
+        assert!(output.records.iter().any(|(_, delivery)| matches!(
+            delivery, OtherDelivery::Script { body, .. } if *body == pilot_id
+        )));
+        assert!(!output.records.iter().any(|(_, delivery)| matches!(
+            delivery,
+            OtherDelivery::BodyDestroy(_) | OtherDelivery::Possession { .. }
+        )));
+        let create = output
+            .records
+            .iter()
+            .find_map(|(update, delivery)| {
+                if *delivery == OtherDelivery::Body(mech_id) {
+                    let Some(Operation::Create(create)) = &update.operation else {
+                        panic!("body create");
+                    };
+                    Some(create)
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        assert_ne!(mech_definition, soldier.body);
+        assert_eq!(create.definition, mech_definition);
+        assert!(create.components.contains(&filter_component(mech_filter)));
+        assert!(
+            !create
+                .components
+                .iter()
+                .any(|component| component.index == 123)
+        );
+        assert_eq!(others.movements().len(), 1);
+        assert_eq!(others.movements()[0].entity, pilot_id.entity);
+        arrive(&mut others, &output);
+
+        let other = &mut room[1];
+        for body in other.body.iter_mut().chain(&mut other.retained) {
+            body.vitals = Some(&damaged);
+            body.health = 1;
+            body.tags = Some((1, &tags));
+        }
+        context.tick += 1;
+        let output = others.show(&context, &room, 0, &ready).unwrap();
+        assert!(output.records.iter().any(|(_, delivery)| matches!(
+            delivery, OtherDelivery::Script { body, .. } if *body == mech_id
+        )));
+        for (id, filter) in [(pilot_id, pilot_filter), (mech_id, mech_filter)] {
+            assert!(others.observes(id));
+            assert!(output.records.iter().any(|(update, delivery)| {
+                *delivery
+                    == OtherDelivery::Health {
+                        body: id,
+                        revision: 1,
+                    }
+                    && matches!(&update.operation, Some(Operation::Update(components))
+                        if components.contains(&filter_component(filter)))
+            }));
+            assert!(output.records.iter().any(|(_, delivery)| {
+                *delivery
+                    == OtherDelivery::Tags {
+                        body: id,
+                        revision: 1,
+                    }
+            }));
+        }
+        let possessions: Vec<_> = output
+            .records
+            .iter()
+            .filter_map(|(_, delivery)| match delivery {
+                OtherDelivery::Possession { held, .. } => Some(held.body),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(possessions, [mech_id]);
+        assert_eq!(
+            others
+                .movements()
+                .iter()
+                .map(|update| (update.entity, update.movement.unwrap().position))
+                .collect::<Vec<_>>(),
+            [
+                (mech_id.entity, [4.0, 5.0, 6.0]),
+                (pilot_id.entity, [1.0, 2.0, 3.0])
+            ]
+        );
+        arrive(&mut others, &output);
+
+        // Losing the current body still leaves the retained body alive.
+        room[1].body = None;
+        room[1].bodies = BodyPossession::new(None, Some(pilot_id.entity));
+        context.tick += 1;
+        let output = others.show(&context, &room, 0, &ready).unwrap();
+        assert_eq!(
+            summary(&output),
+            [(mech_id.entity, "body destroy"), (OTHER, "entry")]
+        );
+        assert!(others.observes(pilot_id));
+        assert_eq!(others.movements().len(), 1);
+        arrive(&mut others, &output);
+        room[1].entered = None;
+        context.tick += 1;
+        let output = others.show(&context, &room, 0, &ready).unwrap();
+        assert_eq!(
+            summary(&output),
+            [(pilot_id.entity, "body destroy"), (OTHER, "destroy")]
+        );
+        assert!(others.movements().is_empty());
+    }
+
+    #[test]
+    fn adopted_native_body_uses_explicit_owner_through_possession_and_retirement() {
+        let map = GameMap::practice_range();
+        let pools = PoolCatalog::default();
+        let entry = |_| Ok(BitWriter::new());
+        let context = ShowContext {
+            map: &map,
+            pools: &pools,
+            entry: &entry,
+            tick: 1000,
+            switch_notices: false,
+        };
+        let soldier = hero();
+        let (mine, theirs) = (card("viewer#1"), card("other#2"));
+        let mut room = [
+            view(VIEWER, 0, &mine, Some(1000)),
+            view(OTHER, 1, &theirs, Some(1000)),
+        ];
+        let mut others = Others::default();
+        let ready = ViewerReadiness::default();
+        let output = others.show(&context, &room, 0, &ready).unwrap();
+        arrive(&mut others, &output);
+        let mut native = body(&soldier, 1, 1);
+        native.id.entity = 0x1000_0123;
+        let id = native.id;
+        room[1].body = Some(native);
+        room[1].bodies = BodyPossession::same(Some(id.entity));
+        others.adopt_body(OTHER, id, true, 3);
+        assert!(others.observes(id));
+        assert_eq!(
+            others.retained(OTHER, Duration::ZERO).collect::<Vec<_>>(),
+            [id.entity]
+        );
+        assert!(
+            others
+                .retained(id.entity & !0xff, Duration::ZERO)
+                .next()
+                .is_none()
+        );
+        assert_eq!(others.possession_confirmed(id.entity), Some(false));
+        let output = others.show(&context, &room, 0, &ready).unwrap();
+        assert!(
+            !output
+                .records
+                .iter()
+                .any(|(_, delivery)| matches!(delivery, OtherDelivery::Body(_)))
+        );
+        assert!(output.records.iter().any(|(_, delivery)| {
+            // Its first update: 0 is what a create carried, and this client
+            // had none of the body's.
+            *delivery
+                == OtherDelivery::Health {
+                    body: id,
+                    revision: 1,
+                }
+        }));
+        assert_eq!(others.movements()[0].entity, id.entity);
+        arrive(&mut others, &output);
+        assert_eq!(others.possession_confirmed(id.entity), Some(true));
+
+        room[1].entered = None;
+        let output = others.show(&context, &room, 0, &ready).unwrap();
+        assert_eq!(
+            summary(&output),
+            [(id.entity, "body destroy"), (OTHER, "destroy")]
+        );
+        assert!(!others.current(OtherDelivery::Body(id), id.entity));
+        assert!(others.current(OtherDelivery::BodyDestroy(id), id.entity));
+        assert!(!others.observes(id));
+        assert!(others.retains(id.entity, Duration::ZERO));
+        arrive(&mut others, &output);
+        assert_eq!(
+            others
+                .retained(OTHER, BODY_REUSE_DELAY - Duration::from_nanos(1))
+                .collect::<Vec<_>>(),
+            [id.entity]
+        );
+        assert!(others.retained(OTHER, BODY_REUSE_DELAY).next().is_none());
+    }
+
+    #[test]
+    fn adopting_an_unacknowledged_actor_queues_exactly_one_body_create() {
+        let map = GameMap::practice_range();
+        let pools = PoolCatalog::default();
+        let entry = |_| Ok(BitWriter::new());
+        let context = ShowContext {
+            map: &map,
+            pools: &pools,
+            entry: &entry,
+            tick: 1000,
+            switch_notices: false,
+        };
+        let soldier = hero();
+        let (mine, theirs) = (card("viewer#1"), card("other#2"));
+        let mut room = [
+            view(VIEWER, 0, &mine, Some(1000)),
+            view(OTHER, 1, &theirs, Some(1000)),
+        ];
+        let mut native = body(&soldier, 1, 1);
+        native.id.entity = 0x1000_0123;
+        let id = native.id;
+        room[1].body = Some(native);
+        room[1].bodies = BodyPossession::same(Some(id.entity));
+        let mut others = Others::default();
+        others.adopt_body(OTHER, id, false, 0);
+        assert!(!others.observes(id));
+        let ready = ViewerReadiness::default();
+        let output = others.show(&context, &room, 0, &ready).unwrap();
+        assert_eq!(summary(&output), [(OTHER, "create"), (id.entity, "body")]);
+        assert!(others.movements().is_empty());
+        let pending = others.show(&context, &room, 0, &ready).unwrap();
+        assert!(pending.records.is_empty());
+        arrive(&mut others, &output);
+        assert!(others.observes(id));
+        let output = others.show(&context, &room, 0, &ready).unwrap();
+        assert_eq!(summary(&output), [(OTHER, "entry"), (OTHER, "possession")]);
+        assert_eq!(others.movements()[0].entity, id.entity);
+    }
+
+    #[test]
+    fn selected_hero_stays_on_the_controller_when_its_physical_hero_differs() {
+        let map = GameMap::practice_range();
+        let pools = PoolCatalog::default();
+        let picked = std::cell::Cell::new(None);
+        let entry = |hero| {
+            picked.set(hero);
+            Ok(BitWriter::new())
+        };
+        let context = ShowContext {
+            map: &map,
+            pools: &pools,
+            entry: &entry,
+            tick: 1000,
+            switch_notices: false,
+        };
+        let soldier = hero();
+        let selected = 0x02e0_0000_0000_0007;
+        let (mine, theirs) = (card("viewer#1"), card("other#2"));
+        let mut room = [
+            view(VIEWER, 0, &mine, Some(1000)),
+            view(OTHER, 1, &theirs, Some(1000)),
+        ];
+        room[1].selected_hero = Some(selected);
+        room[1].body = Some(body(&soldier, 1, 1));
+        room[1].bodies = BodyPossession::same(Some(OTHER | 1));
+        let mut others = Others::default();
+        let ready = ViewerReadiness::default();
+        let output = others.show(&context, &room, 0, &ready).unwrap();
+        let (_, create) = output
+            .records
+            .iter()
+            .find_map(|(update, delivery)| {
+                let OtherDelivery::Body(id) = delivery else {
+                    return None;
+                };
+                let Some(Operation::Create(create)) = &update.operation else {
+                    panic!("body create");
+                };
+                Some((id, create))
+            })
+            .unwrap();
+        assert_eq!(
+            create.components[2].fields,
+            [Some(lucy_wire::entity::ComponentValue::Id(soldier.guid))]
+        );
+        arrive(&mut others, &output);
+        let output = others.show(&context, &room, 0, &ready).unwrap();
+        assert_eq!(picked.get(), Some(selected));
+        let (update, held) = output
+            .records
+            .iter()
+            .find_map(|(update, delivery)| match delivery {
+                OtherDelivery::Possession { held, .. } => Some((update, held)),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(held.hero, selected);
+        assert_eq!(
+            update.operation,
+            Some(Operation::Update(
+                Possession {
+                    bodies: BodyPossession::same(Some(OTHER | 1)),
+                    hero: selected,
+                    skin: None,
+                    wheel: None,
+                }
+                .components()
+            ))
+        );
+    }
+
     fn hero() -> Hero {
         Hero {
             guid: SOLDIER,
@@ -1470,10 +2049,13 @@ mod tests {
             slot,
             team: 0,
             card,
+            selected_hero: None,
+            bodies: BodyPossession::default(),
             entered,
             dummy: false,
             presented: true,
             body: None,
+            retained: Vec::new(),
             switch: None,
         }
     }
@@ -1484,8 +2066,15 @@ mod tests {
                 entity: OTHER | suffix,
                 generation,
             },
+            definition: hero.body,
+            birth: Birth::Spawn,
+            hero_resource: Some(hero.guid),
             hero,
-            filter: crate::scene::body_filter(lucy_script::vm::BodyRole::Hero, 0x80_0000, false),
+            filter: crate::scene::body_filter(
+                lucy_script::vm::BodyRole::Hero,
+                crate::scene::team_bit(1).unwrap(),
+                false,
+            ),
             gravity: 1.75,
             skin: SkinTheme::default(),
             pose: Movement::default(),
@@ -1554,6 +2143,7 @@ mod tests {
             view(OTHER, 1, &theirs, Some(1005)),
         ];
         room[1].body = Some(body(&soldier, 1, 1));
+        room[1].bodies = BodyPossession::same(Some(OTHER | 1));
         let mut others = Others::default();
         let ready = ViewerReadiness::default();
 
@@ -1588,6 +2178,7 @@ mod tests {
         // A switch: the old body goes, the new one comes, and once it arrived
         // its possession and the new pick.
         room[1].body = Some(body(&soldier, 2, 2));
+        room[1].bodies = BodyPossession::same(Some(OTHER | 2));
         context.tick += 3;
         let output = others
             .show(&context, &room, 0, &ViewerReadiness::default())

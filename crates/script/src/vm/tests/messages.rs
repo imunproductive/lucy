@@ -292,6 +292,203 @@ fn a_collecting_receiver_lists_every_holders_parameter() {
     assert_eq!(listed(&component), Some(Value::Array(Vec::new())));
 }
 
+/// The payload's checkpoint: the waypoint's `007C` carries a `0009` of its
+/// own, the payload that reached it, and `1225` rid66 takes that into its
+/// output; a message without one gives its sender. The filter's `0009` is
+/// the sender either way.
+#[test]
+fn an_entry_takes_the_messages_own_0009_and_filters_by_the_sender() {
+    const PAYLOAD: u32 = 0x8000_028f;
+    const WAYPOINT: u32 = 0x8000_0602;
+    let receiver = graph(
+        42,
+        vec![node(
+            0,
+            "STUStatescriptEntryGameMessage",
+            None,
+            json!({
+                "m_gameMessage":{"m_gameMessage":"0x024000000000007C"},
+                "m_params":[{"m_B5051BCE":"0x0A40000000000009","m_out_Var":var(7,false)}],
+                "m_filter":{"m_condition":{
+                    "$":"STU_919FD47C",
+                    "m_expression":{"$":"STUConfigVarExpressionData",
+                        "m_opcodes":[13,0,8,1,37,0],
+                        "m_dynamicVars":[var(9,false),var(5,true)]},
+                }},
+            }),
+        )],
+        json!([]),
+        json!([0]),
+    );
+    let mut component = start_with(
+        store(vec![receiver]).into(),
+        Variables::from([(5, Value::Entity(WAYPOINT))]),
+        100,
+        &mut EmptyWorld,
+    );
+    let mut taken = |sender, parameters| {
+        component
+            .receive_message(sender, 0x0240_0000_0000_007c, parameters, &mut EmptyWorld)
+            .unwrap();
+        component.snapshot().unwrap().instances[&1]
+            .variables
+            .get(&7)
+            .cloned()
+    };
+    let payload = Variables::from([(9, Value::Entity(PAYLOAD))]);
+    assert_eq!(taken(PAYLOAD, payload.clone()), None, "not the waypoint's");
+    assert_eq!(taken(WAYPOINT, payload), Some(Value::Entity(PAYLOAD)));
+    assert_eq!(
+        taken(WAYPOINT, Variables::new()),
+        Some(Value::Entity(WAYPOINT))
+    );
+}
+
+/// `1225` st71 and `0F4A`'s `0919`, sent again for the next objective: a
+/// receiver that already holds its sender's message takes the new
+/// parameters and runs its receive plug no second time; one whose filter
+/// refuses them goes back to idle.
+#[test]
+fn a_message_sent_again_refreshes_its_holder_or_lets_it_go() {
+    const SENDER: u32 = 0x20;
+    let receiver = graph(
+        42,
+        vec![
+            entry(&[(1, "m_beginPlug")]),
+            node(
+                1,
+                "STUStatescriptStateGameMessageEntry",
+                Some(0),
+                json!({
+                    "m_gameMessage":{"m_gameMessage":"0x0240000000000919"},
+                    "m_params":[{"m_B5051BCE":"0x0A4000000000045E","m_out_Var":var(7,false)}],
+                    "m_filter":{"m_condition":{
+                        "$":"STU_919FD47C",
+                        "m_expression":{"$":"STUConfigVarExpressionData",
+                            "m_opcodes":[13,0,6,0,34,0],
+                            "m_dynamicVars":[var(0x045e,false)],"m_D99EF254":[3.0]},
+                    }},
+                    "m_33DA5163":plug(&[(2,"m_beginPlug")],&[1]),
+                    "m_452862E6":plug(&[(3,"m_inPlug")],&[]),
+                }),
+            ),
+            node(2, "STUStatescriptState", Some(1), json!({})),
+            node(
+                3,
+                "STUStatescriptActionSetVar",
+                None,
+                json!({"m_out_Var":var(8,false),"m_value":var(7,false)}),
+            ),
+        ],
+        json!([1, 2]),
+        json!([0]),
+    );
+    let mut component = start(store(vec![receiver]).into(), 100, &mut EmptyWorld);
+    let mut send = |objective| {
+        component
+            .receive_message(
+                SENDER,
+                0x0240_0000_0000_0919,
+                Variables::from([(0x045e, Value::Integer(objective))]),
+                &mut EmptyWorld,
+            )
+            .unwrap();
+        let snapshot = component.snapshot().unwrap();
+        let variables = &snapshot.instances[&1].variables;
+        (
+            active(snapshot, 1),
+            variables.get(&7).cloned(),
+            variables.get(&8).cloned(),
+        )
+    };
+    let (first, second) = (Some(Value::Integer(1)), Some(Value::Integer(2)));
+    assert_eq!(send(1), (vec![0], first.clone(), first.clone()));
+    assert_eq!(send(2), (vec![0], second, first));
+    assert_eq!(send(3).0, [0, 1]);
+}
+
+/// `0F4A` st101/st100: a collecting receiver lists each holder's list of
+/// doors, and a persistent sender with that list of lists as its target
+/// holds its message to every door; a holder's new list moves it on.
+#[test]
+fn a_send_to_collected_lists_reaches_each_entity_in_them() {
+    const LISTS: u64 = 0x0240_0000_0000_097b;
+    const DOORS: [u32; 3] = [0x8000_0509, 0x8000_0553, 0x8000_0578];
+    #[derive(Default)]
+    struct Doors {
+        sent: Vec<u32>,
+        ended: Vec<u32>,
+    }
+    impl World for Doors {
+        fn send_message(&mut self, _: Site, target: u32, _: u64, _: &Variables) -> bool {
+            self.sent.push(target);
+            true
+        }
+        fn end_message(&mut self, _: Site, target: u32, _: u64) -> bool {
+            self.ended.push(target);
+            true
+        }
+    }
+    let mode = graph(
+        42,
+        vec![
+            entry(&[(1, "m_beginPlug")]),
+            node(
+                1,
+                "STUStatescriptStateGameMessageEntry",
+                Some(0),
+                json!({
+                    "m_gameMessage":{"m_gameMessage":"0x024000000000097B"},
+                    "m_params":[{"m_B5051BCE":"0x0A4000000000054A","m_out_Var":var(7,false)}],
+                    "m_39B47960":1,
+                    "m_subgraphPlug":plug(&[(2,"m_beginPlug")],&[1]),
+                }),
+            ),
+            node(
+                2,
+                "STU_38EE1100",
+                Some(1),
+                json!({
+                    "m_gameMessage":{"m_gameMessage":"0x0240000000000702"},
+                    "m_target":{"$":"STU_9B213168","m_targets":var(7,false)},
+                }),
+            ),
+        ],
+        json!([1, 2]),
+        json!([0]),
+    );
+    let mut world = Doors::default();
+    let mut component = start(store(vec![mode]).into(), 100, &mut world);
+    let list = |doors: &[u32]| {
+        let doors = doors.iter().map(|&door| Value::Entity(door)).collect();
+        Variables::from([(0x054a, Value::Array(doors))])
+    };
+    component
+        .receive_message(1, LISTS, list(&[]), &mut world)
+        .unwrap();
+    component
+        .receive_message(2, LISTS, list(&DOORS[1..]), &mut world)
+        .unwrap();
+    component.advance_frame(101, &mut world).unwrap();
+    assert_eq!(world.sent, DOORS[1..]);
+    // The checkpoint: the payload opens its gate, the point closes its own.
+    component
+        .update_message(1, LISTS, list(&DOORS[..1]), &mut world)
+        .unwrap();
+    component
+        .update_message(2, LISTS, list(&[]), &mut world)
+        .unwrap();
+    component.advance_frame(102, &mut world).unwrap();
+    assert_eq!(world.sent, [DOORS[1], DOORS[2], DOORS[0]]);
+    assert_eq!(world.ended, DOORS[1..]);
+    let snapshot = component.snapshot().unwrap();
+    assert!(
+        snapshot.initialization_complete(),
+        "{:?}",
+        snapshot.diagnostics
+    );
+}
+
 /// C614B0 re-enters the receive plug on a non-null sender replacement
 /// only when the authored m_586B4905 flag says so.
 #[test]
@@ -372,67 +569,4 @@ fn a_receivers_sender_change_reenters_only_when_declared() {
         assert_eq!(values.get(&7), Some(&Value::Null));
         assert_eq!(values.get(&9), Some(&Value::Entity(0)));
     }
-}
-
-/// `1225` st71 and `0F4A`'s `0919`, sent again for the next objective: a
-/// receiver that already holds its sender's message takes the new
-/// parameters and runs its receive plug no second time; one whose filter
-/// refuses them goes back to idle.
-#[test]
-fn a_message_sent_again_refreshes_its_holder_or_lets_it_go() {
-    const SENDER: u32 = 0x20;
-    let receiver = graph(
-        42,
-        vec![
-            entry(&[(1, "m_beginPlug")]),
-            node(
-                1,
-                "STUStatescriptStateGameMessageEntry",
-                Some(0),
-                json!({
-                    "m_gameMessage":{"m_gameMessage":"0x0240000000000919"},
-                    "m_params":[{"m_B5051BCE":"0x0A4000000000045E","m_out_Var":var(7,false)}],
-                    "m_filter":{"m_condition":{
-                        "$":"STU_919FD47C",
-                        "m_expression":{"$":"STUConfigVarExpressionData",
-                            "m_opcodes":[13,0,6,0,34,0],
-                            "m_dynamicVars":[var(0x045e,false)],"m_D99EF254":[3.0]},
-                    }},
-                    "m_33DA5163":plug(&[(2,"m_beginPlug")],&[1]),
-                    "m_452862E6":plug(&[(3,"m_inPlug")],&[]),
-                }),
-            ),
-            node(2, "STUStatescriptState", Some(1), json!({})),
-            node(
-                3,
-                "STUStatescriptActionSetVar",
-                None,
-                json!({"m_out_Var":var(8,false),"m_value":var(7,false)}),
-            ),
-        ],
-        json!([1, 2]),
-        json!([0]),
-    );
-    let mut component = start(store(vec![receiver]).into(), 100, &mut EmptyWorld);
-    let mut send = |objective| {
-        component
-            .receive_message(
-                SENDER,
-                0x0240_0000_0000_0919,
-                Variables::from([(0x045e, Value::Integer(objective))]),
-                &mut EmptyWorld,
-            )
-            .unwrap();
-        let snapshot = component.snapshot().unwrap();
-        let variables = &snapshot.instances[&1].variables;
-        (
-            active(snapshot, 1),
-            variables.get(&7).cloned(),
-            variables.get(&8).cloned(),
-        )
-    };
-    let (first, second) = (Some(Value::Integer(1)), Some(Value::Integer(2)));
-    assert_eq!(send(1), (vec![0], first.clone(), first.clone()));
-    assert_eq!(send(2), (vec![0], second, first));
-    assert_eq!(send(3).0, [0, 1]);
 }

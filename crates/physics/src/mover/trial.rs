@@ -43,9 +43,9 @@ use crate::{
     contact::cache::CapsulePose,
     contact::gjk::PointSetSize,
     contact::hull::HullContactError,
-    contact::math::{Vec3, dot, scale},
+    contact::math::{Vec3, dot, native_rsqrt_three, scale, sub},
     contact::solver::clip_velocity,
-    contact::world::ContactWorld,
+    contact::world::{ContactWorld, SceneFilter},
     mover::ground_walk::{GroundWalk, ground_walk},
     mover::landing::{LandingSearch, landing_point},
     mover::rise::{DeathZones, fatal_drop},
@@ -65,6 +65,30 @@ pub enum TrialForm {
 const STOPPED: f32 = 0.1;
 /// A clipped move this steep (|y| at least) keeps its vertical part.
 const STEEP: f32 = 0.707;
+
+/// An upright capsule a graph wants a place for, relative to that place
+/// (`STU_C3CA88AA`): the height of its lower segment end, the segment's
+/// length, and the radius.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlacedCapsule {
+    pub foot: f32,
+    pub length: f32,
+    pub radius: f32,
+}
+
+/// The push-out's capsule is this much wider than the one asked for.
+const ROOM_WIDTH: f32 = 1.25;
+/// The rounds of each of its three moves.
+const ROOM_ROUNDS: u32 = 5;
+
+/// `0x7FF789674460`: a length from its square.
+pub fn length_of(squared: f32) -> f32 {
+    if squared > 1.175_494_4e-36 {
+        squared * native_rsqrt_three(squared)
+    } else {
+        0.0
+    }
+}
 
 /// A body's capsule where it stands and the world it moves in, for its
 /// statescript's wall checks ([`TrialMove::turn`]).
@@ -181,6 +205,49 @@ impl TrialMove {
         Ok(f64::from(dot(moved, direction).clamp(-1.0, 1.0)))
     }
 
+    /// The push-out of a free-place search (`0x7FF789BBBCB0`): a temporary
+    /// character at `place` that meets what `filter` admits. Its capsule
+    /// grows in three steps to the whole of `capsule`, a quarter wider, and
+    /// each step moves it nowhere on purpose, only out of what it overlaps.
+    /// None when it ends up further than half its length and its radius
+    /// away.
+    pub fn make_room(
+        &self,
+        place: Vec3,
+        capsule: PlacedCapsule,
+        filter: SceneFilter,
+    ) -> Result<Option<Vec3>, HullContactError> {
+        let radius = capsule.radius * ROOM_WIDTH;
+        // The pose stands on the capsule's lowest point, `rise` above the
+        // place.
+        let sized = |share: f32| {
+            let rise = capsule.foot * share - radius * share;
+            (rise, radius * share, (radius + capsule.length) * share)
+        };
+        let at = |[x, y, z]: Vec3, rise: f32| [x, y + rise, z];
+        let (rise, wide, top) = sized(1.0);
+        let mut body = CharacterBody::new(
+            Arc::clone(&self.world),
+            CapsulePose {
+                position: at(place, rise),
+                radius: wide,
+                top,
+            },
+            filter.mask,
+        )
+        .meeting(filter.bodies);
+        let mut moved = place;
+        for third in 1..=3 {
+            let (rise, wide, top) = sized(third as f32 * (1.0 / 3.0));
+            body.reshape(wide, top);
+            body.teleport(at(moved, rise));
+            moved = at(body.move_fixed([0.0; 3], ROOM_ROUNDS)?, -rise);
+        }
+        let away = sub(place, moved);
+        let reach = length_of(capsule.length * capsule.length) * 0.5 + radius;
+        Ok((dot(away, away) < reach * reach + 0.004).then_some(moved))
+    }
+
     /// Where a placement selector's landing search lands in the body's
     /// world, its casts meeting the static shapes of `category`
     /// ([`landing_point`]).
@@ -216,4 +283,54 @@ fn unit_or_zero(v: Vec3) -> Vec3 {
 /// `value` on the position grid (`snap`, in single precision).
 fn on_grid(value: f32) -> f32 {
     super::posture::snap(f64::from(value)) as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contact::{
+        round::{RoundShape, Sphere},
+        triangle::TOUCH,
+        world::{StaticGeometry, StaticShape},
+    };
+
+    /// A ball of radius 0.5 at the origin; the capsule is 0.4 m wide, so
+    /// 0.5 m in the push-out: it has to stand 1 m from the ball's centre,
+    /// less the [`TOUCH`] the plane solver leaves (`project_target`).
+    #[test]
+    fn a_push_out_ends_beside_what_the_wider_capsule_overlaps() {
+        let ball = StaticGeometry::Round {
+            shape: RoundShape::Sphere(Sphere {
+                center: [0.0; 3],
+                radius: 0.5,
+            }),
+            mask: 1,
+        };
+        let world = ContactWorld::new(vec![StaticShape::new(ball, None, 0).unwrap()]).unwrap();
+        let pose = CapsulePose {
+            position: [5.0, 0.0, 0.0],
+            radius: 0.5,
+            top: 1.0,
+        };
+        let trial = TrialMove::new(Arc::new(world), pose, 8);
+        let capsule = PlacedCapsule {
+            foot: 0.5,
+            length: 1.0,
+            radius: 0.4,
+        };
+        let filter = |mask| SceneFilter {
+            mask,
+            bodies: 1,
+            group: 0,
+            skip_mask: false,
+        };
+        let place = [0.9, -1.0, 0.0];
+        let [x, y, z] = trial.make_room(place, capsule, filter(1)).unwrap().unwrap();
+        assert!((x - (1.0 - TOUCH)).abs() < 1e-6, "{x}");
+        assert!((y + 1.0).abs() < 1e-5 && z == 0.0, "{y} {z}");
+        // Nothing the filter admits: it stays, through its three sizes.
+        let [x, y, z] = trial.make_room(place, capsule, filter(2)).unwrap().unwrap();
+        assert_eq!([x, z], [0.9, 0.0]);
+        assert!((y + 1.0).abs() < 1e-6, "{y}");
+    }
 }

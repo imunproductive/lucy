@@ -33,8 +33,9 @@
 //! view time), after the node's place in the model for a node (rows made
 //! unit with `rsqrtps`), without scale. Within one tick (`0x7FF789B4B1D0`):
 //! the stored local point placed by the frame is where the probe starts,
-//! plus `dt · p` (`p` the platform velocity of the tick before); the
-//! capsule stays where the last tick left it, and the sweep adds the carry
+//! its centre ray `dt · p` on (`p` the platform velocity of the tick
+//! before), so on a tilted deck the ray lifts a rider by the deck's climb
+//! in a tick; the capsule stays where the last tick left it, and the sweep adds the carry
 //! `D`, the local point's place now less the capsule's feet
 //! (`0x7FF789B46560`: `dt · p` on the tick it takes a new platform, 0
 //! without one); after the move the feet go back into the frame (its
@@ -314,6 +315,45 @@ impl Mover {
         });
         self.pose.velocity = velocity.map(f64::from);
         scale(carry, dt)
+    }
+
+    /// Hang on another entity's `node` where its `frame` is now, `offset`
+    /// from it (native action 8, `0x7FF789B584C0`): the body takes no step
+    /// of its own, its stored velocity is zero and its feet snap to the
+    /// parent's grid. The next step taken lets go, the parent being no
+    /// platform of the world. A running recorder takes the tick, `dt`
+    /// seconds long.
+    pub fn attach(
+        &mut self,
+        [entity, node]: [u32; 2],
+        frame: &AttachmentFrame,
+        offset: Vec3,
+        yaw: Option<i32>,
+        tick: u32,
+        dt: f64,
+    ) {
+        let local = AttachmentFrame::snap(offset);
+        let feet = frame.place(local);
+        let lift = self.lift();
+        self.body.teleport([feet[0], feet[1] + lift, feet[2]]);
+        self.pose.position = feet.map(f64::from);
+        self.pose.velocity = [0.0; 3];
+        self.pose.frame = Some(tick);
+        if let Some(yaw) = yaw {
+            self.pose.yaw = yaw;
+        }
+        self.riding = Some(Riding {
+            platform: Platform {
+                entity,
+                node,
+                node_place: ContactFrame::IDENTITY,
+                factor: 0.0,
+            },
+            local,
+            velocity: [0.0; 3],
+            carry: [0.0; 3],
+        });
+        self.record_history(dt);
     }
 
     /// Leave the platform outside the tick's probe (a behaviour or an

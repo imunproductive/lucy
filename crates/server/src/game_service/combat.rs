@@ -138,6 +138,7 @@ impl RoomState {
                             let frame = shot.command.frame;
                             let shooter = Shooter {
                                 source: shot.source,
+                                owner: Some(player_entity(slot)),
                                 team,
                                 bot: false,
                             };
@@ -375,7 +376,7 @@ impl RoomState {
         let pushes = combat.take_player_pushes();
         let teams: Vec<u8> = players.iter().map(|player| player.info.team).collect();
         let mut peers = room_peers(&mut self.peers, &self.seats, players.len());
-        let notices = {
+        let (notices, events) = {
             let mut room: Vec<_> = players
                 .iter_mut()
                 .zip(peers.iter_mut())
@@ -391,26 +392,32 @@ impl RoomState {
             if let Some(run) = workshop.as_mut().and_then(|workshop| workshop.run.as_mut()) {
                 run.player_events(&events);
             }
-            notices
+            (notices, events)
         };
-        // The kills count for the match flow's score (Deathmatch, Team
-        // Deathmatch): the victim's death notice names the killer's body.
+        // Match flow uses the immutable participant attribution already
+        // resolved by combat; the wire death notice keeps the native body ID.
         if let Some(flow) = flow {
-            for (victim, notices) in notices.iter().enumerate() {
-                for notice in notices {
-                    if let CombatNotice::Death { source, killed_by } = *notice {
-                        let killer = killed_by
-                            .then(|| {
-                                players
-                                    .iter()
-                                    .position(|player| player.entity == source & !0xff)
-                            })
-                            .flatten();
-                        flow.kill(
-                            killer.map(|slot| (slot, teams[slot])),
-                            (victim, teams[victim]),
-                        );
-                    }
+            for event in &events {
+                if let lucy_sim::combat::PlayerEvent::Damage {
+                    attacker,
+                    victim,
+                    killed: true,
+                    ..
+                } = event
+                {
+                    let victim = players
+                        .iter()
+                        .position(|player| player.entity == *victim)
+                        .expect("combat victim belongs to the room");
+                    let killer = attacker
+                        .filter(|attacker| *attacker != players[victim].entity)
+                        .and_then(|attacker| {
+                            players.iter().position(|player| player.entity == attacker)
+                        });
+                    flow.kill(
+                        killer.map(|slot| (slot, teams[slot])),
+                        (victim, teams[victim]),
+                    );
                 }
             }
         }
@@ -467,7 +474,7 @@ impl RoomState {
             } else if let Some(peer) = peers
                 .iter_mut()
                 .flatten()
-                .find(|peer| peer.world.current_body() == Some(target))
+                .find(|peer| peer.world.owns_body(target))
             {
                 peer.world.change_aura(change);
             }
@@ -492,7 +499,7 @@ impl RoomState {
             let shooter = self
                 .peers
                 .iter()
-                .find(|(_, peer)| peer.world.current_body() == Some(change.instigator))
+                .find(|(_, peer)| peer.world.owns_body(change.instigator))
                 .map(|(&connection, _)| connection);
             if let Some(hit) = combat.modify_health(&mut world.scene, &change, context, |_| true) {
                 struck.push((shooter, hit));
@@ -523,10 +530,10 @@ impl RoomState {
             let targets: Vec<_> = room_peers(&mut self.peers, &self.seats, players.len())
                 .into_iter()
                 .enumerate()
-                .filter_map(|(slot, peer)| {
-                    peer?
-                        .world
-                        .combat_target(&world.scene, players[slot].info.team)
+                .filter_map(|(slot, peer)| Some((slot, peer?)))
+                .flat_map(|(slot, peer)| {
+                    peer.world
+                        .combat_targets(&world.scene, players[slot].info.team)
                 })
                 .collect();
             let combat = world
@@ -536,8 +543,18 @@ impl RoomState {
             // The bodies the statescript's target searches (`TrackTargets`)
             // find until the next update, as placed this tick.
             let candidates = combat.target_candidates(&world.scene);
+            if let Some(mode) = mode.as_mut() {
+                mode.set_body_tags(&candidates);
+            }
             world.scene.set_bot_target_candidates(&candidates);
             world.scene.set_placed_target_candidates(&candidates);
+            let surroundings = match combat.surroundings(&world.scene) {
+                Ok(around) => Arc::new(around),
+                Err(error) => {
+                    eprintln!("the match's entities can't be listed for its waves ({error})");
+                    Arc::default()
+                }
+            };
             // One coherent snapshot: linked values override stored bases,
             // and every script sees bodies, controllers and spawned actors.
             let pickups = world.scene.pickups();
@@ -572,6 +589,7 @@ impl RoomState {
             }
             for peer in self.peers.values_mut() {
                 peer.world.set_target_candidates(&candidates);
+                peer.world.set_surroundings(&surroundings);
                 peer.world.set_pickups(&pickups);
                 peer.world.set_map_variables(&map_variables);
                 peer.world.set_invincible(&invincible);
@@ -601,6 +619,12 @@ impl RoomState {
             for shot in world.scene.bot_weapons(tick) {
                 let shooter = Shooter {
                     source: shot.source,
+                    owner: world
+                        .scene
+                        .bots()
+                        .iter()
+                        .position(|bot| bot.entity == shot.source)
+                        .and_then(|slot| lucy_sim::scene::bot_controller_entity(slot).ok()),
                     team: shot.team,
                     bot: true,
                 };
@@ -673,6 +697,7 @@ impl RoomState {
                         .get_or_insert_with(|| Combat::new(&world.scene));
                     let shooter = Shooter {
                         source,
+                        owner: Some(player.entity),
                         team,
                         bot: false,
                     };

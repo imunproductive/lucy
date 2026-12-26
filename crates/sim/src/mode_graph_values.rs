@@ -1,5 +1,5 @@
 //! Match values read from the mode graphs of the install: the wait after a
-//! round, the overtime fuse and the capture points' rates.
+//! round and the capture points' rates of the modes the flow plays.
 //!
 //! The VM can't run the mode graphs whole yet (`mode_script.rs`), so the
 //! match flow (`match_flow.rs`) plays their phases itself. These values are
@@ -16,7 +16,7 @@ use lucy_script::{
 };
 use serde_json::Value as Json;
 
-use crate::match_flow::{ASSAULT, CONTROL, ELIMINATION, Mode};
+use crate::match_flow::{CONTROL, ELIMINATION, Mode};
 
 /// The mode graph of Assault, Escort and Hybrid.
 const SIDED_GRAPH: u32 = 0x0f4a;
@@ -30,7 +30,6 @@ const PHASE: u32 = 59;
 
 const SET_VAR: &str = "STUStatescriptActionSetVar";
 const WAIT: &str = "STUStatescriptStateWait";
-const CHASE_VAR: &str = "STUStatescriptStateChaseVar";
 const STACK: &str = "STUStatescriptStateStack";
 /// A state that sends a game message with parameters.
 const SEND_MESSAGE: &str = "STU_38EE1100";
@@ -72,16 +71,6 @@ const ELIMINATION_ROUND_END: RoundEnd = RoundEnd {
     timeout_from: Some((621, 8882)),
 };
 
-/// 0F4A's overtime fuse: the nodes that set its numbers (uid, variable).
-const FUSE_FULL: (u32, u32) = (1093, 6976);
-const FUSE_STEADY: (u32, u32) = (1090, 7712);
-const FUSE_SHORTENING: (u32, u32) = (1091, 7714);
-const FUSE_FLOOR: (u32, u32) = (1092, 7713);
-/// The fuse's fall per second (v3393), set once the steady part is over.
-const FUSE_FALL: (u32, u32) = (1115, 3393);
-/// The state that moves the full fuse (v7717) down to its floor.
-const FUSE_CHASE: (u32, u32) = (1117, 7717);
-
 /// What a mode graph tells its capture points (graph 0E8E, whose uid 101
 /// receives it): game message 0x79E with the rates by player count and
 /// the decay's delay (refs `CaptureAreas.md` §4-5).
@@ -94,11 +83,6 @@ const DECAY_RATES: u64 = 0x0421;
 const DECAY_DELAY: u64 = 0x0422;
 /// A list of config vars.
 const CONFIG_LIST: &str = "STU_06610EBC";
-/// A native factor in 0F4A's capture speed (uid 856) that no data names.
-/// Assumption: 1; with it the rates give the capture times of the rules
-/// (game-rules.md 33, 49).
-const CAPTURE_SPEED_NATIVE: &str = "STU_856F363B";
-
 /// The node that sends a mode's capture rates, and the nodes it reads that
 /// set its inputs first, in order: (uid, class, variable).
 struct CaptureSender {
@@ -109,15 +93,6 @@ struct CaptureSender {
     inputs: &'static [(u32, &'static str, u32)],
 }
 
-/// 0F4A uid 614 (Assault and Hybrid points): [1, 1.5, 2] times v12304, which
-/// uid 856 sets to v10354 (uid 525: 1) times the ruleset's capture speed
-/// (key 9518) and [`CAPTURE_SPEED_NATIVE`]; a 5 s delay.
-const SIDED_CAPTURE: CaptureSender = CaptureSender {
-    graph: SIDED_GRAPH,
-    uid: 614,
-    mode: ASSAULT,
-    inputs: &[(525, SET_VAR, 10354), (856, STACK, 12304)],
-};
 /// 0EC2 uid 657 (Control): [0.125, 0.1875, 0.25] times v12304, which uid
 /// 658 sets to v10354 (uid 525: 1) times the ruleset's capture speed; 5 s.
 const CONTROL_CAPTURE: CaptureSender = CaptureSender {
@@ -145,10 +120,6 @@ pub struct ModeGraphValues {
     pub control_round_end: f64,
     /// The same in Elimination (0D0B uid 454).
     pub elimination_round_end: f64,
-    /// The overtime fuse of Assault, Escort and Hybrid (0F4A).
-    pub fuse: Fuse,
-    /// The capture points' rates in Assault and Hybrid (0F4A uid 614).
-    pub sided_capture: CaptureRates,
     /// In Control (0EC2 uid 657).
     pub control_capture: CaptureRates,
     /// Elimination's tiebreaker point (0D0B uid 839).
@@ -186,21 +157,9 @@ impl ModeGraphValues {
             sided_round_end: round_end(graphs, &SIDED_ROUND_END)?,
             control_round_end: round_end(graphs, &CONTROL_ROUND_END)?,
             elimination_round_end: round_end(graphs, &ELIMINATION_ROUND_END)?,
-            fuse: Fuse::read(graphs)?,
-            sided_capture: capture_rates(graphs, &SIDED_CAPTURE)?,
             control_capture: capture_rates(graphs, &CONTROL_CAPTURE)?,
             elimination_capture: capture_rates(graphs, &ELIMINATION_CAPTURE)?,
         })
-    }
-
-    /// The capture points' rates in `mode`: Assault's in the modes without
-    /// points of their own.
-    pub fn capture(&self, mode: Mode) -> CaptureRates {
-        match mode {
-            Mode::Control => self.control_capture,
-            Mode::Elimination => self.elimination_capture,
-            _ => self.sided_capture,
-        }
     }
 
     /// Seconds from a round's end to the next phase in `mode`. Assumption:
@@ -218,62 +177,6 @@ impl ModeGraphValues {
             | Mode::TeamDeathmatch
             | Mode::Skirmish => self.sided_round_end,
         }
-    }
-}
-
-/// The overtime fuse (0F4A): full for the first `steady` seconds of
-/// overtime, then it shortens at an even rate to `floor` times full over
-/// `shortening` seconds, and stays there.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Fuse {
-    /// v6976 (uid 1093), 5 s.
-    pub full: f64,
-    /// v7712 (uid 1090), 15 s.
-    pub steady: f64,
-    /// v7714 (uid 1091), 15 s.
-    pub shortening: f64,
-    /// v7713 (uid 1092), 0.3.
-    pub floor: f64,
-}
-
-impl Fuse {
-    /// The full fuse after `elapsed` seconds of overtime.
-    pub fn seconds(&self, elapsed: f64) -> f64 {
-        let fallen = ((elapsed - self.steady) / self.shortening).clamp(0.0, 1.0);
-        self.full * (1.0 - (1.0 - self.floor) * fallen)
-    }
-
-    fn read(graphs: &GraphStore) -> io::Result<Self> {
-        let graph = graph(graphs, SIDED_GRAPH)?;
-        let mut authored = Authored::new(graphs, 0);
-        let mut number = |(uid, variable)| -> io::Result<f64> {
-            let value = authored.eval(graph, writer(graph, uid, SET_VAR, variable)?)?;
-            authored.set(variable, value.clone());
-            positive(graph, uid, to_float(&value))
-        };
-        let fuse = Self {
-            full: number(FUSE_FULL)?,
-            steady: number(FUSE_STEADY)?,
-            shortening: number(FUSE_SHORTENING)?,
-            floor: number(FUSE_FLOOR)?,
-        };
-        // The curve is the one these nodes draw: a fall of
-        // full * (1 - floor) / shortening a second, down to full * floor.
-        let fall = authored.eval(graph, writer(graph, FUSE_FALL.0, SET_VAR, FUSE_FALL.1)?)?;
-        let chase = writer_node(graph, FUSE_CHASE.0, CHASE_VAR, FUSE_CHASE.1)?;
-        let target = authored.eval(graph, field(graph, chase, "m_destination")?)?;
-        let expected_fall = fuse.full * (1.0 - fuse.floor) / fuse.shortening;
-        if fuse.floor >= 1.0
-            || !close(to_float(&fall), expected_fall)
-            || !close(to_float(&target), fuse.full * fuse.floor)
-        {
-            return Err(invalid(format!(
-                "graph {SIDED_GRAPH:04X}: the overtime fuse no longer falls evenly from {} s to {} s",
-                fuse.full,
-                fuse.full * fuse.floor
-            )));
-        }
-        Ok(fuse)
     }
 }
 
@@ -468,10 +371,6 @@ fn positive(graph: &Graph, uid: u32, value: f64) -> io::Result<f64> {
     }
 }
 
-fn close(a: f64, b: f64) -> bool {
-    (a - b).abs() <= 1e-5 * b.abs().max(1.0)
-}
-
 /// The graph's values as authored: the variables read are the ones the
 /// checked nodes set, and the ruleset's are the mode's defaults.
 struct Authored<'a> {
@@ -512,11 +411,6 @@ impl Context for Authored<'_> {
             .rulesets()
             .default(id, 0, self.mode)
             .unwrap_or(Value::Null)
-    }
-
-    fn native(&mut self, config: &Json) -> Option<Value> {
-        (config.get("$").and_then(Json::as_str) == Some(CAPTURE_SPEED_NATIVE))
-            .then_some(Value::Float(1.0))
     }
 }
 

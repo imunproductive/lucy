@@ -2,8 +2,8 @@
 //! from its `STUParametricMovementComponentInstanceData.m_destination`
 //! (`STUWaypointInstanceData`, refs `Payloads.md` §4), as cubic Bézier
 //! segments measured in their stored lengths (`m_9741DF92`, about 4%
-//! shorter than the curves). Used by the lifts' `2ABA`; the held
-//! modegraph5 branch also uses it for payloads.
+//! shorter than the curves). The payloads' `1225` and the lifts' `2ABA`
+//! run on it.
 //!
 //! The graphs read and move it through server-only
 //! classes the client never runs (`Payloads.md` "ModeGraph4 client
@@ -93,16 +93,18 @@ impl Segment {
     }
 }
 
-/// A payload's track.
+/// A map entity's track.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Track {
     /// The first waypoint's position.
     origin: [f64; 3],
     segments: Vec<Segment>,
     waypoints: Vec<Waypoint>,
+    /// What it moves faces along it ([`Self::facing`]).
+    faced: bool,
 }
 
-/// The tracks of a map's payloads, by the payload's entity.
+/// The tracks of a map's entities, by the entity each moves.
 pub type Tracks = BTreeMap<u32, Arc<Track>>;
 
 impl Track {
@@ -164,7 +166,30 @@ impl Track {
             origin: points[0].position,
             segments,
             waypoints,
+            faced: false,
         })
+    }
+
+    /// This track as a payload's: `objective` gives the objective order of
+    /// a checkpoint by its waypoint's entity, and the payload faces along
+    /// it.
+    pub fn for_payload(&self, objective: impl Fn(u32) -> Option<i64>) -> Self {
+        let mut track = self.clone();
+        for waypoint in &mut track.waypoints {
+            waypoint.objective = objective(waypoint.entity);
+        }
+        track.faced = true;
+        track
+    }
+
+    /// The way what it moves faces at `distance`: a payload along it, up
+    /// and down its slopes too: `1225` makes the marker of the other
+    /// team's best distance (`15F5`) with the track's heading and pitch
+    /// (`STU_B252507B` 3 and 4), and the payload's own with the payload's
+    /// (`STU_C8C4C20D`, `STU_40AC5AE4`). None: a lift keeps the turn the
+    /// map gave it (its track goes straight up).
+    pub fn facing(&self, distance: f64) -> Option<[f64; 3]> {
+        self.faced.then(|| self.direction(distance))
     }
 
     /// Its stored length.

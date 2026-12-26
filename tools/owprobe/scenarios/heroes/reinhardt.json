@@ -6,7 +6,8 @@
   "0095",
   "0096",
   "00BE",
-  "00E2"
+  "00E2",
+  "224E"
  ],
  "abilities": [
   {
@@ -18,6 +19,29 @@
    ],
    "shots": [
     1.2
+   ]
+  },
+  {
+   "name": "Rocket Hammer on two",
+   "input": "wait 500ms; fire 2s",
+   "seconds": 4,
+   "bots": [
+    "Roadhog; 23,0.1,-4; team 2; slot 5",
+    "Roadhog; 25,0.1,-4; team 2; slot 6"
+   ],
+   "shots": [
+    1.2
+   ]
+  },
+  {
+   "name": "Rocket Hammer walking",
+   "input": "wait 500ms; press fire; walk 1200ms; wait 1s; release fire; wait 500ms",
+   "seconds": 4.5,
+   "bots": [
+    "Roadhog; 24,0.1,2; team 2; slot 5"
+   ],
+   "shots": [
+    1.8
    ]
   },
   {
@@ -64,6 +88,70 @@
    "shots": [
     1.2,
     2.0
+   ]
+  },
+  {
+   "name": "Earthshatter up a ramp",
+   "at": [
+    23.0,
+    0.02,
+    -20.5
+   ],
+   "facing": [
+    1,
+    0,
+    0
+   ],
+   "input": "wait 500ms; ultimate 100ms; wait 4500ms",
+   "seconds": 5.5,
+   "bots": [
+    "Roadhog; 30,1.6,-20.5; team 2; slot 5",
+    "Zarya; 34.5,3,-20.5; team 2; slot 4; hidden"
+   ],
+   "shots": [
+    1.6,
+    2.6
+   ]
+  },
+  {
+   "name": "Earthshatter down a ledge",
+   "at": [
+    20.0,
+    0.02,
+    -26.0
+   ],
+   "facing": [
+    0,
+    0,
+    -1
+   ],
+   "input": "wait 500ms; ultimate 100ms; wait 4500ms",
+   "seconds": 5.5,
+   "bots": [
+    "Roadhog; 20,0.02,-29; team 2; slot 5",
+    "Zarya; 20,-1.97,-34; team 2; slot 4; hidden"
+   ],
+   "shots": [
+    1.6,
+    2.6
+   ]
+  },
+  {
+   "name": "Earthshatter into a barrier",
+   "input": "wait 500ms; ultimate 100ms; wait 4500ms",
+   "seconds": 5.5,
+   "bots": [
+    "Reinhardt; 24,0.02,0; team 2; slot 5; facing 0,0,-1",
+    "Roadhog; 24,0.02,4; team 2; slot 4; hidden",
+    "Zarya; 25.5,0.02,-3; team 2; slot 3"
+   ],
+   "actions": [
+    "Wait(1, Ignore Condition);",
+    "Start Holding Button(Players In Slot(5, Team 2), Button(Secondary Fire));"
+   ],
+   "shots": [
+    1.6,
+    2.6
    ]
   }
  ]

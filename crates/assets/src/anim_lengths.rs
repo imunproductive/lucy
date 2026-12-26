@@ -83,7 +83,7 @@
 //! 21,000 lengths over 33 sets).
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet},
     path::Path,
 };
 
@@ -94,7 +94,7 @@ use crate::{
     Install, Output, Result, asset_error,
     blend_trees::{ALIASES, ITEMS, field, keys},
     guid_hex,
-    heroes::{Assets, bodies, movers::float, parse_guid},
+    heroes::{Assets, bodies, movers::float, parse_guid, referenced_bodies},
 };
 
 #[path = "anim_events.rs"]
@@ -300,22 +300,26 @@ impl Reading for Samples<'_> {
     }
 }
 
-/// The node the walk starts from: node 0, through pass-through nodes
-/// (upstream `first_animation_node`: the client's `F4EA30` child before
-/// its IK output).
+/// The game data's root; pass-through nodes are resolved at every tree
+/// entry, including children of category selectors.
 fn first_node<'a>(set: &'a Asset, data: Option<&'a Object>) -> Option<&'a Object> {
     let nodes = items(data.filter(|data| data.class == GAME_DATA)?, NODES);
-    let mut index = 0;
-    let mut visited = HashSet::new();
-    while !nodes.is_empty() && visited.insert(index) {
-        let node = set.resolve(&nodes[index])?;
+    set.resolve(nodes.first()?)
+}
+
+/// Follow pass-through nodes without allocating a visited set. A path
+/// longer than the node table must repeat a node; cycles remain unknown.
+fn follow_passes<'a>(set: &'a Asset, data: &'a Object, mut node: &'a Object) -> Option<&'a Object> {
+    let nodes = items(data, NODES);
+    for _ in 0..nodes.len() {
         if node.class != PASS {
             return Some(node);
         }
-        index = usize::try_from(integer(node, NEXT)).unwrap_or(0);
-        if !(0 < index && index < nodes.len()) {
-            break;
+        let next = usize::try_from(integer(node, NEXT)).ok()?;
+        if next == 0 {
+            return None;
         }
+        node = set.resolve(nodes.get(next)?)?;
     }
     None
 }
@@ -341,6 +345,7 @@ struct Walk<'a, R> {
 
 impl<R: Reading> Walk<'_, R> {
     fn leaf(&self, data: &Object, node: &Object) -> Option<R::Record> {
+        let node = follow_passes(self.set, data, node)?;
         (node.class == LEAF)
             .then(|| self.reading.read(data, node))
             .flatten()
@@ -357,8 +362,9 @@ impl<R: Reading> Walk<'_, R> {
         if depth >= MAX_DEPTH {
             return None;
         }
+        let node = follow_passes(self.set, data, node)?;
         match node.class {
-            LEAF => self.leaf(data, node).map(Tree::Record),
+            LEAF => self.reading.read(data, node).map(Tree::Record),
             EMBEDDED => {
                 if integer(node, EMBEDDED_FLAG) != 0 {
                     return None;
@@ -582,11 +588,20 @@ fn body_set(body: &Asset) -> Option<u64> {
 pub(crate) fn derive(install: &Install, out: &Path) -> Result<Vec<Output>> {
     let assets = Assets::of(install, ENTITY);
     let mut bodies_table = BTreeMap::new();
-    for record in bodies(out)? {
-        let key = record
+    let bodies = bodies(out)?;
+    let referenced = referenced_bodies(out)?;
+    let primary = bodies.iter().map(|record| {
+        record
             .get("body")
             .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| asset_error(format!("a hero without a body: {record}")))?;
+            .ok_or_else(|| asset_error(format!("a hero without a body: {record}")))
+    });
+    let created = referenced.keys().map(|key| Ok(key.as_str()));
+    for key in primary.chain(created) {
+        let key = key?;
+        if bodies_table.contains_key(key) {
+            continue;
+        }
         let Some(asset) = assets.read(install, parse_guid(key)?)? else {
             continue;
         };
@@ -726,6 +741,15 @@ mod tests {
         // lists the alias.
         let asset = set(vec![pass(1), pass(0)], vec![record(2.5)]);
         assert_eq!(table(&asset, &BTreeMap::new()), json!({}));
+        // A cyclic or out-of-range selected pass stays unavailable, but
+        // must not erase the selector's independently readable default.
+        for next in [1, 99] {
+            let asset = set(
+                vec![selector(&[0x8000_0007, 0], &[1, 2]), pass(next), leaf(0)],
+                vec![record(2.5)],
+            );
+            assert_eq!(lengths(&asset), json!({"0x0000000000000000": 2.5}));
+        }
     }
 
     /// Embedded data runs its own game data, whose records it reads.
@@ -808,7 +832,15 @@ mod tests {
     #[test]
     fn an_inheriting_selector_lists_every_category_by_its_parents() {
         let asset = set(
-            vec![selector(&[7, 0], &[1, 2]), leaf(0), leaf(1)],
+            // Ball's transform alias has pass-through nodes below its
+            // selector too, not only at the game-data root.
+            vec![
+                selector(&[7, 0], &[1, 2]),
+                object(PASS, vec![(NEXT, Value::UInt(3))]),
+                object(PASS, vec![(NEXT, Value::UInt(4))]),
+                leaf(0),
+                leaf(1),
+            ],
             vec![record(1.0), record(2.0)],
         );
         let categories = BTreeMap::from([

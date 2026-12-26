@@ -233,7 +233,7 @@ impl PlacementPlayer {
             let mut recipients: [&mut dyn Recipients; 4] =
                 [&mut players, &mut bots, placed, spawned];
             deliver(&mut self.backlog, messages, ends, &mut recipients);
-            deliver_updates(&updates, &mut recipients);
+            deliver_updates(&mut self.backlog, updates, &mut recipients);
         }
         let mut played = self.world.take_body_play_requests();
         played.extend(self.combat.spawned_mut().take_play_requests());

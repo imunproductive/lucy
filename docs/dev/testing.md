@@ -246,6 +246,7 @@ Report these numbers from `summary.json` with every game check:
 | `frames`, `lost` | Frame samples recorded (one per rendered frame), and records the probe's ring dropped before they were read (must be 0) |
 | `correction_returns`, `compared_records`, `accepted_corrections` | Returns of the movement correction gate `0x7FF78970F660`, the server records it compared with the client's prediction (`0x7FF789B73E00`), and those it took because they differed (`rax & 0xFF == 1`). An accepted correction means the server and the client disagreed on the body's movement. Report the accepted ones together with the compared ones: a hero outside `CORRECTED_HEROES` gets records only now and then, and "0 corrections" of 0 compared proves nothing; then only `position` counts |
 | `position` | The body's feet, client (its mover after the command frame) against server (`lucy::pose`), at the same command frames: `first` (at the scenario point, when the input starts), `last`, `max` (the farthest apart) and how many `frames` both have. See `python -m tools.owprobe compare` for frame-by-frame rows |
+| `bodies` | Only when the player possessed more than one body (D.Va: her mech, then herself): `position` for each of them in order, each over its own frames |
 | `hooks` | Hits of each `--hook`, and how often each set of reads came (`{"7": 6, "13": 4}`: six hits with `rax` 7) |
 | `workshop`, `assumptions` | The server's `[WS]` lines (the script it read, settings it did not apply), and graph content the server skipped or answered by assumption |
 

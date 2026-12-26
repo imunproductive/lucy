@@ -63,6 +63,7 @@ fn actor_movement_waits_for_create_ack_and_uses_only_the_latest_live_pose() {
     let update = |world: &mut WorldDelivery, create: &Create| {
         world.update_made(
             MadeBy::Spawned,
+            None,
             &[MadeView {
                 entity: ACTOR,
                 definition: 1,
@@ -130,7 +131,7 @@ fn actor_movement_waits_for_create_ack_and_uses_only_the_latest_live_pose() {
 
     create.movement = Some(moved);
     update(&mut world, &create);
-    world.update_made(MadeBy::Spawned, &[]);
+    world.update_made(MadeBy::Spawned, None, &[]);
     assert!(world.actor_movements().next().is_none());
     assert!(world.spawned_movement.is_empty());
     assert!(
@@ -1042,6 +1043,9 @@ fn body(id: BodyId) -> Body {
     Body {
         id,
         hero: 7,
+        // Stream-only fixture, not an asset-backed creation.
+        definition: 0,
+        birth: Birth::Spawn,
         hero_resource: Some(7),
         filter: crate::scene::body_filter(lucy_script::vm::BodyRole::Hero, 0x80_0000, false),
         skin: SkinTheme::default(),
@@ -1055,7 +1059,7 @@ fn filter_word_preserves_native_birth_bits_and_composes_current_life() {
     assert_eq!(world.filter_word(), None);
     let mut current = body(avatar(1, 1));
     // This producer supplied routing, not character kinds or a hero category.
-    current.filter = 0x80_0000 | 0x1_0000 | crate::scene::DEAD | SHIELDED;
+    current.filter = 0x80_0000 | 0x1_0000 | crate::scene::DEAD | crate::scene::SHIELDED;
     world.body = Some(current);
     assert_eq!(world.filter_word(), Some(0x81_0000));
     world.death = Some(BodyDeath {
@@ -1955,6 +1959,38 @@ fn owner_health_waits_for_creation_and_discards_superseded_lifetimes() {
         panic!("expected only the retired body's destroy record");
     };
     assert!(matches!(destroy.delivery, Delivery::DestroyBody(retired) if retired == id));
+}
+
+/// D.Va's pilot is set aside for her mech before her full frame leaves. Its
+/// datagram still gives the client the frame it takes as hers, so her first
+/// owner delta waits for a command past it: the client would read past an
+/// earlier one and never begin her states (`0x7FF78991E050`).
+#[test]
+fn a_body_set_aside_waits_past_the_datagram_of_its_full_frame() {
+    let mut world = WorldDelivery::new(OWNER);
+    let (pilot, mech) = (avatar(1, 1), avatar(2, 2));
+    world.started = Some(100);
+    activate_script(&mut world, pilot, 7, Arc::default());
+    world.push(record(pilot.entity, Delivery::CreateBody(pilot)));
+    let mut egress = GameEgress::default();
+    transmit(&mut world, &mut egress, 100, 0);
+    transport_outcome(&mut world, &mut egress, 0, true);
+    let mut stored = StoredBody::default();
+    stored.body = world.body.take();
+    stored.script = world.body_script.take();
+    world.retained.insert(pilot.entity, stored);
+    activate_script(&mut world, mech, 7, Arc::default());
+
+    let (_, sent) = transmit(&mut world, &mut egress, 101, 1);
+    assert_eq!(sent.records, [RecordSource::Queued(0)]);
+    transport_outcome(&mut world, &mut egress, 1, true);
+    let stream = &world.script_for(pilot).unwrap().stream;
+    assert_eq!(stream.base().unwrap().0, 1);
+    assert_eq!(stream.owner_kind(101, false, false), Ok(None));
+    assert_eq!(
+        stream.owner_kind(102, false, false),
+        Ok(Some(DeltaKind::InitialOwner(102)))
+    );
 }
 
 #[test]
@@ -3279,7 +3315,7 @@ fn hero_settings_are_the_sent_values_else_the_defaults() {
     const NANO_BOOST_SENSITIVITY: u64 = 0x0d80_0000_0000_2582;
     const HOLD_TO_SPRINT: u64 = 0x0d80_0000_0000_1ddc;
     let defaults = HeroSettings::default();
-    let ana = hero_setting_variables(&defaults, ANA);
+    let ana: Variables = hero_setting_variables(&defaults, ANA).collect();
     assert_eq!(ana.get(&0x2582), Some(&ScriptValue::Float(1.0)));
     assert_eq!(
         ana.get(&(ALLIED_HEALTH_BARS as u32)),
@@ -3287,7 +3323,9 @@ fn hero_settings_are_the_sent_values_else_the_defaults() {
     );
     assert_eq!(ana.get(&0x1ddc), None, "Soldier: 76's own setting");
     assert_eq!(
-        hero_setting_variables(&defaults, SOLDIER).get(&0x1ddc),
+        hero_setting_variables(&defaults, SOLDIER)
+            .collect::<Variables>()
+            .get(&0x1ddc),
         Some(&ScriptValue::Bool(false))
     );
 
@@ -3305,11 +3343,15 @@ fn hero_settings_are_the_sent_values_else_the_defaults() {
         },
     ]);
     assert_eq!(
-        hero_setting_variables(&sent, ANA).get(&0x2582),
+        hero_setting_variables(&sent, ANA)
+            .collect::<Variables>()
+            .get(&0x2582),
         Some(&ScriptValue::Float(0.5))
     );
     assert_eq!(
-        hero_setting_variables(&sent, SOLDIER).get(&0x1ddc),
+        hero_setting_variables(&sent, SOLDIER)
+            .collect::<Variables>()
+            .get(&0x1ddc),
         Some(&ScriptValue::Bool(true))
     );
 }
@@ -3675,6 +3717,7 @@ fn external_pushes_open_a_finite_owner_record_window_without_a_discontinuity() {
     use lucy_physics::{contact::world::ContactWorld, mover::settings::MoverSettings};
     let by = Shooter {
         source: 0xa000_0201,
+        owner: Some(0xa000_0200),
         team: 1,
         bot: false,
     };

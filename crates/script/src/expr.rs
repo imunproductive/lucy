@@ -14,13 +14,14 @@
 //! The opcode table was read in the PS4 build and checked against the PC
 //! interpreter.
 
-use std::{error::Error, fmt};
+use std::{error::Error, fmt, sync::Arc};
 
 use serde_json::Value as Json;
 
 pub use crate::wire::Value;
 use crate::{
     graph::{asset_guid, member, target_tag_guid},
+    track::Track,
     vitals::{HealthScope, PoolKind},
     wheel::{self, Cosmetic},
 };
@@ -87,8 +88,12 @@ pub enum EntityRelation {
     Owner,
     /// `STU_F7262B36`: the entity that currently possesses the body.
     CurrentPossessor,
-    /// `STU_0AC15F78`: the body the entity possesses ([`Self::possession`]).
+    /// `STU_0AC15F78`: the controller's primary body (component 44 +D8;
+    /// [`Self::possession`]). This remains D.Va's pilot while the mech is
+    /// controlled.
     PossessedBody,
+    /// `STU_00707E1E`: the controller's current body (component 44 +D0).
+    CurrentBody,
     /// `STU_DB742151`: the entity itself if it has component 44 (a
     /// controller), else its possessor from the client's reverse table of
     /// component 44 (`0x7FF789CB7F10`; [`Self::possession`]).
@@ -114,26 +119,77 @@ pub enum EntityRelation {
     MovementParent,
 }
 
+/// A controller's bodies, the three entity fields of component 44.
+///
+/// - `current` (+D0): the body its commands move (`0x7FF789B7DF20`);
+///   `00707E1E` reads it (`AE4A90`).
+/// - `view` (+D4): the body its camera, first-person model and hit notices
+///   take (`0x7FF7896FA8D0`, `STU_6B83577D` `0x7FF789843CD0`).
+/// - `primary` (+D8): the body that is the player's own; `0AC15F78` reads
+///   it (`AE56F0`), and only it answers the reverse `DB742151`.
+///
+/// `69DBE90D` enumerates current and primary, without duplicates.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct BodyPossession {
+    current: Option<u32>,
+    view: Option<u32>,
+    primary: Option<u32>,
+}
+
+impl BodyPossession {
+    /// The player sees through the body he controls.
+    pub const fn new(current: Option<u32>, primary: Option<u32>) -> Self {
+        Self {
+            current,
+            view: current,
+            primary,
+        }
+    }
+
+    pub const fn with_view(self, view: Option<u32>) -> Self {
+        Self { view, ..self }
+    }
+
+    pub const fn same(body: Option<u32>) -> Self {
+        Self::new(body, body)
+    }
+
+    pub const fn current(self) -> Option<u32> {
+        self.current
+    }
+
+    pub const fn view(self) -> Option<u32> {
+        self.view
+    }
+
+    pub const fn primary(self) -> Option<u32> {
+        self.primary
+    }
+}
+
 impl EntityRelation {
     /// What component 44 says of `entity`, which is `controller` or an
-    /// entity without that component; `body` is the one the controller
-    /// possesses. Only a controller has the component, with or without a
-    /// body: it is its own controller (`0x7FF789AE7F10`) and names its body,
-    /// while a body possesses nothing (`0x7FF789BFDBD0` answers entity 0
-    /// without the component). None: another relation, a controller's own
-    /// current possessor, or a possessor that isn't known.
+    /// entity without that component; `bodies` are the controller's. Only a
+    /// controller has the component, with or without a body: it is its own
+    /// controller (`0x7FF789AE7F10`) and names its bodies, while a body
+    /// possesses nothing (`0x7FF789BFDBD0` answers entity 0 without the
+    /// component). Only the primary body has it as its controller, only the
+    /// current one as its current possessor. None: another relation, a
+    /// controller's own current possessor, or a possessor that isn't known.
     pub fn possession(
         self,
         entity: u32,
         controller: Option<u32>,
-        body: Option<u32>,
+        bodies: BodyPossession,
     ) -> Option<u32> {
         let own = controller == Some(entity);
         match self {
-            Self::PossessedBody => Some(body.filter(|_| own).unwrap_or(0)),
+            Self::PossessedBody => Some(bodies.primary.filter(|_| own).unwrap_or(0)),
+            Self::CurrentBody => Some(bodies.current.filter(|_| own).unwrap_or(0)),
             Self::Controller if own => controller,
             Self::CurrentPossessor if own => None,
-            Self::Controller | Self::CurrentPossessor if body == Some(entity) => controller,
+            Self::Controller if bodies.primary == Some(entity) => controller,
+            Self::CurrentPossessor if bodies.current == Some(entity) => controller,
             Self::Controller | Self::CurrentPossessor => Some(0),
             _ => None,
         }
@@ -339,10 +395,16 @@ pub trait Context {
         None
     }
 
-    /// `STU_BD2D717B`: the body of each participant in the game's
-    /// participant list, in its order; a participant without a body gives
-    /// none. None: the world can't list the participants.
-    fn participant_bodies(&mut self) -> Option<Vec<u32>> {
+    /// The track of an entity (`STU_C5B280AA`, `STU_B252507B`,
+    /// `STU_700B1181`). None: it has none.
+    fn track(&mut self, _entity: u32) -> Option<Arc<Track>> {
+        None
+    }
+
+    /// `STU_BD2D717B`: the current or the primary body of each participant
+    /// in the game's participant list, in its order; a participant without
+    /// one gives none. None: the world can't list the participants.
+    fn participant_bodies(&mut self, _primary: bool) -> Option<Vec<u32>> {
         None
     }
 
@@ -1468,7 +1530,7 @@ impl FilterMasks {
 
     /// ScriptHost_EntityPassesFilter (0x7FF789C1DA20) skips the entire mask
     /// stage when all six words are zero; tags and conditions still run.
-    fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.any | self.all | self.none | self.include | self.require | self.exclude == 0
     }
 
@@ -1577,6 +1639,9 @@ fn resource_field(class: &str) -> Option<&'static str> {
         "STUConfigVarLoadout" => Some("m_loadout"),
         "STUConfigVarHardPoint" => Some("m_hardPoint"),
         "STUConfigVarGameMode" => Some("m_gamemode"),
+        // A map (`096C` rid63 compares the match's map, `STU_90CFE6AF`,
+        // with Hollywood's Halloween one, 06AB.002).
+        "STUConfigVarMap" => Some("m_map"),
         "STU_BCD1C634" => Some("m_id"),
         "STU_8A491388" => Some("m_priority"),
         // A graph resource (`180A`'s phase script lists; upstream keeps an
@@ -1742,6 +1807,22 @@ impl<'t> Evaluator<'t> {
             }
             result => result,
         }
+    }
+
+    /// The track of the entity in `config`'s field `name` (a track class's
+    /// entity, [`Context::track`]); an entity with none fails the class.
+    fn entity_track(
+        &mut self,
+        config: &Json,
+        name: &str,
+        class: &str,
+        context: &mut impl Context,
+        depth: usize,
+    ) -> Result<Arc<Track>, EvalError> {
+        to_entity(&self.config(child(config, name), context, depth)?)
+            .filter(|&entity| valid_entity(entity))
+            .and_then(|entity| context.track(entity))
+            .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))
     }
 
     /// A point operand of `config` as float32 (0x7FF789806DE0): a vector,
@@ -2450,14 +2531,19 @@ impl Evaluator<'_> {
             // so both bytes read it; a participant without one gives no row.
             "STU_BD2D717B" => {
                 let unsupported = || EvalError::UnsupportedConfig(class.into());
-                if !native_fields(config, &["m_B257A3A4"])
-                    || !matches!(child(config, "m_B257A3A4").as_u64(), Some(0 | 1))
-                {
+                if !native_fields(config, &["m_B257A3A4"]) {
                     return Err(unsupported());
                 }
+                // 0 reads each participant's component 44 +0xD0
+                // (0x7FF789CB5E40), 1 its +0xD8 (0x7FF789CB7460).
+                let primary = match child(config, "m_B257A3A4").as_u64() {
+                    Some(0) => false,
+                    Some(1) => true,
+                    _ => return Err(unsupported()),
+                };
                 Value::Array(
                     context
-                        .participant_bodies()
+                        .participant_bodies(primary)
                         .ok_or_else(unsupported)?
                         .into_iter()
                         .map(Value::Entity)
@@ -2625,6 +2711,81 @@ impl Evaluator<'_> {
                     ),
                     _ => Value::Bool(false),
                 }
+            }
+            // A payload's track (server-only, no registration of their own;
+            // `Payloads.md` "ModeGraph4 client pass" §3, [`crate::track`]):
+            // `STU_C5B280AA` its stored length (`1225` rid224/rid209 into
+            // #7583e).
+            "STU_C5B280AA" if native_shape(config, class, Some("m_entity")) => {
+                let track = self.entity_track(config, "m_entity", class, context, nested)?;
+                Value::Float(track.length())
+            }
+            // `STU_B252507B` asks the track at the checkpoint of objective
+            // order `m_E37C05FB` (`1225` rid226: the leg's start, the
+            // objective before the current one): `m_7567E07D` 0 its waypoint
+            // (#12648, which `STU_4A4BEDAA` puts the payload on), 1 its
+            // distance along the track (#479e), 2, 3 and 4 the position, the
+            // heading and the pitch in degrees (as `STU_71A87E92`,
+            // `STU_C8C4C20D` and `STU_40AC5AE4` give them: `1225` rid111-113
+            // fill the same slots of the `15F5` create) at `m_AEE4E389`.
+            // `1225` rid214 passes #7879e there, a share of the whole track
+            // (rid122: the other team's best distance over the length), so
+            // the pose is taken that share along it [inference: the index
+            // is not used for the pose]. A checkpoint the track lacks: no
+            // entity, no distance.
+            "STU_B252507B"
+                if native_fields(
+                    config,
+                    &["m_entity", "m_E37C05FB", "m_AEE4E389", "m_7567E07D"],
+                ) =>
+            {
+                let track = self.entity_track(config, "m_entity", class, context, nested)?;
+                let index = to_int(
+                    &self.config(child(config, "m_E37C05FB"), context, nested)?,
+                    -1,
+                );
+                let share = match child(config, "m_AEE4E389") {
+                    Json::Null => 0.0,
+                    share => to_float(&self.config(share, context, nested)?),
+                };
+                let checkpoint = track.checkpoint(index);
+                let at = share.clamp(0.0, 1.0) * track.length();
+                let [x, y, z] = track.direction(at);
+                match child(config, "m_7567E07D").as_i64() {
+                    Some(0) => {
+                        checkpoint.map_or(Value::Null, |waypoint| Value::Entity(waypoint.entity))
+                    }
+                    Some(1) => {
+                        checkpoint.map_or(Value::Null, |waypoint| Value::Float(waypoint.distance))
+                    }
+                    Some(2) => Value::Vector(track.position(at)),
+                    Some(3) => Value::Float(rounded(rounded(x.atan2(z)) * DEGREES)),
+                    Some(4) => Value::Float(rounded((-y).clamp(-1.0, 1.0).asin() * DEGREES)),
+                    _ => return Err(EvalError::UnsupportedConfig(class.into())),
+                }
+            }
+            // `STU_700B1181`: the waypoints of `m_D60F5620`'s track before
+            // the waypoint `m_D138BE0E`, in track order (`1225` rid235 sends
+            // each `0B3A`, which a waypoint's `121E` answers with its spawn
+            // tags, `0938`: the payload restored past them). [inference:
+            // every waypoint, `121E` or not; a plain waypoint `0122` runs no
+            // graph and takes no message.] No such waypoint: none.
+            "STU_700B1181" if native_fields(config, &["m_D138BE0E", "m_D60F5620"]) => {
+                let track = self.entity_track(config, "m_D60F5620", class, context, nested)?;
+                let waypoint =
+                    to_entity(&self.config(child(config, "m_D138BE0E"), context, nested)?);
+                let before = waypoint.and_then(|entity| track.waypoint(entity)).map_or(
+                    Vec::new(),
+                    |waypoint| {
+                        track
+                            .waypoints()
+                            .iter()
+                            .take_while(|earlier| earlier.entity != waypoint.entity)
+                            .map(|earlier| Value::Entity(earlier.entity))
+                            .collect()
+                    },
+                );
+                Value::Array(before)
             }
             // May a controller play a hero (`0C90` rid3/rid43, `288B` rid28):
             // the world's answer for a bound controller and a hero asset; no
@@ -2840,7 +3001,9 @@ impl Evaluator<'_> {
             // pose, the pose's position (0x7FF789B471D0); else component
             // 1's translation placed in its parent's frame. No entity or an
             // invalid one fails, null here. Mostly the owner (32 of 37).
-            "STU_8CBDD81C" if native_shape(config, class, Some("m_entity")) => {
+            // `STU_0BA27A07` (0x7FF789BF62F0 → 0x7FF789C32D50) reads the
+            // component 1 translation alone, where the entity stands too.
+            "STU_8CBDD81C" | "STU_0BA27A07" if native_shape(config, class, Some("m_entity")) => {
                 match to_entity(&self.config(child(config, "m_entity"), context, nested)?) {
                     Some(entity) if valid_entity(entity) => Value::Vector(
                         context
@@ -2848,6 +3011,23 @@ impl Evaluator<'_> {
                             .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?,
                     ),
                     _ => Value::Null,
+                }
+            }
+            // Where a projectile's entity is (Eval 0x7FF78982A8F0): the
+            // projectile's own position while it flies free, else the
+            // entity's; zero without an entity or once it is gone
+            // (0x7FF78982A9CE). The Translocator's beacon (`0C19` rid15),
+            // whose position here follows its flight.
+            "STU_0F9E2904" if native_shape(config, class, Some("m_81A364DE")) => {
+                match to_entity(&self.config(child(config, "m_81A364DE"), context, nested)?) {
+                    Some(entity) if valid_entity(entity) => match context.entity_position(entity) {
+                        Some(position) => Value::Vector(position),
+                        None if context.entity_exists(entity) == Some(false) => {
+                            Value::Vector([0.0; 3])
+                        }
+                        None => return Err(EvalError::UnsupportedConfig(class.into())),
+                    },
+                    _ => Value::Vector([0.0; 3]),
                 }
             }
             // The movement parent's cached translation vector, not the
@@ -3157,8 +3337,14 @@ impl Evaluator<'_> {
             // Where a body looks: 2200A66D along its aim, 021D01CD along the
             // ground, C8C4C20D its heading in degrees, atan2(x, z) of the
             // ground direction (`BodyWorld.native` in leafall903/ORPHEUS,
-            // commit c239a84). A world's own answer comes first.
-            "STU_2200A66D" | "STU_021D01CD" | "STU_C8C4C20D"
+            // commit c239a84). A world's own answer comes first. CC53F52B
+            // is the heading of the mover's own orientation (Eval
+            // 0x7FF789BE4990: component 28, 0x7FF789B72940, 0 without an
+            // entity): Meteor Strike's landing `0C51` rid9.
+            // `STU_2EDEE064` (0x7FF789BF1710 → 0x7FF789C30320) is the aim of
+            // component 28's movement state (0x7FF789B6E040), and an entity
+            // without one its model's forward axis.
+            "STU_2200A66D" | "STU_2EDEE064" | "STU_021D01CD" | "STU_C8C4C20D" | "STU_CC53F52B"
                 if native_shape(config, class, Some("m_entity")) =>
             {
                 if let Some(value) = context.native(config) {
@@ -3166,14 +3352,17 @@ impl Evaluator<'_> {
                 }
                 let unsupported = || EvalError::UnsupportedConfig(class.into());
                 let entity = to_entity(&self.config(child(config, "m_entity"), context, nested)?)
-                    .filter(|&entity| valid_entity(entity))
-                    .ok_or_else(unsupported)?;
-                let facing = if class == "STU_2200A66D" {
+                    .filter(|&entity| valid_entity(entity));
+                if entity.is_none() && class == "STU_CC53F52B" {
+                    return Ok(Value::Float(0.0));
+                }
+                let entity = entity.ok_or_else(unsupported)?;
+                let facing = if matches!(class, "STU_2200A66D" | "STU_2EDEE064") {
                     aim(context.entity_facing(entity).ok_or_else(unsupported)?)
                 } else {
                     aim([context.entity_yaw(entity).ok_or_else(unsupported)?, 0])
                 };
-                if class == "STU_C8C4C20D" {
+                if matches!(class, "STU_C8C4C20D" | "STU_CC53F52B") {
                     let [x, _, z] = facing;
                     Value::Float(rounded(rounded(x.atan2(z)) * DEGREES))
                 } else {
@@ -3500,15 +3689,14 @@ impl Evaluator<'_> {
             // `m_A8D12F28`, then each entity of `m_entity` (a value or an
             // array) through the host (vtable +0x168) and tests the point
             // against that entity's volume (0x7FF789CC4E40); true at the
-            // first that holds it, false for none or no point. The spawn
-            // room `0D62` asks it of its own entity for each hero its search
-            // finds (where its feet are, `STU_8CBDD81C`).
+            // first that holds it, false for none. The spawn room `0D62`
+            // asks it of its own entity for each hero its search finds
+            // (where its feet are, `STU_8CBDD81C`), the setup's area `0BF9`
+            // for each body itself.
             "STU_73E1C5F0" if native_fields(config, &["m_A8D12F28", "m_entity"]) => {
-                let Value::Vector(point) =
-                    self.config(child(config, "m_A8D12F28"), context, nested)?
-                else {
-                    return Ok(Value::Bool(false));
-                };
+                let point = self
+                    .point(config, "m_A8D12F28", [0.0; 3], context, nested)?
+                    .map(f64::from);
                 let entities = match self.config(child(config, "m_entity"), context, nested)? {
                     Value::Array(items) => items,
                     value => vec![value],
@@ -3526,19 +3714,46 @@ impl Evaluator<'_> {
                 }
                 Value::Bool(false)
             }
-            // `STU_0165541D` (`Eval_STU_0165541D` 0x7FF789BF3A40, which
-            // looks up the entity's component 44): the Workshop actions'
+            // A controller's hero body (`0x7FF789CB6C30`): the current one
+            // when its filter word has the hero category 0x40000, else the
+            // primary one when that has it, else none. `STU_0165541D`
+            // (`Eval_STU_0165541D` 0x7FF789BF3A40) is the Workshop actions'
             // body of a target player (Teleport `1D45`, Set Ability
-            // Cooldown `2735`). Assumption: the possessed body, as
-            // `STU_0AC15F78`; its other paths are not traced.
-            // `STU_CF348C08` (STUConfigVarEntityID, `Eval_STU_CF348C08`
-            // 0x7FF789BD90F0: component 44, then `0x7FF789CB6C30`, the
-            // possessed entity whose component 25 has `+88` bit 0x40000,
-            // else another of component 44's): the Workshop's Kill `1482`
-            // takes its target players' bodies and its killer's body with
-            // it. Assumption: the possessed body too.
-            "STU_F76C486C" | "STU_F7262B36" | "STU_0AC15F78" | "STU_DB742151" | "STU_0165541D"
-            | "STU_CF348C08" | "STU_42259244" => {
+            // Cooldown `2735`), and an entity without component 44 is its
+            // own; `STU_CF348C08` (STUConfigVarEntityID, `Eval_STU_CF348C08`
+            // 0x7FF789BD90F0) names the bodies of the Workshop's Kill `1482`.
+            // A world that keeps no filter words (the mode's) takes the
+            // current body (assumption).
+            "STU_0165541D" | "STU_CF348C08" if native_shape(config, class, Some("m_entity")) => {
+                const HERO: u64 = 0x4_0000;
+                let entity = to_entity(&self.config(child(config, "m_entity"), context, nested)?)
+                    .unwrap_or(0);
+                if !valid_entity(entity) {
+                    return Ok(Value::Entity(0));
+                }
+                let unsupported = || EvalError::UnsupportedConfig(class.into());
+                if class == "STU_0165541D"
+                    && context
+                        .related_entity(EntityRelation::Controller, entity)
+                        .is_some_and(|controller| controller != entity)
+                {
+                    return Ok(Value::Entity(entity));
+                }
+                for relation in [EntityRelation::CurrentBody, EntityRelation::PossessedBody] {
+                    let body = context
+                        .related_entity(relation, entity)
+                        .ok_or_else(unsupported)?;
+                    if valid_entity(body)
+                        && context
+                            .entity_filter_flags(body)
+                            .is_none_or(|flags| flags & HERO != 0)
+                    {
+                        return Ok(Value::Entity(body));
+                    }
+                }
+                Value::Entity(0)
+            }
+            "STU_F76C486C" | "STU_F7262B36" | "STU_0AC15F78" | "STU_DB742151" | "STU_42259244" => {
                 let (relation, operand) = match class {
                     "STU_F76C486C" => (EntityRelation::Owner, "m_D63CBEC2"),
                     "STU_F7262B36" => (EntityRelation::CurrentPossessor, "m_801B298F"),
@@ -3555,8 +3770,8 @@ impl Evaluator<'_> {
                 // (0x7FF78C151288, 0); a failed operand evaluation takes
                 // that id too. Every evaluator of this arm does so
                 // (0x7FF789BEBDE0, 0x7FF789BF2CF0, 0x7FF789BFDBD0,
-                // 0x7FF789BE1940, 0x7FF789BF3A40, 0x7FF789BD90F0,
-                // 0x7FF789BE5950): a PlayScript's parameters are arrays
+                // 0x7FF789BE1940, 0x7FF789BE5950), and the two above
+                // (0x7FF789BF3A40, 0x7FF789BD90F0): a PlayScript's parameters are arrays
                 // (`0C72`'s instigator `#40`), and `01CB` rid13 sends `0077`
                 // to `STU_F7262B36(#769)`, which rid14 left an empty list.
                 let entity =
@@ -3671,19 +3886,10 @@ impl Evaluator<'_> {
                     }
                 }
             }
-            // The body a controller possesses: `Eval_STU_00707E1E`
-            // (0x7FF789BF7660) takes the entity's component 44 (a
-            // controller's) and answers its possessed entity
-            // (`sub_7FF789AE4A90`); an entity without one answers none.
-            // `STU_69DBE90D` (0x7FF789C02EE0, a list) answers the same
-            // entity, then the controller's other one (`sub_7FF789AE56F0`)
-            // when that differs, none without component 44. The console
-            // `265F` sends `1214` from a player's scope 126 (on his
-            // controller) to `STU_69DBE90D(owner())`, which its scope 12 (on
-            // his body) takes, and reads `STU_00707E1E(owner()).#25456`,
-            // which scope 12 writes on the body. Assumption: the second
-            // entity is the body as well (the server's controllers possess
-            // their body and view it).
+            // Component44 +D0 is the current body (`00707E1E`, BF7660
+            // -> AE4A90). +D8 is the primary body (`0AC15F78`, C34F40
+            // -> AE56F0). `69DBE90D` (C02EE0) enumerates both in that
+            // order, omitting the duplicate when they are equal.
             "STU_00707E1E" | "STU_69DBE90D"
                 if native_shape(
                     config,
@@ -3703,24 +3909,38 @@ impl Evaluator<'_> {
                 let unsupported = || EvalError::UnsupportedConfig(class.into());
                 let entity = to_entity(&self.config(child(config, operand), context, nested)?)
                     .filter(|&entity| valid_entity(entity));
-                let body = match entity {
+                let bodies = match entity {
                     Some(entity)
                         if context.related_entity(EntityRelation::Controller, entity)
                             == Some(entity) =>
                     {
-                        Some(
+                        let current = context
+                            .related_entity(EntityRelation::CurrentBody, entity)
+                            .ok_or_else(unsupported)?;
+                        let primary = if class == "STU_69DBE90D" {
                             context
                                 .related_entity(EntityRelation::PossessedBody, entity)
-                                .ok_or_else(unsupported)?,
+                                .ok_or_else(unsupported)?
+                        } else {
+                            0
+                        };
+                        BodyPossession::new(
+                            valid_entity(current).then_some(current),
+                            valid_entity(primary).then_some(primary),
                         )
                     }
-                    _ => None,
-                }
-                .filter(|&body| valid_entity(body));
+                    _ => BodyPossession::default(),
+                };
                 if class == "STU_00707E1E" {
-                    Value::Entity(body.unwrap_or(0))
+                    Value::Entity(bodies.current().unwrap_or(0))
                 } else {
-                    Value::Array(body.map(Value::Entity).into_iter().collect())
+                    Value::Array(match (bodies.current(), bodies.primary()) {
+                        (Some(current), Some(primary)) if current != primary => {
+                            vec![Value::Entity(current), Value::Entity(primary)]
+                        }
+                        (Some(body), _) | (_, Some(body)) => vec![Value::Entity(body)],
+                        (None, None) => Vec::new(),
+                    })
                 }
             }
             // "`m_target` is not an enemy of `m_source`", as the client's

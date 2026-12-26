@@ -31,6 +31,9 @@ impl MapRays for Floor {
     fn map_mask(&self, _: Option<u64>) -> u16 {
         u16::MAX
     }
+    fn body_mask(&self, _: Option<u64>) -> u16 {
+        u16::MAX
+    }
 
     fn placement_cast(&self, query: &PlacementCast<'_>) -> Option<Option<PlacementHit>> {
         if self.absent || query.start[1] < 0.0 || query.end[1] > 0.0 {

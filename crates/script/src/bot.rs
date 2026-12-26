@@ -22,7 +22,8 @@ use crate::{
         AiMoveRequest, AuraChange, BodyEffects, BodyMove, CombatMod, Component, GameMessage,
         HealthChange, InitFault, Knockback, MAX_INIT_WORK, MapRays, Motion, PlayRequest,
         RaisedCriteria, RevivePlacement, Scaled, SeenBodies, ShotEvent, Site, Snapshot,
-        TargetCandidate, TargetTagEffect, Unknowns, VoiceRequest, World, body_roots,
+        TargetCandidate, TargetTagEffect, UnkillableFloor, Unknowns, VoiceRequest, World,
+        body_roots,
     },
     voice_lines::{VoiceLine, VoiceState},
     weapons::DamageTags,
@@ -233,19 +234,15 @@ impl World for BotWorld {
         }
         self.targets
             .as_deref()
-            .and_then(|targets| targets.iter().find(|body| body.entity == entity))
-            .map_or([0.0; 3], |body| body.feet)
+            .and_then(|targets| crate::vm::listed_position(targets, entity))
+            .unwrap_or([0.0; 3])
     }
 
     fn entity_position(&self, _site: Site, entity: u32) -> Option<[f64; 3]> {
         if entity == self.entity {
             return Some(self.position);
         }
-        self.targets
-            .as_deref()?
-            .iter()
-            .find(|body| body.entity == entity)
-            .map(|body| body.feet)
+        crate::vm::listed_position(self.targets.as_deref()?, entity)
     }
 
     fn entity_facing(&self, _site: Site, entity: u32) -> Option<[i32; 2]> {
@@ -472,8 +469,8 @@ impl World for BotWorld {
         self.effects.set_status(site, status)
     }
 
-    fn set_unkillable(&mut self, site: Site, fraction: Option<Option<f64>>) -> bool {
-        self.effects.set_unkillable(site, fraction)
+    fn set_unkillable(&mut self, site: Site, floor: Option<UnkillableFloor>) -> bool {
+        self.effects.set_unkillable(site, floor)
     }
 
     fn set_invincible(&mut self, site: Site, target: Option<u32>) -> bool {
@@ -585,7 +582,7 @@ impl World for BotWorld {
             // [INFERENCE] Lucy's collapsed host has no separate AI-control
             // entity. Native requests to that absent entity finish at once.
             EntityRelation::AiControlEntity if entity == self.entity => Some(0),
-            EntityRelation::PossessedBody
+            EntityRelation::PossessedBody | EntityRelation::CurrentBody
                 if site.graph == PATROL_GRAPH && entity == site.entity =>
             {
                 Some(entity)
@@ -2210,6 +2207,7 @@ mod tests {
         let projectile = ENTITY + 3;
         let deployable = ENTITY + 4;
         world.targets = Some(vec![TargetCandidate {
+            possession: crate::expr::BodyPossession::same(Some(other)),
             transform: None,
             model_frames: None,
             eye_position: None,
@@ -2234,11 +2232,13 @@ mod tests {
                 crate::vm::OwnedEntity {
                     entity: projectile,
                     projectile: true,
+                    position: [0.0; 3],
                     health: None,
                 },
                 crate::vm::OwnedEntity {
                     entity: deployable,
                     projectile: false,
+                    position: [0.0; 3],
                     health: None,
                 },
             ],
@@ -2356,6 +2356,7 @@ mod tests {
 
         world.owner_position = Some([1.0, 2.0, 3.0]);
         let mut candidate = TargetCandidate {
+            possession: crate::expr::BodyPossession::same(Some(ENTITY + 1)),
             velocity: None,
             transform: None,
             model_frames: None,
@@ -3290,6 +3291,7 @@ mod tests {
                 published_hero: None,
                 entity,
                 velocity: None,
+                possession: crate::expr::BodyPossession::same(Some(entity)),
                 team: Some(team),
                 dead: false,
                 filter: (0x80_0000 << team) | 0x1_0041,
@@ -3368,6 +3370,7 @@ mod tests {
         // The room supplies these before a real recipient runs.
         // 224E pos9 tests the owner against that actor/tag registry.
         let targets = [(ENTITY, 1), (APPLIER, 0)].map(|(entity, team)| TargetCandidate {
+            possession: crate::expr::BodyPossession::same(Some(entity)),
             velocity: None,
             entity,
             team: Some(team),

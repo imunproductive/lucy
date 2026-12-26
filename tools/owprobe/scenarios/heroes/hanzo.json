@@ -44,8 +44,8 @@
   },
   {
    "name": "Sonic Arrow",
-   "input": "wait 300ms; ability1 100ms; wait 300ms; fire 1s; wait 2s",
-   "seconds": 5,
+   "input": "wait 300ms; ability1 100ms; wait 300ms; fire 1s; wait 8s",
+   "seconds": 11,
    "bots": [
     "Roadhog; 24,0.1,1; team 2; slot 5"
    ],

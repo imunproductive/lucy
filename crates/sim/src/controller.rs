@@ -88,6 +88,51 @@ const SWITCH_OLD_HERO: u32 = 4513;
 const SWITCH_NEW_HERO: u32 = 4514;
 const SWITCH_PLAYER: u32 = 4515;
 
+/// The one controller frame that goes without the correction bit: the one
+/// that closes hero select (#2438e on in what the client holds once the
+/// frames in flight arrive, `BodyStream::expected`, and off in this one;
+/// [`closes_hero_select`]). With the bit the client rolls back
+/// and replays to the present, and the hero preview the close ends inside
+/// that replay (the client-made `2906` and the loading effect `28FE` st12)
+/// never runs its cleanup: CosmeticEntity end `0x7FF7898BB760` skips
+/// `0x7FF7898BC010` while the host replays (`+0xCF3`). The preview model
+/// stayed on the map and the loading effect on screen
+/// (refs/reports/ControllerWorld.md, "Loading effect and model left after
+/// a quick pick").
+///
+/// Every other controller frame keeps the bit, and so does a closing frame
+/// that carries one of these refusals or removes or rebinds an instance
+/// ([`SnapshotEncoder::correcting`]). Don't widen this: a frame without the
+/// bit is applied at the present (`0x7FF78991E3C0`) and leaves the client's
+/// undo journal as it is. Only a rollback empties it: a correction's, or
+/// the window's once its oldest frame is 40 frames old (`0x7FF78991B200`),
+/// which undoes the whole journal. Each entry names its instance by id
+/// (`0x7FF78991F5D0`) and the rollback looks it up without a check, so a
+/// frame without the bit that destroys a journaled instance crashes the
+/// client at the next rollback (`0x7FF78AAA31C3`, reading `+0xA8`: D.Va
+/// leaving her mech and Soldier: 76 on Gibraltar, while every controller
+/// frame went without the bit). An entry on a variable or state the frame
+/// changes puts the client's older value back at that rollback, over the
+/// server's. The client journals only instances with flag 8 at `+792`
+/// (writers `0x7FF789919D40`, `0x7FF789919F90`, `0x7FF78991A070`,
+/// `0x7FF78991A0D0`). A closing frame's values are the ones the client
+/// predicts itself (its own `288B` st95 closes the screen after a pick).
+///
+/// The refusals are the ones the server's natives can make where the
+/// client's let a pick or an open through: `288B` rid174 (`1399`, the pick
+/// refused) and rid217 (`13EF`, the open refused). A frame carrying one
+/// rolls the client's prediction back.
+const CORRECTING: &[(u32, u16)] = &[(HERO_SELECT_SCREEN, 174), (HERO_SELECT_SCREEN, 217)];
+
+/// Whether the owner's controller frame `projected` closes the hero select
+/// that `expected` shows open ([`CORRECTING`]).
+fn closes_hero_select(expected: &ProjectedSnapshot, projected: &ProjectedSnapshot) -> bool {
+    let open = |snapshot: &ProjectedSnapshot| {
+        snapshot.entity_variable(OPEN_SELECT) == Some(&Value::Bool(true))
+    };
+    open(expected) && !open(projected)
+}
+
 /// The mode's controller graphs and how the players' controller scripts run
 /// and are projected.
 #[derive(Clone, Debug)]
@@ -225,8 +270,9 @@ impl Controller {
         if stream.data_in_flight() && stream.base().is_none() {
             return Ok(None);
         }
-        let encoder =
-            SnapshotEncoder::new(script.graphs(), &self.codecs).with_unknowns(self.unknowns);
+        let encoder = SnapshotEncoder::new(script.graphs(), &self.codecs)
+            .with_unknowns(self.unknowns)
+            .correcting(CORRECTING);
         let frame_ms = u32::try_from(FRAME_MS).map_err(|_| SnapshotError::FrameTime)?;
         if stream.base().is_none() {
             return encoder
@@ -234,7 +280,15 @@ impl Controller {
                 .map(Some);
         }
         let frame = stream.next_owner_frame(newest)?;
-        match encoder.queue_delta(stream, projected, DeltaKind::Correction(frame), frame_ms) {
+        let kind = if stream
+            .expected()
+            .is_some_and(|expected| closes_hero_select(expected, projected))
+        {
+            DeltaKind::Update(frame)
+        } else {
+            DeltaKind::Correction(frame)
+        };
+        match encoder.queue_delta(stream, projected, kind, frame_ms) {
             Err(SnapshotError::ReboundInstance(_)) => {
                 // Sparse frames cannot change an existing instance's graph
                 // or ownership descriptor. Replace that layout in full.

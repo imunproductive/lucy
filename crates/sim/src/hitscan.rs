@@ -37,9 +37,10 @@ use lucy_physics::{
 };
 use lucy_script::{
     expr::EntityTransform,
+    timeline::FRAME_MS,
     vitals::PoolKinds,
     vm::{
-        MapHit, MapRays,
+        MapHit, MapRays, TRAIL, TRAIL_STEP_MS,
         placement::PlacementHit,
         placement_prompt::{PlacementPromptAttachment, PlacementPromptCast},
     },
@@ -50,7 +51,7 @@ use serde::Deserialize;
 
 use crate::{
     bot_animation::rotate, hitboxes::HitShape, model_pose::hit::HitPose,
-    placement_regions::PlacementRegions,
+    placement_regions::PlacementRegions, spawn_geometry::SpawnGeometry,
 };
 
 pub const DEFAULT_REACH: f64 = 200.0;
@@ -939,6 +940,8 @@ pub struct SceneRays {
     pub(crate) profiles: Arc<RayProfiles>,
     /// Where the map allows no placement; none: not known for this map.
     pub(crate) regions: Option<Arc<PlacementRegions>>,
+    /// The models of the entities the match makes.
+    pub(crate) actors: Arc<SpawnGeometry>,
 }
 
 impl SceneRays {
@@ -948,12 +951,14 @@ impl SceneRays {
         placeables: &Arc<PlaceableRays>,
         profiles: &Arc<RayProfiles>,
         regions: Option<Arc<PlacementRegions>>,
+        actors: &Arc<SpawnGeometry>,
     ) -> Arc<dyn MapRays> {
         Arc::new(Self {
             scene: Arc::clone(scene),
             placeables: Arc::clone(placeables),
             profiles: Arc::clone(profiles),
             regions,
+            actors: Arc::clone(actors),
         })
     }
 }
@@ -964,6 +969,17 @@ impl MapRays for SceneRays {
         query: &lucy_script::vm::placement::PlacementCast<'_>,
     ) -> Option<Option<lucy_script::vm::placement::PlacementHit>> {
         crate::placement::cast(self, query)
+    }
+
+    fn hull_cast(
+        &self,
+        query: &lucy_script::vm::HullCast<'_>,
+    ) -> Option<Option<lucy_script::vm::placement::PlacementHit>> {
+        crate::placement::hull_cast(self, query)
+    }
+
+    fn entity_top(&self, entity: u32) -> Option<f32> {
+        crate::placement::entity_top(self, entity)
     }
 
     fn placement_overlap(
@@ -1040,6 +1056,10 @@ impl MapRays for SceneRays {
 
     fn map_mask(&self, profile: Option<u64>) -> u16 {
         self.profiles.map_mask(profile)
+    }
+
+    fn body_mask(&self, profile: Option<u64>) -> u16 {
+        self.profiles.body_mask(profile)
     }
 
     /// Entity-owned proxies are admitted as the static world is, as the
@@ -1379,6 +1399,42 @@ impl TargetHistory {
             (None, None) => current,
         };
         Some(sampled)
+    }
+
+    /// Where the feet were [`TRAIL_STEP_MS`] and more before the newest
+    /// pose, as the client reads a mover's record (`0x7FF789B6BD30`):
+    /// between the two poses around the time, the oldest it keeps for an
+    /// older one.
+    pub(crate) fn trail(&self) -> [Option<Vec3>; TRAIL] {
+        let Some(&(now, _)) = self.poses.back() else {
+            return [None; TRAIL];
+        };
+        let age = |tick: u32| f64::from(now.wrapping_sub(tick));
+        let mut newer = self.poses.len() - 1;
+        std::array::from_fn(|step| {
+            let back = (step + 1) as f64 * TRAIL_STEP_MS / FRAME_MS as f64;
+            loop {
+                let (tick, pose) = &self.poses[newer];
+                let Some(older) = newer.checked_sub(1) else {
+                    return Some(pose.feet);
+                };
+                let (before, earlier) = &self.poses[older];
+                // Not across the start of a new life.
+                if self
+                    .replacement
+                    .is_some_and(|start| age(*before) > age(start))
+                {
+                    return Some(pose.feet);
+                }
+                if age(*before) >= back {
+                    let share = (age(*before) - back) / (age(*before) - age(*tick));
+                    return Some(std::array::from_fn(|axis| {
+                        earlier.feet[axis] + (pose.feet[axis] - earlier.feet[axis]) * share
+                    }));
+                }
+                newer = older;
+            }
+        })
     }
 }
 
@@ -3618,6 +3674,7 @@ mod tests {
         let map = SceneRays {
             scene: Arc::new(scene()),
             regions: None,
+            actors: Arc::default(),
             placeables: Arc::new(PlaceableRays::new(
                 Arc::clone(&contacts),
                 Vec::new(),

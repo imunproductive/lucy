@@ -1162,6 +1162,8 @@ pub struct SnapshotEncoder<'a> {
     hidden: &'a [u16],
     /// Observer frames carry UX presenters ([`Self::with_presenters`]).
     presenters: bool,
+    /// The actions that make an update a correction ([`Self::correcting`]).
+    correcting: &'a [(u32, u16)],
 }
 
 impl<'a> SnapshotEncoder<'a> {
@@ -1172,7 +1174,16 @@ impl<'a> SnapshotEncoder<'a> {
             unknowns: Unknowns::for_build(),
             hidden: &[],
             presenters: false,
+            correcting: &[],
         }
+    }
+
+    /// The networked actions (graph, node rid) that undo what the owner's
+    /// client predicted: a [`DeltaKind::Update`] carrying one goes as a
+    /// [`DeltaKind::Correction`], so that the client rolls its prediction
+    /// back before it applies the frame.
+    pub fn correcting(self, correcting: &'a [(u32, u16)]) -> Self {
+        Self { correcting, ..self }
     }
 
     /// The graphs it projects with.
@@ -1614,6 +1625,7 @@ impl<'a> SnapshotEncoder<'a> {
                                     StateKind::Ray
                                         | StateKind::Placement { .. }
                                         | StateKind::PlacementProbe { .. }
+                                        | StateKind::FreePlace(_)
                                 )
                             })
                 };
@@ -1698,7 +1710,8 @@ impl<'a> SnapshotEncoder<'a> {
                     | (StateKind::Ray, 0..=3)
                     | (StateKind::Anim, 0..=12)
                     | (StateKind::Placement { .. }, 0..=6)
-                    | (StateKind::PlacementProbe { .. }, 0..=3) => true,
+                    | (StateKind::PlacementProbe { .. }, 0..=3)
+                    | (StateKind::FreePlace(_), 0..=1) => true,
                     _ => return Err(invalid()),
                 },
                 _ => return Err(invalid()),
@@ -1983,12 +1996,14 @@ impl<'a> SnapshotEncoder<'a> {
         let (_, base) = stream.base().ok_or(StreamError::BaselinePending)?;
         let view = match kind {
             DeltaKind::Observer { .. } => View::Observer,
-            DeltaKind::InitialOwner(_) | DeltaKind::Correction(_) => View::Owner,
+            DeltaKind::InitialOwner(_) | DeltaKind::Correction(_) | DeltaKind::Update(_) => {
+                View::Owner
+            }
         };
         if base.entity != snapshot.entity || base.view != view || snapshot.view != view {
             return Err(SnapshotError::DifferentStream);
         }
-        if matches!(kind, DeltaKind::Correction(_))
+        if matches!(kind, DeltaKind::Correction(_) | DeltaKind::Update(_))
             && !stream.resend_due()
             && !self.owner_changed(stream, snapshot)?
         {
@@ -2048,6 +2063,29 @@ impl<'a> SnapshotEncoder<'a> {
         let current = seeded.as_ref().unwrap_or(snapshot);
         touched.extend(seeded_keys);
         let mut delta = self.differences(base, current, &touched, &known)?;
+        // An update goes as a correction when it carries an action that
+        // undoes the client's prediction, or when it removes an instance or
+        // writes one's descriptor: the dispatcher (`0x7FF78991EE10`) would
+        // destroy at the present an instance the client's undo journal may
+        // still name, and its next rollback looks the instance up without a
+        // check (`0x7FF78991F86A` → `0x7FF78AA9D3B0`, crash at
+        // `0x7FF78AAA31C3`; D.Va leaving her mech, HeroForms'
+        // `refs/evidence/HeroForms/dva-crash2`). The correction's rollback
+        // empties the journal first.
+        let kind = match kind {
+            DeltaKind::Update(frame)
+                if actions
+                    .iter()
+                    .any(|(_, action)| self.correcting.contains(&(action.graph, action.raw)))
+                    || delta
+                        .instances
+                        .values()
+                        .any(|instance| instance.current.is_none() || instance.descriptor) =>
+            {
+                DeltaKind::Correction(frame)
+            }
+            kind => kind,
+        };
         for (stamp, action) in &actions {
             delta.keys.insert(ChangeKey::Action {
                 serial: action.serial,
@@ -2412,7 +2450,9 @@ impl<'a> SnapshotEncoder<'a> {
     ) -> Result<BitWriter, SnapshotError> {
         let (cmfd, correction, mode) = match kind {
             DeltaKind::Observer { .. } => (None, false, PayloadMode::Remote { full: false }),
-            DeltaKind::InitialOwner(frame) | DeltaKind::Correction(frame) => {
+            DeltaKind::InitialOwner(frame)
+            | DeltaKind::Correction(frame)
+            | DeltaKind::Update(frame) => {
                 if frame == 0 {
                     return Err(WireError::ZeroCommandFrame.into());
                 }
@@ -3153,7 +3193,15 @@ fn state_payload(
             | StateKind::Wait
             | StateKind::AiCandidate { .. }
             | StateKind::MovementMod
+            // The eye-offset state has the base nullsub reader: clients
+            // run its camera write themselves from the active bare state.
+            | StateKind::EyeOffset
+            | StateKind::Possession { .. }
             | StateKind::CosmeticEntity
+            // The hold on another entity (`STU_72DDE005`, reader nullsub):
+            // the client hangs the body itself while the state is active.
+            // Left out, it ends its own copy at a rollback.
+            | StateKind::Attachment
             // Component 83's look stacks are rebuilt by the client from
             // the authored graph and its variables. Record 741's writer,
             // reader and property block are all 0x7FF78ABF5640: no targets,
@@ -3196,6 +3244,9 @@ fn state_payload(
             | StateKind::Ray
             | StateKind::PlacementProbe { .. }
             | StateKind::WallCheck
+            // The Translocator's search (`0C19` st7): left out, Sombra's
+            // client ended the one it had begun after three frames.
+            | StateKind::FreePlace(_)
             // StateCreateEntity (record #1699, reader nullsub): the entity
             // it made goes to the clients as an entity of its own.
             | StateKind::CreateEntity { .. }
@@ -3235,11 +3286,17 @@ fn state_payload(
         // Shockwave (`STU_01D67FA0`, Doomfist's slam `0B27` st44,
         // `vm/shockwave.rs`): its block's list (8-byte records,
         // `Read_STU_01D67FA0` 0x7FF789BA11B0 replaces the client's with it)
-        // is empty: a 0 bit. The hit pass writes its hits to the node's
-        // array variable, not to the list; no form the VM runs fills it.
-        // Left out, the owner's client ended the shockwave it predicted at
-        // its next rollback.
-        (StateKind::Shockwave, Some("shockwave")) => StatePayload::new(),
+        // is empty, a 0 bit, but for a timed wave's front and its reach
+        // (`vm/wave_front.rs`). Left out, the owner's client ended the
+        // shockwave it predicted at its next rollback.
+        (StateKind::Shockwave, Some("shockwave")) => {
+            state.front.as_ref().map_or_else(StatePayload::new, |running| {
+                StatePayload::from([
+                    ("items".into(), Value::Array(running.rows())),
+                    ("m_6A79BD98".into(), Value::Float(running.reach.into())),
+                ])
+            })
+        }
         (StateKind::Blink { frame }, Some("blink")) => StatePayload::from([(
             "id".into(),
             Value::Integer(i64::from(frame)),
@@ -3322,6 +3379,17 @@ fn state_payload(
         (StateKind::Rewind { end_ms, frames }, Some("time16+s64")) => StatePayload::from([
             ("end".into(), Value::Integer(i64::try_from(end_ms).ok()?)),
             ("frames".into(), Value::Integer(i64::from(frames))),
+        ]),
+        // A teleport (`codecs.rs` `project_two_vectors`): when it ends and
+        // where to. The second vector (`+0x1C0`) and the flag stay as its
+        // begin clears them.
+        (StateKind::Teleport(teleport), Some("two_vectors+s64")) => StatePayload::from([
+            (
+                "end".into(),
+                Value::Integer(i64::try_from(teleport.end_ms).ok()?),
+            ),
+            ("first".into(), Value::Vector(teleport.position())),
+            ("second".into(), Value::Vector(teleport.start())),
         ]),
         (StateKind::LogicalButton { .. }, Some("button")) => StatePayload::from([(
             "counter".into(),

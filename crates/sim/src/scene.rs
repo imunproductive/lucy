@@ -206,8 +206,10 @@ use lucy_content::{
 };
 use lucy_core::bits::BitWriter;
 use lucy_script::{
+    expr::BodyPossession,
     graph::GraphStore,
     mode::GAME_MODE_DEFINITION,
+    placed::PlacedEntity,
     target_tags::TargetTagLists,
     vitals::Vitals,
     vm::{BodyRole, body_category_bits},
@@ -216,7 +218,7 @@ use lucy_script::{
 use lucy_wire::{
     entity::{
         Component, ComponentValue, Create, CreateFrame, EntityUpdate, FRAME_ZERO_BACK,
-        GAME_MODE_ENTITY, Movement, NO_INPUT, Operation, PLAYER_PATH, SkinTheme, WITH_PARTICIPANT,
+        GAME_MODE_ENTITY, Movement, Operation, PLAYER_PATH, SkinTheme, WITH_PARTICIPANT,
         WITH_SCALE, WITH_TRANSFORM, WheelLoadout,
     },
     jam::codec::Fields,
@@ -305,7 +307,7 @@ pub fn bot_controller_create(bot: &Bot, slot: usize) -> io::Result<EntityUpdate>
     ];
     components.extend(
         Possession {
-            body: bot.entity,
+            bodies: BodyPossession::same(Some(bot.entity)),
             hero: bot.spawn.hero,
             skin: None,
             wheel: None,
@@ -317,9 +319,19 @@ pub fn bot_controller_create(bot: &Bot, slot: usize) -> io::Result<EntityUpdate>
     Ok(create(entity, definition))
 }
 
+fn possession_link(bodies: BodyPossession) -> Component {
+    fields(
+        44,
+        [bodies.current(), bodies.view(), bodies.primary()]
+            .into_iter()
+            .map(|body| Some(ComponentValue::Entity(body.unwrap_or(0))))
+            .collect(),
+    )
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Possession {
-    pub body: u32,
+    pub bodies: BodyPossession,
     pub hero: u64,
     pub skin: Option<u64>,
     /// The player's equipped wheel cosmetics for the hero (component 65);
@@ -329,9 +341,14 @@ pub struct Possession {
 }
 
 impl Possession {
+    /// Native body links alone, without changing selected hero or cosmetics.
+    pub fn body_component(self) -> Component {
+        possession_link(self.bodies)
+    }
+
     pub fn components(self) -> Vec<Component> {
         let mut components = vec![
-            fields(44, vec![Some(ComponentValue::Entity(self.body)); 3]),
+            self.body_component(),
             fields(
                 75,
                 vec![
@@ -683,21 +700,19 @@ pub fn placeable_components(placed: &PlacedScript) -> Vec<Component> {
     }
 }
 
-/// The movement state of a server placeable's create, at frame 0. Only a
+/// The movement state of a server placeable's create, at frame 0: where the
+/// placeable stands now, as its running script (`native`) has it. Only a
 /// selected mode's own graph enables collision-bearing `0D32` doors;
 /// other component-28 placeables keep their ordinary state placement.
-pub fn placeable_movement(placed: &PlacedScript, place_doors: bool) -> Option<Box<Movement>> {
+pub fn placeable_movement(
+    placed: &PlacedScript,
+    native: Option<&PlacedEntity>,
+    place_doors: bool,
+) -> Option<Box<Movement>> {
     let place = placed
-        .state_place
+        .state_now(native)
         .filter(|_| !placed.mode_door || place_doors)?;
-    Some(Box::new(Movement {
-        position: place.position,
-        yaw: place.yaw,
-        euler_pitch: place.pitch,
-        euler_roll: place.roll,
-        input_frame: Some(NO_INPUT),
-        ..Movement::default()
-    }))
+    Some(Box::new(place.movement()))
 }
 
 /// A body's target tags component (76): the tags its states add, then the
@@ -747,6 +762,53 @@ mod tests {
         let team = team_bit(1).unwrap();
         assert_eq!(body_filter(BodyRole::Hero, team, false), 0x105_4041);
         assert_eq!(body_filter(BodyRole::Hero, team, true), 0x105_4051);
+    }
+
+    #[test]
+    fn possession_wire_distinguishes_primary_and_current_and_keeps_same_body_baseline() {
+        let pilot = 0xa000_0101;
+        let mech = 0x1000_0123;
+        let selected_hero = 0x02e0_0000_0000_007a;
+        let possession = Possession {
+            bodies: BodyPossession::new(Some(mech), Some(pilot)),
+            hero: selected_hero,
+            skin: None,
+            wheel: None,
+        };
+        let components = possession.components();
+        let encoded = lucy_wire::entity::update(0, &components[..1]).unwrap();
+        // Component count, component index, mask length, mask; then the
+        // native D0 current, D4 view and D8 primary entity IDs.
+        let mut expected = vec![1, 44, 1, 0b111];
+        for body in [mech, mech, pilot] {
+            expected.extend_from_slice(&body.to_le_bytes());
+        }
+        assert_eq!(encoded.as_bytes(), expected);
+        assert_eq!(encoded.bit_len(), expected.len() * 8);
+        assert_eq!(
+            components[1],
+            fields(
+                75,
+                vec![
+                    Some(ComponentValue::Id(selected_hero)),
+                    None,
+                    None,
+                    Some(ComponentValue::Id(selected_hero)),
+                ],
+            )
+        );
+
+        let same = Possession {
+            bodies: BodyPossession::same(Some(mech)),
+            ..possession
+        }
+        .components();
+        let mut baseline = components;
+        baseline[0] = fields(44, vec![Some(ComponentValue::Entity(mech)); 3]);
+        assert_eq!(
+            lucy_wire::entity::update(0, &same).unwrap(),
+            lucy_wire::entity::update(0, &baseline).unwrap()
+        );
     }
 
     #[test]

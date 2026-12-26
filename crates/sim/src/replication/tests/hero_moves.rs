@@ -19,6 +19,8 @@ use lucy_wire::{
 };
 use std::collections::BTreeSet;
 
+mod earthshatter;
+
 const TRACER: u64 = 0x02e0_0000_0000_0003;
 const PHARAH: u64 = 0x02e0_0000_0000_0008;
 const ECHO: u64 = 0x02e0_0000_0000_0206;
@@ -174,6 +176,7 @@ impl Player {
             body: self.world.current_body().unwrap(),
             shooter: Shooter {
                 source: 0x1000_0201,
+                owner: None,
                 team: 1,
                 bot: false,
             },
@@ -453,6 +456,166 @@ fn tracer_blinks_out_of_a_jump_into_a_narrow_spot_as_her_client_did() {
         play(&mut tracer, 1, BLINK, 127),
         [22.811_523_437_5, 1.395_507_812_5, 12.990_234_375]
     );
+}
+
+/// What the room does after a player's command
+/// (`game_service/combat.rs`): his place and his projectiles' actors for
+/// every script, then a step of each flight.
+struct ProjectileRoom {
+    player: Player,
+    combat: Combat,
+}
+
+impl ProjectileRoom {
+    fn new(player: Player) -> Self {
+        let combat = Combat::new(&player.scene);
+        Self { player, combat }
+    }
+
+    fn step(&mut self, command: Command) {
+        use crate::combat::{Shooter, ShotContext, deliver_projectiles, show_fired};
+
+        self.player.step(command);
+        let Self { player, combat } = self;
+        let (scene, world, tick) = (&mut player.scene, &mut player.world, player.frame);
+        let mut fired = world.take_fired();
+        show_fired(combat, &mut fired, &mut [Some(world)], tick);
+        let target = world.combat_target(scene, 0).unwrap();
+        combat.record_poses(scene, &[target], tick);
+        world.set_target_candidates(&combat.target_candidates(scene));
+        let mut variables = combat.spawned_entity_variables();
+        variables.extend(world.entity_variables());
+        let variables = variables.into();
+        combat.set_foreign_variables(&variables);
+        world.set_map_variables(&variables);
+        let context = ShotContext {
+            quanta: RETAIL_QUANTA,
+            tick,
+            now: Duration::from_millis(u64::from(tick - FIRST_TICK) * 16),
+        };
+        let mut hits = Vec::new();
+        let owner = Some(world.owner);
+        world
+            .advance_projectiles(tick, |source, actor, flight, runtime| {
+                let shooter = Shooter {
+                    source,
+                    owner,
+                    team: 0,
+                    bot: false,
+                };
+                combat.step_projectile(
+                    scene,
+                    shooter,
+                    actor,
+                    flight,
+                    context,
+                    &mut hits,
+                    |shot, path, entity| runtime.passes_weapon_filter(shot, path, entity),
+                )
+            })
+            .unwrap();
+        deliver_projectiles(scene, combat, &mut [Some(world)], tick);
+    }
+
+    /// Where the entity of the player's one projectile is.
+    fn projectile(&mut self) -> Option<[f64; 3]> {
+        let body = self.player.world.current_body().unwrap();
+        let owned = self.combat.spawned_mut().owned_by(body);
+        assert!(owned.len() <= 1, "{owned:?}");
+        owned.first().map(|owned| owned.position)
+    }
+}
+
+/// Sombra's Translocator (`0C19`): the second press puts her where her
+/// beacon is, out of its flight or from the floor it came to rest on, and
+/// takes the beacon away. The graph listens for it only 0.25 s (st21) after
+/// the beacon is out, which is 0.1 s (st1) after the first press: 22
+/// frames; a tap before that does nothing. Her throw from (24, 0, -7) along
+/// Hanamura's yard came down at (24, 0.01, 4.985) in the game too
+/// (2026-12-24, `refs/evidence/PharahEmote/sombra-1/02-translocator`).
+#[test]
+#[ignore = "requires the derived 104319 data and the Hanamura collision"]
+fn sombras_translocator_takes_her_to_her_beacon_in_flight_and_at_rest() {
+    const SOMBRA: u64 = 0x02e0_0000_0000_012e;
+    const START: [f64; 3] = [24.0, 0.0, -7.0];
+    let press = Command {
+        buttons: ABILITY_2,
+        ..Command::default()
+    };
+    for (flight, landed) in [(24, false), (80, true)] {
+        let mut room = ProjectileRoom::new(Player::on_hanamura(SOMBRA, START, 0));
+        room.step(press);
+        for _ in 1..flight {
+            room.step(Command::default());
+        }
+        // The beacon as the last search before the press sees it.
+        let searched = room.projectile();
+        room.step(Command::default());
+        let Some(beacon) = room.projectile() else {
+            panic!(
+                "no beacon: #5875 {:?}, {} flights, {:?}",
+                room.player.graph_variable(0x0c19, 5875),
+                room.player
+                    .world
+                    .body_script
+                    .as_ref()
+                    .unwrap()
+                    .flights
+                    .len(),
+                room.player.snapshot().diagnostics
+            );
+        };
+        assert_eq!(room.player.position(), START);
+        if landed {
+            assert!(
+                horizontal(beacon, [24.0, 0.01, 4.985]) < 0.001,
+                "{beacon:?}"
+            );
+        }
+        let mut command = press;
+        let mut path = vec![(room.player.position(), searched)];
+        let mut teleport_records = false;
+        for _ in 0..60 {
+            // What her script sees in the frame.
+            let beacon = room.projectile();
+            room.step(command);
+            teleport_records |= room.player.graph_state(0x0c19, 61)
+                && room
+                    .player
+                    .world
+                    .body_script
+                    .as_ref()
+                    .unwrap()
+                    .runtime
+                    .owner_needs_records();
+            command = Command::default();
+            path.push((room.player.position(), beacon));
+        }
+        // The press runs before the frame's search: she goes where the
+        // search of the frame before found room, which over a free spot is
+        // the beacon's own place (to the position grid).
+        let Some(at) = path
+            .iter()
+            .position(|(feet, _)| horizontal(*feet, START) > 0.1)
+        else {
+            panic!("landed {landed}: she stays: {path:?}");
+        };
+        let (there, beacon) = (path[at].0, path[at - 1].1.expect("the beacon is out"));
+        // On the floor her capsule stands beside the beacon's 0.01 m.
+        let height = if landed { 0.011 } else { 1.0 / 1024.0 };
+        assert!(
+            horizontal(there, beacon) < 1.0 / 1024.0 && (there[1] - beacon[1]).abs() < height,
+            "landed {landed}, frame {at}: {there:?} for {beacon:?}: {path:?}"
+        );
+        assert!(teleport_records, "landed {landed}: no records for her");
+        // She comes to rest under it, and it is gone.
+        let (rest, left) = path.last().unwrap();
+        assert!(
+            horizontal(*rest, beacon) < 1.0 / 1024.0 && rest[1].abs() < 0.05,
+            "landed {landed}: {rest:?} for {beacon:?}"
+        );
+        assert_eq!(*left, None, "landed {landed}");
+    }
 }
 
 /// The target of Widowmaker's grapple pull (`005A` st1, a `MoveTo` with
@@ -1859,6 +2022,7 @@ fn doomfists_slam_shockwave_strikes_the_enemies_ahead_of_its_landing() {
         published_hero: None,
         entity,
         velocity: None,
+        possession: lucy_script::expr::BodyPossession::same(Some(entity)),
         team: Some(team),
         dead: false,
         filter: crate::scene::body_filter(
@@ -2541,6 +2705,7 @@ fn doomfists_meteor_strike_flies_over_the_range_and_lands_where_his_client_did()
         published_hero: None,
         entity,
         velocity: None,
+        possession: lucy_script::expr::BodyPossession::same(Some(entity)),
         team: Some(team),
         dead: false,
         filter: crate::scene::body_filter(
@@ -2750,18 +2915,25 @@ fn doomfists_meteor_strike_flies_over_the_range_and_lands_where_his_client_did()
 /// landing (4645-4647, 4825-4826: his client's feet 2-3 cm along it);
 /// 4771 (the feet one 1/1024 step apart in the bob) and the first two in
 /// the air after the jump (4783, 4784: 2 mm, the platform velocity's
-/// precision); the step off the edge, where his client left the ground a
-/// frame sooner (4956-4962). Before the flag his client turned the stored
+/// precision); 4958-4963, where the live server corrected him: that server
+/// put the probe's disc a tick of the platform's motion ahead (2026-12-23,
+/// `lucy_physics::mover::ground`), so it had him step down the edge at 4957
+/// and leave the ground at 4961, a frame after his client's own 4956 and
+/// 4960. The replay equals his client's own first two frames down the edge,
+/// is corrected at 4963 as he was, and equals him again until the floor.
+/// Before the flag his client turned the stored
 /// velocity by the platform's rotation and dropped its velocity on the
 /// jump: refs `MapEntities.md` "PlatformExit".
 #[test]
 #[ignore = "requires the derived 104319 data and the install"]
 fn soldier_jumps_and_walks_off_a_range_platform_as_his_client_did() {
     const PLATFORM: u32 = 0x8000_00C2;
-    const UNEQUAL: [u32; 18] = [
-        4627, 4628, 4629, 4645, 4646, 4647, 4771, 4783, 4784, 4825, 4826, 4956, 4957, 4958, 4959,
-        4960, 4961, 4962,
+    const UNEQUAL: [u32; 16] = [
+        4627, 4628, 4629, 4645, 4646, 4647, 4771, 4783, 4784, 4825, 4826, 4958, 4959, 4960, 4961,
+        4962,
     ];
+    /// The frame from which his client has the live server's fall.
+    const CORRECTED: u32 = 4963;
     let lines: Vec<Vec<&str>> = include_str!("../../../fixtures/range_platform_jump.txt")
         .lines()
         .map(|line| line.split_whitespace().collect())
@@ -2800,6 +2972,13 @@ fn soldier_jumps_and_walks_off_a_range_platform_as_his_client_did() {
             continue;
         }
         let value = |at: usize| line[at].parse::<f64>().unwrap();
+        if frame == CORRECTED {
+            player.world.mover.as_mut().unwrap().corrected_fall(
+                [value(8), value(9), value(10)],
+                [value(11), value(12), value(13)],
+            );
+            continue;
+        }
         let record = player.world.mover.as_ref().unwrap().record();
         let riding = record.parent.map(|parent| (parent.entity, parent.node));
         let expected = match number(7) {
@@ -2820,7 +2999,7 @@ fn soldier_jumps_and_walks_off_a_range_platform_as_his_client_did() {
         );
         compared += 1;
     }
-    assert_eq!(compared, 379);
+    assert_eq!(compared, 380);
 }
 
 /// `0157` owns the one extra jump: its LogicalButton11 press runs a
@@ -3209,6 +3388,7 @@ fn mercy_valkyrie_and_guardian_angel_keep_both_authored_flight_rows() {
         team: Some(0),
         dead: false,
         controller: Some(entity & !1),
+        possession: lucy_script::expr::BodyPossession::same(Some(entity)),
         player: Some(entity & !1),
         ai: false,
         ai_control: None,
